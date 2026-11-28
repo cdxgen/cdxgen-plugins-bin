@@ -1,0 +1,21 @@
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_9a841b6bccbee8::t_1a05565a6c4673 1047,1059,1076,1092,1610-1612,1638-1641,10306,10318-10319,10326-10327,10331,10333-10343,15714,15717,15722,15793,15825,15830-15831,15836-15838,15879-15896,15905-15937,15989-15995,15999,16006-16018,16020
+thirdparty/rusi/scripts/eval/deps_baseline.py
+  s_9a841b6bccbee8::t_41dbca84b2c680 49-50,61-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ffdae36795cf7b10639d980b87fb6e7d2141201c",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
