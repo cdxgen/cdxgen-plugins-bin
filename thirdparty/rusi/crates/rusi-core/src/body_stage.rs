@@ -119,6 +119,17 @@ pub(crate) fn run(
             .enumerate()
             .map(|(index, function)| (function.declaration.id.as_str(), index as u32))
             .collect();
+        // Records can share an id: a dependency that is also a workspace
+        // member's own dev-dependency, or one function under two cfg gates. A
+        // target names an id, so it names every record that carries it, and a
+        // lowered record belongs to the record of the file it was lowered from.
+        let mut same_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, function) in functions.iter().enumerate() {
+            same_id
+                .entry(function.declaration.id.as_str())
+                .or_default()
+                .push(index);
+        }
         // The data-flow pass resolves names against every record, so the
         // reach it asks for is the one it will act on.
         let local_index = build_local_function_index(&functions);
@@ -206,6 +217,10 @@ pub(crate) fn run(
                     }
                 }
             }
+            let named = std::mem::take(&mut targets);
+            for target in named {
+                targets.extend(&same_id[functions[target].declaration.id.as_str()]);
+            }
             targets.sort_unstable();
             targets.dedup();
             targets.retain(|target| !bodied[*target]);
@@ -276,7 +291,8 @@ pub(crate) fn run(
                 let (records, unmatched) = take_records(
                     file,
                     &functions,
-                    &position,
+                    &same_id,
+                    path,
                     &bodied,
                     wanted,
                     first_time.contains(path),
@@ -370,11 +386,20 @@ fn lower_file(
 fn take_records(
     file: &mut LoweredFile,
     functions: &[FunctionRecord],
-    position: &HashMap<&str, u32>,
+    same_id: &HashMap<&str, Vec<usize>>,
+    path: &str,
     bodied: &[bool],
     wanted: &[usize],
     first_time: bool,
 ) -> (Vec<(Option<usize>, FunctionRecord)>, u64) {
+    // The record with this id that sits in the file being read.
+    let in_this_file = |id: &str| -> Option<usize> {
+        same_id
+            .get(id)?
+            .iter()
+            .copied()
+            .find(|index| functions[*index].file_path == path)
+    };
     let mut unmatched = 0u64;
     let mut selected: Vec<usize> = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
@@ -393,7 +418,7 @@ fn take_records(
     if first_time {
         for (index, slot) in file.slots.iter().enumerate() {
             if let Some(record) = slot
-                && !position.contains_key(record.declaration.id.as_str())
+                && in_this_file(record.declaration.id.as_str()).is_none()
                 && taken.insert(index)
             {
                 selected.push(index);
@@ -415,9 +440,7 @@ fn take_records(
             let Some(index) = file.by_id.get(closure_id) else {
                 continue;
             };
-            let known = position
-                .get(closure_id)
-                .is_some_and(|position| bodied[*position as usize]);
+            let known = in_this_file(closure_id).is_some_and(|position| bodied[position]);
             if !known && file.slots[*index].is_some() && taken.insert(*index) {
                 selected.push(*index);
             }
@@ -427,9 +450,7 @@ fn take_records(
     let mut records = Vec::with_capacity(selected.len());
     for index in selected {
         if let Some(record) = file.slots[index].take() {
-            let at = position
-                .get(record.declaration.id.as_str())
-                .map(|position| *position as usize);
+            let at = in_this_file(record.declaration.id.as_str());
             records.push((at, record));
         }
     }

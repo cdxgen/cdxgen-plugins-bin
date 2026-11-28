@@ -18849,6 +18849,31 @@ impl Wrapper {
     }
 
     #[test]
+    fn two_records_that_share_an_id_are_both_lowered_when_the_id_is_reached() {
+        // An orphan file whose path gives it the module path of an inline
+        // module declares a function with the same id as the inline one. A
+        // call names the id, so it reaches both records, and each gets the
+        // body of its own file.
+        let twin = "pub fn f(x: String) { let _ = std::process::Command::new(x); }\n";
+        let inline = format!("pub mod read {{ {twin} }}\n");
+        let app = fixture_with_dependency(
+            "ondemand-twin-ids",
+            "pub fn start() { let s = std::env::var(\"T\").unwrap_or_default(); dep_lib::read::f(s); }\n",
+            &[("lib.rs", inline.as_str()), ("read.rs", twin)],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        let files: std::collections::BTreeSet<&str> = data_flow
+            .nodes
+            .iter()
+            .filter(|node| node.function.ends_with("read::f"))
+            .map(|node| node.position.filename.as_str())
+            .collect();
+        assert_eq!(files.len(), 2, "both records have a body: {files:?}");
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
     fn a_dependency_call_that_names_a_workspace_trait_impl_is_followed() {
         // A callback from a dependency into the workspace: the dependency's
         // generic function calls a trait method on a value the workspace
