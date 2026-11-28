@@ -1,0 +1,19 @@
+thirdparty/rusi/crates/rusi-core/src/cfg.rs
+  s_9a841b6bccbee8::t_1a93b80b4911d9 214-224,749-814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "036f84ae397647575c8a2d4b43fab3570c1966aa",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
