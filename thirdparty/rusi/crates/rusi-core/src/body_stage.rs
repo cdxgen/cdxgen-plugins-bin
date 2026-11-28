@@ -55,6 +55,11 @@ pub(crate) struct BodyStageInput<'a> {
     /// The `static` names each dependency file declares, by name, to the
     /// relative paths of the files that declare one.
     pub(crate) static_files: &'a HashMap<String, Vec<String>>,
+    /// The dependency functions, by id, that store into a global, by the
+    /// global's name. The data-flow pass seeds a global from every body that
+    /// stores into it, so a function that does is wanted once a reached
+    /// function reads the global.
+    pub(crate) global_writers: &'a HashMap<String, Vec<String>>,
     pub(crate) max_call_candidates: usize,
     pub(crate) max_dep_call_candidates: usize,
     /// Whether the call graph's edges take part in reachability, and whether
@@ -160,7 +165,8 @@ pub(crate) fn run(
             .map(|task| (relative_display_path(input.analysis_root, &task.path), task))
             .collect();
         let no_texts = FileTexts::new(Vec::new());
-        let mut lowered: HashMap<String, LoweredFile> = HashMap::new();
+        // A file whose lowering failed is kept as `None`, so it is attempted once.
+        let mut lowered: HashMap<String, Option<LoweredFile>> = HashMap::new();
 
         // Round zero reads the workspace's own functions; later rounds read
         // the dependency functions the previous round lowered.
@@ -214,6 +220,13 @@ pub(crate) fn run(
                     match position {
                         Some(position) => replacements.push((position, record)),
                         None => extras.push(record),
+                    }
+                }
+            }
+            for name in &global_reads {
+                for id in input.global_writers.get(name).into_iter().flatten() {
+                    if let Some(indexes) = same_id.get(id.as_str()) {
+                        targets.extend(indexes);
                     }
                 }
             }
@@ -278,13 +291,14 @@ pub(crate) fn run(
             for (path, result) in to_lower.iter().zip(fresh) {
                 first_time.insert(path);
                 let Some((file, initializers)) = result.flatten() else {
+                    lowered.insert((*path).to_string(), None);
                     continue;
                 };
                 static_initializers.extend(initializers);
-                lowered.insert((*path).to_string(), file);
+                lowered.insert((*path).to_string(), Some(file));
             }
             for (path, wanted) in &wanted_by_file {
-                let Some(file) = lowered.get_mut(*path) else {
+                let Some(file) = lowered.get_mut(*path).and_then(Option::as_mut) else {
                     summary.unmatched_functions += wanted.len() as u64;
                     continue;
                 };
@@ -315,7 +329,8 @@ pub(crate) fn run(
                 break;
             }
         }
-        summary.distinct_files_lowered = lowered.len() as u64;
+        summary.distinct_files_lowered =
+            lowered.values().filter(|file| file.is_some()).count() as u64;
         drop(lowered);
         if let Some(builder) = builder.as_mut() {
             for extra in &extras {
@@ -342,7 +357,12 @@ pub(crate) fn run(
 /// file reads them instead of parsing the file again.
 struct LoweredFile {
     slots: Vec<Option<FunctionRecord>>,
-    by_id: HashMap<String, usize>,
+    /// The slots that carry an id, in the order the walk produced them. The
+    /// item stage's records of the file came from the same walk, so the
+    /// n-th record with an id there is the n-th slot with it here, which is
+    /// what tells two records of one id apart (the same function under two
+    /// cfg gates).
+    by_id: HashMap<String, Vec<usize>>,
 }
 
 /// Lowers the bodies of `path` with the macro table state the item stage gave
@@ -368,12 +388,13 @@ fn lower_file(
     .ok()?;
     apply_import_resolution(&mut analyzed, input.import_resolutions);
     let static_initializers = std::mem::take(&mut analyzed.static_initializers);
-    let by_id: HashMap<String, usize> = analyzed
-        .functions
-        .iter()
-        .enumerate()
-        .map(|(index, record)| (record.declaration.id.clone(), index))
-        .collect();
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, record) in analyzed.functions.iter().enumerate() {
+        by_id
+            .entry(record.declaration.id.clone())
+            .or_default()
+            .push(index);
+    }
     let slots = analyzed.functions.into_iter().map(Some).collect();
     Some((LoweredFile { slots, by_id }, static_initializers))
 }
@@ -392,24 +413,32 @@ fn take_records(
     wanted: &[usize],
     first_time: bool,
 ) -> (Vec<(Option<usize>, FunctionRecord)>, u64) {
-    // The record with this id that sits in the file being read.
-    let in_this_file = |id: &str| -> Option<usize> {
+    // The item stage's records with this id that sit in the file being read.
+    let light_in_file = |id: &str| -> Vec<usize> {
         same_id
-            .get(id)?
-            .iter()
-            .copied()
-            .find(|index| functions[*index].file_path == path)
+            .get(id)
+            .map(|indexes| {
+                indexes
+                    .iter()
+                    .copied()
+                    .filter(|index| functions[*index].file_path == path)
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let mut unmatched = 0u64;
     let mut selected: Vec<usize> = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
     for target in wanted {
-        // Two records can share an id (the same function under two cfg
-        // gates); the lowering holds one, which serves both.
-        match file.by_id.get(functions[*target].declaration.id.as_str()) {
-            Some(index) => {
-                if file.slots[*index].is_some() && taken.insert(*index) {
-                    selected.push(*index);
+        let id = functions[*target].declaration.id.as_str();
+        let occurrence = light_in_file(id)
+            .iter()
+            .position(|index| index == target)
+            .unwrap_or(0);
+        match file.by_id.get(id).and_then(|slots| slots.get(occurrence)) {
+            Some(slot) => {
+                if file.slots[*slot].is_some() && taken.insert(*slot) {
+                    selected.push(*slot);
                 }
             }
             None => unmatched += 1,
@@ -417,10 +446,16 @@ fn take_records(
     }
     if first_time {
         for (index, slot) in file.slots.iter().enumerate() {
-            if let Some(record) = slot
-                && in_this_file(record.declaration.id.as_str()).is_none()
-                && taken.insert(index)
-            {
+            let Some(record) = slot else {
+                continue;
+            };
+            let id = record.declaration.id.as_str();
+            let occurrence = file
+                .by_id
+                .get(id)
+                .and_then(|slots| slots.iter().position(|slot| *slot == index))
+                .unwrap_or(0);
+            if occurrence >= light_in_file(id).len() && taken.insert(index) {
                 selected.push(index);
             }
         }
@@ -437,22 +472,34 @@ fn take_records(
             let Some(closure_id) = call.closure_id.as_deref() else {
                 continue;
             };
-            let Some(index) = file.by_id.get(closure_id) else {
+            let Some(slots) = file.by_id.get(closure_id) else {
                 continue;
             };
-            let known = in_this_file(closure_id).is_some_and(|position| bodied[position]);
-            if !known && file.slots[*index].is_some() && taken.insert(*index) {
-                selected.push(*index);
+            let light = light_in_file(closure_id);
+            for (occurrence, slot) in slots.iter().enumerate() {
+                let known = light
+                    .get(occurrence)
+                    .is_some_and(|position| bodied[*position]);
+                if !known && file.slots[*slot].is_some() && taken.insert(*slot) {
+                    selected.push(*slot);
+                }
             }
         }
     }
     selected.sort_unstable();
     let mut records = Vec::with_capacity(selected.len());
     for index in selected {
-        if let Some(record) = file.slots[index].take() {
-            let at = in_this_file(record.declaration.id.as_str());
-            records.push((at, record));
-        }
+        let Some(record) = file.slots[index].take() else {
+            continue;
+        };
+        let id = record.declaration.id.as_str();
+        let occurrence = file
+            .by_id
+            .get(id)
+            .and_then(|slots| slots.iter().position(|slot| *slot == index))
+            .unwrap_or(0);
+        let at = light_in_file(id).get(occurrence).copied();
+        records.push((at, record));
     }
     (records, unmatched)
 }

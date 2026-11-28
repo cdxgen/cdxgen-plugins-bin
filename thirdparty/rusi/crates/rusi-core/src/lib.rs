@@ -1213,6 +1213,8 @@ struct AnalyzedFile {
     static_initializers: Vec<StaticInitializer>,
     /// The names of the file's `static` items.
     static_names: Vec<String>,
+    /// `(function id, global name)` for the stores into globals in the file.
+    global_writes: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1474,8 +1476,30 @@ fn analyze_on_this_thread(
             }
         }
     }
-    let body_stage_inputs = body_stage_kept
-        .map(|(tasks, decisions)| (tasks, decisions, resolved_imports.resolutions, static_files));
+    // The dependency functions that store into a global, by the global's name.
+    let mut global_writers: HashMap<String, Vec<String>> = HashMap::new();
+    if on_demand_bodies {
+        for analyzed in &analyzed_files {
+            if workspace_packages.contains(&analyzed.file.package_path) {
+                continue;
+            }
+            for (function, name) in &analyzed.global_writes {
+                global_writers
+                    .entry(name.clone())
+                    .or_default()
+                    .push(function.clone());
+            }
+        }
+    }
+    let body_stage_inputs = body_stage_kept.map(|(tasks, decisions)| {
+        (
+            tasks,
+            decisions,
+            resolved_imports.resolutions,
+            static_files,
+            global_writers,
+        )
+    });
     for glob in resolved_imports.unexpanded_globs {
         diagnostics.push(Diagnostic {
             kind: "import-resolution".to_string(),
@@ -1662,7 +1686,9 @@ fn analyze_on_this_thread(
         .functions
         .fetch_add(function_count as u64, std::sync::atomic::Ordering::Relaxed);
     let mut on_demand_call_graph = None;
-    if let Some((tasks, decisions, import_resolutions, static_files)) = body_stage_inputs {
+    if let Some((tasks, decisions, import_resolutions, static_files, global_writers)) =
+        body_stage_inputs
+    {
         debug_log(
             options.debug,
             format_args!("pass=body-stage functions={}", all_functions.len()),
@@ -1681,6 +1707,7 @@ fn analyze_on_this_thread(
                     type_scopes: &type_scopes,
                     workspace_packages: &workspace_packages,
                     static_files: &static_files,
+                    global_writers: &global_writers,
                     max_call_candidates: options.max_call_candidates,
                     max_dep_call_candidates: options.max_dep_call_candidates,
                     with_call_graph: options.call_graph_mode != "none",
@@ -3074,6 +3101,7 @@ fn analyze_file(
         macro_expansion_work: collector.file_work,
         static_initializers: collector.static_initializers,
         static_names: collector.static_names,
+        global_writes: collector.global_writes,
     })
 }
 
@@ -3132,6 +3160,9 @@ struct SourceCollector {
     /// the body stage uses the names to find the file whose initializer a
     /// reached function reads.
     static_names: Vec<String>,
+    /// `(function id, global name)` for every store into a global, kept
+    /// whether or not bodies are collected.
+    global_writes: Vec<(String, String)>,
     /// Whether to record function bodies (operations and direct calls).
     ///
     /// Off for a dependency at the lighter tier: its declarations, imports,
@@ -3440,6 +3471,10 @@ struct FunctionFrame {
     /// order. Calls through the binding are rewritten to the closure's own
     /// record when the frame finishes (see [`FunctionFrame::apply_bound_closures`]).
     bound_closures: Vec<BoundClosure>,
+    /// The upper-case globals this function stores into, kept whether or not
+    /// bodies are collected, so the body stage can find the writers of a
+    /// global a reached function reads.
+    global_writes: Vec<String>,
 }
 
 /// A closure bound to a local, and where in its frame the binding took effect.
@@ -3492,6 +3527,9 @@ impl FunctionFrame {
     }
 
     fn record_operation(&mut self, operation: Operation) {
+        if let Some(name) = global_stored_to(&operation) {
+            self.global_writes.push(name.to_string());
+        }
         if self.collect_bodies {
             self.operations.push(operation);
         }
@@ -3674,6 +3712,7 @@ impl SourceCollector {
             hygiene_renamed: false,
             static_initializers: Vec::new(),
             static_names: Vec::new(),
+            global_writes: Vec::new(),
             macro_table,
             expansion_stack: Vec::new(),
             expansion_counter: 0,
@@ -4718,6 +4757,7 @@ impl SourceCollector {
             loop_iterables: Vec::new(),
             collect_bodies: self.collect_bodies,
             bound_closures: Vec::new(),
+            global_writes: Vec::new(),
         });
         match &*closure.body {
             // An assignment body (`|c| *c.borrow_mut() = v`) is a statement
@@ -4734,6 +4774,12 @@ impl SourceCollector {
             finished.operations.push(Operation::Return(tail_expr));
         }
         finished.apply_bound_closures();
+        self.global_writes.extend(
+            finished
+                .global_writes
+                .iter()
+                .map(|name| (declaration.id.clone(), name.clone())),
+        );
         self.stamp_expansion(&mut finished);
         let param_types = closure_parameter_types(closure);
         self.functions.push(FunctionRecord {
@@ -4839,6 +4885,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             loop_iterables: Vec::new(),
             collect_bodies: self.collect_bodies,
             bound_closures: Vec::new(),
+            global_writes: Vec::new(),
         });
         self.prescan_expression_macros(&node.block);
         syn::visit::visit_block(self, &node.block);
@@ -4847,6 +4894,12 @@ impl<'ast> Visit<'ast> for SourceCollector {
             finished.operations.push(Operation::Return(tail_expr));
         }
         finished.apply_bound_closures();
+        self.global_writes.extend(
+            finished
+                .global_writes
+                .iter()
+                .map(|name| (declaration.id.clone(), name.clone())),
+        );
         self.stamp_expansion(&mut finished);
         let param_types = function_parameter_types(&node.sig);
         self.functions.push(FunctionRecord {
@@ -4966,6 +5019,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     loop_iterables: Vec::new(),
                     collect_bodies: self.collect_bodies,
                     bound_closures: Vec::new(),
+                    global_writes: Vec::new(),
                 });
                 self.prescan_expression_macros(&method.block);
                 syn::visit::visit_block(self, &method.block);
@@ -4974,6 +5028,12 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     finished.operations.push(Operation::Return(tail_expr));
                 }
                 finished.apply_bound_closures();
+                self.global_writes.extend(
+                    finished
+                        .global_writes
+                        .iter()
+                        .map(|name| (declaration.id.clone(), name.clone())),
+                );
                 self.stamp_expansion(&mut finished);
                 let param_types = function_parameter_types(&method.sig);
                 self.functions.push(FunctionRecord {
@@ -13660,6 +13720,20 @@ fn infer_static_source_seeds(
     seeds
 }
 
+/// The global an operation stores into, in either of the shapes the static
+/// seeding reads: an assignment to the name, or a store method on it.
+fn global_stored_to(operation: &Operation) -> Option<&str> {
+    match operation {
+        Operation::Assign { target, .. } | Operation::AssignDeref { target, .. } => {
+            is_global_name(target).then_some(target.as_str())
+        }
+        Operation::Expr(expr) | Operation::Return(expr) => {
+            static_store(expr).map(|(name, _, _, _)| name)
+        }
+        Operation::AssignField { .. } => None,
+    }
+}
+
 /// Whether a binding name is a global's: UPPERCASE-initial, the naming
 /// convention a `static` owes, and not a field path.
 fn is_global_name(name: &str) -> bool {
@@ -18874,6 +18948,97 @@ impl Wrapper {
     }
 
     #[test]
+    fn a_dependency_function_that_stores_into_a_global_the_workspace_reads_is_lowered() {
+        // The only writer of the global runs from a `Drop` impl, which is not a
+        // call-graph edge, so nothing reaches it by calls. The data-flow pass
+        // seeds a global from every body that stores into it, so the writer is
+        // lowered because a reached function reads the global by name.
+        let app = fixture_with_dependency(
+            "ondemand-global-writer",
+            r#"
+use dep_lib::TOKEN;
+pub fn start() {
+    { let _guard = dep_lib::guard(); }
+    let value = TOKEN.get().cloned().unwrap_or_default();
+    let _ = std::process::Command::new(value);
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+use std::sync::OnceLock;
+pub static TOKEN: OnceLock<String> = OnceLock::new();
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) { TOKEN.set(std::env::var("DEP_TOKEN").unwrap_or_default()).ok(); }
+}
+pub fn guard() -> Guard { Guard }
+pub fn unrelated() { OTHER.set(String::new()).ok(); }
+static OTHER: OnceLock<String> = OnceLock::new();
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(
+            data_flow
+                .slices
+                .iter()
+                .any(|slice| slice.source_category == "env"
+                    && slice.sink_category == "process-exec"
+                    && slice.sink_function.ends_with("::start")),
+            "the workspace flow through the global is reported"
+        );
+        // A writer of a global nothing reached reads stays unlowered.
+        assert!(!has_function(&bodied_functions(&report), "::unrelated"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn records_that_share_an_id_in_one_file_are_each_lowered() {
+        // The same function under `cfg(my_flag)` and `cfg(not(my_flag))`, with
+        // the flag undecided because a build script may set it: both records
+        // carry one id, and each takes the body written at its own place.
+        let app = fixture_with_dependency(
+            "ondemand-cfg-twins",
+            "pub fn start(s: String) -> String { dep_lib::f(s) }\n",
+            &[
+                (
+                    "lib.rs",
+                    r#"
+#[cfg(my_flag)]
+pub fn f(x: String) -> String { let _ = std::process::Command::new(x.clone()); helper_a(x) }
+#[cfg(not(my_flag))]
+pub fn f(x: String) -> String { let _ = std::fs::write(x.clone(), "a"); helper_b(x) }
+fn helper_a(x: String) -> String { x }
+fn helper_b(x: String) -> String { x }
+"#,
+                ),
+                (
+                    "../build.rs",
+                    "fn main() { if std::env::var(\"X\").is_ok() { println!(\"cargo:rustc-cfg=my_flag\"); } }\n",
+                ),
+            ],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        for helper in ["::helper_a", "::helper_b"] {
+            assert!(has_function(&bodied, helper), "{helper}: {bodied:?}");
+        }
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        for sink in ["process-exec", "filesystem-write"] {
+            assert!(
+                data_flow
+                    .slices
+                    .iter()
+                    .any(|slice| slice.sink_category == sink),
+                "{sink} in one of the twins"
+            );
+        }
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
     fn a_dependency_call_that_names_a_workspace_trait_impl_is_followed() {
         // A callback from a dependency into the workspace: the dependency's
         // generic function calls a trait method on a value the workspace
@@ -19192,6 +19357,11 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
                 .filter(|name| name.ends_with("::apply"))
                 .count()
         };
+        // What this pins is the ceiling on emitted edges, and the bodies it
+        // leaves reached. The reached count also depends on the data-flow
+        // pass, which follows its own targets at the workspace ceiling: it
+        // cannot type the closure's receiver here, so it adds none. A typed
+        // receiver would reach up to the workspace ceiling's worth.
         let cut = security_deps_report(&app, |options| options.max_dep_call_candidates = 2);
         assert_eq!(apply_edges(&cut), 2, "{:?}", named_edges(&cut));
         assert_eq!(apply_bodies(&cut), 2);
