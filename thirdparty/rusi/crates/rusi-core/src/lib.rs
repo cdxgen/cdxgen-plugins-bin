@@ -15719,7 +15719,7 @@ fn build_site_targets<'a>(
     max_call_candidates: usize,
 ) -> HashMap<(String, String), Vec<u32>> {
     let mut site_targets: HashMap<(String, String), Vec<u32>> = HashMap::new();
-    let mut impl_lists: HashMap<String, MethodImplLists<'a>> = HashMap::new();
+    let mut impl_lists: HashMap<&'a str, MethodImplLists<'a>> = HashMap::new();
     for function in functions {
         if !function
             .direct_calls
@@ -15828,13 +15828,13 @@ fn method_call_impl_targets<'a>(
     written_dyn_args: Option<&[String]>,
     function: &FunctionRecord,
     trait_index: &'a TraitImplIndex,
-    impl_lists: &mut HashMap<String, MethodImplLists<'a>>,
+    impl_lists: &mut HashMap<&'a str, MethodImplLists<'a>>,
 ) -> Vec<String> {
-    let Some(ids) = trait_index.method_to_impls.get(method) else {
+    let Some((method, ids)) = trait_index.method_to_impls.get_key_value(method) else {
         return Vec::new();
     };
     let lists = impl_lists
-        .entry(method.to_string())
+        .entry(method.as_str())
         .or_insert_with(|| MethodImplLists::build(ids, trait_index));
     let token = last_segment(receiver_type);
     let bounds: Vec<&String> = function
