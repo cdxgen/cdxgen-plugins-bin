@@ -1,0 +1,25 @@
+thirdparty/rusi/scripts/eval/compare_slices.py
+  s_9a841b6bccbee8::t_3b737c69806f3e 1-253
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_9a841b6bccbee8::t_f21600591b4882 77,81-86
+thirdparty/rusi/README.md
+  s_9a841b6bccbee8::t_aa393bf7e26d82 70-80,169
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_9a841b6bccbee8::t_833892db43a591 353-489,786-788,961-965
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "687b36e7b3acb896ffc0538e2d396470e9dfa2bf",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
