@@ -46,7 +46,10 @@ from run import (  # noqa: E402
 # analysis runs them. `module_tree_macro_prepass` is the one read and parse
 # per file that module discovery and the macro pre-pass share;
 # `macro_prepass` builds the scope table from what it collected.
-# `concrete_pass` is the slice building pass.
+# `concrete_pass` is the slice building pass. `export` also reports the
+# `export_api_discovery`, `export_normalize`, `export_canonical_names` and
+# `export_stats` phases it is made of; they appear in the stats JSON and are
+# not table columns, because they are already part of `export`.
 PHASE_ORDER = [
     "module_tree_macro_prepass",
     "macro_prepass",
