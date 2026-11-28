@@ -1044,12 +1044,10 @@ const KNOWN_PASSTHROUGH_NAMES: &[&str] = &[
 fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPattern> {
     // Same reason data flow skips them: a body-less record cannot be read as
     // "does not pass its argument through".
-    let functions: Vec<FunctionRecord> = functions
+    let functions: Vec<&FunctionRecord> = functions
         .iter()
         .filter(|function| function.has_body)
-        .cloned()
         .collect();
-    let functions = functions.as_slice();
     let mut method_counts: HashMap<String, usize> = HashMap::new();
     let mut proven_passthrough: HashSet<String> = HashSet::new();
 
@@ -1058,7 +1056,7 @@ fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPatte
         .copied()
         .collect::<HashSet<_>>();
 
-    for function in functions {
+    for function in &functions {
         if let Some(receiver_type) = &function.receiver_type {
             let has_self_receiver = receiver_type.contains("Self")
                 || receiver_type.contains("&Self")
@@ -1075,7 +1073,7 @@ fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPatte
         }
     }
 
-    for function in functions {
+    for function in &functions {
         for operation in &function.operations {
             let callee = match operation {
                 Operation::Expr(SimpleExpr::Call { callee, .. })
@@ -1091,7 +1089,7 @@ fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPatte
         }
     }
 
-    for function in functions {
+    for function in &functions {
         // P4.5: drop the unsound "return type contains `Self` => passthrough"
         // rule. A method returning Self is not automatically a passthrough —
         // it may discard its arguments entirely (e.g. `fn reset(&mut self) ->
@@ -1609,7 +1607,9 @@ fn analyze_on_this_thread(
         if let Some(custom_patterns) = options.custom_data_flow_patterns.clone() {
             merge_pattern_sets(&mut dataflow_patterns, custom_patterns);
         }
-        let auto_passthroughs = discover_auto_passthroughs(&all_functions);
+        let auto_passthroughs = stats::time_phase("auto_passthroughs", || {
+            discover_auto_passthroughs(&all_functions)
+        });
         if !auto_passthroughs.is_empty() {
             merge_pattern_sets(
                 &mut dataflow_patterns,
@@ -1635,7 +1635,10 @@ fn analyze_on_this_thread(
         );
         Some(build_data_flow(
             &options.data_flow_mode,
-            &all_functions,
+            // The call graph and the passthrough discovery are done with the
+            // records; the data-flow pass takes them over and keeps the ones
+            // with a body.
+            std::mem::take(&mut all_functions),
             &static_initializers,
             dataflow_patterns,
             &field_types,
@@ -10300,7 +10303,7 @@ fn inferred_package_path(callee: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn build_data_flow(
     mode: &str,
-    functions: &[FunctionRecord],
+    mut functions: Vec<FunctionRecord>,
     static_initializers: &[StaticInitializer],
     patterns: DataFlowPatternSet,
     field_types: &HashMap<String, String>,
@@ -10312,31 +10315,32 @@ fn build_data_flow(
     // empty operation lists would summarize as "taint stops here" and delete
     // real flows through them. A call to one stays unresolved for data-flow
     // purposes, which is the conservative reading.
-    let functions: Vec<FunctionRecord> = functions
-        .iter()
-        .filter(|function| function.has_body)
-        .cloned()
-        .collect();
+    let setup_started = std::time::Instant::now();
+    functions.retain(|function| function.has_body);
     let functions = functions.as_slice();
     let local_index = build_local_function_index(functions);
     let function_map: HashMap<String, &FunctionRecord> = functions
         .iter()
         .map(|function| (function.declaration.id.clone(), function))
         .collect();
+    let return_types = ReturnTypeIndex::build(functions);
+    stats::record_phase("dataflow_setup", setup_started.elapsed().as_micros() as u64);
     let indexes = TypeIndexes {
         field_types,
         field_element_types,
-        return_types: &ReturnTypeIndex::build(functions),
+        return_types: &return_types,
     };
-    let tables = CallTables::build(
-        functions,
-        static_initializers,
-        &local_index,
-        &patterns,
-        trait_index,
-        &indexes,
-        max_call_candidates,
-    );
+    let tables = stats::time_phase("dataflow_call_tables", || {
+        CallTables::build(
+            functions,
+            static_initializers,
+            &local_index,
+            &patterns,
+            trait_index,
+            &indexes,
+            max_call_candidates,
+        )
+    });
     let summary_rows = stats::time_phase("summary_fixpoint", || {
         infer_summaries(functions, &tables, &indexes)
     });
@@ -15707,14 +15711,15 @@ fn is_site_resolved_call(call: &SimplifiedCall, trait_index: &TraitImplIndex) ->
 /// answer is capped at `max_call_candidates` (0 means no cap), and a call
 /// the index cannot answer gets no entry, which leaves it to the plain name
 /// lookup.
-fn build_site_targets(
+fn build_site_targets<'a>(
     functions: &[FunctionRecord],
     position: &HashMap<&str, u32>,
-    trait_index: &TraitImplIndex,
+    trait_index: &'a TraitImplIndex,
     indexes: &TypeIndexes<'_>,
     max_call_candidates: usize,
 ) -> HashMap<(String, String), Vec<u32>> {
     let mut site_targets: HashMap<(String, String), Vec<u32>> = HashMap::new();
+    let mut impl_lists: HashMap<&'a str, MethodImplLists<'a>> = HashMap::new();
     for function in functions {
         if !function
             .direct_calls
@@ -15785,6 +15790,7 @@ fn build_site_targets(
                         written_dyn.as_ref().map(|(_, args)| args.as_slice()),
                         function,
                         trait_index,
+                        &mut impl_lists,
                     ),
                 )
             };
@@ -15816,16 +15822,20 @@ fn build_site_targets(
 /// traits it is bounded by; for a trait (a trait object or `impl Trait`),
 /// that trait's impls whose arguments fit the object's written ones; for
 /// any other type, the impls for that type. Empty when none fits.
-fn method_call_impl_targets(
+fn method_call_impl_targets<'a>(
     method: &str,
     receiver_type: &str,
     written_dyn_args: Option<&[String]>,
     function: &FunctionRecord,
-    trait_index: &TraitImplIndex,
+    trait_index: &'a TraitImplIndex,
+    impl_lists: &mut HashMap<&'a str, MethodImplLists<'a>>,
 ) -> Vec<String> {
-    let Some(ids) = trait_index.method_to_impls.get(method) else {
+    let Some((method, ids)) = trait_index.method_to_impls.get_key_value(method) else {
         return Vec::new();
     };
+    let lists = impl_lists
+        .entry(method.as_str())
+        .or_insert_with(|| MethodImplLists::build(ids, trait_index));
     let token = last_segment(receiver_type);
     let bounds: Vec<&String> = function
         .generic_bounds
@@ -15866,14 +15876,63 @@ fn method_call_impl_targets(
         }
         bare_type_token(&facts.impl_type).as_deref() == Some(token)
     };
-    let mut out: Vec<String> = ids
-        .iter()
+    // Every impl that `fits` has the trait name or the self type token the
+    // branch above compares, so only the impls under those keys are tested.
+    let mut candidates: Vec<&String> = Vec::new();
+    if !bounds.is_empty() {
+        for bound in &bounds {
+            if let Some(list) = lists.by_trait.get(trait_name_of_written(bound).as_str()) {
+                candidates.extend(list);
+            }
+        }
+    } else if is_trait {
+        if let Some(list) = lists.by_trait.get(token) {
+            candidates.extend(list);
+        }
+    } else if let Some(list) = lists.by_self_type.get(token) {
+        candidates.extend(list);
+    }
+    let mut out: Vec<String> = candidates
+        .into_iter()
         .filter(|id| trait_index.method_impls.get(*id).is_some_and(fits))
         .cloned()
         .collect();
     out.sort();
     out.dedup();
     out
+}
+
+/// The impl methods of one method name, grouped by what
+/// [`method_call_impl_targets`] compares them on: the trait they implement
+/// and the bare token of the type they implement it for. A method name such
+/// as `fmt` or `from` has thousands of impls, so a call site reads only the
+/// group it can match instead of testing every impl.
+struct MethodImplLists<'a> {
+    by_trait: HashMap<&'a str, Vec<&'a String>>,
+    by_self_type: HashMap<String, Vec<&'a String>>,
+}
+
+impl<'a> MethodImplLists<'a> {
+    fn build(ids: &'a [String], trait_index: &'a TraitImplIndex) -> Self {
+        let mut by_trait: HashMap<&str, Vec<&String>> = HashMap::new();
+        let mut by_self_type: HashMap<String, Vec<&String>> = HashMap::new();
+        for id in ids {
+            let Some(facts) = trait_index.method_impls.get(id) else {
+                continue;
+            };
+            by_trait
+                .entry(facts.trait_name.as_str())
+                .or_default()
+                .push(id);
+            if let Some(token) = bare_type_token(&facts.impl_type) {
+                by_self_type.entry(token).or_default().push(id);
+            }
+        }
+        Self {
+            by_trait,
+            by_self_type,
+        }
+    }
 }
 
 impl<'a> CallTables<'a> {
@@ -15927,32 +15986,38 @@ impl<'a> CallTables<'a> {
                 .insert(callee, resolved);
         }
 
-        let mut sources = HashMap::new();
-        let mut passthroughs = HashSet::new();
-        let mut sink_candidates = HashMap::new();
-        let mut sanitizers = HashSet::new();
-        for text in &texts {
-            sources.insert(
-                text.clone(),
-                find_source_pattern(text, &patterns.sources).map(|matched| matched.category),
-            );
-            if has_passthrough_pattern(text, &patterns.passthroughs) {
-                passthroughs.insert(text.clone());
-            }
+        // Matching a text reads only the text and the pattern set, so the
+        // texts are matched in parallel and entered in order.
+        let text_list: Vec<&String> = texts.iter().collect();
+        let matches = parallel_map_collect(&text_list, |text| {
+            let source =
+                find_source_pattern(text, &patterns.sources).map(|matched| matched.category);
+            let passthrough = has_passthrough_pattern(text, &patterns.passthroughs);
             stats::work()
                 .find_sink_pattern_calls
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let candidates: Vec<usize> = patterns
+            let sinks: Vec<usize> = patterns
                 .sinks
                 .iter()
                 .enumerate()
                 .filter(|(_, pattern)| pattern_matches_callee(text, &pattern.pattern))
                 .map(|(index, _)| index)
                 .collect();
-            if !candidates.is_empty() {
-                sink_candidates.insert(text.clone(), candidates);
+            (source, passthrough, sinks, is_sanitizer_call(text))
+        });
+        let mut sources = HashMap::new();
+        let mut passthroughs = HashSet::new();
+        let mut sink_candidates = HashMap::new();
+        let mut sanitizers = HashSet::new();
+        for (text, (source, passthrough, sinks, sanitizer)) in text_list.into_iter().zip(matches) {
+            sources.insert(text.clone(), source);
+            if passthrough {
+                passthroughs.insert(text.clone());
             }
-            if is_sanitizer_call(text) {
+            if !sinks.is_empty() {
+                sink_candidates.insert(text.clone(), sinks);
+            }
+            if sanitizer {
                 sanitizers.insert(text.clone());
             }
         }
