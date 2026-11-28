@@ -350,6 +350,143 @@ Where it differs from rustc, rusi accepts more and never invents flows:
 The compiler backend reads the crate after rustc's own expansion, so it does not use
 this module; what it reports about macros is described in section 4.7.
 
+### 3.6 Dependency bodies on demand
+
+`--deps` analyses the resolved dependency crates as well as the workspace, in two
+stages, so that the cost of a function body is paid only where a flow can pass
+through it.
+
+The item stage is everything described so far, run over every package. The
+workspace is analysed with bodies. A dependency is analysed at the lighter tier:
+its library target only, with declarations, imports, impls, usage evidence and
+one function record per function and closure, but no operations and no direct
+calls, and the record says so (`has_body` is false). That is enough for a call
+into a dependency to resolve to a real node. Without `--dataflow security-deps`
+the run ends here, and the data-flow pass ignores the body-less records, because
+an empty body reads as a function that does nothing.
+
+Under `--dataflow security-deps` the body stage follows. A dependency closure is
+typically an order of magnitude larger than the workspace and most of it is never
+called, so the stage lowers the body of a dependency function only when the
+workspace can reach it. It runs as a loop.
+
+1. The records whose bodies are known (at first, the workspace's) are resolved:
+   each call is turned into the functions it may name.
+2. A function that is named and has no body yet is wanted. The wanted functions
+   are grouped by file, and every file not yet lowered is read again, parsed and
+   lowered with bodies on the analysis workers. Import resolution rewrites the
+   result through the per-crate resolutions the item stage built, exactly as it
+   rewrote the first pass.
+3. The bodies of the wanted functions are kept, together with the closures inside
+   them (a closure in a body is called by the body). The rest of the file's
+   records are held, so that a later round that wants another function of the
+   same file does not parse it again, and are dropped when the stage ends.
+4. The kept records are resolved in the next round. The loop stops when a round
+   wants nothing new.
+
+The reached set is the least fixed point of that rule, and each step only adds,
+so it does not depend on the order the functions are visited in or on how many
+threads lower the files: a report is the same at one thread and at several.
+Everything after the stage (the call graph's remaining edges, the summary
+fixpoint, the concrete pass) runs over the workspace plus the reached functions.
+A dependency function that was never reached keeps its declaration and its call
+graph node, has no edges out of it, and has no data-flow summary.
+
+Two resolvers name a function, and the stage follows both.
+
+The call graph's resolver is the over-approximating one. Every candidate it
+emits is followed, and a call site inside a dependency body is cut to
+`--max-dep-call-candidates` candidates (default 4, `0` for no cap), where a site
+in the workspace is cut to `--max-call-candidates`. Reachability follows every
+emitted edge, so a site that fans out to eight same-named methods pulls in eight
+functions, each of which fans out in turn. Most of the functions a naive walk
+reaches in a large closure are reached this way, through a bare method name that
+no receiver type narrowed, so the dependency ceiling is what keeps the reached
+set to a fraction of the closure. The ceiling cuts which candidates are emitted
+and followed, and the report says so on the edges (`candidateCount`,
+`candidatesTruncated`) and in a resolution diagnostic that counts the sites cut
+inside dependency functions apart from the workspace's.
+
+The data-flow pass resolves a call in its own, narrower way: a unique name, or
+the call-site resolution for a trait call whose receiver type is known. Every
+function it can resolve a call to is reached as well, at the workspace ceiling.
+This is what keeps the flows the pass finds the same: a slice is built from
+summaries along calls the pass resolves, so the functions on the path of a slice
+from a workspace function are exactly the ones this rule reaches. The pass
+resolves names, return types and candidate lists over every record, and a call
+that lands on a record without a body stays unresolved, so the functions that do
+have a body see the callees, and the cut candidate lists, they would see had
+every dependency been lowered. The auto-discovered passthrough candidates are
+read from every record's declaration for the same reason, while the use counts
+that gate them are read from the bodies there are.
+
+The edge kinds the loop follows, and what it does not:
+
+- Over-approximated calls (a bare method name, a trait method whose receiver type
+  does not pin one impl) are followed, up to the ceiling above.
+- `dyn` dispatch and calls on a bounded generic parameter name the impls of the
+  trait. A workspace impl a dependency calls back into is a workspace function
+  and so a root already; the edge from the dependency function to it is emitted
+  when the dependency function is reached.
+- A generic dependency function instantiated with a workspace type is reached by
+  the workspace's call to it, and its calls on the type parameter reach the
+  workspace's impls the same way.
+- A closure is called by the body that writes it, so lowering a function brings
+  its closures, and the higher-order edge to each is emitted.
+- A workspace macro invocation is expanded before the function is lowered, so the
+  calls it writes, including `$crate::` paths into a dependency, are ordinary
+  calls. A dependency's own `macro_rules!` is expanded under `--deps` too (the
+  macro table holds the dependency's definitions), so the helper it hides behind
+  `$crate::private::run` is an ordinary call edge as well. A procedural macro is
+  not expanded, as before.
+- A `static` initializer seeds a global the way a call in a body would, so what
+  it calls is reached. A dependency's initializers are read with the file that
+  declares the `static`. The item stage keeps the name of every `static` in a
+  file, and a reached function that reads an upper-case name (the way the
+  data-flow pass recognises a global) makes the file that declares it a file to
+  lower, even when nothing else in the file is reached. The file's other
+  functions do not become reached.
+
+What the loop does not follow, because the call graph does not name it either
+and so the analysis of every body has the same gap: a call written as an
+operator (`a + b` reaching `Add::add`), the `Drop::drop` that runs at the end of
+a scope, a `Deref::deref` behind a `*` or a method auto-deref, a `.into()`
+(dispatched through the standard library's blanket impl, which is not analysed),
+a path call to a trait impl method written `Type::from(x)` (an impl method is
+named by its impl, `<impl From<String> for Type>::from`, so the path matches no
+record; the qualified form `<Type as From<String>>::from(x)` does), a function
+pointer held in data, and a global read through a path rather than a bare name.
+The functions these would reach have no body in this mode and no edge into them,
+where a run that lowered every body had the body and still no edge. Tests pin each.
+
+The expansion budget does not change. Section 3.5 describes how the analysis-wide
+ceiling is applied from per-file sums in path order, with a repair pass for the
+file where it is crossed. The item stage walks function bodies and expands the
+macros in them exactly as the analysis with bodies does (only the lowering into
+operations is switched off), so its per-file expansion work, and therefore the
+cut, are what the analysis with bodies would compute, apart from the macros
+inside `static` initializers, which only the lowering expands. The stage keeps
+the table state each file was analysed with: files before the cut under the
+table the pass was given, the cut file under the table charged with the work
+before it, and files after it under the table that expands nothing. A file read
+again is analysed under that state, so it expands the invocations it expanded the
+first time and its bodies come out as they would from one pass. The macro
+invocations inside the bodies of unreached functions were charged in the item
+stage too, so the ceiling sees them. The one difference is the budget the
+initializers of `static` items spend, which is charged to a file only when it is
+lowered with bodies.
+
+Two costs remain. A file is read and parsed a second time when a function in it
+is reached, and once only, however many rounds reach it: the second parse is
+counted under `file_work.body_stage` in the stats document, next to the first
+two. The held records of every lowered file are the memory the stage adds over
+the item stage, which is a fraction of what holding every dependency body costs.
+
+The stats document carries a `body_stage` section: the rounds the loop ran, the
+dependency functions in the closure and how many were reached, the files lowered,
+and two counts that should read zero (a function named whose record the
+lowering did not produce, and a function only the lowering produces).
+
 ## 4. The compiler backend
 
 ### 4.1 Structure
@@ -646,7 +783,9 @@ changes nothing, for at most one pass more than the function has assignments, wh
 as many as a chain of dependent assignments can need; the bound only stops reassignments
 that feed types around a cycle with no fixpoint. The call graph edges emitted for one
 ambiguous call site are capped by `--max-call-candidates`, a report size control that
-marks the site and reports the truncation; data flow does not use that cap.
+marks the site and reports the truncation; data flow does not use that cap. The
+call sites inside dependency function bodies have their own ceiling,
+`--max-dep-call-candidates`, described in section 3.6.
 
 *Stack depth.* Parsing and lowering are recursive, so the stack decides how deeply nested
 an expression rusi can take. Analysis runs on threads with 16 MiB of stack, the size
@@ -819,11 +958,11 @@ implemented.
 
 ## 10. Design note: a summary cache shared across crates
 
-The dependency mode today analyzes every dependency crate's functions each run. The
-stable backend's dependency tier already collects bodies only under
-`security-deps`, and a dependency closure is typically an order of magnitude larger
-than the workspace, so summarizing a dependency whose source has not changed is the
-same work every run. A per-dependency summary cache follows the trait solver's cache
+The dependency mode today analyzes the dependency crates' functions each run. The
+stable backend's dependency tier collects bodies only under `security-deps`, and then
+only for the functions the workspace reaches (section 3.6), but a dependency closure
+is typically an order of magnitude larger than the workspace, so summarizing a
+dependency whose source has not changed is the same work every run. A per-dependency summary cache follows the trait solver's cache
 key lesson: the key must contain everything that can change a summary and nothing else.
 
 ### 10.1 The key
