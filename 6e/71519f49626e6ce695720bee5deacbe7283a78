@@ -1,0 +1,39 @@
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_9a841b6bccbee8::t_bbf4e18cbae32f 403-409
+thirdparty/rusi/README.md
+  s_9a841b6bccbee8::t_f979f41ce045b8 46
+thirdparty/rusi/crates/rusi-core/src/cfg.rs
+  s_9a841b6bccbee8::t_54fcd106959abc 13-22,36-40,43-49,162-247,264-270,449-497,505-517,520,522-531,552-554,556-559,577,588,596,602-621,699-704,706-764,771,775,780-822
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_9a841b6bccbee8::t_94249a6f3023a5 202-206,1535-1546,1611,2267-2268,2307,4082,4495,5041,5128,7531,7624,7660-7662,7667-7668,7722-7728,7953-8005,8022-8097,8138-8139,8148-8151,8224-8231,8309-8310,8312-8313,8406-8411,8413-8429,8433-8439,8473-8477,8481-8483,8488-8489,8540-8547,8648-8654,8757-8760,8769-8773,8790-8794,8798-8803,8805-8836,8839-8840,8844-8906,17694-17992
+thirdparty/rusi/crates/rusi-core/src/module_tree.rs
+  s_9a841b6bccbee8::t_24575a560d3bf7 187-188,229,233-244,341,402,428,445-446,508-510,542-545,731,733-746,772-779,810,812,1128-1215
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_9a841b6bccbee8::t_78b847cace40e2 112-123,147-166
+thirdparty/rusi/scripts/eval/golden/anyhow.stable.digest.json
+  s_9a841b6bccbee8::t_886fea210fca9f 2-3
+thirdparty/rusi/scripts/eval/golden/dyn-collection-app.stable.digest.json
+  s_9a841b6bccbee8::t_aa06c8f0b30c38 3
+thirdparty/rusi/scripts/eval/golden/log.stable.digest.json
+  s_9a841b6bccbee8::t_73fa7b283a76f9 2-3
+thirdparty/rusi/scripts/eval/golden/mini-redis.stable.digest.json
+  s_9a841b6bccbee8::t_757a7f4fc7d95e 2-3
+thirdparty/rusi/scripts/eval/golden/receiver-sink-app.stable.digest.json
+  s_9a841b6bccbee8::t_2b4c8ab152a010 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e71519f49626e6ce695720bee5deacbe7283a78",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
