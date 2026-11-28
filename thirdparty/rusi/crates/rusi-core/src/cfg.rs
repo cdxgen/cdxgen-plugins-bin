@@ -211,6 +211,17 @@ impl CfgOptions {
         }) else {
             return;
         };
+        // A build dependency such as autocfg, version_check or rustc_version
+        // emits cfgs whose names never appear as `rustc-cfg=` text in the
+        // script, so any cfg of such a package may be set.
+        if package
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.kind == cargo_metadata::DependencyKind::Build)
+        {
+            self.build_script_dynamic = true;
+            return;
+        }
         let path = script.src_path.as_std_path();
         let within_limit = std::fs::metadata(path)
             .map(|metadata| metadata.len() <= MAX_BUILD_SCRIPT_BYTES)
@@ -733,6 +744,72 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(options.contains_atom("tokio_unstable"));
         assert!(options.contains_atom("loom"));
+    }
+
+    #[test]
+    fn a_package_with_build_dependencies_may_set_any_cfg() {
+        let dir = std::env::temp_dir().join(format!("rusi-cfg-build-deps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("build.rs");
+        std::fs::write(
+            &script,
+            "fn main() { autocfg::new().emit_has_type(\"i128\"); }",
+        )
+        .unwrap();
+        let package: Package = serde_json::from_value(serde_json::json!({
+            "name": "uses-autocfg",
+            "version": "0.1.0",
+            "id": "uses-autocfg 0.1.0",
+            "dependencies": [{
+                "name": "autocfg",
+                "req": "^1",
+                "kind": "build",
+                "optional": false,
+                "uses_default_features": true,
+                "features": [],
+                "rename": null,
+                "target": null,
+                "source": null,
+                "registry": null,
+                "path": null
+            }],
+            "targets": [{
+                "name": "build-script-build",
+                "kind": ["custom-build"],
+                "crate_types": ["bin"],
+                "src_path": script.to_str().unwrap(),
+                "edition": "2021",
+                "doctest": false,
+                "test": false,
+                "doc": false
+            }],
+            "features": {},
+            "manifest_path": dir.join("Cargo.toml").to_str().unwrap(),
+            "edition": "2021",
+            "metadata": null,
+            "publish": null,
+            "authors": [],
+            "categories": [],
+            "keywords": [],
+            "source": null,
+            "license": null,
+            "license_file": null,
+            "description": null,
+            "readme": null,
+            "repository": null,
+            "homepage": null,
+            "documentation": null,
+            "links": null,
+            "default_run": null,
+            "rust_version": null
+        }))
+        .unwrap();
+        let mut options = CfgOptions::default();
+        options.insert_build_script_cfgs(&package);
+        let evaluator = CfgEvaluator::new(options, false);
+        let item: syn::ItemFn = syn::parse_str("#[cfg(has_i128)] fn gated() {}").unwrap();
+        assert!(evaluator.attrs_enabled(&item.attrs));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
