@@ -199,6 +199,11 @@ struct SimplifiedCall {
     /// (`map`/`for_each`/`spawn`/...). The resolver labels these
     /// `HigherOrder` so consumers can filter combinator-driven edges.
     is_higher_order: bool,
+    /// For a higher-order edge, the id of the closure body it links to. A
+    /// closure is named by its position, so closures of the same position in
+    /// several expansions of one macro share a qualified name; the id says
+    /// which of them is this call's.
+    closure_id: Option<String>,
     /// True for a dependency macro invocation, whose edge carries the
     /// `macro` call type and the crate's purl.
     is_macro_call: bool,
@@ -1527,6 +1532,18 @@ fn analyze_on_this_thread(
         HashSet::new()
     };
 
+    let type_scopes: HashMap<String, TypeScope> = if analysis_needs_functions {
+        analyzed_files
+            .iter()
+            .filter_map(|analyzed| {
+                TypeScope::of_file(&analyzed.use_records, &analyzed.module_path)
+                    .map(|scope| (analyzed.file.path.clone(), scope))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let mut all_functions = Vec::new();
     let mut static_initializers = Vec::new();
     let mut function_count = 0usize;
@@ -1591,6 +1608,7 @@ fn analyze_on_this_thread(
                 &field_types,
                 &field_element_types,
                 &local_types,
+                &type_scopes,
                 options.max_call_candidates,
             )
         }))
@@ -2246,7 +2264,8 @@ fn plan_packages(
     include_tests: bool,
     include_dependencies: bool,
 ) -> Result<Vec<PackageAnalysisPlan>> {
-    let host_cfg = CfgOptions::from_host();
+    let mut host_cfg = CfgOptions::from_host();
+    host_cfg.insert_rustflags_cfgs(metadata.workspace_root.as_std_path());
     let workspace_members: HashSet<&cargo_metadata::PackageId> =
         metadata.workspace_members.iter().collect();
     let packages: Vec<(&Package, bool)> = if include_dependencies {
@@ -2285,6 +2304,7 @@ fn plan_packages(
             let package_ctx = package_context(package, *workspace_member)?;
             let mut cfg_options = host_cfg.clone();
             cfg_options.insert_package_features(metadata, package);
+            cfg_options.insert_build_script_cfgs(package);
             let evaluator = CfgEvaluator::new(cfg_options, include_tests);
             // A dependency contributes only its library; test targets of a
             // dependency are never built here either.
@@ -4059,6 +4079,7 @@ impl SourceCollector {
                 receiver_expr: None,
                 method_name: None,
                 is_higher_order: false,
+                closure_id: None,
                 is_macro_call: true,
                 qualified_trait_call: None,
                 expanded_from: call_expanded_from,
@@ -4471,6 +4492,7 @@ impl SourceCollector {
                 receiver_expr: None,
                 method_name: None,
                 is_higher_order: true,
+                closure_id: Some(id.clone()),
                 is_macro_call: false,
                 qualified_trait_call: None,
                 expanded_from: closure_expanded_from,
@@ -5016,6 +5038,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     .map(simple_expr),
                 method_name: None,
                 is_higher_order: false,
+                closure_id: None,
                 is_macro_call: false,
                 qualified_trait_call: qualified_trait_call.clone(),
                 expanded_from: expanded_from.clone(),
@@ -5102,6 +5125,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 receiver_expr: Some(simple_expr(&node.receiver)),
                 method_name: Some(node.method.to_string()),
                 is_higher_order: false,
+                closure_id: None,
                 is_macro_call: false,
                 qualified_trait_call: None,
                 expanded_from: expanded_from.clone(),
@@ -7504,6 +7528,7 @@ fn build_call_graph(
     field_types: &HashMap<String, String>,
     field_element_types: &HashMap<String, String>,
     local_types: &HashSet<String>,
+    type_scopes: &HashMap<String, TypeScope>,
     max_call_candidates: usize,
 ) -> CallGraph {
     let mut nodes = Vec::new();
@@ -7596,6 +7621,7 @@ fn build_call_graph(
         local_types,
     };
     let mut method_candidates_cache: HashMap<String, MethodCandidates> = HashMap::new();
+    let no_type_scope = TypeScope::default();
 
     // Helper closures borrow `nodes`/`seen_nodes` mutably, so they live inline.
     for function in functions {
@@ -7631,10 +7657,15 @@ fn build_call_graph(
             .entry(function.declaration.id.clone())
             .or_insert_with(|| trait_object_binding_types(function));
 
+        let type_scope = type_scopes
+            .get(&function.file_path)
+            .unwrap_or(&no_type_scope);
         for call in &function.direct_calls {
             let candidates = resolve_call_targets(
                 call,
                 &function.package_path,
+                &function.declaration.qualified_name,
+                type_scope,
                 &context,
                 bindings,
                 element_bindings,
@@ -7687,6 +7718,13 @@ fn build_call_graph(
                     .and_then(|method| {
                         qualified_receiver_crate_type(call, &function.package_path)
                             .map(|type_path| format!("{type_path}::{method}"))
+                    })
+                    .or_else(|| {
+                        // A prelude function names its standard-library path.
+                        (call.method_name.is_none())
+                            .then(|| prelude_function_path(&call.callee_text))
+                            .flatten()
+                            .map(str::to_string)
                     })
                     .unwrap_or_else(|| call.callee_text.clone());
                 let synthetic_id = stable_id("cg-node", &["external", &external_name]);
@@ -7912,6 +7950,59 @@ fn build_local_function_index(functions: &[FunctionRecord]) -> HashMap<String, V
         .collect()
 }
 
+/// Where the type names a file uses come from, read from its `use` items.
+///
+/// A receiver's type reaches the resolver as a bare token (`Mutex`), and every
+/// crate in the closure may declare a type of that name. The imports of the
+/// file the call sits in say which one the token means: a name imported from
+/// `std`, `core` or `alloc` is the standard library's, and a name imported from
+/// another crate is that crate's. A name neither imported nor imported through
+/// `crate`/`self`/`super` belongs to the caller's own crate.
+#[derive(Debug, Default)]
+struct TypeScope {
+    /// Names the file imports from the standard library.
+    std_types: HashSet<String>,
+    /// Names the file imports from a crate other than the caller's own and
+    /// the standard library.
+    external_types: HashSet<String>,
+}
+
+impl TypeScope {
+    /// The scope of one file, or `None` when it imports nothing that names a
+    /// type. Glob imports are not read: a glob can only supply
+    /// names the file does not declare or import itself.
+    fn of_file(use_records: &[UseRecord], module_path: &[String]) -> Option<Self> {
+        let mut scope = Self::default();
+        for record in use_records {
+            // Imports inside an inline module of the file count too: the
+            // call sites are not told apart by module, so a name imported
+            // two ways anywhere in the file is not decided.
+            if record.is_glob || !record.module_path.starts_with(module_path) {
+                continue;
+            }
+            let name = record
+                .alias
+                .as_deref()
+                .unwrap_or_else(|| last_segment(&record.path));
+            match record.path.split("::").next().unwrap_or_default() {
+                "std" | "core" | "alloc" => scope.std_types.insert(name.to_string()),
+                "crate" | "self" | "super" => false,
+                _ => scope.external_types.insert(name.to_string()),
+            };
+        }
+        // A name imported from two places is not decided by either.
+        let ambiguous: Vec<String> = scope
+            .std_types
+            .intersection(&scope.external_types)
+            .cloned()
+            .collect();
+        for name in ambiguous {
+            scope.std_types.remove(&name);
+        }
+        (!scope.std_types.is_empty() || !scope.external_types.is_empty()).then_some(scope)
+    }
+}
+
 /// The name facts of one function record, read once per build.
 ///
 /// Receiver-type filtering asks two questions of each candidate's qualified
@@ -7928,6 +8019,82 @@ struct FunctionNameFacts<'a> {
     declares: Vec<&'a str>,
     /// The name's text after its last `::`.
     last_segment: &'a str,
+    /// The whole qualified name.
+    qualified_name: &'a str,
+    /// How a call may name the function, read from its declaration.
+    shape: CallShape,
+}
+
+/// How a call may name a function, read from its declaration.
+///
+/// The call syntax decides what a call can reach: `value.name(..)` only
+/// names a method that takes `self`, and a bare `name(..)` only names a free
+/// function (or something the index does not hold, such as a tuple-struct
+/// constructor or a prelude function).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallShape {
+    /// A free function, `fn name(..)` outside any impl or trait.
+    Free,
+    /// An impl or trait function whose first parameter is `self`.
+    SelfMethod,
+    /// Any other declaration: an associated function without `self`, a
+    /// closure, and so on. Reached only through a path.
+    Other,
+}
+
+impl CallShape {
+    fn of(declaration: &Declaration) -> Self {
+        match declaration.kind.as_str() {
+            "function" | "unsafe-function" if declaration.receiver.is_none() => Self::Free,
+            "method" | "unsafe-method" if signature_takes_self(&declaration.signature) => {
+                Self::SelfMethod
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Whether a signature as written (`fn get (& mut self , key : & str)`) has a
+/// `self` first parameter. The parameter list opens at the first `(` outside
+/// any generic parameter list, whose bounds may hold parentheses of their own.
+fn signature_takes_self(signature: &str) -> bool {
+    let mut depth = 0usize;
+    let mut params = None;
+    for (index, ch) in signature.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            '(' if depth == 0 => {
+                params = Some(&signature[index + 1..]);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(params) = params else {
+        return false;
+    };
+    let mut rest = params.trim_start();
+    loop {
+        let trimmed = rest
+            .strip_prefix('&')
+            .or_else(|| rest.strip_prefix("mut "))
+            .map(str::trim_start);
+        if let Some(trimmed) = trimmed {
+            rest = trimmed;
+            continue;
+        }
+        // A lifetime on the reference: `& 'a self`.
+        if let Some(after_tick) = rest.strip_prefix('\'') {
+            rest = after_tick
+                .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                .trim_start();
+            continue;
+        }
+        break;
+    }
+    rest.strip_prefix("self")
+        .is_some_and(|after| !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
 }
 
 impl FunctionNameFacts<'_> {
@@ -7968,6 +8135,8 @@ fn name_facts_of(qname: &str) -> FunctionNameFacts<'_> {
     FunctionNameFacts {
         declares,
         last_segment: last_segment(qname),
+        qualified_name: qname,
+        shape: CallShape::Other,
     }
 }
 
@@ -7976,7 +8145,10 @@ fn name_facts_of(qname: &str) -> FunctionNameFacts<'_> {
 fn build_function_name_facts(functions: &[FunctionRecord]) -> Vec<FunctionNameFacts<'_>> {
     functions
         .iter()
-        .map(|function| name_facts_of(function.declaration.qualified_name.as_str()))
+        .map(|function| FunctionNameFacts {
+            shape: CallShape::of(&function.declaration),
+            ..name_facts_of(function.declaration.qualified_name.as_str())
+        })
         .collect()
 }
 
@@ -8048,6 +8220,14 @@ impl<'a> FunctionIdInterner<'a> {
     /// The handle of an id the indexes are known to hold.
     fn handle_of(&self, id: &str) -> u32 {
         self.lookup[id]
+    }
+
+    /// The handle of the function record with this id, if the build has one.
+    fn record_handle(&self, id: &str) -> Option<u32> {
+        self.lookup
+            .get(id)
+            .copied()
+            .filter(|handle| self.position(*handle).is_some())
     }
 }
 
@@ -8126,9 +8306,11 @@ fn resolve_call_target(
 /// the legacy `external` call_type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallProvenance {
-    /// Single fully-qualified or unique-name local match.
+    /// One local target, named by a fully-qualified path or by a bare
+    /// free-function name.
     Static,
-    /// Multiple local candidates; emitted as a sound over-approximation
+    /// Several local candidates, or one picked by a method name alone with
+    /// the receiver's type unknown; emitted as a sound over-approximation
     /// (one edge per candidate) rather than dropping the callsite.
     StaticOverapprox,
     /// Single trait-impl match resolved through the trait index.
@@ -8221,12 +8403,40 @@ struct ResolutionContext<'a> {
 
 /// The locals, the trait impls, and their union for one method name, read
 /// from the indexes once per name instead of once per call site.
+///
+/// Only a method that takes `self` can be named by `value.method(..)`: a free
+/// function or an associated function of the same name cannot be the target of
+/// the call, so neither is a candidate. An id with no record in the build (an
+/// impl method of a dependency at the lighter tier) is kept, since nothing says
+/// what it takes.
 fn build_method_candidates(method: &str, context: &ResolutionContext<'_>) -> MethodCandidates {
-    let local: Vec<u32> = context.local_index.get(method).cloned().unwrap_or_default();
+    let callable_as_method = |handle: &u32| {
+        context
+            .interner
+            .position(*handle)
+            .is_none_or(|position| context.name_facts[position].shape == CallShape::SelfMethod)
+    };
+    let local: Vec<u32> = context
+        .local_index
+        .get(method)
+        .map(|handles| {
+            handles
+                .iter()
+                .copied()
+                .filter(|handle| callable_as_method(handle))
+                .collect()
+        })
+        .unwrap_or_default();
     let trait_candidates: Vec<u32> = context
         .trait_method_candidates
         .get(method)
-        .map(|candidates| candidates.as_ref().clone())
+        .map(|candidates| {
+            candidates
+                .iter()
+                .copied()
+                .filter(|handle| callable_as_method(handle))
+                .collect()
+        })
         .unwrap_or_default();
     let mut combined = local.clone();
     let mut seen: HashSet<&str> = local
@@ -8260,19 +8470,23 @@ fn build_method_candidates(method: &str, context: &ResolutionContext<'_>) -> Met
 ///    two same-named items in different modules can both index under the
 ///    same normalized key when the qualifier was elided at the call site).
 /// 2. Method call with a receiver (method_name present), in order:
-///    - If receiver type is known and filters local same-name candidates to
-///      one → ReceiverTyped.
-///    - Single local same-name match → Static.
-///    - Multiple local matches → StaticOverapprox.
+///    - Only methods that take `self` are candidates.
+///    - If the receiver type is known, the candidates are filtered by it (and
+///      by the caller's imports) → ReceiverTyped.
+///    - Receiver type unknown: any local same-name match → StaticOverapprox,
+///      even a single one, since the name alone proves nothing.
 ///    - Trait dispatch via method_to_impls, with the same receiver-type
 ///      filter attempted first; one impl → TraitImpl, many →
 ///      TraitOverapprox.
-/// 3. Free function with a bare-name collision (no method_name):
-///    over-approximate via last-segment index.
+/// 3. Bare name (no method_name): free functions only, those of the caller's
+///    crate first; a prelude function (`drop`) is the standard library's
+///    unless the caller's module declares one.
 #[allow(clippy::too_many_arguments)]
 fn resolve_call_targets(
     call: &SimplifiedCall,
     package_path: &str,
+    caller_qualified_name: &str,
+    type_scope: &TypeScope,
     context: &ResolutionContext<'_>,
     type_bindings: &HashMap<String, String>,
     element_bindings: &HashMap<String, String>,
@@ -8323,6 +8537,14 @@ fn resolve_call_targets(
     //    Run this first so the closure edge isn't routed through the
     //    generic over-approx path.
     if call.is_higher_order {
+        // The closure body this call was made for, when its id is known.
+        if let Some(handle) = call
+            .closure_id
+            .as_deref()
+            .and_then(|id| interner.record_handle(id))
+        {
+            return resolutions(&[handle], CallProvenance::HigherOrder);
+        }
         if let Some(ids) = local_index.get(&normalized)
             && !ids.is_empty()
         {
@@ -8423,6 +8645,13 @@ fn resolve_call_targets(
                         )
                     });
                 }
+                narrow_by_type_scope(
+                    &mut filtered,
+                    receiver_type,
+                    type_scope,
+                    caller_qualified_name,
+                    context,
+                );
                 if !filtered.is_empty() {
                     return resolutions(&filtered, CallProvenance::ReceiverTyped);
                 }
@@ -8525,7 +8754,10 @@ fn resolve_call_targets(
             // Anything else (a generic parameter, a type alias, a foreign type
             // we have not modelled) is genuinely unknown, so those keep the
             // over-approximation below.
-            if local_types.contains(receiver_type) || is_std_type(receiver_type) {
+            if local_types.contains(receiver_type)
+                || is_std_type(receiver_type)
+                || type_scope.std_types.contains(last_segment(receiver_type))
+            {
                 return Vec::new();
             }
         }
@@ -8534,14 +8766,13 @@ fn resolve_call_targets(
         // still possible. Emit one edge per candidate, preferring local statics
         // over trait impls when both exist (a local method is more likely the
         // intended target than a trait-method-family explosion).
-        if local_candidates.len() == 1 {
-            return resolutions(local_candidates, CallProvenance::Static);
-        }
+        //
+        // The match is by name alone, so it is an over-approximation even when
+        // a single method carries the name: `value.into()` names whatever
+        // `Into` impl the value's type has, and the one `into` the analyzed
+        // code declares is not evidence that it is that one.
         if !local_candidates.is_empty() {
             return resolutions(local_candidates, CallProvenance::StaticOverapprox);
-        }
-        if trait_candidates.len() == 1 {
-            return resolutions(trait_candidates, CallProvenance::TraitImpl);
         }
         if !trait_candidates.is_empty() {
             return resolutions(trait_candidates, CallProvenance::TraitOverapprox);
@@ -8556,26 +8787,121 @@ fn resolve_call_targets(
     // outside this workspace — matching it on its last segment alone let
     // `std::process::Command::new` resolve to any local `new`, inventing an edge
     // to an unrelated type.
+    //
+    // A bare name is a free function, so methods that happen to share the name
+    // are not candidates: `drop(guard)` calls `std::mem::drop`, not the `drop` of
+    // every `Drop` impl. A prelude function is a free function of the caller's
+    // own module or it is the standard library's.
     if !callee.contains("::")
         && let Some(ids) = local_index.get(last_segment(callee))
-        && !ids.is_empty()
     {
-        return match ids.len() {
-            1 => resolutions(ids, CallProvenance::Static),
-            _ => resolutions(ids, CallProvenance::StaticOverapprox),
+        let qualified_name_of = |handle: u32| {
+            interner
+                .position(handle)
+                .map(|position| &name_facts[position])
+                .filter(|facts| facts.shape == CallShape::Free)
+                .map(|facts| facts.qualified_name)
         };
-    }
-    if let Some(impl_ids) = trait_index.method_to_impls.get(callee)
-        && !impl_ids.is_empty()
-    {
-        let handles: Vec<u32> = impl_ids.iter().map(|id| interner.handle_of(id)).collect();
-        return match handles.len() {
-            1 => resolutions(&handles, CallProvenance::TraitImpl),
-            _ => resolutions(&handles, CallProvenance::TraitOverapprox),
-        };
+        let mut free: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|handle| qualified_name_of(*handle).is_some())
+            .collect();
+        if prelude_function_path(callee).is_some() {
+            free.retain(|handle| {
+                qualified_name_of(*handle)
+                    .is_some_and(|name| function_is_in_scope_of(name, caller_qualified_name))
+            });
+        }
+        // A bare name the import pass left alone is, more often than not, an
+        // item of the caller's own crate; another crate's function of the same
+        // name is a candidate only when the caller's crate has none.
+        let caller_crate = caller_qualified_name.split("::").next().unwrap_or_default();
+        let in_caller_crate: Vec<u32> = free
+            .iter()
+            .copied()
+            .filter(|handle| {
+                qualified_name_of(*handle)
+                    .is_some_and(|name| name.split("::").next() == Some(caller_crate))
+            })
+            .collect();
+        if !in_caller_crate.is_empty() {
+            free = in_caller_crate;
+        }
+        if !free.is_empty() {
+            return match free.len() {
+                1 => resolutions(&free, CallProvenance::Static),
+                _ => resolutions(&free, CallProvenance::StaticOverapprox),
+            };
+        }
     }
 
+    // A bare name is never a trait's method: `name(..)` calls a free function,
+    // and a method is reached with `value.name(..)` or a path.
     Vec::new()
+}
+
+/// Drops the candidates the file's imports rule out for a receiver of
+/// `receiver_type`.
+///
+/// A type imported from the standard library has no inherent methods outside
+/// it, so only trait impls (an extension trait implemented for it) can be
+/// targets. A type the file does not import from another crate is the caller's
+/// own crate's, so a same-named type of another crate is not a candidate, as
+/// long as the caller's crate has one.
+fn narrow_by_type_scope(
+    filtered: &mut Vec<u32>,
+    receiver_type: &str,
+    type_scope: &TypeScope,
+    caller_qualified_name: &str,
+    context: &ResolutionContext<'_>,
+) {
+    let token = last_segment(receiver_type);
+    if type_scope.std_types.contains(token) {
+        filtered.retain(|handle| {
+            context
+                .trait_index
+                .method_impls
+                .contains_key(context.interner.id(*handle))
+        });
+        return;
+    }
+    if type_scope.external_types.contains(token) {
+        return;
+    }
+    let caller_crate = caller_qualified_name.split("::").next().unwrap_or_default();
+    let in_caller_crate = |handle: &u32| {
+        context.interner.position(*handle).is_some_and(|position| {
+            context.name_facts[position]
+                .qualified_name
+                .split("::")
+                .next()
+                == Some(caller_crate)
+        })
+    };
+    if filtered.iter().any(in_caller_crate) {
+        filtered.retain(in_caller_crate);
+    }
+}
+
+/// The standard-library path of a function the prelude brings into scope
+/// under its bare name.
+fn prelude_function_path(callee: &str) -> Option<&'static str> {
+    match callee {
+        "drop" => Some("std::mem::drop"),
+        _ => None,
+    }
+}
+
+/// Whether the function with qualified name `function` is declared in a module
+/// the caller sits in or below, which is where a bare call can name it without
+/// an import.
+fn function_is_in_scope_of(function: &str, caller: &str) -> bool {
+    let module = function.rsplit_once("::").map_or("", |(module, _)| module);
+    caller == module
+        || caller
+            .strip_prefix(module)
+            .is_some_and(|rest| rest.starts_with("::"))
 }
 
 /// The trait's name as written with its generic arguments
@@ -17363,6 +17689,305 @@ impl Holder {
         );
         assert!(graph.target_name(&edges[0]).contains("Sink::emit"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn graph_of(name: &str, source: &str) -> rusi_schema::Report {
+        let root = fixture_crate(name, source);
+        let report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "static".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let _ = fs::remove_dir_all(&root);
+        report
+    }
+
+    #[test]
+    fn a_method_call_never_names_a_free_function_or_an_associated_function() {
+        // `x.chain()` and `x.any()` are method calls on a value of unknown
+        // type. The free function `chain` and the associated function
+        // `Hir::any` take no `self`, so neither can be what the call names.
+        let report = graph_of(
+            "method-vs-function",
+            r#"
+pub fn chain(first: u8) -> u8 { first }
+
+pub struct Hir;
+impl Hir {
+    pub fn any(bytes: bool) -> Hir { Hir }
+}
+
+pub fn run<T>(x: T) {
+    x.chain();
+    x.any();
+}
+"#,
+        );
+        let graph = report.call_graph.as_ref().expect("callgraph emitted");
+        for method in ["chain", "any"] {
+            let edges = resolved_edges(&report, method);
+            assert_eq!(edges.len(), 1, "one edge for `.{method}()`");
+            assert_eq!(edges[0].call_type, "external", "`.{method}()` target");
+            assert!(
+                !graph.target_name(&edges[0]).contains("fixture"),
+                "resolved to {}",
+                graph.target_name(&edges[0])
+            );
+        }
+    }
+
+    #[test]
+    fn a_unique_method_name_on_an_unknown_receiver_is_an_over_approximation() {
+        // One `into` method is declared, and `x.into()` could still be any
+        // `Into` impl, so the edge is not an exact one.
+        let report = graph_of(
+            "unknown-receiver-into",
+            r#"
+pub struct Priority;
+impl Priority {
+    pub fn into(self) -> u8 { 0 }
+}
+
+pub fn run<T>(x: T) -> u8 {
+    x.into()
+}
+"#,
+        );
+        let edges = resolved_edges(&report, "into");
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].call_type, "static-overapprox");
+    }
+
+    #[test]
+    fn prelude_drop_is_the_standard_librarys_not_every_drop_method() {
+        let report = graph_of(
+            "prelude-drop",
+            r#"
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {}
+}
+
+pub struct Other;
+impl Drop for Other {
+    fn drop(&mut self) {}
+}
+
+pub fn release(guard: Guard) {
+    drop(guard);
+}
+"#,
+        );
+        let graph = report.call_graph.as_ref().expect("callgraph emitted");
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.callee_text.as_deref() == Some("drop"))
+            .collect();
+        assert_eq!(edges.len(), 1, "`drop(guard)` has one target");
+        assert_eq!(edges[0].call_type, "external");
+        assert_eq!(graph.target_name(edges[0]), "std::mem::drop");
+    }
+
+    #[test]
+    fn a_free_function_named_drop_in_scope_still_resolves() {
+        let report = graph_of(
+            "local-drop",
+            r#"
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {}
+}
+
+fn drop(_value: u8) {}
+
+pub fn release() {
+    drop(1);
+}
+"#,
+        );
+        let graph = report.call_graph.as_ref().expect("callgraph emitted");
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.callee_text.as_deref() == Some("drop"))
+            .collect();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].call_type, "static");
+        assert!(graph.target_name(edges[0]).ends_with("::drop"));
+        assert!(!graph.target_name(edges[0]).contains("Guard"));
+    }
+
+    #[test]
+    fn items_behind_an_unset_custom_cfg_are_not_analyzed() {
+        // `loom` is set by nothing, so `mocked` is not compiled and its
+        // `Mutex` is not a candidate for the call.
+        let report = graph_of(
+            "cfg-loom",
+            r#"
+pub struct Mutex;
+impl Mutex {
+    pub fn lock(&self) {}
+}
+
+#[cfg(loom)]
+mod mocked {
+    pub struct Mutex;
+    impl Mutex {
+        pub fn lock(&self) {}
+    }
+}
+
+pub struct Shared { state: Mutex }
+
+impl Shared {
+    pub fn read(&self) { self.state.lock(); }
+}
+"#,
+        );
+        let graph = report.call_graph.as_ref().expect("callgraph emitted");
+        assert!(
+            !report
+                .declarations
+                .iter()
+                .any(|declaration| declaration.qualified_name.contains("mocked"))
+        );
+        let edges = resolved_edges(&report, "lock");
+        assert_eq!(edges.len(), 1, "one candidate for `.lock()`");
+        assert_eq!(edges[0].call_type, "receiver-typed");
+        assert_eq!(graph.target_name(&edges[0]), "cfg_loom::Mutex::lock");
+    }
+
+    #[test]
+    fn a_type_imported_from_std_is_not_a_same_named_type_of_the_analyzed_code() {
+        // `Db::state` is a `std::sync::Mutex`; the crate's own `fakes::Mutex`
+        // is a different type that happens to share the name and the method.
+        let report = graph_of(
+            "std-import-receiver",
+            r#"
+mod fakes {
+    pub struct Mutex;
+    impl Mutex {
+        pub fn lock(&self) {}
+    }
+}
+
+mod db {
+    use std::sync::Mutex;
+
+    pub struct Db { state: Mutex<u8> }
+
+    impl Db {
+        pub fn read(&self) { let _guard = self.state.lock(); }
+    }
+}
+"#,
+        );
+        let edges = resolved_edges(&report, "lock");
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].call_type, "external");
+    }
+
+    #[test]
+    fn a_local_type_is_preferred_over_a_same_named_one_when_the_file_imports_none() {
+        let report = graph_of(
+            "local-type-receiver",
+            r#"
+mod other {
+    pub struct Mutex;
+    impl Mutex {
+        pub fn lock(&self) {}
+    }
+}
+
+pub struct Mutex;
+impl Mutex {
+    pub fn lock(&self) {}
+}
+
+pub struct Db { state: Mutex }
+
+impl Db {
+    pub fn read(&self) { self.state.lock(); }
+}
+"#,
+        );
+        // Both are in the caller's crate, so both stay: the file's imports
+        // cannot tell them apart. What must hold is that the call is not
+        // reported as exact.
+        let edges = resolved_edges(&report, "lock");
+        assert!(!edges.is_empty());
+        assert!(edges.iter().all(|edge| edge.call_type == "receiver-typed"));
+    }
+
+    #[test]
+    fn a_closure_expanded_from_one_macro_links_to_its_own_caller_only() {
+        // The three impls come from one macro body, so their closures sit at
+        // the same position and share a qualified name; each call links to
+        // the closure of its own impl.
+        let report = graph_of(
+            "macro-closures",
+            r#"
+use std::fmt;
+
+pub struct Styled<T> { pub value: T }
+
+impl<T> Styled<T> {
+    fn write_fmt<F: Fn() -> fmt::Result>(&self, f: F) -> fmt::Result { f() }
+}
+
+macro_rules! impl_fmt {
+    ($($tr:path),*) => {
+        $(
+            impl<T: $tr> $tr for Styled<T> {
+                fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    self.write_fmt(|| <T as $tr>::fmt(&self.value, f))
+                }
+            }
+        )*
+    };
+}
+
+impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
+"#,
+        );
+        let graph = report.call_graph.as_ref().expect("callgraph emitted");
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.call_type == "higher-order")
+            .collect();
+        assert_eq!(edges.len(), 3, "one edge per expansion");
+        assert!(edges.iter().all(|edge| edge.candidate_count.is_none()));
+        let targets: std::collections::HashSet<_> =
+            edges.iter().map(|edge| edge.target_id.as_str()).collect();
+        assert_eq!(targets.len(), 3, "each expansion has its own closure");
+    }
+
+    #[test]
+    fn signatures_are_read_for_a_self_parameter() {
+        for takes_self in [
+            "fn get (& self , key : & str) -> u8",
+            "fn put (& mut self , key : u8)",
+            "fn into (self) -> u8",
+            "fn into_inner (mut self) -> u8",
+            "fn boxed (self : Box < Self >)",
+            "async fn get (& 'a self)",
+            "fn with < F : Fn (u8) > (& self , f : F)",
+        ] {
+            assert!(crate::signature_takes_self(takes_self), "{takes_self}");
+        }
+        for no_self in [
+            "fn new () -> Self",
+            "fn any (bytes : bool) -> Hir",
+            "fn selfish (x : u8)",
+            "fn from (value : u8) -> Self",
+            "fn with < F : Fn (u8) > (f : F)",
+        ] {
+            assert!(!crate::signature_takes_self(no_self), "{no_self}");
+        }
     }
 
     #[test]

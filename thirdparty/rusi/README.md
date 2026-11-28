@@ -43,7 +43,7 @@ Rusi always starts from Cargo workspace/package discovery via `cargo metadata`.
 The default `stable` backend:
 
 - discovers Rust files by following `mod` declarations out from each Cargo target's crate root, honouring `#[path = "..."]` and inline modules
-- evaluates `#[cfg(...)]` against the active target and the features Cargo resolved, so code that is not part of this build is not reported (and code that is conditional carries its gate in `cfg_gate`)
+- evaluates `#[cfg(...)]` against the active target, the features Cargo resolved and the `--cfg` flags of `RUSTFLAGS` and `.cargo/config.toml` (a custom cfg that nothing sets, such as `loom`, is false), so code that is not part of this build is not reported (and code that is conditional carries its gate in `cfg_gate`)
 - parses source with `syn`
 - records imports, declarations, library/API usage clues, and security signals
 - resolves imports across the package, including glob imports and `pub use` re-export chains
