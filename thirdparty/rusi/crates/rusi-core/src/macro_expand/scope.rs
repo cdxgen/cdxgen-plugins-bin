@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proc_macro2::{TokenStream, TokenTree};
+use serde::{Deserialize, Serialize};
 use syn::visit::Visit;
 
 use super::{MAX_NESTING, MacroDefinition, MacroRule};
@@ -31,14 +32,14 @@ use crate::import_resolution::{UseRecord, collect_use_records};
 pub(crate) type Pos = (usize, usize);
 
 /// A `use` item with the position it appears at.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct PositionedUse {
     pub(crate) record: UseRecord,
     pub(crate) position: Pos,
 }
 
 /// A `mod` item.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct ModDecl {
     /// Module path of the module that declares it.
     pub(crate) parent: Vec<String>,
@@ -49,7 +50,7 @@ pub(crate) struct ModDecl {
 }
 
 /// What the pre-pass collected from one file.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct MacroFilePrepass {
     pub(crate) definitions: Vec<MacroDefinition>,
     pub(crate) uses: Vec<PositionedUse>,

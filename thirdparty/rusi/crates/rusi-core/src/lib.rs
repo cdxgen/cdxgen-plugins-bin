@@ -20,6 +20,7 @@ use rusi_schema::{
     ModuleRef, PackageEvidence, Position, Report, RuntimeInfo, SecuritySignal, Stats, ToolInfo,
 };
 pub(crate) use rusi_schema::{relative_display_path, stable_id};
+use serde::{Deserialize, Serialize};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -196,7 +197,7 @@ struct FileContext {
     module_path: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SimplifiedCall {
     callee_text: String,
     position: Position,
@@ -235,7 +236,7 @@ struct SimplifiedCall {
 }
 
 /// The parts of a fully qualified call, as written at the call site.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct QualifiedTraitCall {
     /// The self type (`Product` of `<Product as ToJson<ApiCtx>>::to_json`),
     /// when the call writes one.
@@ -249,7 +250,7 @@ struct QualifiedTraitCall {
 /// A `static` item's initializer, kept apart from function bodies because it
 /// runs in none of them: `static TOKEN: LazyLock<String> = LazyLock::new(||
 /// env::var(..))` seeds `TOKEN` the way a `TOKEN.set(..)` call would.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct StaticInitializer {
     name: String,
     value: SimpleExpr,
@@ -257,7 +258,7 @@ struct StaticInitializer {
     package_path: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct FunctionRecord {
     declaration: Declaration,
     package_path: String,
@@ -313,7 +314,7 @@ struct FunctionRecord {
     expanded_from: Option<rusi_schema::ExpandedFrom>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Operation {
     Assign {
         target: String,
@@ -337,7 +338,7 @@ enum Operation {
 /// The operations `start..end` of a function, recorded while walking one
 /// loop: the loop header's own operations (a `for` pattern's binding, a
 /// `while` condition) and its body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct LoopRegion {
     start: usize,
     end: usize,
@@ -729,7 +730,7 @@ impl<S: Clone + StateSize> OperationWalk<'_, '_, S> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum SimpleExpr {
     Var(String),
     Call {
@@ -1174,8 +1175,11 @@ fn discover_auto_passthroughs(
 /// Parsed evidence collected from a single Rust source file.
 ///
 /// The bootstrap engine extracts structural facts here first and then reuses
-/// them for callgraph construction and data-flow slicing.
-#[derive(Debug, Clone)]
+/// them for callgraph construction and data-flow slicing. The type derives
+/// `Serialize` and `Deserialize` because one dependency package's analyzed
+/// files are part of what the dependency cache stores; the encoding is owned
+/// by `package_cache`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct AnalyzedFile {
     file: FileEvidence,
     declarations: Vec<Declaration>,
@@ -1194,10 +1198,16 @@ struct AnalyzedFile {
     /// Every `use` in the file, consumed by package-wide import resolution.
     use_records: Vec<UseRecord>,
     /// Struct field types, for typing `self.field`-shaped receivers.
-    field_types: HashMap<String, String>,
+    ///
+    /// A `BTreeMap` rather than a `HashMap` so a package's files encode to the
+    /// same bytes on every run: HashMap iteration order changes between
+    /// processes. Readers only look keys up, so ordering costs nothing.
+    field_types: BTreeMap<String, String>,
     /// Element type of each container-typed struct field, for typing indexed
     /// and iterated receivers (`self.handlers[i]`).
-    field_element_types: HashMap<String, String>,
+    ///
+    /// A `BTreeMap` for the same reason as `field_types`.
+    field_element_types: BTreeMap<String, String>,
     /// Macro paths in this file whose bodies could not be recovered as Rust.
     unanalyzed_macros: BTreeSet<String>,
     /// Per-invocation macro findings (no rule matched, budget reached) that
@@ -3140,11 +3150,12 @@ struct SourceCollector {
     trait_impl_records: Vec<TraitImplRecord>,
     trait_def_records: Vec<TraitDefRecord>,
     /// `"<TypeToken>::<field>" -> <TypeToken of the field>`, so a receiver
-    /// written `self.sink` can be typed once `self`'s type is known.
-    field_types: HashMap<String, String>,
+    /// written `self.sink` can be typed once `self`'s type is known. Ordered
+    /// so the file's analyzed result encodes to the same bytes every run.
+    field_types: BTreeMap<String, String>,
     /// Element type of each container-typed struct field, keyed like
     /// [`SourceCollector::field_types`].
-    field_element_types: HashMap<String, String>,
+    field_element_types: BTreeMap<String, String>,
     /// Type names declared in this file (`struct`/`enum`/`union`/`trait`/
     /// `type`), keyed by module path and name (see [`module_item_key`]),
     /// which is how an impl's self type is told apart from an imported one.
@@ -3217,7 +3228,7 @@ struct ExpansionFrame {
     sequence: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[allow(dead_code)]
 struct TraitImplRecord {
     trait_name: String,
@@ -3258,7 +3269,7 @@ struct TraitImplRecord {
 /// tells a reviewer their code is wrong. `Self::Assoc` returns and types whose
 /// names merely contain `Self` are the two shapes that bias exists for — see
 /// [`returns_self_type`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct TraitDefRecord {
     name: String,
     /// Why the trait is *clearly* not object safe, one entry per violating
@@ -3704,8 +3715,8 @@ impl SourceCollector {
             current_function: None,
             trait_impl_records: Vec::new(),
             trait_def_records: Vec::new(),
-            field_types: HashMap::new(),
-            field_element_types: HashMap::new(),
+            field_types: BTreeMap::new(),
+            field_element_types: BTreeMap::new(),
             local_type_names: HashSet::new(),
             unanalyzed_macros: BTreeSet::new(),
             macro_diagnostics: Vec::new(),
