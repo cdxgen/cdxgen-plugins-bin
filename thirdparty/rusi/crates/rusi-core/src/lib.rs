@@ -41,6 +41,7 @@ mod macro_expand;
 mod modeling;
 mod module_tree;
 pub mod multi;
+mod package_cache;
 pub mod stats;
 
 use api_discovery::discover_api_endpoints;
@@ -1319,6 +1320,14 @@ fn analyze_on_this_thread(
         options.include_tests,
         options.include_dependencies,
     )?;
+    // The debugging aid reads one variable once per run: every dependency
+    // package's values then travel through the cache encoding at the points
+    // a cache loader would substitute them, and the report comes out of the
+    // decoded values alone.
+    let debug_roundtrip = options.include_dependencies && debug_roundtrip_enabled();
+    if debug_roundtrip {
+        roundtrip_module_trees(&mut package_plans, options.debug)?;
+    }
     let package_contexts: Vec<PackageContext> = package_plans
         .iter()
         .map(|plan| plan.package_ctx.clone())
@@ -1458,6 +1467,9 @@ fn analyze_on_this_thread(
             &mut diagnostics,
         )
     });
+    if debug_roundtrip {
+        roundtrip_analyzed_files(&mut analyzed_files, &workspace_packages, options.debug)?;
+    }
     // Macro resolution was the last reader of the scope table, except for the
     // body stage, which reads again the files that hold a reached dependency
     // function. Its definitions cover every analyzed crate, so everything else
@@ -2492,6 +2504,135 @@ fn plan_packages(
             .cmp(&right.package_ctx.package_name)
     });
     Ok(plans)
+}
+
+/// Whether `RUSI_DEBUG_ROUNDTRIP` asks for the cache encoding round trip.
+///
+/// The variable is read once per run. Setting it makes every dependency
+/// package's values travel through the encoding the dependency cache stores
+/// them in, at the two points of the `--deps` path a cache loader would
+/// substitute them at, so the report is produced from the decoded values
+/// alone. The rusi README describes it as a debugging aid.
+fn debug_roundtrip_enabled() -> bool {
+    std::env::var("RUSI_DEBUG_ROUNDTRIP")
+        .ok()
+        .is_some_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+}
+
+/// Encodes and decodes each dependency package's module tree and macro
+/// pre-pass output, and leaves the decoded values in their place.
+///
+/// This is the first point a cache loader would substitute values at: the
+/// tree and the pre-passes are complete, and `build_macro_table`, the first
+/// reader that looks across packages, has not run yet. The file texts
+/// discovery read stay in the tree; the encoded value does not hold them.
+/// A decode that does not reproduce the values it was given is an error, so
+/// the run fails loudly instead of reporting from changed values.
+fn roundtrip_module_trees(plans: &mut [PackageAnalysisPlan], debug: bool) -> Result<()> {
+    let mut packages = 0usize;
+    for plan in plans.iter_mut() {
+        if plan.package_ctx.workspace_member {
+            continue;
+        }
+        let crate_name = plan.package_ctx.crate_name.clone();
+        let unit = package_cache::PackageAnalysis {
+            files: plan.module_tree.files.clone(),
+            prepasses: plan.module_tree.prepasses.clone(),
+            notes: plan.module_tree.notes.clone(),
+            analyzed_files: Vec::new(),
+        };
+        let decoded = roundtrip_package(&unit)
+            .with_context(|| format!("package `{crate_name}` module tree"))?;
+        let tree = &mut plan.module_tree;
+        tree.files = decoded.files;
+        tree.prepasses = decoded.prepasses;
+        tree.notes = decoded.notes;
+        packages += 1;
+    }
+    debug_log(
+        debug,
+        format_args!("pass=package-cache-roundtrip stage=module-tree packages={packages}"),
+    );
+    Ok(())
+}
+
+/// Encodes and decodes each dependency package's analyzed files, and leaves
+/// the decoded values in their place, keeping the run's order.
+///
+/// This is the second point a cache loader would substitute values at: the
+/// files are complete, and `resolve_imports`, the first pass that changes
+/// them, has not run yet. A decode that does not reproduce the values it was
+/// given is an error, so the run fails loudly instead of reporting from
+/// changed values.
+fn roundtrip_analyzed_files(
+    analyzed_files: &mut [AnalyzedFile],
+    workspace_packages: &HashSet<String>,
+    debug: bool,
+) -> Result<()> {
+    let mut by_crate: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, analyzed) in analyzed_files.iter().enumerate() {
+        by_crate
+            .entry(analyzed.crate_path.clone())
+            .or_default()
+            .push(index);
+    }
+    let mut packages = 0usize;
+    let mut files = 0usize;
+    for (crate_path, indexes) in &by_crate {
+        if workspace_packages.contains(crate_path) {
+            continue;
+        }
+        let unit = package_cache::PackageAnalysis {
+            files: Vec::new(),
+            prepasses: Vec::new(),
+            notes: Vec::new(),
+            analyzed_files: indexes
+                .iter()
+                .map(|&index| analyzed_files[index].clone())
+                .collect(),
+        };
+        let decoded = roundtrip_package(&unit)
+            .with_context(|| format!("package `{crate_path}` analyzed files"))?;
+        if decoded.analyzed_files.len() != indexes.len() {
+            return Err(anyhow::anyhow!(
+                "the decoded package `{crate_path}` holds {} analyzed files, expected {}",
+                decoded.analyzed_files.len(),
+                indexes.len()
+            ));
+        }
+        for (index, decoded_file) in std::iter::zip(indexes, decoded.analyzed_files) {
+            analyzed_files[*index] = decoded_file;
+        }
+        packages += 1;
+        files += indexes.len();
+    }
+    debug_log(
+        debug,
+        format_args!(
+            "pass=package-cache-roundtrip stage=analyzed-files packages={packages} files={files}"
+        ),
+    );
+    Ok(())
+}
+
+/// One package's values through the encoding, with the decoded copy checked
+/// against the original. Equality is not the whole proof: a field the
+/// encoding drops may also be missing from `PartialEq`, which is why the
+/// corpus comparison compares whole reports as well.
+fn roundtrip_package(
+    unit: &package_cache::PackageAnalysis,
+) -> Result<package_cache::PackageAnalysis> {
+    let bytes = package_cache::encode(unit)?;
+    let decoded = package_cache::decode(&bytes)?;
+    if &decoded != unit {
+        return Err(anyhow::anyhow!(
+            "the decoded package's values differ from the ones encoded"
+        ));
+    }
+    Ok(decoded)
 }
 
 /// Resolves imports per package and rewrites call targets through the resulting

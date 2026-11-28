@@ -34,6 +34,10 @@ pub(crate) use scope::{
     CratePrepass, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable, Pos, is_std_macro,
     prepass_from_parsed,
 };
+/// The members of [`MacroFilePrepass`] itself, for the tests that build one
+/// by hand; the analysis reads them through the pre-pass value.
+#[cfg(test)]
+pub(crate) use scope::{ModDecl, PositionedUse};
 
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
