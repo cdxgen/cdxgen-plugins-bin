@@ -184,6 +184,8 @@ pub(crate) fn discover_with_pool(
     // What each walk task produced, keyed by path; replayed into the tree in
     // walk order once every root has drained.
     let mut walked: HashMap<PathBuf, WalkedFile> = HashMap::new();
+    // The files and directories that `mod` items turned off by `cfg` name.
+    let mut disabled: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The notes of each root's subtree, in walk order. The walk notes have to
     // wait here rather than go straight into the tree, because a root whose
     // root file is missing pushes its note before the next root's subtree
@@ -224,10 +226,22 @@ pub(crate) fn discover_with_pool(
             &allowed_root,
             &mut claimed,
             &mut walked,
+            &mut disabled,
         ));
     }
 
-    let orphans = collect_orphans(package_ctx, &claimed, include_tests)?;
+    let mut orphans = collect_orphans(package_ctx, &claimed, include_tests)?;
+    // A dependency's file that only a turned-off `mod` item reaches is not
+    // part of what the dependency compiles to, so it is not swept up as
+    // evidence. A workspace member's is, so platform-specific code of the
+    // analyzed project stays visible.
+    if !package_ctx.workspace_member {
+        orphans.retain(|path| {
+            !disabled
+                .iter()
+                .any(|(file, dir)| path == file || path.starts_with(dir))
+        });
+    }
     // An orphan's one read and parse also feed the macro pre-pass, exactly as
     // a reached file's do, and it runs on the pool like everything else: a
     // dependency closure usually sweeps up more files than its `mod` trees
@@ -324,6 +338,7 @@ fn walk_root(
     allowed_root: &Path,
     claimed: &mut HashSet<PathBuf>,
     walked: &mut HashMap<PathBuf, WalkedFile>,
+    disabled: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Vec<ModuleTreeNote> {
     let (reply, replies) = std::sync::mpsc::channel::<WalkOutcome>();
     let shared_evaluator = std::sync::Arc::new(evaluator.clone());
@@ -384,6 +399,7 @@ fn walk_root(
         claimed,
         parsed,
         walked,
+        disabled,
         notes: Vec::new(),
     };
     replay.file(root_path, Vec::new());
@@ -409,7 +425,7 @@ fn collect_file_children(
                 child_path.push(name.clone());
                 out.push((child_path, path.clone()));
             }
-            WalkedChild::Unresolved { .. } => {}
+            WalkedChild::Disabled { .. } | WalkedChild::Unresolved { .. } => {}
         }
     }
 }
@@ -426,6 +442,8 @@ struct Replay<'a> {
     claimed: &'a mut HashSet<PathBuf>,
     parsed: HashMap<PathBuf, WalkedFile>,
     walked: &'a mut HashMap<PathBuf, WalkedFile>,
+    /// The files and directories of every `mod` item a `cfg` turned off.
+    disabled: &'a mut Vec<(PathBuf, PathBuf)>,
     notes: Vec<ModuleTreeNote>,
 }
 
@@ -487,6 +505,9 @@ impl Replay<'_> {
                     nested_path.push(name.clone());
                     self.children(owner, nested, &nested_path);
                 }
+                WalkedChild::Disabled { file, dir } => {
+                    self.disabled.push((file.clone(), dir.clone()));
+                }
                 WalkedChild::Unresolved { name, declared_in } => self.notes.push(ModuleTreeNote {
                     message: format!(
                         "could not resolve `mod {name};` declared in module path `{}`",
@@ -518,6 +539,10 @@ enum WalkedChild {
     },
     /// An out-of-line module resolved to a file.
     File { name: String, path: PathBuf },
+    /// An out-of-line module a `cfg` predicate turns off for every target (an
+    /// unset feature or custom cfg, say, but not `cfg(windows)`): the file it
+    /// names and the directory its own children would live in.
+    Disabled { file: PathBuf, dir: PathBuf },
     /// An out-of-line module that resolved to no file.
     Unresolved {
         name: String,
@@ -703,10 +728,24 @@ fn collect_children(
         let syn::Item::Mod(item_mod) = item else {
             continue;
         };
+        let name = item_mod.ident.to_string();
         if !evaluator.attrs_enabled(&item_mod.attrs) {
+            if item_mod.content.is_none()
+                && evaluator.attrs_disabled_on_every_target(&item_mod.attrs)
+                && let Some(file) = resolve_module_file(
+                    item_mod,
+                    child_dir,
+                    attr_dir,
+                    &name,
+                    allowed_root,
+                    evaluator,
+                )
+            {
+                let dir = child_module_dir(&file, false);
+                children.push(WalkedChild::Disabled { file, dir });
+            }
             continue;
         }
-        let name = item_mod.ident.to_string();
         let mut nested_path = module_path.to_vec();
         nested_path.push(name.clone());
 
@@ -730,7 +769,14 @@ fn collect_children(
                     ),
                 });
             }
-            None => match resolve_module_file(item_mod, child_dir, attr_dir, &name, allowed_root) {
+            None => match resolve_module_file(
+                item_mod,
+                child_dir,
+                attr_dir,
+                &name,
+                allowed_root,
+                evaluator,
+            ) {
                 Some(path) => children.push(WalkedChild::File { name, path }),
                 None => children.push(WalkedChild::Unresolved {
                     name,
@@ -761,8 +807,9 @@ fn resolve_module_file(
     attr_dir: &Path,
     name: &str,
     allowed_root: &Path,
+    evaluator: &CfgEvaluator,
 ) -> Option<PathBuf> {
-    if let Some(path_attr) = module_path_attr(item_mod) {
+    if let Some(path_attr) = evaluator.path_attr(&item_mod.attrs) {
         return contained_file(&attr_dir.join(path_attr), allowed_root);
     }
     if let Some(flat) = contained_file(&child_dir.join(format!("{name}.rs")), allowed_root) {
@@ -863,24 +910,6 @@ fn child_module_dir(path: &Path, is_crate_root: bool) -> PathBuf {
             None => parent.to_path_buf(),
         },
     }
-}
-
-/// Reads the literal form of `#[path = "..."]`.
-fn module_path_attr(item_mod: &syn::ItemMod) -> Option<String> {
-    for attr in &item_mod.attrs {
-        if !attr.path().is_ident("path") {
-            continue;
-        }
-        if let syn::Meta::NameValue(name_value) = &attr.meta
-            && let syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Str(value),
-                ..
-            }) = &name_value.value
-        {
-            return Some(value.value());
-        }
-    }
-    None
 }
 
 /// Sweeps the package for `.rs` files no crate root reached.
@@ -1096,6 +1125,94 @@ mod tests {
             .find(|file| file.path == win)
             .expect("disabled module file is still swept up");
         assert!(win_entry.orphan);
+    }
+
+    #[test]
+    fn a_dependency_does_not_sweep_up_files_a_cfg_turned_off() {
+        let fixture = Fixture::new("cfg-mod-dependency");
+        fixture.write(
+            "src/lib.rs",
+            "#[cfg(loom)] mod mocked;\n#[cfg(not(loom))] mod real;\n#[cfg(windows)] mod platform;\n",
+        );
+        let platform = fixture.write("src/platform.rs", "pub struct Handle;\n");
+        let mocked = fixture.write("src/mocked.rs", "pub struct Mutex;\n");
+        let nested = fixture.write("src/mocked/inner.rs", "pub struct Inner;\n");
+        let real = fixture.write("src/real.rs", "pub struct Mutex;\n");
+        let stray = fixture.write("src/stray.rs", "pub fn stray() {}\n");
+
+        let evaluator = CfgEvaluator::new(crate::cfg::CfgOptions::default(), false);
+        let mut ctx = fixture.package_ctx();
+        ctx.workspace_member = false;
+        let tree = discover(
+            &ctx,
+            &[fixture.lib_root()],
+            &evaluator,
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+
+        let has = |path: &Path| tree.files.iter().any(|file| file.path == path);
+        assert!(has(&real));
+        assert!(!has(&mocked), "the cfg(loom) module is not analyzed");
+        assert!(
+            has(&platform),
+            "a module only the host's target turns off is still reported"
+        );
+        assert!(!has(&nested), "nor are the files below it");
+        assert!(
+            has(&stray),
+            "a file no `mod` item names is still swept up as an orphan"
+        );
+
+        // The same tree for a workspace member keeps the disabled file.
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &evaluator,
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+        assert!(
+            tree.files
+                .iter()
+                .any(|file| file.path == mocked && file.orphan)
+        );
+    }
+
+    #[test]
+    fn cfg_attr_path_selects_the_module_file() {
+        let fixture = Fixture::new("cfg-attr-path");
+        fixture.write(
+            "src/lib.rs",
+            "#[cfg_attr(unix, path = \"unix.rs\")]\n#[cfg_attr(windows, path = \"windows.rs\")]\nmod sys;\n",
+        );
+        let unix = fixture.write("src/unix.rs", "pub fn open() {}\n");
+        let windows = fixture.write("src/windows.rs", "pub fn open() {}\n");
+
+        let mut options = crate::cfg::CfgOptions::default();
+        options.insert_atom("unix");
+        let evaluator = CfgEvaluator::new(options, false);
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &evaluator,
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+
+        assert_eq!(module_path_of(&tree, &unix), Some(vec!["sys".to_string()]));
+        let windows_entry = tree
+            .files
+            .iter()
+            .find(|file| file.path == windows)
+            .expect("the other platform's file is still swept up");
+        assert!(windows_entry.orphan);
     }
 
     #[test]

@@ -109,6 +109,18 @@ reviewable traces later. How many files each front-of-pipeline phase actually re
 parsed is counted in the `file_work` section of the `--stats-json` document, so the
 "parsed at most twice" bound is checked on every run rather than asserted.
 
+Conditional compilation is evaluated against the host's `rustc --print cfg`, the
+features Cargo resolved for the package, and the `--cfg` flags of `RUSTFLAGS` and of
+`.cargo/config.toml`. A custom cfg such as `loom` or `tokio_unstable` is false unless
+one of those sets it, as it is for `rustc`; it stays undecided, and the item stays in,
+only for a package whose build script prints a `rustc-cfg` of that name or builds the
+name at run time. `#[cfg_attr(predicate, path = "...")]` on a `mod` selects the file
+the way a plain `#[path]` does. A file no `mod` item reaches is still analyzed as an
+orphan, because a `mod` written inside a macro invocation is not followed, with one
+exception for dependencies: the file of a `mod` item that is turned off for every
+target (an unset feature or custom cfg, as opposed to `cfg(windows)` on a Unix host),
+and the directory below it, is left out, since the dependency never compiles it.
+
 ### 3.2 Call graph construction
 
 The call graph is built from the calls observed syntactically in each function, resolved
@@ -131,6 +143,26 @@ and when it does not the resolver over-approximates to all implementations of th
 rather than dropping the call. Calls to closures passed into common combinators such as
 `map`, `and_then`, and the spawning functions are connected to the closure body with a
 dedicated higher order edge kind.
+
+What a call can name depends on how it is written. `value.name(..)` can only name a
+method that takes `self`: a free function or an associated function of the same name
+(`Hir::any(bytes)`, `chain(first)`) is not a candidate. A bare `name(..)` can only name
+a free function, never a method or a trait impl, and a free function of the caller's
+own crate wins over one of another crate. A prelude function is the standard library's
+unless the caller's module declares one: `drop(guard)` is an external call to
+`std::mem::drop`, not a call to every `Drop::drop`. The edge kind says how much was
+proven. `static` means one target named by a path or a bare name; a method call whose
+receiver type is unknown matches by name alone, so it is `static-overapprox` even when
+only one method carries the name, and `trait-overapprox` when only trait impls do.
+
+The receiver type is a bare name such as `Mutex`, and every crate in a dependency
+closure may declare a type of that name, so the resolver reads the caller's file for
+which one is meant. A name imported from `std`, `core` or `alloc` is the standard
+library's: only a trait impl for it, such as an extension trait, can be a target, and
+a call on it that no impl matches leaves the analyzed code. A name the file does not
+import from another crate belongs to the caller's crate, and a same-named type of
+another crate is dropped when the caller's crate declares one. A name imported two
+ways in one file is not decided either way.
 
 The design rule throughout is that a real local call is never rerouted to a synthetic
 external node just because it is ambiguous. Over-approximation with a confidence label is

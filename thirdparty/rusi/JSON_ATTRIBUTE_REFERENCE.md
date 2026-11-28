@@ -400,6 +400,13 @@ already present on the node.
 | source/target purl | the nodes' `purl`                                               |
 | call-site file     | **source** node's `file_path` (with the edge's `line`/`column`) |
 
+`static` is one target, named by a path or by a bare free-function name. A method call
+whose receiver type is unknown matches by name alone and is `static-overapprox` (or
+`trait-overapprox` when only trait impls carry the name), even when a single method
+has that name. `receiver-typed` edges are filtered by the receiver's type and may still
+carry several targets (`candidateCount`), for example the impls of several traits for
+the same type.
+
 `call_type` values: `static`, `receiver-typed`, `trait-impl`, `static-overapprox`,
 `trait-overapprox`, `higher-order`, `external`, `macro` (a dependency macro invocation,
 whose edge carries the crate's `targetPurl`; both backends emit it, once per call

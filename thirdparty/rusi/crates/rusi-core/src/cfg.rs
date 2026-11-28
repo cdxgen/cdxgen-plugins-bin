@@ -10,10 +10,16 @@
 //! cfg`, features from the resolved Cargo dependency graph) and evaluates
 //! `#[cfg(...)]` attributes against it.
 //!
-//! Evaluation is deliberately tri-state. A predicate we cannot interpret stays
-//! `Unknown` and keeps the item enabled, so an unfamiliar cfg shape loses
-//! evidence in neither direction; only a definitively false predicate drops
-//! code.
+//! Evaluation is tri-state. A predicate we cannot interpret stays `Unknown` and
+//! keeps the item enabled, so an unfamiliar cfg shape loses evidence in
+//! neither direction; only a definitively false predicate drops code.
+//!
+//! A bare custom cfg such as `loom` or `tokio_unstable` is false unless
+//! something sets it, as it is for `rustc`. What can set it is known: a
+//! `--cfg` flag in `RUSTFLAGS` or a Cargo config file, which this module reads,
+//! and a package's build script, which can print `cargo:rustc-cfg=NAME`. A
+//! custom cfg is `Unknown` only for a package whose build script names it or
+//! builds a cfg name at run time.
 
 use std::collections::BTreeSet;
 
@@ -27,7 +33,19 @@ use syn::{Attribute, Meta, Token};
 pub(crate) struct CfgOptions {
     atoms: BTreeSet<String>,
     key_values: BTreeSet<(String, String)>,
+    /// Bare cfg names the package's build script may print as `rustc-cfg`.
+    build_script_atoms: BTreeSet<String>,
+    /// Whether the build script prints a `rustc-cfg` whose name is not a
+    /// literal, so any bare custom cfg may be set.
+    build_script_dynamic: bool,
 }
+
+/// Bare cfg atoms that `rustc` derives from the build rather than from
+/// `--print cfg`, so their absence from the host set proves nothing.
+const BUILD_DEPENDENT_ATOMS: &[&str] = &["debug_assertions", "proc_macro", "overflow_checks"];
+
+/// The largest build script read for `rustc-cfg` names.
+const MAX_BUILD_SCRIPT_BYTES: u64 = 2 * 1024 * 1024;
 
 impl CfgOptions {
     /// Builds the environment from `rustc --print cfg`, falling back to the
@@ -141,6 +159,92 @@ impl CfgOptions {
         closure.into_iter().collect()
     }
 
+    /// Adds the `--cfg` flags from `RUSTFLAGS` and from the Cargo config files
+    /// under `workspace_root`, which set custom cfgs for every package.
+    pub(crate) fn insert_rustflags_cfgs(&mut self, workspace_root: &std::path::Path) {
+        let mut words: Vec<String> = Vec::new();
+        if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+            words.extend(encoded.split('\u{1f}').map(str::to_string));
+        } else if let Ok(flags) = std::env::var("RUSTFLAGS") {
+            words.extend(flags.split_whitespace().map(str::to_string));
+        }
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            let Ok(text) = std::fs::read_to_string(workspace_root.join(name)) else {
+                continue;
+            };
+            // Only the string literals matter: `rustflags` is an array of
+            // flags or one string of them, and either way each literal is
+            // one or more flag words.
+            for literal in quoted_literals(&text) {
+                words.extend(literal.split_whitespace().map(str::to_string));
+            }
+        }
+        let mut iter = words.into_iter();
+        while let Some(word) = iter.next() {
+            let value = if word == "--cfg" {
+                iter.next()
+            } else {
+                word.strip_prefix("--cfg=").map(str::to_string)
+            };
+            if let Some(value) = value {
+                self.insert_cfg_flag(&value);
+            }
+        }
+    }
+
+    /// Adds the cfg a `--cfg` flag names: `name` or `key="value"`.
+    fn insert_cfg_flag(&mut self, flag: &str) {
+        match flag.split_once('=') {
+            Some((key, value)) => self.insert_key_value(key.trim(), value.trim().trim_matches('"')),
+            None => self.insert_atom(flag.trim()),
+        }
+    }
+
+    /// Notes the cfg names the package's build script may set, so they stay
+    /// `Unknown` rather than becoming false.
+    pub(crate) fn insert_build_script_cfgs(&mut self, package: &Package) {
+        let Some(script) = package.targets.iter().find(|target| {
+            target
+                .kind
+                .iter()
+                .any(|kind| kind.to_string() == "custom-build")
+        }) else {
+            return;
+        };
+        let path = script.src_path.as_std_path();
+        let within_limit = std::fs::metadata(path)
+            .map(|metadata| metadata.len() <= MAX_BUILD_SCRIPT_BYTES)
+            .unwrap_or(false);
+        let text = if within_limit {
+            std::fs::read_to_string(path).ok()
+        } else {
+            None
+        };
+        match text {
+            Some(text) => self.scan_build_script(&text),
+            // A build script we cannot read may set anything.
+            None => self.build_script_dynamic = true,
+        }
+    }
+
+    fn scan_build_script(&mut self, text: &str) {
+        const NEEDLE: &str = "rustc-cfg=";
+        let mut rest = text;
+        while let Some(found) = rest.find(NEEDLE) {
+            rest = &rest[found + NEEDLE.len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .collect();
+            if name.is_empty() {
+                // `rustc-cfg={}` or a name assembled at run time.
+                self.build_script_dynamic = true;
+            } else {
+                self.build_script_atoms.insert(name);
+            }
+        }
+    }
+
     pub(crate) fn insert_atom(&mut self, atom: &str) {
         self.atoms.insert(atom.to_string());
     }
@@ -155,6 +259,13 @@ impl CfgOptions {
 
     fn contains_atom(&self, atom: &str) -> bool {
         self.atoms.contains(atom)
+    }
+
+    /// Whether `atom` may be set by something this evaluation cannot see.
+    fn atom_may_be_set(&self, atom: &str) -> bool {
+        self.build_script_dynamic
+            || self.build_script_atoms.contains(atom)
+            || BUILD_DEPENDENT_ATOMS.contains(&atom)
     }
 
     fn contains_key_value(&self, key: &str, value: &str) -> bool {
@@ -335,6 +446,55 @@ impl CfgEvaluator {
         }
     }
 
+    /// The `#[path = "..."]` an item carries, whether written directly or
+    /// through `#[cfg_attr(predicate, path = "...")]` with a predicate that is
+    /// not definitively false.
+    pub(crate) fn path_attr(&self, attrs: &[Attribute]) -> Option<String> {
+        let mut effective = Vec::new();
+        for attr in attrs {
+            self.expand_cfg_attr(attr.meta.clone(), &mut effective);
+        }
+        effective.into_iter().find_map(|meta| match meta {
+            Meta::NameValue(name_value) if name_value.path.is_ident("path") => {
+                match name_value.value {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(value),
+                        ..
+                    }) => Some(value.value()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    /// Replaces a `cfg_attr(predicate, a, b)` by the attributes it applies
+    /// when the predicate holds, recursively; any other attribute is kept.
+    fn expand_cfg_attr(&self, meta: Meta, out: &mut Vec<Meta>) {
+        let Meta::List(list) = &meta else {
+            out.push(meta);
+            return;
+        };
+        if !list.path.is_ident("cfg_attr") {
+            out.push(meta);
+            return;
+        }
+        let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        else {
+            return;
+        };
+        let mut nested = nested.into_iter();
+        let Some(predicate) = nested.next() else {
+            return;
+        };
+        if self.evaluate(&CfgPredicate::from_meta(&predicate), false) == CfgOutcome::False {
+            return;
+        }
+        for applied in nested {
+            self.expand_cfg_attr(applied, out);
+        }
+    }
+
     pub(crate) fn attrs_enabled(&self, attrs: &[Attribute]) -> bool {
         self.is_enabled(&CfgExpr::from_attrs(attrs))
     }
@@ -342,11 +502,33 @@ impl CfgEvaluator {
     pub(crate) fn is_enabled(&self, expr: &CfgExpr) -> bool {
         expr.predicates
             .iter()
-            .all(|predicate| self.evaluate(predicate) != CfgOutcome::False)
+            .all(|predicate| self.evaluate(predicate, false) != CfgOutcome::False)
     }
 
-    fn evaluate(&self, predicate: &CfgPredicate) -> CfgOutcome {
+    /// Whether the attributes turn an item off for every target, not only the
+    /// host: with the target atoms and `target_*` keys left undecided, the
+    /// predicate is still false. A feature or a custom cfg that is not set is
+    /// off wherever the crate is built; `#[cfg(windows)]` is off on a Linux
+    /// host only.
+    pub(crate) fn attrs_disabled_on_every_target(&self, attrs: &[Attribute]) -> bool {
+        CfgExpr::from_attrs(attrs)
+            .predicates
+            .iter()
+            .any(|predicate| self.evaluate(predicate, true) == CfgOutcome::False)
+    }
+
+    fn evaluate(&self, predicate: &CfgPredicate, target_agnostic: bool) -> CfgOutcome {
         match predicate {
+            CfgPredicate::Atom(atom)
+                if target_agnostic && matches!(atom.as_str(), "unix" | "windows") =>
+            {
+                CfgOutcome::Unknown
+            }
+            CfgPredicate::KeyValue { key, .. }
+                if target_agnostic && key != "feature" && self.options.knows_key(key) =>
+            {
+                CfgOutcome::Unknown
+            }
             CfgPredicate::Atom(atom) => match atom.as_str() {
                 "test" | "doctest" => {
                     if self.test_enabled {
@@ -367,10 +549,14 @@ impl CfgEvaluator {
                 _ => {
                     if self.options.contains_atom(atom) {
                         CfgOutcome::True
-                    } else {
-                        // A bare atom we never populated is a custom cfg set by
-                        // a build script or RUSTFLAGS; we cannot rule it out.
+                    } else if self.options.atom_may_be_set(atom) {
+                        // A build script prints this name, or builds names at
+                        // run time, so the build may set it.
                         CfgOutcome::Unknown
+                    } else {
+                        // Nothing set this custom cfg, so it is false, as it
+                        // is for `rustc`.
+                        CfgOutcome::False
                     }
                 }
             },
@@ -388,7 +574,7 @@ impl CfgEvaluator {
             CfgPredicate::All(nested) => {
                 let mut outcome = CfgOutcome::True;
                 for inner in nested {
-                    match self.evaluate(inner) {
+                    match self.evaluate(inner, target_agnostic) {
                         CfgOutcome::False => return CfgOutcome::False,
                         CfgOutcome::Unknown => outcome = CfgOutcome::Unknown,
                         CfgOutcome::True => {}
@@ -399,7 +585,7 @@ impl CfgEvaluator {
             CfgPredicate::Any(nested) => {
                 let mut outcome = CfgOutcome::False;
                 for inner in nested {
-                    match self.evaluate(inner) {
+                    match self.evaluate(inner, target_agnostic) {
                         CfgOutcome::True => return CfgOutcome::True,
                         CfgOutcome::Unknown => outcome = CfgOutcome::Unknown,
                         CfgOutcome::False => {}
@@ -407,10 +593,30 @@ impl CfgEvaluator {
                 }
                 outcome
             }
-            CfgPredicate::Not(inner) => self.evaluate(inner).negate(),
+            CfgPredicate::Not(inner) => self.evaluate(inner, target_agnostic).negate(),
             CfgPredicate::Unknown => CfgOutcome::Unknown,
         }
     }
+}
+
+/// The text of every single- or double-quoted literal in `text`, in order.
+fn quoted_literals(text: &str) -> Vec<String> {
+    let mut literals = Vec::new();
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '"' && ch != '\'' {
+            continue;
+        }
+        let mut literal = String::new();
+        for inner in chars.by_ref() {
+            if inner == ch {
+                break;
+            }
+            literal.push(inner);
+        }
+        literals.push(literal);
+    }
+    literals
 }
 
 #[cfg(test)]
@@ -490,24 +696,128 @@ mod tests {
     }
 
     #[test]
-    fn unknown_predicates_keep_the_item() {
-        // A custom cfg from RUSTFLAGS or a build script: unknown, so kept, and
-        // its negation stays unknown rather than dropping code.
-        assert!(enabled("#[cfg(tokio_unstable)] fn gated() {}", false));
+    fn unset_custom_cfgs_are_false() {
+        // Nothing set `loom` or `tokio_unstable`, so they are false, and a
+        // negation is true, as for `rustc`.
+        assert!(!enabled("#[cfg(loom)] fn gated() {}", false));
+        assert!(!enabled("#[cfg(all(test, loom))] fn gated() {}", true));
+        assert!(!enabled("#[cfg(tokio_unstable)] fn gated() {}", false));
         assert!(enabled("#[cfg(not(tokio_unstable))] fn gated() {}", false));
+    }
+
+    #[test]
+    fn a_custom_cfg_set_by_a_flag_is_true() {
+        let mut options = CfgOptions::default();
+        options.insert_cfg_flag("loom");
+        options.insert_cfg_flag("backend=\"fast\"");
+        let evaluator = CfgEvaluator::new(options, false);
+        let item: syn::ItemFn = syn::parse_str("#[cfg(loom)] fn gated() {}").unwrap();
+        assert!(evaluator.attrs_enabled(&item.attrs));
+        let item: syn::ItemFn = syn::parse_str("#[cfg(not(loom))] fn gated() {}").unwrap();
+        assert!(!evaluator.attrs_enabled(&item.attrs));
+        let item: syn::ItemFn = syn::parse_str("#[cfg(backend = \"fast\")] fn gated() {}").unwrap();
+        assert!(evaluator.attrs_enabled(&item.attrs));
+    }
+
+    #[test]
+    fn rustflags_in_a_config_file_set_custom_cfgs() {
+        let dir = std::env::temp_dir().join(format!("rusi-cfg-flags-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+        std::fs::write(
+            dir.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\", \"--cfg=loom\"]\n",
+        )
+        .unwrap();
+        let mut options = CfgOptions::default();
+        options.insert_rustflags_cfgs(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(options.contains_atom("tokio_unstable"));
+        assert!(options.contains_atom("loom"));
+    }
+
+    #[test]
+    fn a_build_script_can_set_the_cfgs_it_names() {
+        let mut options = CfgOptions::default();
+        options.scan_build_script("println!(\"cargo:rustc-cfg=has_thing\");");
+        let evaluator = CfgEvaluator::new(options.clone(), false);
+        let named: syn::ItemFn = syn::parse_str("#[cfg(has_thing)] fn gated() {}").unwrap();
+        let other: syn::ItemFn = syn::parse_str("#[cfg(loom)] fn gated() {}").unwrap();
+        assert!(evaluator.attrs_enabled(&named.attrs));
+        assert!(!evaluator.attrs_enabled(&other.attrs));
+
+        // A name assembled at run time could be anything.
+        options.scan_build_script("println!(\"cargo:rustc-cfg={}\", name);");
+        let evaluator = CfgEvaluator::new(options, false);
+        assert!(evaluator.attrs_enabled(&other.attrs));
+    }
+
+    #[test]
+    fn build_dependent_atoms_stay_unknown() {
+        assert!(enabled("#[cfg(debug_assertions)] fn gated() {}", false));
+        assert!(enabled(
+            "#[cfg(not(debug_assertions))] fn gated() {}",
+            false
+        ));
+    }
+
+    #[test]
+    fn unknown_key_values_keep_the_item() {
         assert!(enabled(r#"#[cfg(nightly = "yes")] fn gated() {}"#, false));
     }
 
     #[test]
     fn unknown_does_not_mask_a_definite_false() {
         assert!(!enabled(
-            "#[cfg(all(tokio_unstable, windows))] fn gated() {}",
+            "#[cfg(all(debug_assertions, windows))] fn gated() {}",
             false
         ));
         assert!(enabled(
-            "#[cfg(any(tokio_unstable, windows))] fn gated() {}",
+            "#[cfg(any(debug_assertions, windows))] fn gated() {}",
             false
         ));
+    }
+
+    #[test]
+    fn only_target_independent_gates_disable_an_item_everywhere() {
+        let disabled = |source: &str| {
+            let item: syn::ItemFn = syn::parse_str(source).expect("fixture parses");
+            evaluator(false).attrs_disabled_on_every_target(&item.attrs)
+        };
+        assert!(disabled(r#"#[cfg(feature = "ldap")] fn gated() {}"#));
+        assert!(disabled("#[cfg(loom)] fn gated() {}"));
+        assert!(disabled("#[cfg(test)] fn gated() {}"));
+        assert!(disabled("#[cfg(all(windows, loom))] fn gated() {}"));
+        assert!(!disabled("#[cfg(windows)] fn gated() {}"));
+        assert!(!disabled(r#"#[cfg(target_os = "macos")] fn gated() {}"#));
+        assert!(!disabled("#[cfg(any(windows, loom))] fn gated() {}"));
+        assert!(!disabled("fn gated() {}"));
+    }
+
+    #[test]
+    fn cfg_attr_path_follows_an_active_predicate() {
+        let module: syn::ItemMod = syn::parse_str(
+            r#"#[cfg_attr(unix, path = "unix.rs")] #[cfg_attr(windows, path = "windows.rs")] mod sys;"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluator(false).path_attr(&module.attrs).as_deref(),
+            Some("unix.rs")
+        );
+        let plain: syn::ItemMod = syn::parse_str(r#"#[path = "plain.rs"] mod sys;"#).unwrap();
+        assert_eq!(
+            evaluator(false).path_attr(&plain.attrs).as_deref(),
+            Some("plain.rs")
+        );
+        let none: syn::ItemMod = syn::parse_str("mod sys;").unwrap();
+        assert_eq!(evaluator(false).path_attr(&none.attrs), None);
+        let nested: syn::ItemMod = syn::parse_str(
+            r#"#[cfg_attr(unix, cfg_attr(feature = "tls", path = "tls.rs"))] mod sys;"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluator(false).path_attr(&nested.attrs).as_deref(),
+            Some("tls.rs")
+        );
     }
 
     #[test]
