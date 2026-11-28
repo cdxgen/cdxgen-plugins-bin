@@ -165,44 +165,59 @@ pub(crate) fn discover_api_endpoints(
         return Vec::new();
     }
 
+    // Every file is read and parsed on the analysis workers; the results come
+    // back in file order, so the maps below are filled exactly as a single
+    // pass would fill them (a later declaration of a key replaces an earlier
+    // one).
+    let mut files: Vec<(&PackageContext, std::path::PathBuf)> = Vec::new();
+    for package_ctx in package_contexts {
+        let Ok(package_files) = crate::discover_rust_files(package_ctx, false) else {
+            continue;
+        };
+        files.extend(package_files.into_iter().map(|path| (package_ctx, path)));
+    }
+    let collected = crate::parallel_map_prefix_until(
+        &files,
+        |(package_ctx, file_path)| collect_file(package_ctx, analysis_root, file_path, &frameworks),
+        || false,
+    );
+
     let mut builders: BTreeMap<String, RouterBuilder> = BTreeMap::new();
     let mut functions: BTreeMap<String, CapturedFunction> = BTreeMap::new();
-
-    for package_ctx in package_contexts {
-        let files = match crate::discover_rust_files(package_ctx, false) {
-            Ok(files) => files,
-            Err(_) => continue,
-        };
-        for file_path in files {
-            let relative = relative_display_path(analysis_root, &file_path);
-            let module_segments = crate::module_path_for_file(package_ctx, &file_path);
-            let source = match fs::read_to_string(&file_path) {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let syntax = match syn::parse_file(&source) {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let file_attr_framework = detect_file_attribute_framework(&syntax);
-            let mut collector = BuilderCollector::new(
-                package_ctx.crate_name.clone(),
-                module_segments,
-                relative,
-                frameworks.clone(),
-                file_attr_framework,
-            );
-            collector.visit_file(&syntax);
-            for builder in collector.builders {
-                builders.insert(builder.key.clone(), builder);
-            }
-            for function in collector.functions {
-                functions.insert(function.qualified_name.clone(), function);
-            }
+    for (file_builders, file_functions) in collected.into_iter().flatten().flatten() {
+        for builder in file_builders {
+            builders.insert(builder.key.clone(), builder);
+        }
+        for function in file_functions {
+            functions.insert(function.qualified_name.clone(), function);
         }
     }
 
     resolve_endpoints(&builders, &functions, framework_purls)
+}
+
+/// Reads and parses one file and returns the router builders and function
+/// signatures found in it, or `None` when the file cannot be read or parsed.
+fn collect_file(
+    package_ctx: &PackageContext,
+    analysis_root: &Path,
+    file_path: &Path,
+    frameworks: &BTreeSet<String>,
+) -> Option<(Vec<RouterBuilder>, Vec<CapturedFunction>)> {
+    let relative = relative_display_path(analysis_root, file_path);
+    let module_segments = crate::module_path_for_file(package_ctx, file_path);
+    let source = fs::read_to_string(file_path).ok()?;
+    let syntax = syn::parse_file(&source).ok()?;
+    let file_attr_framework = detect_file_attribute_framework(&syntax);
+    let mut collector = BuilderCollector::new(
+        package_ctx.crate_name.clone(),
+        module_segments,
+        relative,
+        frameworks.clone(),
+        file_attr_framework,
+    );
+    collector.visit_file(&syntax);
+    Some((collector.builders, collector.functions))
 }
 
 fn detect_frameworks(imports: &[ImportUsage]) -> BTreeSet<String> {

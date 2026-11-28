@@ -1709,18 +1709,20 @@ fn analyze_on_this_thread(
     stats::time_phase("export", || {
         debug_log(options.debug, format_args!("pass=api-discovery"));
         let framework_purls = build_framework_purls(&metadata);
-        report.api_endpoints = discover_api_endpoints(
-            &package_contexts,
-            &analysis_root,
-            &report.imports,
-            &framework_purls,
-        );
+        report.api_endpoints = stats::time_phase("export_api_discovery", || {
+            discover_api_endpoints(
+                &package_contexts,
+                &analysis_root,
+                &report.imports,
+                &framework_purls,
+            )
+        });
         debug_log(options.debug, format_args!("pass=normalize-report"));
-        normalize_report(&mut report);
+        stats::time_phase("export_normalize", || normalize_report(&mut report));
         debug_log(options.debug, format_args!("pass=canonical-names"));
-        report.fill_canonical_names();
+        stats::time_phase("export_canonical_names", || report.fill_canonical_names());
         debug_log(options.debug, format_args!("pass=stats"));
-        report.stats = compute_stats(&report);
+        report.stats = stats::time_phase("export_stats", || compute_stats(&report));
     });
     debug_log(options.debug, format_args!("pass=done"));
     if hygiene_renamed {
