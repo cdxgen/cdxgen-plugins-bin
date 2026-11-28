@@ -1,0 +1,33 @@
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  s_42cab0a30f7a8d::t_95758e3747676d 37-40
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_42cab0a30f7a8d::t_95758e3747676d 490-540
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_42cab0a30f7a8d::t_95758e3747676d 44,1323-1330,1470-1472,2509-2636
+  s_42cab0a30f7a8d::t_8711d52474d941 2637
+thirdparty/rusi/README.md
+  s_42cab0a30f7a8d::t_95758e3747676d 539-542
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  s_42cab0a30f7a8d::t_8b3be70bb28b6f 136-139,143-147,273,282,347,364-367
+  s_42cab0a30f7a8d::t_0fe07e00f67566 133-135,140,142,172,313-314,316,323-325,352
+  s_42cab0a30f7a8d::t_d5d0546bd458b7 130-132,141,148-171,173-272,274-281,283-312,315,317-322,326-346,348-351,353-363,368-454
+  s_42cab0a30f7a8d::t_56512484d6ae72 1-24,28-63,66-74,78-81,91-97,104,106,108,129
+  s_42cab0a30f7a8d::t_d512f8c7edf441 25-27,64-65,75-77,98-103,109-128
+  s_42cab0a30f7a8d::t_1e568ab4ff746f 82-90,105,107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "34eefc966f338e7853fbc4bd44128fc82736ff9c",
+  "prompts": {},
+  "sessions": {
+    "s_42cab0a30f7a8d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_eac63c14-25fc-4d4b-86a4-8407e74fe7b2",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
