@@ -3188,6 +3188,7 @@ mod tests {
         let options = AnalyzeOptionsInput {
             include_dependencies: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             dir: fixture_path("basic-app"),
             backend: "compiler".to_string(),
             analysis_scope: AnalysisScope::Default,

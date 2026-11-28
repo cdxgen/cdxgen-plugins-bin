@@ -327,6 +327,11 @@ pub struct AnalysisOptions {
     /// fully enumerated one.
     #[serde(default = "default_max_call_candidates")]
     pub max_call_candidates: usize,
+    /// The same ceiling for the call sites inside dependency function bodies.
+    /// Present only when the run lowered dependency bodies on demand
+    /// (`--deps --dataflow security-deps`), the one mode that has such sites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dep_call_candidates: Option<usize>,
 }
 
 fn default_max_call_candidates() -> usize {

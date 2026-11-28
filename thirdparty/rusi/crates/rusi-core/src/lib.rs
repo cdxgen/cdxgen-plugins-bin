@@ -32,6 +32,7 @@ use syn::{
 };
 
 mod api_discovery;
+mod body_stage;
 mod cfg;
 mod endpoint_auth;
 mod import_resolution;
@@ -86,21 +87,36 @@ pub struct AnalyzeOptionsInput {
     /// resolved sites (`static`, `trait-impl`, `receiver-typed`,
     /// `higher-order`, `external`) are never capped.
     pub max_call_candidates: usize,
+    /// The same ceiling for the call sites inside dependency function bodies,
+    /// which exist only under `security-deps`.
+    ///
+    /// Reachability follows every emitted edge, so a dependency-internal site
+    /// that fans out to eight candidates pulls eight functions into the body
+    /// stage, each of which fans out in turn. A smaller ceiling for those
+    /// sites keeps the reached set to what a dependency's own calls most
+    /// plausibly name. `0` disables it.
+    pub max_dep_call_candidates: usize,
     /// Also analyze the resolved dependency crates, not just the workspace.
     ///
     /// Dependencies are analyzed at a lighter tier by default: their `lib`
     /// target only, and declarations/imports/impls/usage evidence without
     /// function bodies. That is enough to resolve a workspace call *into* a
-    /// dependency, which is otherwise reported as merely external. Bodies —
-    /// needed for taint to flow *through* a dependency — are collected only
-    /// under the `security-deps` data-flow mode, because a dependency closure is
-    /// typically an order of magnitude larger than the workspace (283 packages
-    /// and 5,913 files against 28 and 375, on wasm-tools 1.247.0).
+    /// dependency, which is otherwise reported as merely external. Bodies,
+    /// which taint needs to flow *through* a dependency, are collected only
+    /// under the `security-deps` data-flow mode, and then only for the
+    /// dependency functions the workspace can reach through the call graph:
+    /// a dependency closure is typically an order of magnitude larger than the
+    /// workspace (283 packages and 5,913 files against 28 and 375, on
+    /// wasm-tools 1.247.0), and most of its functions are never called.
     pub include_dependencies: bool,
 }
 
 /// Default ceiling on edges emitted per ambiguous call site.
 pub const DEFAULT_MAX_CALL_CANDIDATES: usize = 8;
+
+/// Default ceiling on edges emitted per ambiguous call site inside a
+/// dependency function body.
+pub const DEFAULT_MAX_DEP_CALL_CANDIDATES: usize = 4;
 
 impl Default for AnalyzeOptionsInput {
     fn default() -> Self {
@@ -114,6 +130,7 @@ impl Default for AnalyzeOptionsInput {
             include_tests: false,
             debug: false,
             max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+            max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             include_dependencies: false,
         }
     }
@@ -1046,9 +1063,25 @@ const KNOWN_PASSTHROUGH_NAMES: &[&str] = &[
     "repeat",
 ];
 
-fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPattern> {
+///
+/// Whether a method forwards its arguments is read from bodies, so a record
+/// without one is skipped. What names a method as a candidate for it is its
+/// declaration alone (a receiver and a name on the allow-list), and the
+/// declaration is there without a body, so with `declared_methods` the
+/// candidate list is read from every record while the use counts still come
+/// from the bodies there are. This is what keeps a dependency method the
+/// workspace calls a candidate when the body stage has not lowered the
+/// dependency function that happens to use its name first.
+fn discover_auto_passthroughs(
+    functions: &[FunctionRecord],
+    declared_methods: bool,
+) -> Vec<DataFlowPattern> {
     // Same reason data flow skips them: a body-less record cannot be read as
     // "does not pass its argument through".
+    let declarations: Vec<&FunctionRecord> = functions
+        .iter()
+        .filter(|function| function.has_body || declared_methods)
+        .collect();
     let functions: Vec<&FunctionRecord> = functions
         .iter()
         .filter(|function| function.has_body)
@@ -1061,7 +1094,7 @@ fn discover_auto_passthroughs(functions: &[FunctionRecord]) -> Vec<DataFlowPatte
         .copied()
         .collect::<HashSet<_>>();
 
-    for function in &functions {
+    for function in &declarations {
         if let Some(receiver_type) = &function.receiver_type {
             let has_self_receiver = receiver_type.contains("Self")
                 || receiver_type.contains("&Self")
@@ -1178,6 +1211,8 @@ struct AnalyzedFile {
     /// ceiling is applied after the pass, in path order, from these sums.
     macro_expansion_work: usize,
     static_initializers: Vec<StaticInitializer>,
+    /// The names of the file's `static` items.
+    static_names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1276,6 +1311,15 @@ fn analyze_on_this_thread(
         .iter()
         .map(|plan| plan.package_ctx.clone())
         .collect();
+    // Dependency bodies are lowered on demand, from the functions the workspace
+    // reaches, when dependencies are analysed for taint.
+    let on_demand_bodies =
+        options.include_dependencies && options.data_flow_mode == DATAFLOW_SECURITY_DEPS;
+    let workspace_packages: HashSet<String> = package_contexts
+        .iter()
+        .filter(|ctx| ctx.workspace_member)
+        .map(|ctx| ctx.crate_name.clone())
+        .collect();
     let mut report = Report {
         schema_version: SCHEMA_VERSION.to_string(),
         tool: ToolInfo {
@@ -1297,6 +1341,7 @@ fn analyze_on_this_thread(
             data_flow_mode: options.data_flow_mode.clone(),
             include_tests: options.include_tests,
             max_call_candidates: options.max_call_candidates,
+            max_dep_call_candidates: on_demand_bodies.then_some(options.max_dep_call_candidates),
         },
         modules: package_contexts
             .iter()
@@ -1355,10 +1400,10 @@ fn analyze_on_this_thread(
                 .collect(),
         });
 
-        // Workspace code always gets bodies. A dependency gets them only in
-        // `security-deps` mode, where taint is meant to flow through it.
-        let collect_bodies =
-            plan.package_ctx.workspace_member || options.data_flow_mode == DATAFLOW_SECURITY_DEPS;
+        // Workspace code always gets bodies. A dependency gets none in this
+        // pass: under `security-deps`, where taint is meant to flow through
+        // it, the body stage lowers the functions the workspace reaches.
+        let collect_bodies = plan.package_ctx.workspace_member;
         let shared_ctx = std::sync::Arc::new(package_ctx.clone());
         let shared_evaluator = std::sync::Arc::new(plan.evaluator.clone());
         for (index, file) in plan.module_tree.files.iter().enumerate() {
@@ -1392,7 +1437,7 @@ fn analyze_on_this_thread(
     });
     macro_scope_table.replace_ledger(macro_expand::WorkLedger::unbounded());
     let macro_table = std::sync::Arc::new(macro_scope_table);
-    let mut analyzed_files = stats::time_phase("parse", || {
+    let (mut analyzed_files, expansion_decisions) = stats::time_phase("parse", || {
         analyze_files_in_path_order(
             &analysis_tasks,
             &analysis_root,
@@ -1401,17 +1446,37 @@ fn analyze_on_this_thread(
             &mut diagnostics,
         )
     });
-    // Macro resolution was the last reader of the scope table. Its
-    // definitions cover every analyzed crate, so letting it go here keeps
-    // them out of the report's memory for the rest of the run.
+    // Macro resolution was the last reader of the scope table, except for the
+    // body stage, which reads again the files that hold a reached dependency
+    // function. Its definitions cover every analyzed crate, so everything else
+    // lets them go here to keep them out of the report's memory for the rest
+    // of the run.
     drop(macro_table);
-    // The task list and the kept texts served the analysis pass alone.
-    drop(analysis_tasks);
+    let body_stage_kept = on_demand_bodies.then_some((analysis_tasks, expansion_decisions));
     drop(file_texts);
     debug_log(options.debug, format_args!("pass=import-resolution"));
-    let unresolved_globs =
+    let resolved_imports =
         stats::time_phase("import_resolution", || resolve_imports(&mut analyzed_files));
-    for glob in unresolved_globs {
+    // The files that declare a `static`, by the static's name, for the
+    // dependencies only: the workspace's initializers were read with its
+    // bodies.
+    let mut static_files: HashMap<String, Vec<String>> = HashMap::new();
+    if on_demand_bodies {
+        for analyzed in &analyzed_files {
+            if workspace_packages.contains(&analyzed.file.package_path) {
+                continue;
+            }
+            for name in &analyzed.static_names {
+                static_files
+                    .entry(name.clone())
+                    .or_default()
+                    .push(analyzed.file.path.clone());
+            }
+        }
+    }
+    let body_stage_inputs = body_stage_kept
+        .map(|(tasks, decisions)| (tasks, decisions, resolved_imports.resolutions, static_files));
+    for glob in resolved_imports.unexpanded_globs {
         diagnostics.push(Diagnostic {
             kind: "import-resolution".to_string(),
             message: format!(
@@ -1596,7 +1661,51 @@ fn analyze_on_this_thread(
     stats::work()
         .functions
         .fetch_add(function_count as u64, std::sync::atomic::Ordering::Relaxed);
-    let fallback_call_graph = if options.call_graph_mode != "none" {
+    let mut on_demand_call_graph = None;
+    if let Some((tasks, decisions, import_resolutions, static_files)) = body_stage_inputs {
+        debug_log(
+            options.debug,
+            format_args!("pass=body-stage functions={}", all_functions.len()),
+        );
+        let outcome = stats::time_phase("body_stage", || {
+            body_stage::run(
+                &body_stage::BodyStageInput {
+                    tasks: &tasks,
+                    analysis_root: &analysis_root,
+                    decisions: &decisions,
+                    import_resolutions: &import_resolutions,
+                    trait_index: &trait_index,
+                    field_types: &field_types,
+                    field_element_types: &field_element_types,
+                    local_types: &local_types,
+                    type_scopes: &type_scopes,
+                    workspace_packages: &workspace_packages,
+                    static_files: &static_files,
+                    max_call_candidates: options.max_call_candidates,
+                    max_dep_call_candidates: options.max_dep_call_candidates,
+                    with_call_graph: options.call_graph_mode != "none",
+                    debug: options.debug,
+                },
+                std::mem::take(&mut all_functions),
+                std::mem::take(&mut static_initializers),
+            )
+        });
+        all_functions = outcome.functions;
+        static_initializers = outcome.static_initializers;
+        on_demand_call_graph = outcome.call_graph;
+        stats::record_body_stage(serde_json::json!({
+            "rounds": outcome.summary.rounds,
+            "dependency_functions": outcome.summary.dependency_functions,
+            "reached_functions": outcome.summary.reached_functions,
+            "files_lowered": outcome.summary.files_lowered,
+            "distinct_files_lowered": outcome.summary.distinct_files_lowered,
+            "unmatched_functions": outcome.summary.unmatched_functions,
+            "extra_functions": outcome.summary.extra_functions,
+        }));
+    }
+    let fallback_call_graph = if on_demand_call_graph.is_some() {
+        on_demand_call_graph
+    } else if options.call_graph_mode != "none" {
         debug_log(
             options.debug,
             format_args!("pass=stable-callgraph functions={}", all_functions.len()),
@@ -1626,7 +1735,7 @@ fn analyze_on_this_thread(
             merge_pattern_sets(&mut dataflow_patterns, custom_patterns);
         }
         let auto_passthroughs = stats::time_phase("auto_passthroughs", || {
-            discover_auto_passthroughs(&all_functions)
+            discover_auto_passthroughs(&all_functions, on_demand_bodies)
         });
         if !auto_passthroughs.is_empty() {
             merge_pattern_sets(
@@ -1657,6 +1766,11 @@ fn analyze_on_this_thread(
             // records; the data-flow pass takes them over and keeps the ones
             // with a body.
             std::mem::take(&mut all_functions),
+            if on_demand_bodies {
+                BodilessRecords::Declared
+            } else {
+                BodilessRecords::Ignored
+            },
             &static_initializers,
             dataflow_patterns,
             &field_types,
@@ -2214,6 +2328,7 @@ struct PackageAnalysisPlan {
 /// files of the same packages, and a cloned evaluator carries the whole
 /// resolved cfg set (host atoms plus the package's features) on every one
 /// of them.
+#[derive(Clone)]
 struct FileAnalysisTask {
     package_ctx: std::sync::Arc<PackageContext>,
     evaluator: std::sync::Arc<CfgEvaluator>,
@@ -2345,7 +2460,7 @@ fn plan_packages(
 /// Resolves imports per package and rewrites call targets through the resulting
 /// alias table, so calls made through glob imports, renamed imports, and
 /// `pub use` facades name the module that actually declares the callee.
-fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> Vec<String> {
+fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> ResolvedImports {
     let mut declarations_by_package: HashMap<String, Vec<Declaration>> = HashMap::new();
     let mut use_records_by_package: HashMap<String, Vec<UseRecord>> = HashMap::new();
     for analyzed in analyzed_files.iter() {
@@ -2379,52 +2494,72 @@ fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> Vec<String> {
     }
 
     for analyzed in analyzed_files.iter_mut() {
-        let Some(resolution) = resolutions.get(&analyzed.crate_path) else {
-            continue;
-        };
-        let module_path = analyzed.module_path.clone();
-        for initializer in &mut analyzed.static_initializers {
-            rewrite_expr_paths(&mut initializer.value, resolution, &module_path);
+        apply_import_resolution(analyzed, &resolutions);
+    }
+
+    ResolvedImports {
+        unexpanded_globs: unexpanded_globs.into_iter().collect(),
+        resolutions,
+    }
+}
+
+/// What import resolution produced: the globs it could not expand, and the
+/// per-crate resolutions, which the body stage applies to the files it reads
+/// again.
+struct ResolvedImports {
+    unexpanded_globs: Vec<String>,
+    resolutions: HashMap<String, ImportResolution>,
+}
+
+/// Rewrites the call targets, paths and parameter types of one file's
+/// functions and static initializers through the resolution of its crate.
+fn apply_import_resolution(
+    analyzed: &mut AnalyzedFile,
+    resolutions: &HashMap<String, ImportResolution>,
+) {
+    let Some(resolution) = resolutions.get(&analyzed.crate_path) else {
+        return;
+    };
+    let module_path = analyzed.module_path.clone();
+    for initializer in &mut analyzed.static_initializers {
+        rewrite_expr_paths(&mut initializer.value, resolution, &module_path);
+    }
+    for function in &mut analyzed.functions {
+        for call in &mut function.direct_calls {
+            if let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text) {
+                call.callee_text = resolved;
+            }
+            if let Some(parts) = &mut call.qualified_trait_call {
+                // A trait argument that names a local type keeps its
+                // spelling (`ApiCtx`), so only the leading path of each
+                // part is resolved.
+                if let Some(self_type) = &mut parts.self_type {
+                    rewrite_type_head(self_type, resolution, &module_path);
+                }
+                rewrite_type_head(&mut parts.trait_with_args, resolution, &module_path);
+            }
+            if let Some(receiver_expr) = &mut call.receiver_expr {
+                rewrite_expr_paths(receiver_expr, resolution, &module_path);
+            }
         }
-        for function in &mut analyzed.functions {
-            for call in &mut function.direct_calls {
-                if let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text) {
-                    call.callee_text = resolved;
-                }
-                if let Some(parts) = &mut call.qualified_trait_call {
-                    // A trait argument that names a local type keeps its
-                    // spelling (`ApiCtx`), so only the leading path of each
-                    // part is resolved.
-                    if let Some(self_type) = &mut parts.self_type {
-                        rewrite_type_head(self_type, resolution, &module_path);
-                    }
-                    rewrite_type_head(&mut parts.trait_with_args, resolution, &module_path);
-                }
-                if let Some(receiver_expr) = &mut call.receiver_expr {
-                    rewrite_expr_paths(receiver_expr, resolution, &module_path);
-                }
+        for operation in &mut function.operations {
+            rewrite_operation_paths(operation, resolution, &module_path);
+        }
+        // Extractor types are usually imported (`use axum::extract::Query;`
+        // then `q: Query<..>`), and the HTTP source table names them by
+        // their full path, so a parameter's type is matched again with its
+        // leading path resolved through the file's imports.
+        for (index, ty) in function.param_types.iter().enumerate() {
+            if function.param_source_categories.contains_key(&index) {
+                continue;
             }
-            for operation in &mut function.operations {
-                rewrite_operation_paths(operation, resolution, &module_path);
-            }
-            // Extractor types are usually imported (`use axum::extract::Query;`
-            // then `q: Query<..>`), and the HTTP source table names them by
-            // their full path, so a parameter's type is matched again with its
-            // leading path resolved through the file's imports.
-            for (index, ty) in function.param_types.iter().enumerate() {
-                if function.param_source_categories.contains_key(&index) {
-                    continue;
-                }
-                if let Some(resolved) = resolved_type_text(resolution, &module_path, ty)
-                    && let Some(category) = infer_param_source_categories(&[resolved]).remove(&0)
-                {
-                    function.param_source_categories.insert(index, category);
-                }
+            if let Some(resolved) = resolved_type_text(resolution, &module_path, ty)
+                && let Some(category) = infer_param_source_categories(&[resolved]).remove(&0)
+            {
+                function.param_source_categories.insert(index, category);
             }
         }
     }
-
-    unexpanded_globs.into_iter().collect()
 }
 
 /// A type's text with its leading path resolved through the imports in scope:
@@ -2701,7 +2836,7 @@ fn analyze_files_in_path_order(
     file_texts: &FileTexts,
     macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<AnalyzedFile> {
+) -> (Vec<AnalyzedFile>, ExpansionDecisions) {
     let mut tasks: Vec<(String, &FileAnalysisTask)> = analysis_tasks
         .iter()
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
@@ -2710,7 +2845,14 @@ fn analyze_files_in_path_order(
     let analyze = |path: &str,
                    task: &FileAnalysisTask,
                    table: &std::sync::Arc<macro_expand::MacroScopeTable>| {
-        analyze_file(task, analysis_root, file_texts, table).map_err(|error| {
+        analyze_file(
+            task,
+            analysis_root,
+            file_texts,
+            table,
+            stats::FileWorkPhase::Analysis,
+        )
+        .map_err(|error| {
             // Boxed so the per-file result stays small: a parse failure is
             // the rare path, while every successfully analyzed file would
             // otherwise carry the unused Diagnostic's footprint.
@@ -2749,13 +2891,18 @@ fn analyze_files_in_path_order(
         }
         cumulative += work;
     }
+    let mut decisions = ExpansionDecisions {
+        open: macro_table.clone(),
+        cut: None,
+    };
     if let Some((cut_index, before_cut)) = cut {
-        let mut cut_table = (**macro_table).clone();
-        cut_table.replace_ledger(macro_expand::WorkLedger::pre_charged(before_cut));
-        let mut closed_table = (**macro_table).clone();
-        closed_table.replace_ledger(macro_expand::WorkLedger::closed());
-        let cut_table = std::sync::Arc::new(cut_table);
-        let closed_table = std::sync::Arc::new(closed_table);
+        let expansion_cut = ExpansionCut {
+            path: tasks[cut_index].0.clone(),
+            before_cut,
+        };
+        let cut_table = std::sync::Arc::new(decisions.cut_table(&expansion_cut));
+        let closed_table = std::sync::Arc::new(decisions.closed_table());
+        decisions.cut = Some(expansion_cut);
         // The texts discovery kept were taken by the first pass where it ran,
         // so the repair re-reads the files it re-analyses.
         let repaired = stats::time_phase("expansion_repair", || {
@@ -2784,7 +2931,57 @@ fn analyze_files_in_path_order(
         }
     }
     parsed.sort_by(|left, right| left.file.path.cmp(&right.file.path));
-    parsed
+    (parsed, decisions)
+}
+
+/// The macro table state each file was analysed with, so a file read again
+/// later expands what it expanded the first time.
+///
+/// The files before the file where the analysis-wide ceiling was crossed
+/// expanded under the table the pass was given, the file itself under a table
+/// charged with the work before it, and the files after it under a table that
+/// expands nothing. Paths compare as the pass sorted them. A table's ledger
+/// counts the work charged to it, so the table for the cut file is built
+/// again for each reading: one that an earlier reading had charged past the
+/// ceiling would expand nothing.
+struct ExpansionDecisions {
+    open: std::sync::Arc<macro_expand::MacroScopeTable>,
+    cut: Option<ExpansionCut>,
+}
+
+struct ExpansionCut {
+    /// The relative path of the file where the ceiling was crossed.
+    path: String,
+    /// The expansion work of the files before it, in path order.
+    before_cut: usize,
+}
+
+impl ExpansionDecisions {
+    /// A table for the file at `cut`, charged with the work before it.
+    fn cut_table(&self, cut: &ExpansionCut) -> macro_expand::MacroScopeTable {
+        let mut table = (*self.open).clone();
+        table.replace_ledger(macro_expand::WorkLedger::pre_charged(cut.before_cut));
+        table
+    }
+
+    /// A table that expands nothing, for the files after the cut.
+    fn closed_table(&self) -> macro_expand::MacroScopeTable {
+        let mut table = (*self.open).clone();
+        table.replace_ledger(macro_expand::WorkLedger::closed());
+        table
+    }
+
+    /// The table the file at the relative path `path` was analysed with.
+    fn table_for(&self, path: &str) -> std::sync::Arc<macro_expand::MacroScopeTable> {
+        match &self.cut {
+            Some(cut) => match path.cmp(cut.path.as_str()) {
+                std::cmp::Ordering::Less => self.open.clone(),
+                std::cmp::Ordering::Equal => std::sync::Arc::new(self.cut_table(cut)),
+                std::cmp::Ordering::Greater => std::sync::Arc::new(self.closed_table()),
+            },
+            None => self.open.clone(),
+        }
+    }
 }
 
 /// Analyzes one file from the text discovery read, parsing it here so the
@@ -2794,6 +2991,7 @@ fn analyze_file(
     root: &Path,
     texts: &FileTexts,
     macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
+    phase: stats::FileWorkPhase,
 ) -> Result<AnalyzedFile> {
     let FileAnalysisTask {
         package_ctx,
@@ -2811,14 +3009,14 @@ fn analyze_file(
     let source = match texts.take(*source_slot) {
         Some(source) => source,
         None => {
-            stats::FileWorkPhase::Analysis.count_read();
+            phase.count_read();
             fs::read_to_string(file_path)
                 .with_context(|| format!("failed to read {}", file_path.display()))?
         }
     };
     let syntax = syn::parse_file(&source)
         .with_context(|| format!("failed to parse {}", file_path.display()))?;
-    stats::FileWorkPhase::Analysis.count_parsed();
+    phase.count_parsed();
     let relative_file_path = relative_display_path(root, file_path);
     let file_ctx = FileContext {
         package_name: package_ctx.package_name.clone(),
@@ -2875,6 +3073,7 @@ fn analyze_file(
         hygiene_renamed: collector.hygiene_renamed,
         macro_expansion_work: collector.file_work,
         static_initializers: collector.static_initializers,
+        static_names: collector.static_names,
     })
 }
 
@@ -2928,6 +3127,11 @@ struct SourceCollector {
     macro_diagnostics: Vec<Diagnostic>,
     hygiene_renamed: bool,
     static_initializers: Vec<StaticInitializer>,
+    /// The names of the `static` items in the file, kept whether or not
+    /// bodies are collected. The initializers are kept only with bodies, and
+    /// the body stage uses the names to find the file whose initializer a
+    /// reached function reads.
+    static_names: Vec<String>,
     /// Whether to record function bodies (operations and direct calls).
     ///
     /// Off for a dependency at the lighter tier: its declarations, imports,
@@ -3469,6 +3673,7 @@ impl SourceCollector {
             macro_diagnostics: Vec::new(),
             hygiene_renamed: false,
             static_initializers: Vec::new(),
+            static_names: Vec::new(),
             macro_table,
             expansion_stack: Vec::new(),
             expansion_counter: 0,
@@ -4909,6 +5114,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     package_path: self.file_ctx.package_path.clone(),
                 });
             }
+            Item::Static(item) => self.static_names.push(item.ident.to_string()),
             Item::Enum(item) => {
                 self.push_declaration(
                     &item.ident.to_string(),
@@ -7522,130 +7728,244 @@ fn build_trait_impl_index(analyzed_files: &[AnalyzedFile]) -> TraitImplIndex {
     }
 }
 
-fn build_call_graph(
-    functions: &[FunctionRecord],
-    trait_index: &TraitImplIndex,
-    field_types: &HashMap<String, String>,
-    field_element_types: &HashMap<String, String>,
-    local_types: &HashSet<String>,
-    type_scopes: &HashMap<String, TypeScope>,
-    max_call_candidates: usize,
-) -> CallGraph {
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
-    let mut diagnostics = Vec::new();
-    // Ambiguous call sites whose candidate list was truncated, reported once in
-    // aggregate: one diagnostic per site would itself be tens of thousands of
-    // records on a large workspace.
-    let mut truncated_sites = 0usize;
-    let mut truncated_candidates = 0usize;
-    let local_index = build_local_position_index(functions);
-    let return_types = ReturnTypeIndex::build(functions);
-    let mut seen_nodes = HashSet::new();
-    // Per-function receiver-type bindings cache (P1.2). Computed lazily inside
-    // the loop because most functions never benefit (no method calls).
-    let mut type_bindings_cache: HashMap<String, HashMap<String, String>> = HashMap::new();
+/// Everything call resolution reads that is built from the whole set of
+/// function records rather than from one caller: the name indexes, the id
+/// handles, the per-record name facts, and the trait-impl candidate lists as
+/// handles.
+///
+/// The records are borrowed, so the tables describe one fixed list of
+/// declarations. A record's body does not enter any of them, which is what
+/// lets the body stage resolve the calls of a function whose body arrives
+/// after the tables were built.
+struct CallResolutionTables<'a> {
+    local_index: HashMap<String, Vec<u32>>,
+    return_types: ReturnTypeIndex,
+    interner: FunctionIdInterner<'a>,
+    name_facts: Vec<FunctionNameFacts<'a>>,
+    trait_method_candidates: HashMap<&'a str, std::sync::Arc<Vec<u32>>>,
+    blanket_method_candidates: HashMap<&'a str, std::sync::Arc<Vec<u32>>>,
+    trait_dispatch_sets: HashMap<&'a str, std::sync::Arc<HashSet<u32>>>,
+    /// A candidate's decl id back to its qualified name, so truncated
+    /// candidate lists sort by it.
+    id_to_qualified: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> CallResolutionTables<'a> {
+    fn build(functions: &'a [FunctionRecord], trait_index: &'a TraitImplIndex) -> Self {
+        let local_index = build_local_position_index(functions);
+        let return_types = ReturnTypeIndex::build(functions);
+        // The resolution paths carry id handles; the interner holds their
+        // texts and the position of each id that names a record.
+        let interner = FunctionIdInterner::build(functions, trait_index);
+        let name_facts = build_function_name_facts(functions);
+        // The trait indexes are read by method and trait name; their id lists
+        // are interned once here instead of per call site.
+        let trait_method_candidates: HashMap<&str, std::sync::Arc<Vec<u32>>> = trait_index
+            .method_to_impls
+            .iter()
+            .map(|(method, ids)| {
+                (
+                    method.as_str(),
+                    std::sync::Arc::new(ids.iter().map(|id| interner.handle_of(id)).collect()),
+                )
+            })
+            .collect();
+        let blanket_method_candidates: HashMap<&str, std::sync::Arc<Vec<u32>>> = trait_index
+            .blanket_method_to_impls
+            .iter()
+            .map(|(method, ids)| {
+                (
+                    method.as_str(),
+                    std::sync::Arc::new(ids.iter().map(|id| interner.handle_of(id)).collect()),
+                )
+            })
+            .collect();
+        let trait_dispatch_sets: HashMap<&str, std::sync::Arc<HashSet<u32>>> = trait_index
+            .trait_to_impl_methods
+            .iter()
+            .map(|(trait_name, ids)| {
+                (
+                    trait_name.as_str(),
+                    std::sync::Arc::new(
+                        ids.iter()
+                            .map(|id| interner.handle_of(id))
+                            .collect::<HashSet<u32>>(),
+                    ),
+                )
+            })
+            .collect();
+        let id_to_qualified: HashMap<&str, &str> = functions
+            .iter()
+            .map(|f| {
+                (
+                    f.declaration.id.as_str(),
+                    f.declaration.qualified_name.as_str(),
+                )
+            })
+            .collect();
+        Self {
+            local_index,
+            return_types,
+            interner,
+            name_facts,
+            trait_method_candidates,
+            blanket_method_candidates,
+            trait_dispatch_sets,
+            id_to_qualified,
+        }
+    }
+}
+
+/// The ceilings on the candidate edges one ambiguous call site emits: one for
+/// call sites in workspace functions, one for call sites in dependency
+/// functions. Only a dependency function that has a body has call sites, so
+/// without `security-deps` the second never applies.
+struct CandidateCaps<'a> {
+    workspace: usize,
+    dependency: usize,
+    /// The crate names of the workspace's own packages. `None` applies the
+    /// workspace ceiling to every call site.
+    workspace_packages: Option<&'a HashSet<String>>,
+}
+
+impl CandidateCaps<'_> {
+    fn of(&self, function: &FunctionRecord) -> (usize, bool) {
+        match self.workspace_packages {
+            Some(packages) if !packages.contains(&function.package_path) => (self.dependency, true),
+            _ => (self.workspace, false),
+        }
+    }
+}
+
+/// Builds the call graph one function at a time.
+///
+/// [`build_call_graph`] feeds it every record. The body stage feeds it each
+/// dependency function as its body arrives, and reads back the functions the
+/// emitted edges name, which is how it finds the next functions to lower.
+struct CallGraphBuilder<'a> {
+    functions: &'a [FunctionRecord],
+    tables: CallResolutionTables<'a>,
+    trait_index: &'a TraitImplIndex,
+    field_types: &'a HashMap<String, String>,
+    field_element_types: &'a HashMap<String, String>,
+    local_types: &'a HashSet<String>,
+    type_scopes: &'a HashMap<String, TypeScope>,
+    caps: CandidateCaps<'a>,
+    method_candidates_cache: HashMap<String, MethodCandidates>,
+    // Per-function receiver-type bindings, keyed by declaration id, so two
+    // records that share an id (one function under two cfg gates) read the
+    // bindings the first of them produced. Computed lazily because most
+    // functions never benefit (no method calls).
+    type_bindings_cache: HashMap<String, HashMap<String, String>>,
     // Element types of a function's own bindings, consulted when an indexed
     // receiver (`stores[i]`) dispatches on the element rather than the
     // container.
-    let mut element_bindings_cache: HashMap<String, HashMap<String, String>> = HashMap::new();
-    // Bindings whose written type is a trait object, per function. Only these
-    // may take the `dyn` dispatch path — the same reduced token also stands for
-    // an `impl Trait` parameter, which dispatches statically. The written type
+    element_bindings_cache: HashMap<String, HashMap<String, String>>,
+    // Bindings whose written type is a trait object. Only these may take the
+    // `dyn` dispatch path: the same reduced token also stands for an
+    // `impl Trait` parameter, which dispatches statically. The written type
     // text travels alongside, because its generic arguments are what
     // disambiguates the impls of the trait.
-    let mut dyn_bindings_cache: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut dyn_type_texts_cache: HashMap<String, HashMap<String, String>> = HashMap::new();
-    // The resolution paths carry id handles; the interner holds their texts
-    // and the position of each id that names a record.
-    let interner = FunctionIdInterner::build(functions, trait_index);
-    let name_facts = build_function_name_facts(functions);
-    // The trait indexes are read by method and trait name; their id lists
-    // are interned once here instead of per call site.
-    let trait_method_candidates: HashMap<&str, std::sync::Arc<Vec<u32>>> = trait_index
-        .method_to_impls
-        .iter()
-        .map(|(method, ids)| {
-            (
-                method.as_str(),
-                std::sync::Arc::new(ids.iter().map(|id| interner.handle_of(id)).collect()),
-            )
-        })
-        .collect();
-    let blanket_method_candidates: HashMap<&str, std::sync::Arc<Vec<u32>>> = trait_index
-        .blanket_method_to_impls
-        .iter()
-        .map(|(method, ids)| {
-            (
-                method.as_str(),
-                std::sync::Arc::new(ids.iter().map(|id| interner.handle_of(id)).collect()),
-            )
-        })
-        .collect();
-    let trait_dispatch_sets: HashMap<&str, std::sync::Arc<HashSet<u32>>> = trait_index
-        .trait_to_impl_methods
-        .iter()
-        .map(|(trait_name, ids)| {
-            (
-                trait_name.as_str(),
-                std::sync::Arc::new(
-                    ids.iter()
-                        .map(|id| interner.handle_of(id))
-                        .collect::<HashSet<u32>>(),
-                ),
-            )
-        })
-        .collect();
-    // Resolve a candidate's decl id back to its qualified name so truncated
-    // candidate lists sort by it as they did. Built once.
-    let id_to_qualified: HashMap<&str, &str> = functions
-        .iter()
-        .map(|f| {
-            (
-                f.declaration.id.as_str(),
-                f.declaration.qualified_name.as_str(),
-            )
-        })
-        .collect();
-    let context = ResolutionContext {
-        local_index: &local_index,
-        trait_index,
-        trait_method_candidates: &trait_method_candidates,
-        blanket_method_candidates: &blanket_method_candidates,
-        trait_dispatch_sets: &trait_dispatch_sets,
-        interner: &interner,
-        name_facts: &name_facts,
-        field_types,
-        field_element_types,
-        return_types: &return_types,
-        local_types,
-    };
-    let mut method_candidates_cache: HashMap<String, MethodCandidates> = HashMap::new();
-    let no_type_scope = TypeScope::default();
+    dyn_bindings_cache: HashMap<String, HashSet<String>>,
+    dyn_type_texts_cache: HashMap<String, HashMap<String, String>>,
+    nodes: Vec<CallGraphNode>,
+    edges: Vec<CallGraphEdge>,
+    diagnostics: Vec<Diagnostic>,
+    seen_nodes: HashSet<String>,
+    // Ambiguous call sites whose candidate list was truncated, reported once
+    // in aggregate: one diagnostic per site would itself be tens of
+    // thousands of records on a large workspace.
+    truncated_sites: usize,
+    truncated_candidates: usize,
+    dependency_truncated_sites: usize,
+    dependency_truncated_candidates: usize,
+}
 
-    // Helper closures borrow `nodes`/`seen_nodes` mutably, so they live inline.
-    for function in functions {
-        if seen_nodes.insert(function.declaration.id.clone()) {
-            nodes.push(CallGraphNode {
-                id: function.declaration.id.clone(),
-                name: function.declaration.name.clone(),
-                qualified_name: function.declaration.qualified_name.clone(),
-                canonical_name: rusi_schema::canonical_name(&function.declaration.qualified_name),
-                kind: function.declaration.kind.clone(),
-                package_path: function.package_path.clone(),
-                purl: String::new(),
-                file_path: function.file_path.clone(),
-                local: true,
-                external: false,
-                receiver: function.declaration.receiver.clone(),
-                position: function.declaration.position.clone(),
-            });
+impl<'a> CallGraphBuilder<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        functions: &'a [FunctionRecord],
+        trait_index: &'a TraitImplIndex,
+        field_types: &'a HashMap<String, String>,
+        field_element_types: &'a HashMap<String, String>,
+        local_types: &'a HashSet<String>,
+        type_scopes: &'a HashMap<String, TypeScope>,
+        caps: CandidateCaps<'a>,
+    ) -> Self {
+        Self {
+            functions,
+            tables: CallResolutionTables::build(functions, trait_index),
+            trait_index,
+            field_types,
+            field_element_types,
+            local_types,
+            type_scopes,
+            caps,
+            method_candidates_cache: HashMap::new(),
+            type_bindings_cache: HashMap::new(),
+            element_bindings_cache: HashMap::new(),
+            dyn_bindings_cache: HashMap::new(),
+            dyn_type_texts_cache: HashMap::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            diagnostics: Vec::new(),
+            seen_nodes: HashSet::new(),
+            truncated_sites: 0,
+            truncated_candidates: 0,
+            dependency_truncated_sites: 0,
+            dependency_truncated_candidates: 0,
         }
+    }
+
+    /// Resolves the calls of `function` and records their edges. Every record
+    /// that emitted an edge to a function record appends that record's
+    /// position to `targets`, when the caller asked for them.
+    fn add_function(&mut self, function: &FunctionRecord, mut targets: Option<&mut Vec<usize>>) {
+        let (max_call_candidates, in_dependency) = self.caps.of(function);
+        let Self {
+            tables,
+            trait_index,
+            field_types,
+            field_element_types,
+            local_types,
+            type_scopes,
+            method_candidates_cache,
+            type_bindings_cache,
+            element_bindings_cache,
+            dyn_bindings_cache,
+            dyn_type_texts_cache,
+            nodes,
+            edges,
+            diagnostics,
+            seen_nodes,
+            truncated_sites,
+            truncated_candidates,
+            dependency_truncated_sites,
+            dependency_truncated_candidates,
+            ..
+        } = self;
+        let return_types = &tables.return_types;
+        let interner = &tables.interner;
+        let id_to_qualified = &tables.id_to_qualified;
+        let context = ResolutionContext {
+            local_index: &tables.local_index,
+            trait_index,
+            trait_method_candidates: &tables.trait_method_candidates,
+            blanket_method_candidates: &tables.blanket_method_candidates,
+            trait_dispatch_sets: &tables.trait_dispatch_sets,
+            interner,
+            name_facts: &tables.name_facts,
+            field_types,
+            field_element_types,
+            return_types,
+            local_types,
+        };
+        let no_type_scope = TypeScope::default();
 
         let bindings = type_bindings_cache
             .entry(function.declaration.id.clone())
             .or_insert_with(|| {
-                infer_type_bindings(function, field_types, field_element_types, &return_types)
+                infer_type_bindings(function, field_types, field_element_types, return_types)
             });
         let element_bindings = element_bindings_cache
             .entry(function.declaration.id.clone())
@@ -7672,7 +7992,7 @@ fn build_call_graph(
                 dyn_bindings,
                 dyn_type_texts,
                 &function.generic_params,
-                &mut method_candidates_cache,
+                method_candidates_cache,
             );
 
             if candidates.is_empty() {
@@ -7797,15 +8117,25 @@ fn build_call_graph(
                 &candidates,
                 max_call_candidates,
                 &function.declaration.qualified_name,
-                &interner,
-                &id_to_qualified,
+                interner,
+                id_to_qualified,
             );
             let emitted_count = emitted.len();
             if emitted_count < candidate_count {
-                truncated_sites += 1;
-                truncated_candidates += candidate_count - emitted_count;
+                if in_dependency {
+                    *dependency_truncated_sites += 1;
+                    *dependency_truncated_candidates += candidate_count - emitted_count;
+                } else {
+                    *truncated_sites += 1;
+                    *truncated_candidates += candidate_count - emitted_count;
+                }
             }
             for candidate in emitted {
+                if let Some(targets) = targets.as_deref_mut()
+                    && let Some(position) = interner.position(candidate.target_id)
+                {
+                    targets.push(position);
+                }
                 let target_id = interner.id(candidate.target_id);
                 edges.push(CallGraphEdge {
                     id: stable_id(
@@ -7843,41 +8173,117 @@ fn build_call_graph(
         }
     }
 
-    if truncated_sites > 0 {
-        diagnostics.push(Diagnostic {
-            kind: "resolution".to_string(),
-            message: format!(
-                "{truncated_sites} ambiguous call sites were truncated to at most \
-                 {max_call_candidates} candidate edges each, dropping {truncated_candidates} \
-                 over-approximated edges; affected edges carry candidateCount and \
-                 candidatesTruncated. Raise --max-call-candidates (0 disables the cap) to emit \
-                 the full candidate set"
-            ),
-            package_path: None,
-            file_path: None,
-            position: None,
-        });
+    /// Adds the node of a function, if the graph has none for it yet.
+    fn add_node(&mut self, function: &FunctionRecord) {
+        if self.seen_nodes.insert(function.declaration.id.clone()) {
+            self.nodes.push(CallGraphNode {
+                id: function.declaration.id.clone(),
+                name: function.declaration.name.clone(),
+                qualified_name: function.declaration.qualified_name.clone(),
+                canonical_name: rusi_schema::canonical_name(&function.declaration.qualified_name),
+                kind: function.declaration.kind.clone(),
+                package_path: function.package_path.clone(),
+                purl: String::new(),
+                file_path: function.file_path.clone(),
+                local: true,
+                external: false,
+                receiver: function.declaration.receiver.clone(),
+                position: function.declaration.position.clone(),
+            });
+        }
     }
 
-    nodes.sort_by(|left, right| left.id.cmp(&right.id));
-    edges.sort_by(|left, right| left.id.cmp(&right.id));
-    // Collapse edges that are identical in every field. A repeated identical
-    // edge carries no information, and some source shapes (a closure body
-    // reachable by more than one traversal path) still emit one call twice.
-    // Sorting by id first puts any duplicates adjacent.
-    edges.dedup_by(|left, right| left == right);
-    diagnostics.sort_by(|left, right| left.message.cmp(&right.message));
+    /// Adds a node for every record and returns the finished graph.
+    fn finish(mut self) -> CallGraph {
+        for function in self.functions {
+            self.add_node(function);
+        }
+        let mut diagnostics = self.diagnostics;
+        let mut nodes = self.nodes;
+        let mut edges = self.edges;
+        if self.truncated_sites > 0 {
+            diagnostics.push(Diagnostic {
+                kind: "resolution".to_string(),
+                message: format!(
+                    "{} ambiguous call sites were truncated to at most \
+                     {} candidate edges each, dropping {} \
+                     over-approximated edges; affected edges carry candidateCount and \
+                     candidatesTruncated. Raise --max-call-candidates (0 disables the cap) to emit \
+                     the full candidate set",
+                    self.truncated_sites, self.caps.workspace, self.truncated_candidates
+                ),
+                package_path: None,
+                file_path: None,
+                position: None,
+            });
+        }
+        if self.dependency_truncated_sites > 0 {
+            diagnostics.push(Diagnostic {
+                kind: "resolution".to_string(),
+                message: format!(
+                    "{} ambiguous call sites inside dependency functions were truncated to at \
+                     most {} candidate edges each, dropping {} over-approximated edges; \
+                     affected edges carry candidateCount and candidatesTruncated. Raise \
+                     --max-dep-call-candidates (0 disables the cap) to emit the full candidate \
+                     set",
+                    self.dependency_truncated_sites,
+                    self.caps.dependency,
+                    self.dependency_truncated_candidates
+                ),
+                package_path: None,
+                file_path: None,
+                position: None,
+            });
+        }
 
-    CallGraph {
-        mode: "static".to_string(),
-        stats: GraphStats {
-            node_count: nodes.len(),
-            edge_count: edges.len(),
+        nodes.sort_by(|left, right| left.id.cmp(&right.id));
+        edges.sort_by(|left, right| left.id.cmp(&right.id));
+        // Collapse edges that are identical in every field. A repeated identical
+        // edge carries no information, and some source shapes (a closure body
+        // reachable by more than one traversal path) still emit one call twice.
+        // Sorting by id first puts any duplicates adjacent.
+        edges.dedup_by(|left, right| left == right);
+        diagnostics.sort_by(|left, right| left.message.cmp(&right.message));
+
+        CallGraph {
+            mode: "static".to_string(),
+            stats: GraphStats {
+                node_count: nodes.len(),
+                edge_count: edges.len(),
+            },
+            nodes,
+            edges,
+            diagnostics,
+        }
+    }
+}
+
+fn build_call_graph(
+    functions: &[FunctionRecord],
+    trait_index: &TraitImplIndex,
+    field_types: &HashMap<String, String>,
+    field_element_types: &HashMap<String, String>,
+    local_types: &HashSet<String>,
+    type_scopes: &HashMap<String, TypeScope>,
+    max_call_candidates: usize,
+) -> CallGraph {
+    let mut builder = CallGraphBuilder::new(
+        functions,
+        trait_index,
+        field_types,
+        field_element_types,
+        local_types,
+        type_scopes,
+        CandidateCaps {
+            workspace: max_call_candidates,
+            dependency: max_call_candidates,
+            workspace_packages: None,
         },
-        nodes,
-        edges,
-        diagnostics,
+    );
+    for function in functions {
+        builder.add_function(function, None);
     }
+    builder.finish()
 }
 
 /// Picks which candidates of an ambiguous call site to emit edges for.
@@ -10626,10 +11032,27 @@ fn inferred_package_path(callee: &str) -> String {
     }
 }
 
+/// How the data-flow pass reads the records that have no body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodilessRecords {
+    /// They do not exist for the pass. A call to one stays unresolved, and no
+    /// index counts it. This is what a dependency at the lighter tier means.
+    Ignored,
+    /// They are the dependency functions the body stage did not reach. The
+    /// pass resolves names, return types and candidate ceilings over every
+    /// record, as it does when every dependency has a body, and a call that
+    /// lands on a record without a body stays unresolved, as at the lighter
+    /// tier. The functions that have a body therefore see the same callees,
+    /// and the same cut candidate lists, they would see in a run that lowered
+    /// every dependency body.
+    Declared,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_data_flow(
     mode: &str,
-    mut functions: Vec<FunctionRecord>,
+    functions: Vec<FunctionRecord>,
+    bodiless: BodilessRecords,
     static_initializers: &[StaticInitializer],
     patterns: DataFlowPatternSet,
     field_types: &HashMap<String, String>,
@@ -10642,14 +11065,39 @@ fn build_data_flow(
     // real flows through them. A call to one stays unresolved for data-flow
     // purposes, which is the conservative reading.
     let setup_started = std::time::Instant::now();
-    functions.retain(|function| function.has_body);
+    let declared = (bodiless == BodilessRecords::Declared).then(|| {
+        (
+            build_local_function_index(&functions),
+            ReturnTypeIndex::build(&functions),
+            functions
+                .iter()
+                .enumerate()
+                .map(|(index, function)| (function.declaration.id.clone(), index as u32))
+                .collect::<HashMap<String, u32>>(),
+        )
+    });
+    let functions: Vec<FunctionRecord> = functions
+        .into_iter()
+        .filter(|function| function.has_body)
+        .collect();
     let functions = functions.as_slice();
-    let local_index = build_local_function_index(functions);
+    let (local_index, return_types, rank_owned) = match declared {
+        Some((local_index, return_types, rank)) => (local_index, return_types, Some(rank)),
+        None => (
+            build_local_function_index(functions),
+            ReturnTypeIndex::build(functions),
+            None,
+        ),
+    };
+    let rank: Option<HashMap<&str, u32>> = rank_owned.as_ref().map(|rank| {
+        rank.iter()
+            .map(|(id, index)| (id.as_str(), *index))
+            .collect()
+    });
     let function_map: HashMap<String, &FunctionRecord> = functions
         .iter()
         .map(|function| (function.declaration.id.clone(), function))
         .collect();
-    let return_types = ReturnTypeIndex::build(functions);
     stats::record_phase("dataflow_setup", setup_started.elapsed().as_micros() as u64);
     let indexes = TypeIndexes {
         field_types,
@@ -10664,6 +11112,7 @@ fn build_data_flow(
             &patterns,
             trait_index,
             &indexes,
+            rank.as_ref(),
             max_call_candidates,
         )
     });
@@ -16037,9 +16486,18 @@ fn is_site_resolved_call(call: &SimplifiedCall, trait_index: &TraitImplIndex) ->
 /// answer is capped at `max_call_candidates` (0 means no cap), and a call
 /// the index cannot answer gets no entry, which leaves it to the plain name
 /// lookup.
-fn build_site_targets<'a>(
-    functions: &[FunctionRecord],
+///
+/// `position` addresses the records a target may be. The ceiling keeps the
+/// first `max_call_candidates` of the candidates in record order, and `rank`,
+/// when given, is that order over a longer list than `position` covers: the
+/// ceiling is applied over the candidates `rank` knows, and the ones `position`
+/// does not hold are dropped after. A caller whose `position` leaves out the
+/// records that have no body passes the order of all of them, so the ceiling
+/// cuts the same candidates it would have cut had every record a body.
+fn build_site_targets<'a, 'f>(
+    functions: impl IntoIterator<Item = &'f FunctionRecord>,
     position: &HashMap<&str, u32>,
+    rank: Option<&HashMap<&str, u32>>,
     trait_index: &'a TraitImplIndex,
     indexes: &TypeIndexes<'_>,
     max_call_candidates: usize,
@@ -16120,15 +16578,35 @@ fn build_site_targets<'a>(
                     ),
                 )
             };
-            let mut positions: Vec<u32> = ids
-                .iter()
-                .filter_map(|id| position.get(id.as_str()).copied())
-                .collect();
-            positions.sort_unstable();
-            positions.dedup();
-            if max_call_candidates > 0 {
-                positions.truncate(max_call_candidates);
-            }
+            let positions: Vec<u32> = match rank {
+                None => {
+                    let mut positions: Vec<u32> = ids
+                        .iter()
+                        .filter_map(|id| position.get(id.as_str()).copied())
+                        .collect();
+                    positions.sort_unstable();
+                    positions.dedup();
+                    if max_call_candidates > 0 {
+                        positions.truncate(max_call_candidates);
+                    }
+                    positions
+                }
+                Some(rank) => {
+                    let mut ranked: Vec<(u32, &str)> = ids
+                        .iter()
+                        .filter_map(|id| rank.get(id.as_str()).map(|rank| (*rank, id.as_str())))
+                        .collect();
+                    ranked.sort_unstable();
+                    ranked.dedup();
+                    if max_call_candidates > 0 {
+                        ranked.truncate(max_call_candidates);
+                    }
+                    ranked
+                        .into_iter()
+                        .filter_map(|(_, id)| position.get(id).copied())
+                        .collect()
+                }
+            };
             if positions.is_empty() {
                 continue;
             }
@@ -16270,6 +16748,7 @@ impl<'a> CallTables<'a> {
         patterns: &'a DataFlowPatternSet,
         trait_index: &TraitImplIndex,
         indexes: &TypeIndexes<'_>,
+        rank: Option<&HashMap<&str, u32>>,
         max_call_candidates: usize,
     ) -> Self {
         let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
@@ -16351,6 +16830,7 @@ impl<'a> CallTables<'a> {
         let site_targets = build_site_targets(
             functions,
             &position,
+            rank,
             trait_index,
             indexes,
             max_call_candidates,
@@ -17383,6 +17863,7 @@ mod tests {
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
             max_call_candidates: 8,
+            max_dep_call_candidates: 4,
             ..AnalyzeOptionsInput::default()
         })
         .expect("analysis succeeds");
@@ -17422,6 +17903,7 @@ mod tests {
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
             max_call_candidates: 0,
+            max_dep_call_candidates: 4,
             ..AnalyzeOptionsInput::default()
         })
         .expect("analysis succeeds");
@@ -17444,6 +17926,7 @@ mod tests {
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
             max_call_candidates: 8,
+            max_dep_call_candidates: 4,
             ..AnalyzeOptionsInput::default()
         };
         let first = analyze(options()).expect("analysis succeeds");
@@ -18140,6 +18623,700 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
             }),
             "expected a dependency-side sink summary"
         );
+    }
+
+    /// A workspace crate that depends on a path dependency, both written to a
+    /// temporary directory. Returns the directory to analyze.
+    fn fixture_with_dependency(
+        name: &str,
+        app_source: &str,
+        dependency_files: &[(&str, &str)],
+    ) -> PathBuf {
+        let root = temp_dir(name);
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        fs::create_dir_all(dependency.join("src")).expect("create dependency src");
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\ndep-lib = { path = \"../dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(app.join("src").join("lib.rs"), app_source).expect("write app source");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write dependency manifest");
+        for (path, source) in dependency_files {
+            let target = dependency.join("src").join(path);
+            fs::create_dir_all(target.parent().expect("a file has a parent"))
+                .expect("create dependency module directory");
+            fs::write(target, source).expect("write dependency source");
+        }
+        app
+    }
+
+    fn security_deps_report(
+        app: &std::path::Path,
+        tweak: impl FnOnce(&mut AnalyzeOptionsInput),
+    ) -> rusi_schema::Report {
+        let mut options = AnalyzeOptionsInput {
+            dir: app.to_path_buf(),
+            call_graph_mode: "static".to_string(),
+            data_flow_mode: crate::DATAFLOW_SECURITY_DEPS.to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        };
+        tweak(&mut options);
+        analyze(options).expect("analysis succeeds")
+    }
+
+    /// The qualified names of the functions that have a data-flow summary,
+    /// which is the set that has a body.
+    fn bodied_functions(report: &rusi_schema::Report) -> std::collections::BTreeSet<String> {
+        report
+            .data_flow
+            .as_ref()
+            .expect("data flow emitted")
+            .summaries
+            .iter()
+            .map(|summary| summary.function.clone())
+            .collect()
+    }
+
+    /// Every call-graph edge as (source name, target name, call type).
+    fn named_edges(report: &rusi_schema::Report) -> Vec<(String, String, String)> {
+        let graph = report.call_graph.as_ref().expect("call graph emitted");
+        graph
+            .edges
+            .iter()
+            .map(|edge| {
+                let source = graph
+                    .node(&edge.source_id)
+                    .map(|node| node.qualified_name.clone())
+                    .unwrap_or_default();
+                (
+                    source,
+                    graph.target_name(edge).to_string(),
+                    edge.call_type.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn has_function(functions: &std::collections::BTreeSet<String>, suffix: &str) -> bool {
+        functions.iter().any(|name| name.ends_with(suffix))
+    }
+
+    fn has_edge(report: &rusi_schema::Report, from: &str, to: &str) -> bool {
+        named_edges(report)
+            .iter()
+            .any(|(source, target, _)| source.ends_with(from) && target.contains(to))
+    }
+
+    fn has_edge_from(report: &rusi_schema::Report, from: &str) -> bool {
+        named_edges(report)
+            .iter()
+            .any(|(source, _, _)| source.ends_with(from))
+    }
+
+    #[test]
+    fn security_deps_lowers_only_the_dependency_functions_the_workspace_reaches() {
+        let app = fixture_with_dependency(
+            "ondemand-reached",
+            r#"
+pub fn start() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    dep_lib::run(secret);
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub fn run(cmd: String) { stage_one(cmd); }
+fn stage_one(cmd: String) { stage_two(cmd); }
+fn stage_two(cmd: String) { let _ = std::process::Command::new(cmd); }
+pub fn unused_entry(cmd: String) { let _ = std::process::Command::new(cmd); }
+fn unused_helper(cmd: String) { unused_entry(cmd); }
+pub mod other {
+    pub fn never(cmd: String) { let _ = std::process::Command::new(cmd); }
+}
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+
+        // Taint reaches the sink through a chain of three dependency
+        // functions, each lowered because the one before it called it.
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(
+            data_flow.slices.iter().any(
+                |slice| slice.source_category == "env" && slice.sink_category == "process-exec"
+            ),
+            "the flow through the reached chain is reported"
+        );
+        let bodied = bodied_functions(&report);
+        for reached in ["::run", "::stage_one", "::stage_two"] {
+            assert!(
+                has_function(&bodied, reached),
+                "{reached} has a body: {bodied:?}"
+            );
+        }
+        for unreached in ["::unused_entry", "::unused_helper", "::never"] {
+            assert!(
+                !has_function(&bodied, unreached),
+                "{unreached} has no body: {bodied:?}"
+            );
+        }
+
+        // The unreached functions are still declared, so the call graph has a
+        // node for each, and since they have no body it has no edge from them.
+        let graph = report.call_graph.as_ref().expect("call graph emitted");
+        for declared in ["::unused_entry", "::unused_helper", "::never"] {
+            assert!(
+                graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.qualified_name.ends_with(declared)),
+                "{declared} is a node"
+            );
+            assert!(
+                !has_edge_from(&report, declared),
+                "{declared} has no edges out"
+            );
+        }
+        assert!(has_edge(&report, "::run", "::stage_one"));
+        assert!(has_edge(&report, "::stage_one", "::stage_two"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_workspace_flow_through_reached_dependency_functions_is_still_reported() {
+        let app = fixture_with_dependency(
+            "ondemand-through",
+            r#"
+pub fn start() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    let cleaned = dep_lib::pass(secret);
+    let _ = std::process::Command::new(cleaned);
+}
+pub fn other() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    let wrapped = dep_lib::Wrapper::new(secret);
+    let _ = std::process::Command::new(wrapped.get());
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub fn pass(x: String) -> String { inner(x) }
+fn inner(x: String) -> String { x.trim().to_string() }
+pub fn unused(x: String) -> String { inner(x) }
+pub struct Wrapper { value: String }
+impl Wrapper {
+    pub fn new(value: String) -> Self { Wrapper { value } }
+    pub fn get(&self) -> String { self.value.clone() }
+    pub fn never(&self) -> String { self.value.clone() }
+}
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        // Both workspace functions carry the environment value through
+        // dependency code to a workspace sink, the same two slices a run that
+        // lowered every dependency body reports.
+        for function in ["::start", "::other"] {
+            assert!(
+                data_flow.slices.iter().any(|slice| {
+                    slice.source_category == "env"
+                        && slice.sink_category == "process-exec"
+                        && slice.sink_function.ends_with(function)
+                }),
+                "expected env -> process-exec in {function}"
+            );
+        }
+        let bodied = bodied_functions(&report);
+        for reached in ["::pass", "::inner", "Wrapper::new", "Wrapper::get"] {
+            assert!(has_function(&bodied, reached), "{reached}: {bodied:?}");
+        }
+        for unreached in ["::unused", "Wrapper::never"] {
+            assert!(!has_function(&bodied, unreached), "{unreached}: {bodied:?}");
+        }
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_dependency_call_that_names_a_workspace_trait_impl_is_followed() {
+        // A callback from a dependency into the workspace: the dependency's
+        // generic function calls a trait method on a value the workspace
+        // handed it. The workspace impl is a root already; what the test pins
+        // is that the edge exists and that the dependency function that makes
+        // the call has a body, so the edge is emitted at all.
+        let app = fixture_with_dependency(
+            "ondemand-callback",
+            r#"
+pub struct Mine;
+impl dep_lib::Handler for Mine {
+    fn handle(&self, value: String) {
+        let _ = std::process::Command::new(value);
+    }
+}
+pub fn start() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    dep_lib::dispatch(&Mine, secret);
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub trait Handler { fn handle(&self, value: String); }
+pub fn dispatch<H: Handler>(handler: &H, value: String) { handler.handle(value); }
+pub fn unused_dispatch<H: Handler>(handler: &H, value: String) { handler.handle(value); }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        assert!(has_function(&bodied, "::dispatch"), "{bodied:?}");
+        assert!(!has_function(&bodied, "::unused_dispatch"), "{bodied:?}");
+        assert!(
+            has_edge(&report, "::dispatch", "Mine>::handle"),
+            "the dependency's call reaches the workspace impl: {:?}",
+            named_edges(&report)
+        );
+        assert!(!has_edge_from(&report, "::unused_dispatch"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_generic_dependency_function_instantiated_with_a_workspace_type_is_reached() {
+        let app = fixture_with_dependency(
+            "ondemand-generic",
+            r#"
+pub struct Mine;
+impl dep_lib::Describe for Mine {
+    fn describe(&self) -> String { dep_lib::shout("mine") }
+}
+pub fn start() -> String { dep_lib::describe_it(&Mine) }
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub trait Describe { fn describe(&self) -> String; }
+pub fn describe_it<T: Describe>(value: &T) -> String { value.describe() }
+pub fn shout(text: &str) -> String { text.to_uppercase() }
+pub fn quiet(text: &str) -> String { text.to_lowercase() }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        // `describe_it` is called by the workspace; `shout` is called from the
+        // workspace impl the generic function dispatches to.
+        assert!(has_function(&bodied, "::describe_it"), "{bodied:?}");
+        assert!(has_function(&bodied, "::shout"), "{bodied:?}");
+        assert!(!has_function(&bodied, "::quiet"), "{bodied:?}");
+        assert!(has_edge(&report, "::describe_it", "Mine>::describe"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_workspace_macro_that_calls_a_dependency_function_reaches_it() {
+        let app = fixture_with_dependency(
+            "ondemand-macro",
+            r#"
+macro_rules! go {
+    ($value:expr) => { dep_lib::visible($value) };
+}
+pub fn start() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    go!(secret);
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub fn visible(cmd: String) { hidden(cmd); }
+fn hidden(cmd: String) { let _ = std::process::Command::new(cmd); }
+pub fn other(cmd: String) { hidden(cmd); }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        assert!(has_function(&bodied, "::visible"), "{bodied:?}");
+        assert!(has_function(&bodied, "::hidden"), "{bodied:?}");
+        assert!(!has_function(&bodied, "::other"), "{bodied:?}");
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(data_flow.slices.iter().any(|slice| {
+            slice.source_category == "env" && slice.sink_category == "process-exec"
+        }));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_dependency_macro_expansion_reaches_the_helper_it_hides() {
+        // With dependencies analysed, the macro table holds the dependency's
+        // own `macro_rules!`, so the invocation is expanded like a workspace
+        // macro and the `$crate::private::run` it writes is an ordinary call
+        // edge to the helper, which is then lowered.
+        let app = fixture_with_dependency(
+            "ondemand-dep-macro",
+            r#"
+pub fn start() {
+    let secret = std::env::var("TOKEN").unwrap_or_default();
+    dep_lib::go!(secret);
+}
+"#,
+            &[(
+                "lib.rs",
+                r#"
+#[macro_export]
+macro_rules! go {
+    ($value:expr) => { $crate::private::run($value) };
+}
+pub mod private {
+    pub fn run(cmd: String) { let _ = std::process::Command::new(cmd); }
+    pub fn unused(cmd: String) { let _ = std::process::Command::new(cmd); }
+}
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        assert!(has_edge(&report, "app::start", "private::run"));
+        let bodied = bodied_functions(&report);
+        assert!(has_function(&bodied, "private::run"), "{bodied:?}");
+        assert!(!has_function(&bodied, "private::unused"), "{bodied:?}");
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(data_flow.slices.iter().any(|slice| {
+            slice.source_category == "env" && slice.sink_category == "process-exec"
+        }));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_qualified_from_call_reaches_the_dependency_impl_and_the_other_forms_do_not() {
+        let app = fixture_with_dependency(
+            "ondemand-from",
+            r#"
+pub fn qualified(text: String) -> dep_lib::Third { <dep_lib::Third as From<String>>::from(text) }
+pub fn by_path(text: String) -> dep_lib::Wrapper { dep_lib::Wrapper::from(text) }
+pub fn converted(text: String) -> dep_lib::Other { text.into() }
+"#,
+            &[(
+                "lib.rs",
+                r#"
+pub struct Third(pub String);
+impl From<String> for Third { fn from(text: String) -> Self { Third(text) } }
+pub struct Wrapper(pub String);
+impl From<String> for Wrapper { fn from(text: String) -> Self { Wrapper(text) } }
+pub struct Other(pub String);
+impl From<String> for Other { fn from(text: String) -> Self { Other(text) } }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        assert!(has_function(&bodied, "Third>::from"), "{bodied:?}");
+        // Known gaps, shared with the full-body analysis: a trait impl method
+        // is named by its impl (`<impl From<String> for Wrapper>::from`), so
+        // the path call `Wrapper::from` matches no record, and `.into()` is
+        // dispatched through the standard library's blanket impl, which is
+        // not analyzed. Neither writes an edge, so neither impl is lowered.
+        assert!(!has_function(&bodied, "Wrapper>::from"), "{bodied:?}");
+        assert!(!has_function(&bodied, "Other>::from"), "{bodied:?}");
+        assert!(!has_edge(&report, "::by_path", "Wrapper>::from"));
+        assert!(!has_edge(&report, "::converted", "Other>::from"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn implicit_calls_through_operators_drop_and_deref_are_not_edges() {
+        // Known gap, shared with the full-body analysis: the call graph names
+        // only calls written as calls, so the impls an operator, a drop or a
+        // deref reaches are not followed, and their bodies are not lowered.
+        let app = fixture_with_dependency(
+            "ondemand-implicit",
+            r#"
+pub fn sum(a: dep_lib::Money, b: dep_lib::Money) -> dep_lib::Money { a + b }
+pub fn scoped() { let _guard = dep_lib::Guard; }
+pub fn read(value: &dep_lib::Boxed) -> usize { value.len() }
+"#,
+            &[(
+                "lib.rs",
+                r#"
+use std::ops::{Add, Deref};
+pub struct Money(pub u64);
+impl Add for Money { type Output = Money; fn add(self, other: Money) -> Money { Money(self.0 + other.0) } }
+pub struct Guard;
+impl Drop for Guard { fn drop(&mut self) { let _ = std::process::Command::new("sync"); } }
+pub struct Boxed(pub String);
+impl Deref for Boxed { type Target = String; fn deref(&self) -> &String { &self.0 } }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let bodied = bodied_functions(&report);
+        for implicit in ["Money::add", "Guard::drop", "Boxed::deref"] {
+            assert!(!has_function(&bodied, implicit), "{implicit}: {bodied:?}");
+        }
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_static_initializer_in_a_lowered_file_seeds_its_global() {
+        let app = fixture_with_dependency(
+            "ondemand-static-same-file",
+            "pub fn start() { dep_lib::leak(); }\n",
+            &[(
+                "lib.rs",
+                r#"
+use std::sync::LazyLock;
+static TOKEN: LazyLock<String> = LazyLock::new(|| std::env::var("DEP_TOKEN").unwrap_or_default());
+pub fn leak() { std::fs::write(&*TOKEN, "x").unwrap(); }
+pub fn unused() { std::fs::write("a", "b").unwrap(); }
+"#,
+            )],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(
+            data_flow.slices.iter().any(|slice| {
+                slice.source_category == "env"
+                    && slice.sink_category == "filesystem-write"
+                    && slice.sink_function.ends_with("::leak")
+            }),
+            "the global's initializer is read with the file that holds it"
+        );
+        assert!(!has_function(&bodied_functions(&report), "::unused"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_static_in_another_file_is_read_when_a_reached_function_names_it() {
+        // The initializer lives in a file no reached function is in. A reached
+        // function that reads the global by its name makes that file a reason
+        // to read it, the way the data-flow pass matches globals by name.
+        let app = fixture_with_dependency(
+            "ondemand-static-other-file",
+            "pub fn start() { dep_lib::leak(); }\n",
+            &[
+                (
+                    "lib.rs",
+                    r#"
+mod globals;
+use globals::TOKEN;
+pub fn leak() { std::fs::write(&*TOKEN, "x").unwrap(); }
+"#,
+                ),
+                (
+                    "globals.rs",
+                    r#"
+use std::sync::LazyLock;
+pub static TOKEN: LazyLock<String> = LazyLock::new(|| std::env::var("DEP_TOKEN").unwrap_or_default());
+pub fn untouched() { std::fs::write("a", "b").unwrap(); }
+"#,
+                ),
+            ],
+        );
+        let report = security_deps_report(&app, |_| {});
+        let data_flow = report.data_flow.as_ref().expect("data flow emitted");
+        assert!(
+            data_flow.slices.iter().any(|slice| {
+                slice.source_category == "env" && slice.sink_category == "filesystem-write"
+            }),
+            "the global in the other file is seeded"
+        );
+        // Reading the file for its initializer does not make its other
+        // functions reached.
+        assert!(!has_function(&bodied_functions(&report), "::untouched"));
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn a_dependency_call_site_is_cut_to_the_dependency_ceiling() {
+        let mut dependency = String::from(
+            "pub trait Apply { fn apply(&self) -> u8; }\n\
+             pub fn fan(items: Vec<u8>) -> u8 { items.iter().map(|x| x.apply()).sum() }\n",
+        );
+        for index in 0..6 {
+            dependency.push_str(&format!(
+                "pub struct A{index};\nimpl Apply for A{index} {{ fn apply(&self) -> u8 {{ {index} }} }}\n"
+            ));
+        }
+        let app = fixture_with_dependency(
+            "ondemand-ceiling",
+            "pub fn start(v: u8) -> u8 { dep_lib::fan(vec![v]) }\n",
+            &[("lib.rs", dependency.as_str())],
+        );
+        let apply_edges = |report: &rusi_schema::Report| {
+            named_edges(report)
+                .into_iter()
+                .filter(|(source, target, _)| {
+                    (source.ends_with("::fan") || source.contains("closure"))
+                        && target.ends_with("::apply")
+                })
+                .count()
+        };
+        let apply_bodies = |report: &rusi_schema::Report| {
+            bodied_functions(report)
+                .iter()
+                .filter(|name| name.ends_with("::apply"))
+                .count()
+        };
+        let cut = security_deps_report(&app, |options| options.max_dep_call_candidates = 2);
+        assert_eq!(apply_edges(&cut), 2, "{:?}", named_edges(&cut));
+        assert_eq!(apply_bodies(&cut), 2);
+        let graph = cut.call_graph.as_ref().expect("call graph emitted");
+        let sampled = graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.method.as_deref() == Some("apply") && edge.candidate_count == Some(6)
+            })
+            .all(|edge| edge.emitted_candidate_count == Some(2));
+        assert!(sampled, "a cut site says how many it kept");
+        let full = security_deps_report(&app, |options| options.max_dep_call_candidates = 0);
+        assert_eq!(apply_edges(&full), 6);
+        assert_eq!(apply_bodies(&full), 6);
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    fn the_workspace_ceiling_still_cuts_workspace_call_sites() {
+        // The ceiling for dependency sites is its own option: a workspace
+        // site is cut by `max_call_candidates` whatever the dependency
+        // ceiling says.
+        let mut app_source = String::from(
+            "pub trait Apply { fn apply(&self) -> u8; }\n\
+             pub fn fan(value: &dyn Apply) -> u8 { value.apply() }\n",
+        );
+        for index in 0..6 {
+            app_source.push_str(&format!(
+                "pub struct A{index};\nimpl Apply for A{index} {{ fn apply(&self) -> u8 {{ {index} }} }}\n"
+            ));
+        }
+        let app =
+            fixture_with_dependency("ondemand-workspace-ceiling", &app_source, &[("lib.rs", "")]);
+        let report = security_deps_report(&app, |options| {
+            options.max_call_candidates = 3;
+            options.max_dep_call_candidates = 1;
+        });
+        let edges = named_edges(&report)
+            .into_iter()
+            .filter(|(source, target, _)| source.ends_with("::fan") && target.ends_with("::apply"))
+            .count();
+        assert_eq!(edges, 3);
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
+    }
+
+    #[test]
+    #[ignore = "crosses the analysis-wide expansion ceiling on purpose; takes seconds"]
+    fn the_body_stage_expands_exactly_what_a_single_pass_expands() {
+        // The same sixteen munching modules, once as the workspace (one pass,
+        // with bodies) and once as a dependency whose functions the workspace
+        // calls (item stage, then the body stage). The expansion ceiling is
+        // crossed inside the sequence in both, and the invocations that keep
+        // their expansion, seen as the call a macro's last rule writes, are the
+        // same modules: the ones before the cut keep it, the ones after lose it.
+        fn module_source(module: &str) -> String {
+            let invocation_tokens = "x ".repeat(200);
+            let line = format!("    munch_{module}!({invocation_tokens});\n");
+            format!(
+                "macro_rules! munch_{module} {{\n    ($t:tt $($rest:tt)*) => {{ \
+                 munch_{module}!($($rest)*); }};\n    () => {{ helper_{module}() }};\n}}\n\
+                 pub fn helper_{module}() {{}}\n\
+                 pub fn warm_{module}() {{\n{}}}\n",
+                line.repeat(8)
+            )
+        }
+        let modules: Vec<String> = (1..=16).map(|index| format!("m{index:02}")).collect();
+        let lib_source = {
+            let mut lib = String::from("#![recursion_limit = \"256\"]\n");
+            for module in &modules {
+                lib.push_str(&format!("pub mod {module};\n"));
+            }
+            lib
+        };
+
+        let workspace = temp_dir("expansion-budget-workspace");
+        fs::write(
+            workspace.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write Cargo.toml");
+        fs::create_dir_all(workspace.join("src")).expect("create src");
+        fs::write(workspace.join("src").join("lib.rs"), &lib_source).expect("write lib.rs");
+        for module in &modules {
+            fs::write(
+                workspace.join("src").join(format!("{module}.rs")),
+                module_source(module),
+            )
+            .expect("write module");
+        }
+        let single_pass = analyze(AnalyzeOptionsInput {
+            dir: workspace.clone(),
+            call_graph_mode: "static".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("single-pass analysis succeeds");
+
+        let mut calls = String::new();
+        for module in &modules {
+            calls.push_str(&format!("    dep_lib::{module}::warm_{module}();\n"));
+        }
+        let mut dependency_files: Vec<(String, String)> =
+            vec![("lib.rs".to_string(), lib_source.clone())];
+        for module in &modules {
+            dependency_files.push((format!("{module}.rs"), module_source(module)));
+        }
+        let borrowed: Vec<(&str, &str)> = dependency_files
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        let app = fixture_with_dependency(
+            "expansion-budget-dependency",
+            &format!("pub fn start() {{\n{calls}}}\n"),
+            &borrowed,
+        );
+        let on_demand = security_deps_report(&app, |_| {});
+
+        // How many invocations of each module kept their expansion, read as
+        // the number of calls the last rule writes.
+        let expanded_invocations = |report: &rusi_schema::Report| -> Vec<usize> {
+            modules
+                .iter()
+                .map(|module| {
+                    named_edges(report)
+                        .iter()
+                        .filter(|(source, target, _)| {
+                            source.ends_with(&format!("::warm_{module}"))
+                                && target.ends_with(&format!("::helper_{module}"))
+                        })
+                        .count()
+                })
+                .collect()
+        };
+        let before = expanded_invocations(&single_pass);
+        let after = expanded_invocations(&on_demand);
+        assert!(
+            before.contains(&8) && before.contains(&0),
+            "the ceiling cuts inside the sequence: {before:?}"
+        );
+        assert!(
+            before.iter().any(|count| *count > 0 && *count < 8),
+            "and inside one module, whose invocations before the line keep it: {before:?}"
+        );
+        assert_eq!(
+            before, after,
+            "the body stage keeps the expansions the single pass keeps"
+        );
+        let _ = fs::remove_dir_all(&workspace);
+        let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
     }
 
     #[test]
@@ -22087,6 +23264,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             AnalyzeOptionsInput {
                 include_dependencies: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+                max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: fixture_path("basic-app"),
                 backend: BACKEND_COMPILER.to_string(),
                 analysis_scope: AnalysisScope::Default,
@@ -22115,6 +23293,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
         AnalyzeOptionsInput {
             include_dependencies: false,
             max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+            max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             dir,
             backend: BACKEND_COMPILER.to_string(),
             analysis_scope: AnalysisScope::Default,
@@ -22265,6 +23444,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
         let options = |backend: &str| AnalyzeOptionsInput {
             include_dependencies: false,
             max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+            max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             dir: fixture_path("basic-app"),
             backend: backend.to_string(),
             analysis_scope: AnalysisScope::Default,
@@ -22455,6 +23635,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             AnalyzeOptionsInput {
                 include_dependencies: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+                max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: fixture_path("basic-app"),
                 backend: BACKEND_COMPILER.to_string(),
                 analysis_scope: AnalysisScope::Default,
@@ -22824,6 +24005,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             AnalyzeOptionsInput {
                 include_dependencies: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
+                max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: fixture_path("api-discovery-app"),
                 backend: BACKEND_COMPILER.to_string(),
                 analysis_scope: AnalysisScope::Default,
@@ -25511,6 +26693,7 @@ pub fn run() {
             &patterns,
             &trait_index,
             &indexes,
+            None,
             0,
         );
         let (summaries, evaluations) = infer_summaries_counted(&records, &tables, &indexes);

@@ -171,6 +171,10 @@ struct FileWorkCounters {
     /// could not be read during discovery and is tried once more.
     analysis_files_read: AtomicU64,
     analysis_files_parsed: AtomicU64,
+    /// Reads and parses of the body stage, which reads each file it lowers
+    /// from disk again.
+    body_stage_files_read: AtomicU64,
+    body_stage_files_parsed: AtomicU64,
 }
 
 static FILE_WORK: FileWorkCounters = FileWorkCounters {
@@ -178,6 +182,8 @@ static FILE_WORK: FileWorkCounters = FileWorkCounters {
     discovery_files_parsed: AtomicU64::new(0),
     analysis_files_read: AtomicU64::new(0),
     analysis_files_parsed: AtomicU64::new(0),
+    body_stage_files_read: AtomicU64::new(0),
+    body_stage_files_parsed: AtomicU64::new(0),
 };
 
 /// The front-of-pipeline phase whose file reads and parses a call site
@@ -188,6 +194,9 @@ pub(crate) enum FileWorkPhase {
     Discovery,
     /// The per-file analysis pass.
     Analysis,
+    /// The body stage's second read of the files that hold a reached
+    /// dependency function.
+    BodyStage,
 }
 
 impl FileWorkPhase {
@@ -196,6 +205,7 @@ impl FileWorkPhase {
         let counter = match self {
             Self::Discovery => &counters.discovery_files_read,
             Self::Analysis => &counters.analysis_files_read,
+            Self::BodyStage => &counters.body_stage_files_read,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -205,6 +215,7 @@ impl FileWorkPhase {
         let counter = match self {
             Self::Discovery => &counters.discovery_files_parsed,
             Self::Analysis => &counters.analysis_files_parsed,
+            Self::BodyStage => &counters.body_stage_files_parsed,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -308,6 +319,17 @@ pub fn record_compiler_counts(counts: WrapperWorkCounts) {
     }
 }
 
+/// What the body stage did, when the run had one: rounds, reached and total
+/// dependency functions, files lowered. Deterministic like the work counters.
+static BODY_STAGE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+/// Records the body stage's summary for the stats document.
+pub(crate) fn record_body_stage(value: serde_json::Value) {
+    if let Ok(mut slot) = BODY_STAGE.lock() {
+        *slot = Some(value);
+    }
+}
+
 /// The stats document `--stats-json` writes: deterministic counts, the
 /// per-phase file reads and parses, and the informational phase times.
 pub fn snapshot_value() -> serde_json::Value {
@@ -350,6 +372,10 @@ pub fn snapshot_value() -> serde_json::Value {
             "files_read": load(&files.analysis_files_read),
             "files_parsed": load(&files.analysis_files_parsed),
         },
+        "body_stage": {
+            "files_read": load(&files.body_stage_files_read),
+            "files_parsed": load(&files.body_stage_files_parsed),
+        },
     });
     serde_json::json!({
         "counts": {
@@ -369,6 +395,7 @@ pub fn snapshot_value() -> serde_json::Value {
             "join_entries_visited_concrete": load(&counters.join_entries_visited_concrete),
         },
         "file_work": file_work,
+        "body_stage": BODY_STAGE.lock().ok().and_then(|slot| slot.clone()),
         "phase_seconds": phases,
         "phases": phase_entries,
         "compiler": compiler,
@@ -477,10 +504,10 @@ mod tests {
             .expect("file_work is an object");
         assert_eq!(
             file_work.len(),
-            2,
+            3,
             "the documented set of file work phases changed: {file_work:?}"
         );
-        for phase in ["module_tree_macro_prepass", "parse"] {
+        for phase in ["module_tree_macro_prepass", "parse", "body_stage"] {
             let entry = file_work
                 .get(phase)
                 .unwrap_or_else(|| panic!("file work of the {phase} phase is in the document"));
