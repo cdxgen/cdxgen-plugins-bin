@@ -67,10 +67,17 @@ instead of being reported as merely external.
 Dependencies are analyzed at a lighter tier: their library target only (a
 dependency's binaries, tests, and examples are not part of your build), and
 declarations, imports, trait impls, and usage evidence without function bodies.
-Bodies — what taint needs to flow _through_ a dependency — are collected only
-when `--dataflow security-deps` is also given, because a dependency closure is
-typically far larger than the workspace: 283 packages and 5,913 files against 28
-and 375, on wasm-tools 1.247.0, where `--deps` takes a 3s scan to roughly 13s.
+Bodies, which taint needs to flow _through_ a dependency, are analyzed only when
+`--dataflow security-deps` is also given, and then only for the dependency
+functions the workspace can reach. A dependency closure is typically far larger
+than the workspace (283 packages and 5,913 files against 28 and 375, on
+wasm-tools 1.247.0) and most of its functions are never called. The analysis
+starts from the workspace's calls, lowers the bodies of the dependency functions
+they name, follows the calls those bodies make, and stops when no new function
+is named. A call site inside a dependency body that could mean several
+functions is cut to `--max-dep-call-candidates` edges (default 4, `0` for no
+cap), which keeps the reached set from growing through every same-named method.
+`docs/ANALYSIS_ARCHITECTURE.md` describes the stages and what they do not follow.
 
 Data flow ignores body-less records entirely. An empty body is indistinguishable
 from a function that does nothing, so summarizing one would conclude that taint
@@ -159,7 +166,7 @@ If output appears to pause around `pass=embedded-compiler-backend`, Rusi is usua
 
 By default, compiler mode collects HIR/MIR bodies only for crates whose source files live under `--dir`. Calls into dependencies are still represented as resolved or modeled external calls where rustc provides the target information, but Rusi does not fully traverse Cargo registry/git dependency bodies. This keeps normal application analysis focused on the repository under review and avoids large debug logs from generated or table-heavy dependency files.
 
-Use `--dataflow security-deps` to opt into full dependency/external crate body collection. In that mode Rusi also emits evidence for crates compiled from Cargo's registry/git/path dependency cache, which can improve whole-program dependency-body review but is substantially slower and can produce much larger JSON/GraphML reports:
+Use `--dataflow security-deps` to opt into full dependency/external crate body collection. In that mode Rusi also emits evidence for crates compiled from Cargo's registry/git/path dependency cache, which can improve whole-program dependency-body review but is substantially slower and can produce much larger JSON/GraphML reports. (The stable backend with `--deps` lowers only the dependency bodies the workspace reaches; see "Dependency crates" above.)
 
 ```bash
 target/debug/rusi analyze \

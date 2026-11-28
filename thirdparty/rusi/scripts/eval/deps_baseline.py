@@ -51,13 +51,17 @@ from run import (  # noqa: E402
 # preparation before the summary fixpoint. `export` also reports the
 # `export_api_discovery`, `export_normalize`, `export_canonical_names` and
 # `export_stats` phases it is made of; they appear in the stats JSON and are
-# not table columns, because they are already part of `export`.
+# not table columns, because they are already part of `export`. `body_stage`
+# is the `security-deps` stage that lowers the reached dependency functions; it
+# includes the call graph of that mode, which is why `call_graph` has no entry
+# for the mode.
 PHASE_ORDER = [
     "module_tree_macro_prepass",
     "macro_prepass",
     "parse",
     "import_resolution",
     "call_graph",
+    "body_stage",
     "auto_passthroughs",
     "dataflow_setup",
     "dataflow_call_tables",

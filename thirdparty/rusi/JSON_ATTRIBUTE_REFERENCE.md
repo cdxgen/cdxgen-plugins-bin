@@ -74,12 +74,16 @@ This document describes the report emitted by `rusi`. Field names map directly t
 | `data_flow_mode`      | `string`  | Requested data-flow mode.                                                                    |
 | `include_tests`       | `boolean` | Whether tests were included in file discovery / compiler runs.                               |
 | `max_call_candidates` | `number`  | Ceiling on call-graph edges emitted per ambiguous call site (`0` means no cap). Default `8`. |
+| `max_dep_call_candidates` | `number` | The same ceiling for call sites inside dependency function bodies (`0` means no cap). Default `4`. Present only with `--deps --dataflow security-deps`. |
 
 > When dependency analysis is on (`--deps`), `packages` and `modules` include the
 > resolved dependency crates, each with `module.workspace_member: false`. Their
-> declarations, imports, impls, and usage evidence are present; their function
-> bodies are analyzed only under the `security-deps` data-flow mode, so
-> dependency-side data-flow summaries appear only in that mode.
+> declarations, imports, impls, and usage evidence are present. Function bodies
+> are analyzed only under the `security-deps` data-flow mode, and then only for
+> the dependency functions the workspace reaches through the call graph, so
+> dependency-side data-flow summaries and call-graph edges out of a dependency
+> function appear only for those. Every dependency function is still a call-graph
+> node.
 
 ### `ModuleRef`
 

@@ -56,6 +56,7 @@ fn a_write_in_an_inner_loop_reaches_the_code_after_the_outer_loop() {
         include_tests: false,
         debug: false,
         max_call_candidates: 8,
+        max_dep_call_candidates: 4,
         include_dependencies: false,
     })
     .expect("analysis succeeds");

@@ -83,7 +83,7 @@ struct AnalysisArgs {
         long,
         default_value = rusi_core::DATAFLOW_SECURITY,
         value_parser = [rusi_core::DATAFLOW_SECURITY, rusi_core::DATAFLOW_SECURITY_DEPS, "none"],
-        help = "Data-flow mode: security, security-deps, or none. security-deps opts compiler mode into full dependency/external crate body analysis"
+        help = "Data-flow mode: security, security-deps, or none. security-deps opts compiler mode into full dependency/external crate body analysis, and with --deps opts the stable backend into the bodies of the dependency functions the workspace reaches"
     )]
     dataflow: String,
     #[arg(
@@ -100,8 +100,14 @@ struct AnalysisArgs {
     max_call_candidates: usize,
     #[arg(
         long,
+        default_value_t = rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
+        help = "Maximum call-graph edges emitted per ambiguous call site inside a dependency function body, which exists only under --deps --dataflow security-deps. Dependency bodies are lowered only for the functions the workspace reaches, and a smaller ceiling here keeps that set from growing through every over-approximated edge. Use 0 for the full candidate set"
+    )]
+    max_dep_call_candidates: usize,
+    #[arg(
+        long,
         default_value_t = false,
-        help = "Also analyze the resolved dependency crates, so a call into a dependency resolves instead of being reported as merely external. Dependencies are analyzed at a lighter tier (library target only, no function bodies) unless --dataflow security-deps is also given, because a dependency closure is usually far larger than the workspace"
+        help = "Also analyze the resolved dependency crates, so a call into a dependency resolves instead of being reported as merely external. Dependencies are analyzed at a lighter tier (library target only, no function bodies). With --dataflow security-deps, the bodies of the dependency functions the workspace reaches through the call graph are analyzed as well, so taint can flow through them; the rest of the closure stays at the lighter tier, because it is usually far larger than the workspace and mostly never called"
     )]
     deps: bool,
     #[arg(
@@ -195,6 +201,7 @@ fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) ->
         include_tests: args.tests,
         debug: args.debug,
         max_call_candidates: args.max_call_candidates,
+        max_dep_call_candidates: args.max_dep_call_candidates,
         include_dependencies: args.deps,
     };
     apply_modeling(&mut options, scope, &args.modeling)?;
@@ -360,6 +367,7 @@ mod tests {
             AnalysisArgs {
                 deps: false,
                 max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+                max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: vec![fixture_path("basic-app")],
                 root: None,
                 discover: false,
@@ -414,6 +422,7 @@ mod tests {
             AnalysisArgs {
                 deps: false,
                 max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+                max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: vec![fixture_path("basic-app")],
                 root: None,
                 discover: false,
