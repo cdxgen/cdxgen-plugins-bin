@@ -1,0 +1,37 @@
+thirdparty/rusi/crates/rusi-core/Cargo.toml
+  s_42cab0a30f7a8d::t_4d89aa6fc9b249 13
+  s_42cab0a30f7a8d::t_13d654faabe901 8-12,14,25
+thirdparty/rusi/scripts/eval/encoding_comparison.py
+  s_42cab0a30f7a8d::t_5a904b60620d10 1-14,21-54,56-68,71-74,76-152,157-196,198-213
+  s_42cab0a30f7a8d::t_68d91d575cf4b9 69-70,75
+  s_42cab0a30f7a8d::t_9df19dac041315 15-20,55,153-156,197
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  s_42cab0a30f7a8d::t_9a99cacb38b9bb 182-185,215
+  s_42cab0a30f7a8d::t_d9e021908cab1c 163
+  s_42cab0a30f7a8d::t_5eca924eae35ba 131-140,152-162,164-176,186-197,199-201,203-214,216-220,222,224-231,236-240
+  s_42cab0a30f7a8d::t_68d91d575cf4b9 177-181,198,202,221,223
+  s_42cab0a30f7a8d::t_847fcef026c004 241-272
+  s_42cab0a30f7a8d::t_8f30f1daabe8d6 232-235
+  s_42cab0a30f7a8d::t_4d89aa6fc9b249 141-151,273-275
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_42cab0a30f7a8d::t_5066f47dc6d0b1 1331-1335,1339-1357,1500-1524
+  s_42cab0a30f7a8d::t_8f30f1daabe8d6 1336-1338
+thirdparty/rusi/Cargo.lock
+  s_42cab0a30f7a8d::t_77bd2cef088923 103-114,214-230,276-285,304-309,338-343,373,477-482,564-591
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1e468c9a771f7b47ca0f8a2b42d5774ce33d875",
+  "prompts": {},
+  "sessions": {
+    "s_42cab0a30f7a8d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_eac63c14-25fc-4d4b-86a4-8407e74fe7b2",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
