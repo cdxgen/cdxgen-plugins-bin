@@ -980,6 +980,7 @@ mod tests {
         fn package_ctx(&self) -> PackageContext {
             let manifest_path = self.root.join("Cargo.toml");
             PackageContext {
+                source: String::new(),
                 workspace_member: true,
                 package_name: "fixture".to_string(),
                 crate_name: "fixture".to_string(),

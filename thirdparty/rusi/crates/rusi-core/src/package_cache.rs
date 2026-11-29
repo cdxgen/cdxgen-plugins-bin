@@ -49,6 +49,9 @@
 //! carry `#[serde(default, skip_serializing_if)]` attributes for the report
 //! JSON, and such a format reads a skipped field as the bytes of the next one.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +64,9 @@ use crate::module_tree::{DiscoveredFile, ModuleTreeNote};
 /// It lives inside the encoded value, so a reader can tell what a payload is
 /// before it looks at anything else. A value whose version is not this one is
 /// an error, which a cache treats as a miss rather than as a failed run.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 1;
+/// Version 2 carries the components behind every path-dependent record id,
+/// which a loading run recomputes when it rebases the stored paths.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 2;
 
 /// The analysis values of one dependency package.
 ///
@@ -131,6 +136,271 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<PackageAnalysis> {
         ));
     }
     Ok(payload.package)
+}
+
+/// One dependency package's module tree, kept from planning so the store
+/// phase can write the entry after the per-file analysis pass. The macro
+/// scope table builds from its own copy of the pre-passes.
+pub(crate) struct StoredPackageTree {
+    pub(crate) crate_name: String,
+    pub(crate) package_name: String,
+    pub(crate) version: String,
+    pub(crate) package_id: cargo_metadata::PackageId,
+    pub(crate) files: Vec<DiscoveredFile>,
+    pub(crate) prepasses: Vec<MacroFilePrepass>,
+    pub(crate) notes: Vec<ModuleTreeNote>,
+}
+
+/// One package of the run that stored a value, as the loader needs it to
+/// spell the stored paths the way the loading run spells its own.
+///
+/// A stored value's file paths are absolute (or analysis-root-relative for a
+/// package under the analysis root), spelled by the run that produced the
+/// value: its registry layout, its checkout, its analysis root. The key
+/// covers the bytes of every file, so a hit means the loading run has the
+/// same files, but possibly under different directories (another
+/// `CARGO_HOME`, a CI cache restored elsewhere, a moved checkout). The
+/// loader maps every stored path prefix to the loading run's prefix, so the
+/// report carries the loading run's paths.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct PathRoot {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    /// The cargo source string, empty for a path package.
+    pub(crate) source: String,
+    /// The package root as the storing run spelled it.
+    pub(crate) root: String,
+    /// The same root as a report display path: relative to the storing
+    /// run's analysis root when the package sits under it, absolute
+    /// otherwise, always with `/` separators.
+    pub(crate) display_root: String,
+}
+
+/// Serializes the path roots beside a payload into the roots section bytes.
+pub(crate) fn encode_roots(roots: &[PathRoot]) -> Result<Vec<u8>> {
+    serde_json::to_vec(roots).context("failed to encode the stored value's path roots")
+}
+
+/// Reads the roots section bytes back.
+pub(crate) fn decode_roots(bytes: &[u8]) -> Result<Vec<PathRoot>> {
+    serde_json::from_slice(bytes).context("failed to decode the stored value's path roots")
+}
+
+/// Decodes a stored payload, mapping every path prefix the storing run used
+/// to the loading run's spelling.
+///
+/// `current` maps a package identity to the roots the loading run spells.
+/// A stored root whose identity is missing from the loading run, or that is
+/// ambiguous there, is an error: some path in the value may name a file the
+/// loading run's map does not cover, and the safe answer is a miss. When
+/// every root is already spelled the way the loading run spells it, the
+/// bytes are used as they are.
+pub(crate) fn decode_rebased(
+    bytes: &[u8],
+    stored_roots: &[PathRoot],
+    current: &std::collections::HashMap<(String, String, String), (PathBuf, String)>,
+) -> Result<PackageAnalysis> {
+    let mappings = prefix_mappings(stored_roots, current)?;
+    if mappings.is_empty() {
+        return decode(bytes);
+    }
+    // The rewrite goes over the JSON tree rather than over every path field
+    // of every type by hand: the path strings are exactly the strings a
+    // stored root prefixes, so one pass catches each of them, including
+    // fields added later. A source literal that merely starts with a stored
+    // root would be rewritten too; on a run whose roots did not move the
+    // pass does not happen at all.
+    let mut payload: serde_json::Value =
+        serde_json::from_slice(bytes).context("failed to decode a package's analysis values")?;
+    // The display path of each analyzed file, as the storing run spelled it.
+    // The rebase rewrites the field, and the record ids hashed that string as
+    // a component, so the ids are recomputed from the rewritten path below.
+    let old_display_paths: Vec<String> = payload["package"]["analyzed_files"]
+        .as_array()
+        .map(|files| {
+            files
+                .iter()
+                .map(|file| {
+                    file["file"]["path"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rewrite_prefixes(&mut payload, &mappings);
+    let payload: PackageAnalysisPayload =
+        serde_json::from_value(payload).context("failed to decode a package's analysis values")?;
+    if payload.format_version != PAYLOAD_FORMAT_VERSION {
+        return Err(anyhow!(
+            "package analysis payload has format version {}, expected {}",
+            payload.format_version,
+            PAYLOAD_FORMAT_VERSION
+        ));
+    }
+    let mut package = payload.package;
+    for (index, file) in package.analyzed_files.iter_mut().enumerate() {
+        let Some(old_display) = old_display_paths.get(index) else {
+            break;
+        };
+        recompute_path_dependent_ids(file, old_display);
+    }
+    Ok(package)
+}
+
+/// Recomputes the record ids whose components name the file's display path.
+///
+/// A record id is a digest of its components, and one component is the
+/// file's absolute path for dependency files, so a value whose paths were
+/// rebased carries ids of the old location. The components travel beside
+/// the ids in the payload; the same digest over the new path restores what
+/// a run without the cache would have computed.
+fn recompute_path_dependent_ids(file: &mut crate::AnalyzedFile, old_display: &str) {
+    let new_display = file.file.path.clone();
+    if old_display == new_display.as_str() {
+        return;
+    }
+    let table: HashMap<&str, &Vec<String>> = file
+        .id_components
+        .iter()
+        .map(|(id, components)| (id.as_str(), components))
+        .collect();
+    let rename = |id: &str| -> Option<String> {
+        let components = table.get(id)?;
+        let mapped: Vec<&str> = components
+            .iter()
+            .map(|component| {
+                if component == old_display {
+                    new_display.as_str()
+                } else {
+                    component.as_str()
+                }
+            })
+            .collect();
+        Some(rusi_schema::stable_id(id_prefix(id)?, &mapped))
+    };
+    for usage in &mut file.usages {
+        if let Some(id) = rename(&usage.id) {
+            usage.id = id;
+        }
+    }
+    for signal in &mut file.security_signals {
+        if let Some(id) = rename(&signal.id) {
+            signal.id = id;
+        }
+    }
+    if let Some(crypto) = file.file.crypto.as_mut() {
+        for library in &mut crypto.libraries {
+            if let Some(id) = rename(&library.id) {
+                library.id = id;
+            }
+        }
+        for component in &mut crypto.components {
+            if let Some(id) = rename(&component.id) {
+                component.id = id;
+            }
+        }
+        for finding in &mut crypto.findings {
+            if let Some(id) = rename(&finding.id) {
+                finding.id = id;
+            }
+        }
+        for material in &mut crypto.materials {
+            if let Some(id) = rename(&material.id) {
+                material.id = id;
+            }
+        }
+    }
+}
+
+/// The prefix of a `stable_id` result: everything before the trailing
+/// dash and its 16 hex characters.
+fn id_prefix(id: &str) -> Option<&str> {
+    let split = id.len().checked_sub(17)?;
+    let (prefix, suffix) = id.split_at(split);
+    let suffix = suffix.strip_prefix('-')?;
+    suffix
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        .then_some(prefix)
+}
+
+/// Pairs every stored root with the loading run's spelling of the same
+/// package, longest prefix first so a root inside another root wins.
+fn prefix_mappings(
+    stored_roots: &[PathRoot],
+    current: &std::collections::HashMap<(String, String, String), (PathBuf, String)>,
+) -> Result<Vec<(String, String)>> {
+    let mut mappings = Vec::new();
+    for stored in stored_roots {
+        let identity = (
+            stored.name.clone(),
+            stored.version.clone(),
+            stored.source.clone(),
+        );
+        let Some((root, display_root)) = current.get(&identity) else {
+            return Err(anyhow!(
+                "the stored value names package {} {}, which this run does not have",
+                stored.name,
+                stored.version
+            ));
+        };
+        let root = root.to_string_lossy().into_owned();
+        if root == stored.root && *display_root == stored.display_root {
+            continue;
+        }
+        if stored.root != root {
+            mappings.push((stored.root.clone(), root.clone()));
+        }
+        if stored.display_root != *display_root {
+            mappings.push((stored.display_root.clone(), display_root.clone()));
+        }
+    }
+    // A prefix that is itself prefixed by another mapping must be applied
+    // first, so the longer roots rewrite before the shorter ones.
+    mappings.sort_by(|(left_old, _), (right_old, _)| {
+        right_old
+            .len()
+            .cmp(&left_old.len())
+            .then(left_old.cmp(right_old))
+    });
+    Ok(mappings)
+}
+
+/// Rewrites every string in the JSON tree that a stored prefix names: the
+/// prefix itself, or the prefix followed by a path separator.
+fn rewrite_prefixes(value: &mut serde_json::Value, mappings: &[(String, String)]) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(rewritten) = rewrite_one(text, mappings) {
+                *text = rewritten;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                rewrite_prefixes(item, mappings);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, item) in map.iter_mut() {
+                rewrite_prefixes(item, mappings);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_one(text: &str, mappings: &[(String, String)]) -> Option<String> {
+    for (old, new) in mappings {
+        if text.len() >= old.len() && text.starts_with(old.as_str()) {
+            let rest = &text[old.len()..];
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                return Some(format!("{new}{rest}"));
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -404,6 +674,7 @@ mod tests {
             }],
             static_names: vec!["TOKEN".to_string()],
             global_writes: vec![("dec-1".to_string(), "TOKEN".to_string())],
+            id_components: Vec::new(),
         };
         PackageAnalysis {
             files: vec![DiscoveredFile {

@@ -150,6 +150,14 @@ struct AnalysisArgs {
     #[arg(
         long,
         default_value_t = false,
+        help = "Run without the dependency package cache: cached results are not read, nothing \
+                is written, and no sweep runs. RUSI_NO_CACHE set to a non-empty value does the \
+                same"
+    )]
+    no_cache: bool,
+    #[arg(
+        long,
+        default_value_t = false,
         help = "Print analysis progress to stderr"
     )]
     debug: bool,
@@ -404,6 +412,7 @@ fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) ->
         max_call_candidates: args.max_call_candidates,
         max_dep_call_candidates: args.max_dep_call_candidates,
         include_dependencies: args.deps,
+        no_cache: args.no_cache,
     };
     apply_modeling(&mut options, scope, &args.modeling)?;
     if options.backend == BACKEND_COMPILER {
@@ -607,6 +616,7 @@ mod tests {
                 dataflow: "security".to_string(),
                 tests: false,
                 debug: false,
+                no_cache: false,
                 pretty: false,
                 stats_json: None,
                 modeling: ModelingArgs::default(),
@@ -662,6 +672,7 @@ mod tests {
                 dataflow: "security".to_string(),
                 tests: false,
                 debug: false,
+                no_cache: false,
                 pretty: false,
                 stats_json: None,
                 modeling: ModelingArgs::default(),

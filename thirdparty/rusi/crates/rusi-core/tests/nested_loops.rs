@@ -58,6 +58,7 @@ fn a_write_in_an_inner_loop_reaches_the_code_after_the_outer_loop() {
         max_call_candidates: 8,
         max_dep_call_candidates: 4,
         include_dependencies: false,
+        no_cache: false,
     })
     .expect("analysis succeeds");
     let _ = fs::remove_dir_all(&dir);

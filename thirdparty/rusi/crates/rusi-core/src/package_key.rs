@@ -30,7 +30,7 @@
 //! sets can never feed the same byte sequence to the hasher (no
 //! `"ab" + "c"` against `"a" + "bc"`). The layout, in hash order:
 //!
-//! 1. a domain tag (`rusi-package-key-v1`) and the key format version;
+//! 1. a domain tag (`rusi-package-key-v2`) and the key format version;
 //! 2. the rusi version, so a packaged binary never reuses another's values;
 //! 3. package name, version and cargo source string (empty for a path
 //!    package), never the manifest path;
@@ -42,11 +42,18 @@
 //! 6. the crate names of every package in the resolved graph, sorted: the
 //!    scope table answers invocation paths by crate name across the whole
 //!    run, so the set itself is an input to every file's analysis;
-//! 7. the package's discovered files, sorted by package-root-relative
-//!    path, each as its relative path and the hash of its content;
-//! 8. the build script's content hash, when the package has one;
-//! 9. the keys of the planned packages the cargo resolve graph links this
-//!    one to over normal and build dependencies, sorted by package id.
+//! 7. the package's Cargo targets: name, kinds, and root-relative source
+//!    path, which is the list `crate_roots` reads when it decides what
+//!    discovery walks;
+//! 8. every file under the package root that any module path or `#[path]`
+//!    could name, sorted by package-root-relative path, each as its
+//!    relative path and the hash of its content. The set is a superset of
+//!    what discovery reads, so the key exists before the module tree walk
+//!    and a cache hit skips the walk; the directories the sweep skips
+//!    (`target` and `.git` at the package root) are skipped here too;
+//! 9. the build script's content hash, when the package has one;
+//! 10. the keys of the planned packages the cargo resolve graph links this
+//!     one to over normal and build dependencies, sorted by package id.
 //!
 //! ## Cycles
 //!
@@ -68,11 +75,14 @@ use crate::PackageAnalysisPlan;
 
 /// Version of the key layout this module computes. Any change to what the
 /// key covers bumps this, which invalidates every stored key at once.
-pub(crate) const KEY_FORMAT_VERSION: u64 = 1;
+/// Version 2 hashes the package's targets and an enumeration of its root
+/// directory instead of the files discovery chose, so the key exists before
+/// the module tree walk and a cache hit can skip the walk.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 2;
 
 /// The domain the hashed bytes start with, so keys of other producers can
 /// never collide with these by accident.
-const DOMAIN: &str = "rusi-package-key-v1";
+const DOMAIN: &str = "rusi-package-key-v2";
 
 /// One field of the hashed input: a tag, a length, and the payload.
 struct KeyHasher(Sha256);
@@ -228,7 +238,8 @@ fn build_key(
         hasher.field("resolved-crate-name", name.as_bytes());
     }
 
-    write_file_hashes(&mut hasher, plan)?;
+    write_target_hashes(&mut hasher, package, &plan.package_ctx.root_dir);
+    write_enumerated_file_hashes(&mut hasher, &plan.package_ctx.root_dir)?;
     write_build_script_hash(&mut hasher, package)?;
 
     let mut dependency_keys = dependency_keys(metadata, package, state)?;
@@ -239,30 +250,90 @@ fn build_key(
     Ok(hex(&hasher.finish()))
 }
 
-/// The files discovery chose for the package, in package-root-relative path
-/// order, each hashed with the content discovery read for it.
-fn write_file_hashes(hasher: &mut KeyHasher, plan: &PackageAnalysisPlan) -> Result<()> {
-    let root = &plan.package_ctx.root_dir;
-    let mut files: Vec<(&Path, Option<&String>)> = plan
-        .module_tree
-        .files
+/// The package's Cargo targets, the list [`crate::module_tree::crate_roots`]
+/// reads when it decides which crate roots discovery walks: name, kinds and
+/// the source path relative to the package root. Hashing the list keeps a
+/// manifest-only change (a new target, a moved `[lib] path`) moving the key
+/// even when the directory contents do not change.
+fn write_target_hashes(hasher: &mut KeyHasher, package: &Package, root: &Path) {
+    let mut targets: Vec<(&str, Vec<String>, String)> = package
+        .targets
         .iter()
-        .zip(plan.module_tree.sources.iter())
-        .map(|(file, source)| (file.path.as_path(), source.as_ref()))
+        .map(|target| {
+            let mut kinds: Vec<String> = target.kind.iter().map(|kind| kind.to_string()).collect();
+            kinds.sort();
+            let source = target.src_path.as_std_path();
+            let relative = source
+                .strip_prefix(root)
+                .map(|relative| relative.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "(outside the package root)".to_string());
+            (target.name.as_str(), kinds, relative)
+        })
         .collect();
-    files.sort_by_key(|(path, _)| path.strip_prefix(root).unwrap_or(path).to_path_buf());
-    for (path, source) in files {
-        let relative = relative_to(root, path)?;
-        hasher.field("file-path", relative.as_bytes());
-        let digest = match source {
-            Some(text) => Sha256::digest(text.as_bytes()),
-            None => {
-                let bytes = std::fs::read(path)
-                    .with_context(|| format!("failed to read {}", path.display()))?;
-                Sha256::digest(&bytes)
+    targets.sort();
+    for (name, kinds, source) in targets {
+        hasher.field("target-name", name.as_bytes());
+        hasher.field("target-kinds", kinds.join(",").as_bytes());
+        hasher.field("target-source", source.as_bytes());
+    }
+}
+
+/// Every file under the package root that a module path, a `#[path]`
+/// attribute or an `include!` could name, in package-root-relative path
+/// order, each hashed with its content.
+///
+/// The set is deliberately a superset of what discovery reads: discovery
+/// reads regular, non-symlink files whose canonical path stays inside the
+/// package root, and reaches them as crate roots, as `mod` children, or as
+/// orphan files under `src/` (plus `tests/` with `--include-tests`), all of
+/// which the enumeration covers. Hashing more than discovery reads only
+/// costs a miss when an unrelated file changes, and registry and git
+/// packages do not change; hashing fewer would let a stored value describe
+/// files the key never saw. Symlinked entries are skipped the way discovery
+/// skips them, and the two directories the orphan sweep never enters,
+/// `target` and `.git` at the package root, are skipped here too: a build
+/// tree under a path package would otherwise change its key on every
+/// rebuild.
+fn write_enumerated_file_hashes(hasher: &mut KeyHasher, root: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    enumerate_files(root, root, &mut files)?;
+    files.sort();
+    for relative in files {
+        let path = root.join(&relative);
+        hasher.field("file-path", relative.to_string_lossy().as_bytes());
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+        hasher.field("file-content", &Sha256::digest(&bytes));
+    }
+    Ok(())
+}
+
+/// Collects the root-relative paths of every regular, non-symlink file under
+/// `dir`, skipping `target` and `.git` directories at the package root.
+fn enumerate_files(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in
+        std::fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?
+    {
+        let entry =
+            entry.with_context(|| format!("failed to read an entry of {}", dir.display()))?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if metadata.is_dir() {
+            // Only the two directories a build tree grows at the package
+            // root are skipped; deeper `target` directories are part of the
+            // source a package could name, however unlikely.
+            if (dir == root) && (name == "target" || name == ".git") {
+                continue;
             }
-        };
-        hasher.field("file-content", &digest);
+            enumerate_files(root, &path, files)?;
+        } else if metadata.is_file() {
+            files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+        }
     }
     Ok(())
 }
@@ -339,13 +410,6 @@ fn dependency_keys(
         }
     }
     Ok(keys)
-}
-
-fn relative_to(root: &Path, path: &Path) -> Result<String> {
-    let relative = path
-        .strip_prefix(root)
-        .with_context(|| format!("file {} is outside the package root", path.display()))?;
-    Ok(relative.to_string_lossy().into_owned())
 }
 
 /// Maps each metadata package to its canonicalized manifest path, the way
@@ -484,8 +548,9 @@ edition = "2021"
     fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
         let metadata = load_metadata(root).expect("cargo metadata succeeds");
         let analysis_root = std::fs::canonicalize(root).unwrap();
-        let plans =
-            plan_packages(&metadata, &analysis_root, false, true).expect("planning succeeds");
+        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
+            .expect("planning succeeds")
+            .plans;
         compute_keys(&metadata, &plans, rusi_version).expect("keys compute")
     }
 
@@ -633,7 +698,9 @@ resolver = "2"
         let ws = temp_workspace("version");
         let metadata = load_metadata(&ws).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
+            .unwrap()
+            .plans;
         let one = compute_keys(&metadata, &plans, "4.5.0").unwrap();
         let other = compute_keys(&metadata, &plans, "9.9.9").unwrap();
         for (id, key_a) in &one {
@@ -707,12 +774,65 @@ resolver = "2"
     }
 
     #[test]
+    fn a_non_source_file_moves_the_key() {
+        let _guard = serial();
+        // The key hashes a superset of what discovery reads, so a data file
+        // no module tree reaches still moves the key: it may be one an
+        // `include_str!` or a `#[path]` names, and hashing more than needed
+        // only costs a miss.
+        let ws = temp_workspace("data-file");
+        let before = dependency_key(&ws, "dep-lib");
+        std::fs::write(ws.join("dep-lib/data.txt"), "1").unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_ne!(before, after, "a non-source file changes the key");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_file_under_the_root_level_target_directory_does_not_move_the_key() {
+        let _guard = serial();
+        // A build tree inside a path package changes on every rebuild; the
+        // sweep skips it and so does the key.
+        let ws = temp_workspace("target-dir");
+        let before = dependency_key(&ws, "dep-lib");
+        let target = ws.join("dep-lib/target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("artifact.o"), "1").unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_eq!(
+            before, after,
+            "a file under a root-level target/ does not change the key"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_new_target_moves_the_key() {
+        let _guard = serial();
+        // Target selection is hashed as the list crate_roots reads, so a
+        // manifest that gains a target moves the key even when the files on
+        // disk do not change.
+        let ws = temp_workspace("new-target");
+        let before = member_key(&ws, "app");
+        std::fs::create_dir_all(ws.join("app/src/bin")).unwrap();
+        std::fs::write(ws.join("app/src/bin/tool.rs"), "fn main() {}").unwrap();
+        let manifest = ws.join("app/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("{text}[[bin]]\nname = \"tool\"\n")).unwrap();
+        let after = member_key(&ws, "app");
+        assert_ne!(before, after, "a new target changes the key");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn the_input_order_and_the_thread_count_do_not_move_a_key() {
         let _guard = serial();
         let ws = temp_workspace("order");
         let metadata = load_metadata(&ws).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
+            .unwrap()
+            .plans;
 
         let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION")).unwrap();
         let mut reversed = plans;
@@ -722,11 +842,16 @@ resolver = "2"
         unsafe {
             std::env::set_var("RUSI_THREADS", "1");
         }
-        let plans_single = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        let plans_single =
+            plan_packages(&metadata, &analysis_root, false, true, None, false, false)
+                .unwrap()
+                .plans;
         unsafe {
             std::env::set_var("RUSI_THREADS", "17");
         }
-        let plans_many = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        let plans_many = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
+            .unwrap()
+            .plans;
         unsafe {
             std::env::remove_var("RUSI_THREADS");
         }
