@@ -31,6 +31,43 @@ struct Cli {
 enum Command {
     Analyze(AnalysisArgs),
     Cryptos(AnalysisArgs),
+    #[command(subcommand)]
+    Cache(CacheCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheCommand {
+    /// Show the dependency package cache's directory, entry count, size and
+    /// last-use times.
+    Stats(CacheStatsArgs),
+    /// Remove entries from the dependency package cache now, by age and
+    /// total size.
+    Prune(CachePruneArgs),
+}
+
+#[derive(Debug, Args)]
+struct CacheStatsArgs {
+    #[arg(
+        long,
+        help = "Print a sorted JSON object to stdout instead of a short summary"
+    )]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct CachePruneArgs {
+    #[arg(long, help = "Remove every entry, leaving the directory empty")]
+    all: bool,
+    #[arg(
+        long,
+        help = "Prune the least recently used entries until the directory holds at most this                 many bytes (a K, M, G or T suffix is allowed). Defaults to RUSI_CACHE_MAX_SIZE                 or 2G"
+    )]
+    max_size: Option<String>,
+    #[arg(
+        long,
+        help = "Also remove entries not used for this many seconds. Defaults to                 RUSI_CACHE_MAX_AGE or 30 days"
+    )]
+    max_age: Option<u64>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -113,6 +150,14 @@ struct AnalysisArgs {
     #[arg(
         long,
         default_value_t = false,
+        help = "Run without the dependency package cache: cached results are not read, nothing \
+                is written, and no sweep runs. RUSI_NO_CACHE set to a non-empty value does the \
+                same"
+    )]
+    no_cache: bool,
+    #[arg(
+        long,
+        default_value_t = false,
         help = "Print analysis progress to stderr"
     )]
     debug: bool,
@@ -146,6 +191,158 @@ fn run() -> Result<()> {
     match cli.command {
         Command::Analyze(args) => run_analysis_command(args, AnalysisScope::Default),
         Command::Cryptos(args) => run_analysis_command(args, AnalysisScope::Cryptos),
+        Command::Cache(command) => run_cache_command(command),
+    }
+}
+
+/// Formats a time as seconds since the Unix epoch, or `None` for a time no
+/// system clock can produce.
+fn unix_seconds(time: Option<std::time::SystemTime>) -> Option<u64> {
+    time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_secs())
+}
+
+fn run_cache_command(command: CacheCommand) -> Result<()> {
+    let (limits, warnings) = rusi_core::package_store::RetentionLimits::from_env();
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    match command {
+        CacheCommand::Stats(args) => {
+            let mut stats = rusi_core::package_store::StoreStats::default();
+            match rusi_core::package_store::PackageStore::resolve() {
+                rusi_core::package_store::StoreState::Enabled(store) => {
+                    stats = store.stats();
+                }
+                rusi_core::package_store::StoreState::Disabled { reason, .. } => {
+                    if args.json {
+                        // The JSON form still answers: an absent cache is an
+                        // empty one.
+                        stats.directory = rusi_core::cache_dir::rusi_cache_base()
+                            .map(|base| base.join("packages"))
+                            .unwrap_or_default();
+                    } else {
+                        println!("package cache: {reason}");
+                        println!("entries: 0");
+                        return Ok(());
+                    }
+                }
+            }
+            if args.json {
+                let mut object = serde_json::Map::new();
+                object.insert(
+                    "directory".to_string(),
+                    serde_json::Value::from(stats.directory.display().to_string()),
+                );
+                object.insert(
+                    "entries".to_string(),
+                    serde_json::Value::from(stats.entries),
+                );
+                object.insert(
+                    "total_bytes".to_string(),
+                    serde_json::Value::from(stats.total_bytes),
+                );
+                object.insert(
+                    "oldest_use".to_string(),
+                    match unix_seconds(stats.oldest_use) {
+                        Some(seconds) => serde_json::Value::from(seconds),
+                        None => serde_json::Value::Null,
+                    },
+                );
+                object.insert(
+                    "newest_use".to_string(),
+                    match unix_seconds(stats.newest_use) {
+                        Some(seconds) => serde_json::Value::from(seconds),
+                        None => serde_json::Value::Null,
+                    },
+                );
+                object.insert(
+                    "temp_files".to_string(),
+                    serde_json::Value::from(stats.temp_files),
+                );
+                object.insert(
+                    "temp_bytes".to_string(),
+                    serde_json::Value::from(stats.temp_bytes),
+                );
+                object.insert(
+                    "symlinks".to_string(),
+                    serde_json::Value::from(stats.symlinks),
+                );
+                object.insert(
+                    "other_files".to_string(),
+                    serde_json::Value::from(stats.other_files),
+                );
+                // `Map` is a sorted map here, so the keys print in order.
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::Value::Object(object))?
+                );
+            } else {
+                println!("directory: {}", stats.directory.display());
+                println!("entries: {}", stats.entries);
+                println!("total_bytes: {}", stats.total_bytes);
+                match unix_seconds(stats.oldest_use) {
+                    Some(seconds) => println!("oldest_use: {seconds}"),
+                    None => println!("oldest_use: none"),
+                }
+                match unix_seconds(stats.newest_use) {
+                    Some(seconds) => println!("newest_use: {seconds}"),
+                    None => println!("newest_use: none"),
+                }
+                if stats.temp_files != 0 {
+                    println!(
+                        "temp_files: {} ({} bytes)",
+                        stats.temp_files, stats.temp_bytes
+                    );
+                }
+                if stats.symlinks != 0 {
+                    println!("symlinks: {}", stats.symlinks);
+                }
+                if stats.other_files != 0 {
+                    println!("other_files: {}", stats.other_files);
+                }
+            }
+            Ok(())
+        }
+        CacheCommand::Prune(args) => {
+            let mut limits = limits;
+            if let Some(text) = args.max_size.as_ref() {
+                match rusi_core::package_store::parse_byte_count(text) {
+                    Some(bytes) => limits.max_bytes = bytes,
+                    None => anyhow::bail!(
+                        "--max-size {} is not a byte count rusi can read (a K, M, G or T suffix                          is allowed)",
+                        text
+                    ),
+                }
+            }
+            if let Some(seconds) = args.max_age {
+                limits.max_age = std::time::Duration::from_secs(seconds);
+            }
+            match rusi_core::package_store::PackageStore::resolve() {
+                rusi_core::package_store::StoreState::Enabled(store) => {
+                    let report = store.sweep(&limits, args.all);
+                    println!("removed_idle: {}", report.removed_idle);
+                    println!("removed_oversize: {}", report.removed_oversize);
+                    println!("removed_temp: {}", report.removed_temp);
+                    println!("removed_symlink: {}", report.removed_symlink);
+                    if args.all {
+                        println!("removed_all: {}", report.removed_all);
+                    }
+                    println!("kept: {}", report.kept);
+                    println!("bytes_after: {}", report.bytes_after);
+                    if report.failed != 0 {
+                        println!("failed: {}", report.failed);
+                    }
+                    Ok(())
+                }
+                rusi_core::package_store::StoreState::Disabled { reason, .. } => {
+                    // Nothing to prune if there is no usable directory, and
+                    // a missing one is not an error for this command.
+                    println!("package cache: {reason}");
+                    Ok(())
+                }
+            }
+        }
     }
 }
 
@@ -215,6 +412,7 @@ fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) ->
         max_call_candidates: args.max_call_candidates,
         max_dep_call_candidates: args.max_dep_call_candidates,
         include_dependencies: args.deps,
+        no_cache: args.no_cache,
     };
     apply_modeling(&mut options, scope, &args.modeling)?;
     if options.backend == BACKEND_COMPILER {
@@ -418,6 +616,7 @@ mod tests {
                 dataflow: "security".to_string(),
                 tests: false,
                 debug: false,
+                no_cache: false,
                 pretty: false,
                 stats_json: None,
                 modeling: ModelingArgs::default(),
@@ -473,6 +672,7 @@ mod tests {
                 dataflow: "security".to_string(),
                 tests: false,
                 debug: false,
+                no_cache: false,
                 pretty: false,
                 stats_json: None,
                 modeling: ModelingArgs::default(),

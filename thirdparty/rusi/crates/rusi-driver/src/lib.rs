@@ -9,6 +9,7 @@ use cargo_metadata::{Metadata, MetadataCommand, Package};
 use indexmap::IndexMap;
 use proc_macro2::Span;
 use quote::ToTokens;
+use rusi_core::cache_dir::{create_owner_only_dir, rusi_cache_base};
 use rusi_core::{AnalyzeOptionsInput, CompilerBackendPayload};
 use rusi_schema::{
     CallGraph, CompilerEvidence, CryptoComponent, CryptoEvidence, CryptoFinding, CryptoLibrary,
@@ -870,57 +871,6 @@ fn rusi_workspace_root(debug: bool) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Per-user cache directory. There is deliberately no fallback to the system
-/// temp dir: the tree built there is compiled and executed, and a predictable
-/// path under a world-writable directory lets another local user plant a
-/// `build.rs`, a `.cargo/config.toml` or a symlink ahead of us.
-fn rusi_cache_base() -> Result<PathBuf> {
-    let from_env = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
-    #[cfg(windows)]
-    let home = from_env("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let home = from_env("HOME").map(|home| PathBuf::from(home).join(".cache"));
-    cache_base_from(
-        from_env("RUSI_CACHE_DIR").map(PathBuf::from),
-        from_env("XDG_CACHE_HOME").map(PathBuf::from),
-        home,
-    )
-}
-
-/// [`rusi_cache_base`] over explicit values: `home` is the platform's per-user
-/// cache root (`$HOME/.cache`, or `%LOCALAPPDATA%` on Windows).
-///
-/// Every candidate must be absolute. A relative path resolves against the
-/// working directory — often the very repository being analyzed — and a tree
-/// planted there would be compiled and run. A relative `RUSI_CACHE_DIR` is an
-/// explicit choice, so it is an error rather than silently skipped; relative
-/// XDG and home values are ignored, as the XDG specification requires.
-fn cache_base_from(
-    rusi_cache_dir: Option<PathBuf>,
-    xdg_cache_home: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Result<PathBuf> {
-    if let Some(dir) = rusi_cache_dir {
-        if !dir.is_absolute() {
-            return Err(anyhow::anyhow!(
-                "RUSI_CACHE_DIR={} is not an absolute path; the embedded compiler wrapper is \
-                 built and run from it, so it must not depend on the working directory",
-                dir.display()
-            ));
-        }
-        return Ok(dir);
-    }
-    if let Some(dir) = xdg_cache_home.filter(|dir| dir.is_absolute()) {
-        return Ok(dir.join("rusi"));
-    }
-    home.filter(|dir| dir.is_absolute()).map(|dir| dir.join("rusi")).ok_or_else(|| {
-        anyhow::anyhow!(
-            "no per-user cache directory for the embedded compiler wrapper; set RUSI_CACHE_DIR, \
-             XDG_CACHE_HOME or HOME, or point RUSI_WRAPPER_SOURCE at a rusi checkout"
-        )
-    })
-}
-
 /// Cache directory keyed by version and a content hash, so a rebuilt binary
 /// with changed wrapper sources never reuses a stale tree.
 fn embedded_wrapper_cache_dir() -> Result<PathBuf> {
@@ -973,14 +923,8 @@ fn materialize_embedded_wrapper(root: &Path) -> Result<()> {
         root.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
-    // `mode` only exists on unix; on other hosts nothing mutates the builder.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(&staging)
-        .with_context(|| format!("failed to create {}", staging.display()))?;
+    // `mode` is owner-only on unix; on other hosts nothing mutates the builder.
+    create_owner_only_dir(&staging)?;
     let written = (|| -> Result<()> {
         let files = std::iter::once(("Cargo.toml", EMBEDDED_WRAPPER_WORKSPACE_MANIFEST))
             .chain(EMBEDDED_WRAPPER_FILES.iter().copied());
@@ -2993,39 +2937,6 @@ mod tests {
     }
 
     #[test]
-    fn wrapper_cache_base_requires_absolute_paths() {
-        // Built from the temp dir so the paths are absolute on every host.
-        let absolute = std::env::temp_dir().join("rusi-cache-base");
-        let relative = PathBuf::from("relative/cache");
-        let cache_base = super::cache_base_from;
-
-        assert_eq!(
-            cache_base(Some(absolute.clone()), Some(relative.clone()), None).ok(),
-            Some(absolute.clone())
-        );
-        let error = cache_base(Some(relative.clone()), Some(absolute.clone()), None)
-            .expect_err("a relative RUSI_CACHE_DIR is an error");
-        assert!(
-            error.to_string().contains("not an absolute path"),
-            "{error}"
-        );
-
-        // XDG_CACHE_HOME must be absolute; a relative one falls through.
-        assert_eq!(
-            cache_base(None, Some(absolute.clone()), None).ok(),
-            Some(absolute.join("rusi"))
-        );
-        let home = absolute.join("home-cache");
-        assert_eq!(
-            cache_base(None, Some(relative.clone()), Some(home.clone())).ok(),
-            Some(home.join("rusi"))
-        );
-        // ...and so must the home fallback.
-        assert!(cache_base(None, Some(relative.clone()), Some(relative)).is_err());
-        assert!(cache_base(None, None, None).is_err());
-    }
-
-    #[test]
     fn materialized_wrapper_tree_is_reused_and_replaced_only_when_stale() {
         let base = temp_dir("embedded-wrapper-refresh");
         let root = base.join("wrapper-src");
@@ -3201,6 +3112,7 @@ mod tests {
             custom_data_flow_patterns: None,
             include_tests: true,
             debug: false,
+            no_cache: false,
         };
         let driver_options = DriverOptions::from_analyze_options(&options);
         assert_eq!(driver_options.analysis_root, options.dir);

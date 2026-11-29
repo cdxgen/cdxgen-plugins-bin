@@ -529,10 +529,8 @@ inside the analyzed evidence, `Position.filename` included
 (`FileEvidence.path`, `MacroDefinition.file_path`, `ExpandedFrom.file_path`,
 and the `file_path` of declarations, usages, signals, function records and
 macro diagnostics), which for dependency files are absolute because they sit
-outside the analysis root. Whether a key
-covers these or a loader rewrites them is decided by the deliverables that add
-the key and the loading path; the boundary only guarantees the bytes say what
-the producing run said.
+outside the analysis root. The loader rewrites them; section 3.7.3 describes
+how.
 
 Setting `RUSI_DEBUG_ROUNDTRIP=1` makes a `--deps` run encode every dependency
 package's values at these two points, decode them, and continue with the
@@ -552,14 +550,19 @@ What `plan_packages`, the module tree walk, the macro pre-pass,
 `build_macro_table` and `analyze_file` read that is not a constant of the
 rusi binary, and how the key covers each:
 
-1. The package's source files and how discovery chose them. Every file the
-   module tree reached or the orphan sweep picked up is hashed by content,
-   sorted by the path relative to the package root, and the file's discovery
-   text is used when it is still in the tree. A different file set hashes
-   differently, so target selection, `mod` resolution, `#[path]` and
-   `#[cfg_attr(..., path)]` are covered through their result. `include!` is
-   never followed; an `include!`-ed `.rs` file only reaches the analysis as
-   an orphan file of its own, where its content is hashed like any other.
+1. The package's files and how discovery could choose them. Every regular,
+   non-symlink file under the package root is hashed by content, sorted by
+   the path relative to the package root: a superset of what discovery reads
+   (crate roots, `mod` children, `#[path]` targets, orphan files under
+   `src/` and, with `--include-tests`, `tests/`), so `mod` resolution and
+   `#[cfg_attr(..., path)]` are covered through the bytes they would read.
+   The `target` and `.git` directories at the package root are skipped, the
+   two the orphan sweep never enters; a build tree inside a path package
+   would otherwise move the key on every rebuild. `include!` is never
+   followed; an `include!`-ed `.rs` file only reaches the analysis as an
+   orphan file of its own, where its content is hashed like any other. The
+   enumeration is what lets the key exist before the module tree walk, which
+   is what a cache hit skips (section 3.7.2).
 2. The package identity: name, version and the cargo source string (registry
    or git, empty for a path package). The manifest path, the package root
    and every other absolute path are excluded: file paths are hashed
@@ -599,24 +602,104 @@ rusi binary, and how the key covers each:
    iteration makes the cut deterministic.
 9. The cache-key format version and the rusi version.
 
+Also hashed, between the cfg facts and the file enumeration: the package's
+Cargo targets, as the list `crate_roots` reads it (name, kinds, and the
+source path relative to the package root). Target selection decides which
+roots discovery walks and which crate each file belongs to, so a manifest
+that gains a target or moves a `[lib] path` moves the key even when the
+files on disk do not change.
+
 The run-wide macro expansion ceiling (section 3.5) is deliberately not
 covered. The cut is a function of the whole run's file list in path order,
 which is run-wide state a per-package key cannot carry without giving up
-per-package reuse; real input stays far below the ceiling, so the
-expansions a value embeds are identical whatever run produced it, and a run
-that reaches the ceiling is hostile input where the cache must not be
-trusted to begin with. A later deliverable that stores values decides
-whether such a run writes the cache at all.
+per-package reuse. The loader keeps a stored value from pinning one run's
+cut: the loaded results charge their recorded expansion work to the same
+ledger a fresh analysis charges, the cut lands where the loading run's own
+work puts it, and a stored package whose files the loading run cut is
+analyzed again by the repair pass, exactly as a run without the cache would
+analyze it (section 3.7.2). The store refuses values that embed a cut; see
+section 3.7.2.
 
 Nothing else the run reads reaches the key: `rustc --version` and
 `cargo --version` inform report metadata only, `RUST_MIN_STACK` and
-`RUSI_THREADS` shape execution only, `env!`/`option_env!`/`include_str!`/
-`include_bytes!` are never evaluated, and the analysis root's location
-changes nothing about a dependency file's evidence because dependency paths
-are absolute in the value. Two runs whose keys match analyzed the same
-bytes against the same environment; the loader (a later deliverable) still
-rewrites the absolute paths inside the stored value, which the key cannot
-see and must not see.
+`RUSI_THREADS` shape execution only, and `env!`/`option_env!`/`include_str!`/
+`include_bytes!` are never evaluated. Two runs whose keys match analyzed the
+same bytes against the same environment. The absolute paths inside a stored
+value are the one input the key cannot see and must not see, because they
+would break the key's location independence; the loader rewrites them
+(section 3.7.3).
+
+### 3.7.2 The store, the lookup point, and the ceiling
+
+The store lives under the per-user cache base (`RUSI_CACHE_DIR`, then
+`XDG_CACHE_HOME`, then the platform default) in a `packages/` directory
+created with owner-only permissions. One entry is one file named by the
+64-character key, with a header (entry and payload format versions,
+compression, compressed and uncompressed lengths, a SHA-256 over the
+uncompressed payload, and the length of a roots section), the zstd-compressed
+payload, and the roots section. Writes go to a temporary file and rename onto
+the key name; a symlinked or unowned directory is refused, every failure to
+read an entry is a miss logged under `--debug`, and a sweep removes entries by
+age and total size at the end of a run that wrote them, at most once a day.
+
+The lookup happens before the module tree walk, so a hit skips the walk and
+the per-file analysis together. That is only possible because the key does
+not depend on the walk: format 2 of the key hashes the package's Cargo
+targets (the list `crate_roots` reads) and an enumeration of every regular,
+non-symlink file under the package root that a module path, a `#[path]`
+attribute or an `include!` could name, skipping the `target` and `.git`
+directories at the package root the way discovery does. The enumeration is a
+superset of what discovery reads: discovery only reaches files inside the
+canonical package root, as crate roots, `mod` children, or orphans under
+`src/` (plus `tests/` with `--include-tests`), and every one of them is
+hashed. Hashing more than discovery reads costs a miss when an unrelated
+file changes, which for registry and git packages never happens; hashing
+less would let a stored value describe files the key never saw. With the key
+computed from the enumeration, the targets, the cfg environment and the
+Merkle step over dependency keys, all of which exist before the walk, a hit
+substitutes the loaded module tree and pre-passes for the walk and the
+loaded `AnalyzedFile`s for the analysis; a miss walks, analyzes, and stores.
+
+The loaded analyzed results take their files' places inside the per-file
+analysis pass rather than beside it. Each one charges its recorded expansion
+work to the ledger the pass already keeps, so the analysis-wide ceiling and
+its repair pass (section 3.6) land on exactly the file where a run without
+the cache would put them, and a stored value cannot flatten the cut: a file
+the ceiling cuts is analyzed again from source by the repair pass whether a
+value was loaded for it or not. What may be stored follows from that. A
+value whose file sits at or after the run's cut carries the cut's evidence
+(the cut file's recorded work is the remainder before the line, the files
+after it record almost none), and loading it would put a wrong number into
+another run's cut, so such packages are not stored; a value whose files all
+sort before the cut keeps the expansions a run without the ceiling would
+give it, and the loading run re-derives its own cut from the recorded work.
+A package with a failed read or parse stores nothing, because the failure
+is a diagnostic of the run and a stored value without it would let the next
+run report less.
+
+### 3.7.3 Path rebasing and record ids
+
+The paths in a stored value are spelled by the run that produced it:
+absolute for dependency files, and analysis-root-relative for a package
+that sits under the analysis root. The entry carries, beside the payload,
+the roots of every package of the storing run, each with its identity
+(name, version and cargo source) and its root spelled both as an absolute
+path and as a display path. The loader pairs each stored root with the
+loading run's spelling of the same identity and rewrites every string in
+the payload that a stored root prefixes; an identity that is missing or
+ambiguous in the loading run fails the load, which is a miss. When every
+root is already spelled the way the loading run spells it, the payload is
+used as it is.
+
+The rewrite over the serialized payload covers the path fields, but not the
+record ids, because a record id is a digest of components that include the
+file's display path for dependency files: the ids of usages, signals and
+crypto evidence embed the absolute path of the file that produced them. The
+payload therefore carries, beside each such id, the component list it was
+hashed from, and the loader re-hashes the list with the rebased path in
+place of the old one. The recomputed ids are exactly what a run without the
+cache computes in the new location, which is what the moved-fixture
+comparison requires.
 
 ## 4. The compiler backend
 
