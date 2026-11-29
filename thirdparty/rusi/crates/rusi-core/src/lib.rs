@@ -47,6 +47,7 @@ pub mod stats;
 use api_discovery::discover_api_endpoints;
 use cfg::{CfgEvaluator, CfgExpr, CfgOptions};
 use import_resolution::{ImportResolution, ItemTable, UseRecord, collect_use_records};
+pub use macro_expand::SuffixStripWriter;
 pub use modeling::{AnalysisScope, load_custom_pattern_set};
 use modeling::{crypto_only_pattern_set, merge_pattern_sets, retain_crypto_focus};
 
@@ -1909,30 +1910,12 @@ fn analyze_on_this_thread(
         report.stats = stats::time_phase("export_stats", || compute_stats(&report));
     });
     debug_log(options.debug, format_args!("pass=done"));
-    if hygiene_renamed {
-        report = strip_hygiene_suffixes(report)?;
-    }
+    // Renamed identifiers keep their suffix in the report struct. The writers
+    // the run hands to a consumer strip the suffixes from the serialized
+    // bytes, so the report document itself still shows the names the source
+    // wrote (see `run_analysis_command` and the export writers).
+    report.hygiene_renamed |= hygiene_renamed;
     Ok(report)
-}
-
-/// Removes the suffixes macro hygiene gave to bindings written in a
-/// transcriber, so no report field shows a name the source did not write.
-/// The suffix only ever follows identifier characters, so removing it from
-/// the serialized text keeps the JSON valid.
-/// Removes the suffixes macro hygiene gave to bindings written in a
-/// transcriber, so the report shows the names the source wrote.
-///
-/// The report goes through its JSON form, which keeps the strip complete
-/// whatever the schema carries: every string the report holds passes the
-/// textual removal. The report is dropped before the stripped document is
-/// parsed back, so the report and its replacement never sit in memory
-/// together; on a dependency closure that difference is measured in
-/// hundreds of megabytes at the run's peak.
-fn strip_hygiene_suffixes(report: Report) -> Result<Report> {
-    let text = serde_json::to_string(&report)?;
-    drop(report);
-    let stripped = macro_expand::strip_suffixes_in_place(text);
-    Ok(serde_json::from_str(&stripped)?)
 }
 
 fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
@@ -22511,8 +22494,25 @@ pub fn no_source() { let _ = Command::new("sh").arg("fixed").output(); }
         );
         let text = serde_json::to_string(&report).expect("report serializes");
         assert!(
-            !text.contains("__rhyg") && !text.contains("__hygiene"),
-            "no renamed name appears in the report"
+            report.hygiene_renamed,
+            "the run marks that a binding was renamed"
+        );
+        // The struct keeps the suffixes; every writer a consumer reads strips
+        // them from the bytes, so no renamed name reaches the report document.
+        assert!(
+            text.contains("__rhyg"),
+            "the suffix survives in the struct for the output writer to strip"
+        );
+        let mut stripped = Vec::new();
+        {
+            let mut writer = crate::SuffixStripWriter::new(&mut stripped);
+            serde_json::to_writer(&mut writer, &report).expect("report serializes");
+            writer.finish().expect("the strip writer finishes");
+        }
+        let stripped = String::from_utf8(stripped).expect("the stripped report is valid UTF-8");
+        assert!(
+            !stripped.contains("__rhyg") && !stripped.contains("__hygiene"),
+            "no renamed name reaches the report document"
         );
     }
 

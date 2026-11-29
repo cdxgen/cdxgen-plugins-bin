@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
+use rusi_core::SuffixStripWriter;
 use rusi_schema::{
     CallGraph, CallGraphEdge, CallGraphNode, DataFlowEvidence, DataFlowNode, DataFlowSlice,
     call_type_confidence,
@@ -95,18 +96,24 @@ fn call_graph_node_index(call_graph: &CallGraph) -> IndexMap<&str, &CallGraphNod
         .collect()
 }
 
+/// Writes one export document. `strip_suffixes` selects the writer that drops
+/// macro-hygiene renaming suffixes on the way out, so an export of a renamed
+/// report shows the names the source wrote, the same way the report file does.
 pub fn write_call_graph_export(
     call_graph: &CallGraph,
     format: &str,
     path: &Path,
     pretty: bool,
+    strip_suffixes: bool,
 ) -> Result<()> {
     match format {
-        "json" => write_json_export(path, call_graph, pretty),
-        "graphml" => {
-            write_text_export(path, |writer| render_call_graph_graphml(call_graph, writer))
-        }
-        "gexf" => write_text_export(path, |writer| render_call_graph_gexf(call_graph, writer)),
+        "json" => write_json_export(path, call_graph, pretty, strip_suffixes),
+        "graphml" => write_text_export(path, strip_suffixes, |writer| {
+            render_call_graph_graphml(call_graph, writer)
+        }),
+        "gexf" => write_text_export(path, strip_suffixes, |writer| {
+            render_call_graph_gexf(call_graph, writer)
+        }),
         other => {
             anyhow::bail!("unsupported export format {other}; expected one of json, graphml, gexf")
         }
@@ -118,11 +125,16 @@ pub fn write_data_flow_export(
     format: &str,
     path: &Path,
     pretty: bool,
+    strip_suffixes: bool,
 ) -> Result<()> {
     match format {
-        "json" => write_json_export(path, data_flow, pretty),
-        "graphml" => write_text_export(path, |writer| render_data_flow_graphml(data_flow, writer)),
-        "gexf" => write_text_export(path, |writer| render_data_flow_gexf(data_flow, writer)),
+        "json" => write_json_export(path, data_flow, pretty, strip_suffixes),
+        "graphml" => write_text_export(path, strip_suffixes, |writer| {
+            render_data_flow_graphml(data_flow, writer)
+        }),
+        "gexf" => write_text_export(path, strip_suffixes, |writer| {
+            render_data_flow_gexf(data_flow, writer)
+        }),
         other => {
             anyhow::bail!("unsupported export format {other}; expected one of json, graphml, gexf")
         }
@@ -144,11 +156,29 @@ fn ensure_parent(path: &Path) -> Result<()> {
 /// whole document as a `String` first. Graph exports for large targets can be
 /// hundreds of MB; the intermediate `String` doubled peak memory. Output is
 /// minified by default; `pretty` selects indented output.
-fn write_json_export<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Result<()> {
+fn write_json_export<T: Serialize>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+    strip_suffixes: bool,
+) -> Result<()> {
     ensure_parent(path)?;
     let file = fs::File::create(path)
         .with_context(|| format!("failed to create export {}", path.display()))?;
     let mut writer = BufWriter::new(file);
+    if strip_suffixes {
+        let mut stripped = SuffixStripWriter::new(&mut writer);
+        let result = if pretty {
+            serde_json::to_writer_pretty(&mut stripped, value)
+        } else {
+            serde_json::to_writer(&mut stripped, value)
+        };
+        result.with_context(|| format!("failed to write export {}", path.display()))?;
+        stripped
+            .finish()
+            .with_context(|| format!("failed to flush export {}", path.display()))?;
+        return Ok(());
+    }
     let result = if pretty {
         serde_json::to_writer_pretty(&mut writer, value)
     } else {
@@ -166,12 +196,22 @@ fn write_json_export<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Resu
 /// the document on top of the graph being rendered.
 fn write_text_export(
     path: &Path,
+    strip_suffixes: bool,
     render: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
 ) -> Result<()> {
     ensure_parent(path)?;
     let file = fs::File::create(path)
         .with_context(|| format!("failed to create export {}", path.display()))?;
     let mut writer = BufWriter::new(file);
+    if strip_suffixes {
+        let mut stripped = SuffixStripWriter::new(&mut writer);
+        render(&mut stripped)
+            .with_context(|| format!("failed to write export {}", path.display()))?;
+        stripped
+            .finish()
+            .with_context(|| format!("failed to flush export {}", path.display()))?;
+        return Ok(());
+    }
     render(&mut writer).with_context(|| format!("failed to write export {}", path.display()))?;
     writer
         .flush()
@@ -1075,7 +1115,8 @@ mod tests {
             data_flow.slices.len() as u64 + data_flow.nodes.len() as u64
         ));
         let path = dir.join("data_flow.json");
-        write_data_flow_export(&data_flow, "json", &path, false).expect("json export succeeds");
+        write_data_flow_export(&data_flow, "json", &path, false, false)
+            .expect("json export succeeds");
         let written = std::fs::read_to_string(&path).expect("read json export");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
@@ -1104,7 +1145,7 @@ mod tests {
         let path = dir.join("call_graph.json");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap_or_else(|| Path::new(".")));
 
-        write_call_graph_export(&call_graph, "json", &path, false)
+        write_call_graph_export(&call_graph, "json", &path, false, false)
             .expect("json export creates parents");
         let written = std::fs::read_to_string(&path).expect("read json export");
         let parsed: CallGraph = serde_json::from_str(&written).expect("json export round-trips");
