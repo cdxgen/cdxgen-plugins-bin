@@ -5,7 +5,7 @@
 //! resolved cfg environment the analysis evaluated against (host atoms,
 //! features, rustflags cfgs, build-script cfgs), the edition the package's
 //! macro patterns are read under, the analysis tier, whether tests were
-//! included, and — through the Merkle step — the keys of the packages it
+//! included, and (through the Merkle step) the keys of the packages it
 //! depends on, so a change in a dependency's exported macros changes every
 //! package that may expand them. Two runs whose keys match analyzed the
 //! same bytes against the same environment, which is what lets a cache
@@ -38,7 +38,7 @@
 //!    `include_tests`;
 //! 5. the cfg facts: sorted atoms, sorted `key = value` pairs, sorted
 //!    build-script cfg names, and whether build scripts may set arbitrary
-//!    cfgs — the complete set the evaluator resolved for the package;
+//!    cfgs: the complete set the evaluator resolved for the package;
 //! 6. the crate names of every package in the resolved graph, sorted: the
 //!    scope table answers invocation paths by crate name across the whole
 //!    run, so the set itself is an input to every file's analysis;
@@ -293,7 +293,7 @@ fn write_build_script_hash(hasher: &mut KeyHasher, package: &Package) -> Result<
 /// The keys of the planned packages the resolve graph links `package` to
 /// over normal and build dependencies, sorted. Only those reach a package's
 /// analysis: its files can expand the macros of the crates it links
-/// against, and an unplanned dependency contributes no analysis at all —
+/// against, and an unplanned dependency contributes no analysis at all;
 /// its crate name is already covered by the resolved-crate-name field.
 fn dependency_keys(
     metadata: &Metadata,

@@ -539,6 +539,7 @@ package's values at these two points, decode them, and continue with the
 decoded values in place of the originals, so a report is produced from what
 survives the encoding alone. The rusi README documents it as a debugging aid;
 a run with it set must report exactly what the same run without it reports.
+
 ### 3.7.1 The package key inputs
 
 `crates/rusi-core/src/package_key.rs` computes the SHA-256 key of one

@@ -1352,12 +1352,8 @@ fn analyze_on_this_thread(
                 debug_log(
                     options.debug,
                     format_args!(
-                        "package={} key={}",
-                        format_args!(
-                            "{}@{}",
-                            plan.package_ctx.package_name, plan.package_ctx.module_ref.version
-                        ),
-                        key
+                        "package={}@{} key={key}",
+                        plan.package_ctx.package_name, plan.package_ctx.module_ref.version
                     ),
                 );
             }
