@@ -42,6 +42,7 @@ mod modeling;
 mod module_tree;
 pub mod multi;
 mod package_cache;
+mod package_key;
 pub mod stats;
 
 use api_discovery::discover_api_endpoints;
@@ -177,6 +178,10 @@ pub(crate) struct PackageContext {
     pub(crate) module_ref: ModuleRef,
     /// False for a resolved dependency: it gets the lighter analysis tier.
     pub(crate) workspace_member: bool,
+    /// The package's id in the cargo metadata, the key the resolve graph
+    /// names its dependency edges by. The dependency cache key uses it to
+    /// walk that graph; nothing in the analysis reads it.
+    pub(crate) package_id: cargo_metadata::PackageId,
 }
 
 #[derive(Debug, Clone)]
@@ -1327,6 +1332,40 @@ fn analyze_on_this_thread(
     let debug_roundtrip = options.include_dependencies && debug_roundtrip_enabled();
     if debug_roundtrip {
         roundtrip_module_trees(&mut package_plans, options.debug)?;
+    }
+    // The other debugging aid: compute every dependency package's cache key
+    // and log it. The key covers everything the planned package read, so a
+    // run with the variable set answers "what would the cache store be for
+    // this run" before any store exists.
+    if options.include_dependencies && package_key::debug_keys_enabled() {
+        let started = std::time::Instant::now();
+        let keys = package_key::compute_keys(&metadata, &package_plans, env!("CARGO_PKG_VERSION"))
+            .context("failed to compute the dependency package keys")?;
+        if options.debug {
+            for plan in &package_plans {
+                if plan.package_ctx.workspace_member {
+                    continue;
+                }
+                let Some(key) = keys.get(&plan.package_ctx.package_id) else {
+                    continue;
+                };
+                debug_log(
+                    options.debug,
+                    format_args!(
+                        "package={}@{} key={key}",
+                        plan.package_ctx.package_name, plan.package_ctx.module_ref.version
+                    ),
+                );
+            }
+        }
+        debug_log(
+            options.debug,
+            format_args!(
+                "pass=package-keys packages={} ms={}",
+                keys.len(),
+                started.elapsed().as_millis()
+            ),
+        );
     }
     let package_contexts: Vec<PackageContext> = package_plans
         .iter()
@@ -2860,6 +2899,7 @@ fn package_context(package: &Package, workspace_member: bool) -> Result<PackageC
             workspace_member,
         },
         workspace_member,
+        package_id: package.id.clone(),
     })
 }
 

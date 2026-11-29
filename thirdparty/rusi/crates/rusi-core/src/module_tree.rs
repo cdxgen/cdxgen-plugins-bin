@@ -992,6 +992,9 @@ mod tests {
                     manifest_path: manifest_path.display().to_string(),
                     workspace_member: true,
                 },
+                package_id: cargo_metadata::PackageId {
+                    repr: "fixture 0.0.0".to_string(),
+                },
             }
         }
 
