@@ -1,0 +1,19 @@
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_42cab0a30f7a8d::t_b94bfd3e1cd46a 527-532
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b32aba29dfd789dace1da1db31ef07db6cdac77",
+  "prompts": {},
+  "sessions": {
+    "s_42cab0a30f7a8d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_eac63c14-25fc-4d4b-86a4-8407e74fe7b2",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
