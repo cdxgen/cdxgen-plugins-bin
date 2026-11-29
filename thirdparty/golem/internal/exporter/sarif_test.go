@@ -89,8 +89,8 @@ func referenceSARIF(t *testing.T, report *model.Report, options SARIFOptions) []
 		"version": "2.1.0",
 		"runs": []map[string]any{{
 			"tool": map[string]any{"driver": map[string]any{
-				"name":           options.ToolName,
-				"version":        options.ToolVersion,
+				"name":           nonEmptyString(options.ToolName, "golem"),
+				"version":        nonEmptyString(options.ToolVersion, report.Tool.Version),
 				"informationUri": "https://github.com/cdxgen/cdxgen-plugins-bin",
 				"rules":          ruleList,
 			}},
@@ -132,14 +132,55 @@ func TestWriteSARIFMatchesWholeDocumentEncoding(t *testing.T) {
 			},
 		},
 	}
+	// Names and messages carrying <, > and &, a sanitizer, a column, a path
+	// outside the base URI and a flow node missing from the node list cover
+	// the HTML escaping SARIF keeps on and every branch of the result map.
+	markup := &model.Report{
+		Tool: model.ToolInfo{Version: "2<&>"},
+		DataFlow: &model.DataFlowEvidence{
+			Mode: "security",
+			Nodes: []model.DataFlowNode{
+				{ID: "n1", Kind: "source", Symbol: "os.Getenv<&>", Position: model.Position{Filename: "/repo/a.go", Line: 3, Column: 7}},
+				{ID: "n2", Kind: "sink", Name: "exec<cmd>", Position: model.Position{Filename: "/elsewhere/b.go", Line: 9}},
+			},
+			Slices: []model.DataFlowSlice{{
+				ID:               "s1",
+				RuleID:           "GOLEM-DATAFLOW-<&>",
+				RuleName:         "env <to> exec & more",
+				FlowKey:          "k<1>",
+				SinkID:           "n2",
+				Severity:         "critical",
+				RiskScore:        87,
+				SourceCategory:   "env<&>",
+				SinkCategory:     "process<exec>",
+				SourceSymbol:     "os.Getenv",
+				SinkName:         "exec.Command",
+				TaintKinds:       []string{"env<&>"},
+				Confidence:       "high",
+				PathLength:       2,
+				PURLs:            []string{"pkg:golang/example.com/a&b"},
+				NodeIDs:          []string{"n1", "missing", "n2"},
+				SanitizerNodeIDs: []string{"n1"},
+			}},
+		},
+	}
 	empty := &model.Report{Tool: model.ToolInfo{Version: "1"}}
-	for name, report := range map[string]*model.Report{"small": small, "two": two, "empty": empty} {
-		var streamed bytes.Buffer
-		if err := WriteSARIF(&streamed, report, options); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if want := referenceSARIF(t, report, options); !bytes.Equal(streamed.Bytes(), want) {
-			t.Fatalf("%s: streamed SARIF differs from whole-document encoding:\nstreamed:\n%s\nwhole:\n%s", name, streamed.String(), want)
+	reports := map[string]*model.Report{
+		"small":  small,
+		"two":    two,
+		"markup": markup,
+		"full":   fullyPopulatedReport(),
+		"empty":  empty,
+	}
+	for name, report := range reports {
+		for _, opts := range []SARIFOptions{options, {}} {
+			var streamed bytes.Buffer
+			if err := WriteSARIF(&streamed, report, opts); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if want := referenceSARIF(t, report, opts); !bytes.Equal(streamed.Bytes(), want) {
+				t.Fatalf("%s (options %+v): streamed SARIF differs from whole-document encoding:\nstreamed:\n%s\nwhole:\n%s", name, opts, streamed.String(), want)
+			}
 		}
 	}
 }
