@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -402,7 +402,8 @@ pub fn snapshot_value() -> serde_json::Value {
     })
 }
 
-/// Writes the stats document to `path`.
+/// Writes the stats document to `path`, streaming it into a buffered writer
+/// instead of building the JSON text as a `String` first.
 pub fn write_stats_json(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -410,10 +411,11 @@ pub fn write_stats_json(path: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let value = snapshot_value();
-    fs::write(
-        path,
-        serde_json::to_string_pretty(&value).unwrap_or_default() + "\n",
-    )
+    let file = fs::File::create(path)?;
+    let mut writer = io::BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut writer, &value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 #[cfg(test)]

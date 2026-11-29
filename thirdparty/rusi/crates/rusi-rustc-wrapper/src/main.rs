@@ -10,6 +10,7 @@ extern crate rustc_span;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -286,8 +287,18 @@ fn collect_and_write_artifact(
             output_path.display()
         ),
     );
-    fs::write(&output_path, serde_json::to_string_pretty(&artifact)?)
+    // Stream the artifact into a buffered writer rather than building the
+    // whole pretty-printed JSON as a `String` first: the artifact holds the
+    // per-crate evidence, and the extra copy of it peaked beside the
+    // collector's own structures.
+    let file = fs::File::create(&output_path)
+        .with_context(|| format!("failed to create {}", output_path.display()))?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut writer, &artifact)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("failed to flush {}", output_path.display()))?;
     Ok(())
 }
 
