@@ -1,0 +1,31 @@
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/DepthReportTest.kt
+  s_92e58508ab3518::t_8b7bfba6a8b2f4 449,453-489,500,505-534
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/JsonWriter.kt
+  s_9a841b6bccbee8::t_cc27843fa77791 19-23,26-28,44,47,57,198,201,228,237-254
+thirdparty/kosi/modules/kosi-schema/src/test/kotlin/io/cdxgen/kosi/schema/JsonWriterTest.kt
+  s_92e58508ab3518::t_210f1b4ea2d666 41,44,47-49,54-69,216-220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c46d5ba7ed0d57bcbef384667c13f25e7005dda6",
+  "prompts": {},
+  "sessions": {
+    "s_92e58508ab3518": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b1a3cea3-39dd-41c1-ac00-7639648c0289",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    },
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
