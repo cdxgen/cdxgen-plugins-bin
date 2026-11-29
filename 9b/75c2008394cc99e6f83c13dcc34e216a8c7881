@@ -1,0 +1,106 @@
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Stats.kt
+  s_ae171c9e8fa57b::t_93e667a70bae9c 144
+  s_ae171c9e8fa57b::t_bfb717fd0b25ac 187
+  s_ae171c9e8fa57b::t_afe7848c47661c 111
+  s_ae171c9e8fa57b::t_6ed8f82226daea 107,112-113,115-118,130,134,137
+  s_ae171c9e8fa57b::t_63ecd4b2492b7a 124-128
+  s_ae171c9e8fa57b::t_a5359d793d4e75 136
+  s_ae171c9e8fa57b::t_fb68494e768c14 219
+  s_ae171c9e8fa57b::t_4d62b46806e5d8 184
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirWriter.kt
+  s_ae171c9e8fa57b::t_ea5156d23b72d4 17-29,31,35
+thirdparty/kosi/modules/kosi-export/src/main/kotlin/io/cdxgen/kosi/export/Sarif.kt
+  s_ae171c9e8fa57b::t_565439530c0d11 169
+  s_ae171c9e8fa57b::t_ef0e542c135bb7 156
+  s_ae171c9e8fa57b::t_ca0468796cc2b0 105-107,125-127
+  s_ae171c9e8fa57b::t_deeed861503c4e 53-54
+  s_ae171c9e8fa57b::t_64d0d7a56e4f9d 28-45,171
+  s_ae171c9e8fa57b::t_c63f52b44b04be 142
+  s_ae171c9e8fa57b::t_abf1122d190b6c 146-155,157-165
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/Baseline.kt
+  s_ae171c9e8fa57b::t_bf4dd93c9c2175 18-24
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Crypto.kt
+  s_ae171c9e8fa57b::t_7e9eab8fc07a25 37
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Options.kt
+  s_ae171c9e8fa57b::t_e05d61f04e0527 270
+thirdparty/kosi/modules/kosi-schema/src/test/kotlin/io/cdxgen/kosi/schema/JsonWriterTest.kt
+  s_ae171c9e8fa57b::t_00a9bdab9940a9 217-235,239-240,243-249,251,254-261,263-264,266-290,295-306
+  s_ae171c9e8fa57b::t_adba777fba0e58 291-294
+  s_ae171c9e8fa57b::t_60825d859cbf4f 238,265
+  s_ae171c9e8fa57b::t_ea0e3bb8046ede 252-253
+  s_ae171c9e8fa57b::t_59b7591cda0130 236-237,241-242,250,262
+thirdparty/kosi/modules/kosi-export/src/main/kotlin/io/cdxgen/kosi/export/GraphMl.kt
+  s_ae171c9e8fa57b::t_3937f98ba95589 16-26,96,100,109-119,202,208
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Services.kt
+  s_ae171c9e8fa57b::t_a10b97631e41ee 143
+  s_ae171c9e8fa57b::t_d5d19808586c90 61-63,76,78-79,93,97,107-108
+  s_ae171c9e8fa57b::t_39bfb1e47ba4e6 174
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/JsonWriter.kt
+  s_ae171c9e8fa57b::t_ea0e3bb8046ede 197
+  s_ae171c9e8fa57b::t_74eea0fb4df6c8 19-25,43-44,46-47,49,65-66,68,77-78,85,88,96-98,110,113,121-123,160,163,180-185,205,211,217-221
+  s_ae171c9e8fa57b::t_0e0606d36cc8b3 3,26-29,35,45,48,67,82-84,86-87,89,93-95,99-102,107-109,111-112,114,118-120,124-127,152,158-159,161-162,164-168,173-175,186-196,198-204,206-210,212-214,241-251
+  s_ae171c9e8fa57b::t_a46162ca42c6c0 79,215,252
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/WitnessPaths.kt
+  s_ae171c9e8fa57b::t_adc783ea965be1 20-30,34,63
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Evidence.kt
+  s_ae171c9e8fa57b::t_5863f15d885c5a 25
+  s_ae171c9e8fa57b::t_914c3c90afd476 101,140,198
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/CallGraph.kt
+  s_ae171c9e8fa57b::t_67c12cc82741e7 53,55
+  s_ae171c9e8fa57b::t_2b5944bbb89bb5 83
+  s_ae171c9e8fa57b::t_3b10ab38d07ce6 162
+  s_ae171c9e8fa57b::t_b0c37be988c5df 90-91
+  s_ae171c9e8fa57b::t_fb303f474d2267 61
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Diagnostics.kt
+  s_ae171c9e8fa57b::t_235c2301af68f0 13-15,17
+  s_ae171c9e8fa57b::t_5b61101f370bfa 342,345
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Usages.kt
+  s_ae171c9e8fa57b::t_d3c6b86ae7f3c3 25,65
+thirdparty/kosi/modules/kosi-cli/src/main/kotlin/io/cdxgen/kosi/cli/Main.kt
+  s_ae171c9e8fa57b::t_22195ec1cb16bf 481
+  s_ae171c9e8fa57b::t_228682ed1f6cf9 139-143,149-151,154,156,171-176,179-182,184,198-200,212,214,219-220
+  s_ae171c9e8fa57b::t_5c5ba01d0906d7 153,155,178,183,475-476,478-480,483-488
+  s_ae171c9e8fa57b::t_8d1c45d4a6a6c8 489-491,493-496
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/KosiReport.kt
+  s_ae171c9e8fa57b::t_04b0ffc9105199 144-154
+  s_ae171c9e8fa57b::t_dbd49ea6ee508f 41
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_ae171c9e8fa57b::t_f3d6dc8a15e6b6 202-204,217,220,235,240,253,258,270,289-291,301
+  s_ae171c9e8fa57b::t_511fb16e74f24f 303
+  s_ae171c9e8fa57b::t_96967448ebca1e 207-208,211,213-214,218-219,221-234,236-238,241-250,276,280,293-294
+  s_ae171c9e8fa57b::t_9c9bb0deef2454 325-337,344-345,349,351,353
+  s_ae171c9e8fa57b::t_788453023cf978 251
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/DataFlow.kt
+  s_ae171c9e8fa57b::t_1332499531a970 126
+  s_ae171c9e8fa57b::t_e2b206a73cba19 278
+  s_ae171c9e8fa57b::t_a8b649ee292340 25
+  s_ae171c9e8fa57b::t_832374a02a867a 296
+  s_ae171c9e8fa57b::t_3b9f895c4b6c1f 380-382
+  s_ae171c9e8fa57b::t_16ca8d59ce40b5 392-394,560
+  s_ae171c9e8fa57b::t_06f8e28dc30dee 663
+  s_ae171c9e8fa57b::t_cc360db255f2df 242-244,256-259,264-266,269-270
+  s_ae171c9e8fa57b::t_b256481a33062e 654-658,681-684,696
+  s_ae171c9e8fa57b::t_21318199ecfeb0 662
+  s_ae171c9e8fa57b::t_21d44f6916c203 389-391
+  s_ae171c9e8fa57b::t_5440c1f2da8dc2 418-419
+  s_ae171c9e8fa57b::t_86414d9cf4aaf8 522,530
+  s_ae171c9e8fa57b::t_a4a96fbee1acb6 664,668-669,673-674
+  s_ae171c9e8fa57b::t_3f64fda6746229 268
+  s_ae171c9e8fa57b::t_e22e1d14465fa7 558-559,680
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9b75c2008394cc99e6f83c13dcc34e216a8c7881",
+  "prompts": {},
+  "sessions": {
+    "s_ae171c9e8fa57b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_f0a36790-742c-4c0b-8243-1b97f1b1e2da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
