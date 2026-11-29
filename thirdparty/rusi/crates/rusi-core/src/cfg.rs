@@ -40,6 +40,18 @@ pub(crate) struct CfgOptions {
     build_script_dynamic: bool,
 }
 
+/// The complete resolved cfg set of one package, as the dependency cache
+/// key hashes it: the host atoms and target keys, the resolved features,
+/// the rustflags cfgs, and what the package's build script may set. The
+/// sets are BTree-backed, so iteration arrives sorted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CfgFacts {
+    pub(crate) atoms: Vec<String>,
+    pub(crate) key_values: Vec<(String, String)>,
+    pub(crate) build_script_atoms: Vec<String>,
+    pub(crate) build_script_dynamic: bool,
+}
+
 /// Bare cfg atoms that `rustc` derives from the build rather than from
 /// `--print cfg`, so their absence from the host set proves nothing.
 const BUILD_DEPENDENT_ATOMS: &[&str] = &["debug_assertions", "proc_macro", "overflow_checks"];
@@ -444,6 +456,24 @@ impl CfgEvaluator {
         Self {
             options,
             test_enabled,
+        }
+    }
+
+    /// Whether `cfg(test)` evaluates true, as `--include-tests` set it.
+    pub(crate) fn test_included(&self) -> bool {
+        self.test_enabled
+    }
+
+    /// The complete resolved cfg set, as the dependency cache key hashes it.
+    pub(crate) fn cfg_facts(&self) -> CfgFacts {
+        let mut key_values: Vec<(String, String)> =
+            self.options.key_values.iter().cloned().collect();
+        key_values.sort();
+        CfgFacts {
+            atoms: self.options.atoms.iter().cloned().collect(),
+            key_values,
+            build_script_atoms: self.options.build_script_atoms.iter().cloned().collect(),
+            build_script_dynamic: self.options.build_script_dynamic,
         }
     }
 

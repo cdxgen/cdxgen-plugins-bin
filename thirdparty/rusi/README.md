@@ -540,6 +540,8 @@ Analysis threads run with a 16 MiB stack, the size rustc uses for its own compil
 
 Set `RUSI_DEBUG_ROUNDTRIP=1` on a `--deps` run to push every dependency package's analysis results through the encoding the dependency cache stores them in: each package's module tree, macro pre-pass output and per-file results are encoded at the point they are complete, decoded, and the run continues with the decoded values. A report produced this way must be byte for byte identical to the same run without the variable, which makes the variable a direct check that the encoding is lossless. The run fails with an error when a package's values do not survive the round trip, and the debug log (`--debug`) counts the packages and files that went through it.
 
+Set `RUSI_DEBUG_PACKAGE_KEYS=1` on a `--deps` run to compute the dependency cache key of every dependency package: the SHA-256 over the cache-key format version, the rusi version, the package identity and source, the resolved cfg set (host atoms, features, rustflags cfgs, build-script cfgs), the crate names of the resolved graph, the package's discovered files hashed by content in package-relative path order, its build script, and the keys of the packages it depends on. With `--debug`, each dependency's key is logged as `package=<name>@<version> key=<hex>`, so two runs of the same tree from different checkout directories (or two machines, same host cfg) can be checked to key the same before any store exists. The computation runs only when the variable is set; wiring the keys into a store is a later deliverable.
+
 Example benchmark commands:
 
 ```bash

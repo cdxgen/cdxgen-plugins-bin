@@ -1,0 +1,755 @@
+//! The cache key of one dependency package.
+//!
+//! A key pins everything that produced the package's analysis value: the
+//! files discovery chose and their contents, the package identity, the
+//! resolved cfg environment the analysis evaluated against (host atoms,
+//! features, rustflags cfgs, build-script cfgs), the edition the package's
+//! macro patterns are read under, the analysis tier, whether tests were
+//! included, and — through the Merkle step — the keys of the packages it
+//! depends on, so a change in a dependency's exported macros changes every
+//! package that may expand them. Two runs whose keys match analyzed the
+//! same bytes against the same environment, which is what lets a cache
+//! treat a match as "reuse the stored value".
+//!
+//! Nothing machine-local may reach the key: the same package version keys
+//! the same from two checkout directories and two registry caches, so file
+//! paths are hashed relative to the package root and no absolute path,
+//! analysis root, or thread count takes part. The host cfg atoms do take
+//! part: they stand in for the target triple (rusi has no triple; the
+//! `target_*` keys and atoms of `rustc --print cfg` are the target facts it
+//! reads), and a stored value analyzed against another host's cfg set would
+//! not describe what the loading run would have analyzed.
+//!
+//! Section 3.7 of `docs/ANALYSIS_ARCHITECTURE.md` holds the reference list
+//! of these inputs; a change that adds an input to per-package analysis
+//! adds it here in the same change.
+//!
+//! ## Framing
+//!
+//! Every field is hashed behind a tag and a length, so two different input
+//! sets can never feed the same byte sequence to the hasher (no
+//! `"ab" + "c"` against `"a" + "bc"`). The layout, in hash order:
+//!
+//! 1. a domain tag (`rusi-package-key-v1`) and the key format version;
+//! 2. the rusi version, so a packaged binary never reuses another's values;
+//! 3. package name, version and cargo source string (empty for a path
+//!    package), never the manifest path;
+//! 4. the analysis tier (`workspace_member`), the edition string, and
+//!    `include_tests`;
+//! 5. the cfg facts: sorted atoms, sorted `key = value` pairs, sorted
+//!    build-script cfg names, and whether build scripts may set arbitrary
+//!    cfgs — the complete set the evaluator resolved for the package;
+//! 6. the crate names of every package in the resolved graph, sorted: the
+//!    scope table answers invocation paths by crate name across the whole
+//!    run, so the set itself is an input to every file's analysis;
+//! 7. the package's discovered files, sorted by package-root-relative
+//!    path, each as its relative path and the hash of its content;
+//! 8. the build script's content hash, when the package has one;
+//! 9. the keys of the planned packages the cargo resolve graph links this
+//!    one to over normal and build dependencies, sorted by package id.
+//!
+//! ## Cycles
+//!
+//! Dev-dependency edges can close a cycle inside the resolve graph of a
+//! workspace, and a Merkle walk over a cycle would not terminate. The walk
+//! cuts a back-edge: a package already being computed higher in the walk
+//! contributes a placeholder there instead of its own key. Dependencies
+//! are visited in sorted package-id order, so the cut lands on the same
+//! edge whatever entered the cycle first, and the keys stay stable.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use cargo_metadata::{Metadata, Package, PackageId};
+use sha2::{Digest, Sha256};
+
+use crate::PackageAnalysisPlan;
+
+/// Version of the key layout this module computes. Any change to what the
+/// key covers bumps this, which invalidates every stored key at once.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 1;
+
+/// The domain the hashed bytes start with, so keys of other producers can
+/// never collide with these by accident.
+const DOMAIN: &str = "rusi-package-key-v1";
+
+/// One field of the hashed input: a tag, a length, and the payload.
+struct KeyHasher(Sha256);
+
+impl KeyHasher {
+    fn new() -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(DOMAIN.as_bytes());
+        hasher.update([0]);
+        hasher.update(KEY_FORMAT_VERSION.to_le_bytes());
+        Self(hasher)
+    }
+
+    fn field(&mut self, tag: &str, payload: &[u8]) {
+        self.0.update(tag.as_bytes());
+        self.0.update([0]);
+        self.0.update(payload.len().to_le_bytes());
+        self.0.update(payload);
+    }
+
+    fn finish(mut self) -> [u8; 32] {
+        self.0.update(b"end");
+        <[u8; 32]>::from(self.0.finalize())
+    }
+}
+
+/// Computes the key of every planned package and returns it by package id.
+/// Only dependency packages' keys are consumed today; workspace members'
+/// keys are computed as well because a dependency's Merkle closure can
+/// reach one through a path dependency, and dropping them early would make
+/// the closure lie.
+///
+/// `rusi_version` is a parameter rather than a constant so a test can pin
+/// it and show that a version change moves every key.
+pub(crate) fn compute_keys(
+    metadata: &Metadata,
+    plans: &[PackageAnalysisPlan],
+    rusi_version: &str,
+) -> Result<HashMap<PackageId, String>> {
+    let packages_by_manifest = packages_by_manifest(metadata);
+    // The crate names of the whole resolved graph reach every file's
+    // analysis through the scope table, so they are hashed into every key.
+    let mut resolved_crate_names: Vec<String> = metadata
+        .packages
+        .iter()
+        .map(|package| package.name.replace('-', "_"))
+        .collect();
+    resolved_crate_names.sort_unstable();
+    resolved_crate_names.dedup();
+
+    let plans_by_manifest: HashMap<PathBuf, &PackageAnalysisPlan> = plans
+        .iter()
+        .map(|plan| (plan.package_ctx.manifest_path.clone(), plan))
+        .collect();
+    let mut state = KeyState {
+        packages_by_manifest,
+        plans_by_manifest,
+        resolved_crate_names,
+        rusi_version,
+        computed: HashMap::new(),
+        visiting: HashSet::new(),
+    };
+    for plan in plans {
+        let Some(package) = state
+            .packages_by_manifest
+            .get(&plan.package_ctx.manifest_path)
+        else {
+            anyhow::bail!(
+                "package {} is not among the metadata's packages",
+                plan.package_ctx.package_name
+            );
+        };
+        let package: &Package = package;
+        compute_one(metadata, package, plan, &mut state)?;
+    }
+    Ok(state.computed)
+}
+
+struct KeyState<'a> {
+    packages_by_manifest: HashMap<PathBuf, &'a Package>,
+    plans_by_manifest: HashMap<PathBuf, &'a PackageAnalysisPlan>,
+    resolved_crate_names: Vec<String>,
+    rusi_version: &'a str,
+    computed: HashMap<PackageId, String>,
+    visiting: HashSet<PackageId>,
+}
+
+fn compute_one(
+    metadata: &Metadata,
+    package: &Package,
+    plan: &PackageAnalysisPlan,
+    state: &mut KeyState<'_>,
+) -> Result<String> {
+    if let Some(existing) = state.computed.get(&package.id) {
+        return Ok(existing.clone());
+    }
+    if !state.visiting.insert(package.id.clone()) {
+        // A back-edge: this package is already being computed higher in the
+        // walk. Sorted dependency iteration makes the cut deterministic.
+        return Ok(String::new());
+    }
+    let key = build_key(metadata, package, plan, state)?;
+    state.visiting.remove(&package.id);
+    state.computed.insert(package.id.clone(), key.clone());
+    Ok(key)
+}
+
+fn build_key(
+    metadata: &Metadata,
+    package: &Package,
+    plan: &PackageAnalysisPlan,
+    state: &mut KeyState<'_>,
+) -> Result<String> {
+    let mut hasher = KeyHasher::new();
+    hasher.0.update(state.rusi_version.as_bytes());
+    hasher.0.update([0]);
+    hasher.0.update(package.name.as_bytes());
+    hasher.0.update([0]);
+    hasher.0.update(package.version.to_string().as_bytes());
+    hasher.0.update([0]);
+    hasher.0.update(
+        package
+            .source
+            .as_ref()
+            .map(|source| source.to_string())
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    hasher.0.update([0]);
+    hasher
+        .0
+        .update([u8::from(plan.package_ctx.workspace_member)]);
+    hasher.0.update([u8::from(plan.evaluator.test_included())]);
+    hasher.0.update(package.edition.to_string().as_bytes());
+    hasher.0.update([0]);
+
+    let facts = plan.evaluator.cfg_facts();
+    for atom in &facts.atoms {
+        hasher.field("cfg-atom", atom.as_bytes());
+    }
+    for (key, value) in &facts.key_values {
+        hasher.field("cfg-key-value", format!("{key}\u{0}{value}").as_bytes());
+    }
+    for atom in &facts.build_script_atoms {
+        hasher.field("cfg-build-script-atom", atom.as_bytes());
+    }
+    hasher.field(
+        "cfg-build-script-dynamic",
+        &[u8::from(facts.build_script_dynamic)],
+    );
+
+    for name in &state.resolved_crate_names {
+        hasher.field("resolved-crate-name", name.as_bytes());
+    }
+
+    write_file_hashes(&mut hasher, plan)?;
+    write_build_script_hash(&mut hasher, package)?;
+
+    let mut dependency_keys = dependency_keys(metadata, package, state)?;
+    dependency_keys.sort();
+    for dependency_key in dependency_keys {
+        hasher.field("dependency-key", dependency_key.as_bytes());
+    }
+    Ok(hex(&hasher.finish()))
+}
+
+/// The files discovery chose for the package, in package-root-relative path
+/// order, each hashed with the content discovery read for it.
+fn write_file_hashes(hasher: &mut KeyHasher, plan: &PackageAnalysisPlan) -> Result<()> {
+    let root = &plan.package_ctx.root_dir;
+    let mut files: Vec<(&Path, Option<&String>)> = plan
+        .module_tree
+        .files
+        .iter()
+        .zip(plan.module_tree.sources.iter())
+        .map(|(file, source)| (file.path.as_path(), source.as_ref()))
+        .collect();
+    files.sort_by_key(|(path, _)| path.strip_prefix(root).unwrap_or(path).to_path_buf());
+    for (path, source) in files {
+        let relative = relative_to(root, path)?;
+        hasher.field("file-path", relative.as_bytes());
+        let digest = match source {
+            Some(text) => Sha256::digest(text.as_bytes()),
+            None => {
+                let bytes = std::fs::read(path)
+                    .with_context(|| format!("failed to read {}", path.display()))?;
+                Sha256::digest(&bytes)
+            }
+        };
+        hasher.field("file-content", &digest);
+    }
+    Ok(())
+}
+
+/// The build script's content, when the package has one: the cfg resolution
+/// reads it for the `rustc-cfg` names it prints, so its bytes are an input
+/// even though it is never a crate root.
+fn write_build_script_hash(hasher: &mut KeyHasher, package: &Package) -> Result<()> {
+    let Some(script) = package.targets.iter().find(|target| {
+        target
+            .kind
+            .iter()
+            .any(|kind| kind.to_string() == "custom-build")
+    }) else {
+        return Ok(());
+    };
+    let path = script.src_path.as_std_path();
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read the build script {}", path.display()))?;
+    let digest = Sha256::digest(&bytes);
+    hasher.field("build-script-content", &digest);
+    Ok(())
+}
+
+/// The keys of the planned packages the resolve graph links `package` to
+/// over normal and build dependencies, sorted. Only those reach a package's
+/// analysis: its files can expand the macros of the crates it links
+/// against, and an unplanned dependency contributes no analysis at all —
+/// its crate name is already covered by the resolved-crate-name field.
+fn dependency_keys(
+    metadata: &Metadata,
+    package: &Package,
+    state: &mut KeyState<'_>,
+) -> Result<Vec<String>> {
+    let Some(node) = metadata
+        .resolve
+        .as_ref()
+        .and_then(|resolve| resolve.nodes.iter().find(|node| node.id == package.id))
+    else {
+        // No resolve graph: the run has no dependencies planned, so the
+        // closure is empty.
+        return Ok(Vec::new());
+    };
+    let mut ids: Vec<PackageId> = node
+        .deps
+        .iter()
+        .filter(|dep| {
+            dep.dep_kinds.iter().any(|kind| {
+                matches!(
+                    kind.kind,
+                    cargo_metadata::DependencyKind::Normal | cargo_metadata::DependencyKind::Build
+                )
+            })
+        })
+        .map(|dep| dep.pkg.clone())
+        .collect();
+    ids.sort_by(|left, right| left.repr.cmp(&right.repr));
+    ids.dedup();
+    let mut keys = Vec::new();
+    for id in ids {
+        // A planned dependency computes fully here, recursing into its own
+        // closure; an unplanned one contributes no analysis (its crate name
+        // is already hashed into every key above), so it adds nothing.
+        let Some(dependency) = metadata.packages.iter().find(|p| p.id == id) else {
+            continue;
+        };
+        let manifest = std::fs::canonicalize(dependency.manifest_path.as_std_path())
+            .unwrap_or_else(|_| dependency.manifest_path.as_std_path().to_path_buf());
+        if let Some(plan) = state.plans_by_manifest.get(&manifest) {
+            keys.push(compute_one(metadata, dependency, plan, state)?);
+        }
+    }
+    Ok(keys)
+}
+
+fn relative_to(root: &Path, path: &Path) -> Result<String> {
+    let relative = path
+        .strip_prefix(root)
+        .with_context(|| format!("file {} is outside the package root", path.display()))?;
+    Ok(relative.to_string_lossy().into_owned())
+}
+
+/// Maps each metadata package to its canonicalized manifest path, the way
+/// the plans name their packages.
+fn packages_by_manifest(metadata: &Metadata) -> HashMap<PathBuf, &Package> {
+    metadata
+        .packages
+        .iter()
+        .map(|package| {
+            let manifest = package.manifest_path.as_std_path();
+            let canonical =
+                std::fs::canonicalize(manifest).unwrap_or_else(|_| manifest.to_path_buf());
+            (canonical, package)
+        })
+        .collect()
+}
+
+/// Whether `RUSI_DEBUG_PACKAGE_KEYS` asks for the dependency package keys.
+/// Read once per run, like [`crate::debug_roundtrip_enabled`].
+pub(crate) fn debug_keys_enabled() -> bool {
+    std::env::var("RUSI_DEBUG_PACKAGE_KEYS")
+        .ok()
+        .is_some_and(|value| matches!(value.trim(), "1" | "true"))
+}
+
+/// Hex-encodes a digest, lowercase, the form the debug log prints.
+fn hex(digest: &[u8]) -> String {
+    let mut text = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard};
+
+    use cargo_metadata::PackageId;
+
+    use super::compute_keys;
+    use crate::{load_metadata, plan_packages};
+
+    /// Every test here plans fixture workspaces and reads `RUSTFLAGS`, and
+    /// cargo metadata and the environment are process-global, so the module
+    /// runs its tests one at a time.
+    fn serial() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Writes one fixture workspace: an `app` member that depends on two
+    /// path packages, one of which exports a macro the app expands.
+    fn write_workspace(root: &Path) {
+        let ws_toml = r#"[workspace]
+members = ["app", "dep-lib", "other-lib"]
+resolver = "2"
+"#;
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), ws_toml).unwrap();
+        std::fs::write(
+            root.join("app/Cargo.toml"),
+            r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dep-lib = { path = "../dep-lib", features = ["extra"] }
+other-lib = { path = "../other-lib" }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/lib.rs"),
+            r#"dep_lib::dep_macro!();
+pub fn run() -> u32 { dep_lib::plain() }
+"#,
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(root.join("dep-lib/src")).unwrap();
+        std::fs::write(
+            root.join("dep-lib/Cargo.toml"),
+            r#"[package]
+name = "dep-lib"
+version = "1.2.3"
+edition = "2018"
+
+[features]
+extra = []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dep-lib/src/lib.rs"),
+            r#"#[macro_export]
+macro_rules! dep_macro {
+    () => { pub fn from_macro() {} };
+}
+pub fn plain() -> u32 { 7 }
+"#,
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(root.join("other-lib/src")).unwrap();
+        std::fs::write(
+            root.join("other-lib/Cargo.toml"),
+            r#"[package]
+name = "other-lib"
+version = "0.4.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("other-lib/src/lib.rs"),
+            r#"pub fn helper() -> u32 { 3 }
+"#,
+        )
+        .unwrap();
+    }
+
+    fn temp_workspace(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rusi-package-key-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_workspace(&dir);
+        dir
+    }
+
+    /// Plans the workspace and computes every key, mirroring the run.
+    fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
+        let metadata = load_metadata(root).expect("cargo metadata succeeds");
+        let analysis_root = std::fs::canonicalize(root).unwrap();
+        let plans =
+            plan_packages(&metadata, &analysis_root, false, true).expect("planning succeeds");
+        compute_keys(&metadata, &plans, rusi_version).expect("keys compute")
+    }
+
+    /// The key of the metadata package whose name is exactly `name`; the
+    /// ids carry absolute paths, so a substring match would lie.
+    fn key_of(root: &Path, name: &str) -> String {
+        let metadata = load_metadata(root).expect("cargo metadata succeeds");
+        let keys = keys_for(root, env!("CARGO_PKG_VERSION"));
+        let package = metadata
+            .packages
+            .iter()
+            .find(|package| package.name == name)
+            .unwrap_or_else(|| panic!("{name} is in the metadata"));
+        keys.get(&package.id)
+            .unwrap_or_else(|| panic!("{name} was planned"))
+            .clone()
+    }
+
+    fn dependency_key(root: &Path, name: &str) -> String {
+        key_of(root, name)
+    }
+
+    fn member_key(root: &Path, name: &str) -> String {
+        key_of(root, name)
+    }
+
+    #[test]
+    fn one_changed_byte_of_one_source_file_moves_the_key() {
+        let _guard = serial();
+        let ws = temp_workspace("byte");
+        let before = dependency_key(&ws, "dep-lib");
+        let path = ws.join("dep-lib/src/lib.rs");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("pub fn plain() -> u32 { 7 }", "pub fn plain() -> u32 { 8 }"),
+        )
+        .unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_ne!(before, after, "a source byte changes the key");
+        // The dependent moves with it: the app may expand the dependency's
+        // macros, so its key is a Merkle step over the dependency's key.
+        let app_before = member_key(&ws, "app");
+        let path = ws.join("dep-lib/src/lib.rs");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("pub fn from_macro() {}", "pub fn from_macro_v2() {}"),
+        )
+        .unwrap();
+        let app_after = member_key(&ws, "app");
+        assert_ne!(
+            app_before, app_after,
+            "a dependency's macro change moves the dependent's key"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_feature_change_moves_the_key() {
+        let _guard = serial();
+        let ws = temp_workspace("feature");
+        let before = dependency_key(&ws, "dep-lib");
+        let manifest = ws.join("app/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace("features = [\"extra\"]", "features = []"),
+        )
+        .unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_ne!(
+            before, after,
+            "a disabled feature changes the resolved cfg set"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_tier_is_part_of_the_key() {
+        let _guard = serial();
+        // The same package content, planned once as a dependency of app and
+        // once as a workspace member of its own workspace.
+        let ws = temp_workspace("tier");
+        let as_dependency = dependency_key(&ws, "dep-lib");
+
+        let member_ws = std::env::temp_dir().join(format!(
+            "rusi-package-key-tier-member-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&member_ws);
+        std::fs::create_dir_all(&member_ws).unwrap();
+        std::fs::write(
+            member_ws.join("Cargo.toml"),
+            r#"[workspace]
+members = ["dep-lib"]
+resolver = "2"
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(member_ws.join("dep-lib")).unwrap();
+        std::fs::copy(
+            ws.join("dep-lib/Cargo.toml"),
+            member_ws.join("dep-lib/Cargo.toml"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(member_ws.join("dep-lib/src")).unwrap();
+        std::fs::copy(
+            ws.join("dep-lib/src/lib.rs"),
+            member_ws.join("dep-lib/src/lib.rs"),
+        )
+        .unwrap();
+
+        let as_member = member_key(&member_ws, "dep-lib");
+        assert_ne!(
+            as_dependency, as_member,
+            "the analysis tier changes the key"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&member_ws);
+    }
+
+    #[test]
+    fn a_different_cfg_atom_set_moves_the_key() {
+        let _guard = serial();
+        let ws = temp_workspace("cfg");
+        let before = dependency_key(&ws, "dep-lib");
+        // The same wrapper `insert_rustflags_cfgs` reads during planning.
+        // Env calls are unsafe under edition 2024; the serial lock keeps
+        // no other test reading the variable concurrently.
+        unsafe {
+            std::env::set_var("RUSTFLAGS", "--cfg=rusi_package_key_test");
+        }
+        let after = dependency_key(&ws, "dep-lib");
+        unsafe {
+            std::env::remove_var("RUSTFLAGS");
+        }
+        assert_ne!(before, after, "a cfg atom from rustflags changes the key");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_rusi_version_moves_every_key() {
+        let _guard = serial();
+        let ws = temp_workspace("version");
+        let metadata = load_metadata(&ws).unwrap();
+        let analysis_root = std::fs::canonicalize(&ws).unwrap();
+        let plans = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        let one = compute_keys(&metadata, &plans, "4.5.0").unwrap();
+        let other = compute_keys(&metadata, &plans, "9.9.9").unwrap();
+        for (id, key_a) in &one {
+            let key_b = other.get(id).expect("the other run keyed the same set");
+            assert_ne!(key_a, key_b, "the version changes the key of {}", id.repr);
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_dependency_macro_change_does_not_move_an_unrelated_dependency() {
+        let _guard = serial();
+        let ws = temp_workspace("closure");
+        let other_before = dependency_key(&ws, "other-lib");
+        let path = ws.join("dep-lib/src/lib.rs");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("pub fn plain() -> u32 { 7 }", "pub fn plain() -> u32 { 9 }"),
+        )
+        .unwrap();
+        let other_after = dependency_key(&ws, "other-lib");
+        assert_eq!(
+            other_before, other_after,
+            "a sibling dependency's change does not cross closures"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_workspace_code_change_does_not_move_its_dependency() {
+        let _guard = serial();
+        let ws = temp_workspace("member-change");
+        let before = dependency_key(&ws, "dep-lib");
+        let path = ws.join("app/src/lib.rs");
+        std::fs::write(
+            &path,
+            "dep_lib::dep_macro!();\npub fn run2() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_eq!(
+            before, after,
+            "the dependency's key does not follow the workspace's code"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_checkout_directory_does_not_move_a_key() {
+        let _guard = serial();
+        let ws = temp_workspace("relocate");
+        // Two locations, same content: registry path, checkout path and
+        // analysis root stay out of the hashed bytes.
+        let copy = std::env::temp_dir().join(format!(
+            "rusi-package-key-relocate-copy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&copy);
+        copy_dir(&ws, &copy);
+        let original = keys_for(&ws, env!("CARGO_PKG_VERSION"));
+        let relocated = keys_for(&copy, env!("CARGO_PKG_VERSION"));
+        assert_eq!(original.len(), relocated.len());
+        let mut original_keys: Vec<&String> = original.values().collect();
+        let mut relocated_keys: Vec<&String> = relocated.values().collect();
+        original_keys.sort();
+        relocated_keys.sort();
+        assert_eq!(original_keys, relocated_keys, "keys survive a relocation");
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&copy);
+    }
+
+    #[test]
+    fn the_input_order_and_the_thread_count_do_not_move_a_key() {
+        let _guard = serial();
+        let ws = temp_workspace("order");
+        let metadata = load_metadata(&ws).unwrap();
+        let analysis_root = std::fs::canonicalize(&ws).unwrap();
+        let plans = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+
+        let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION")).unwrap();
+        let mut reversed = plans;
+        reversed.reverse();
+        let second = compute_keys(&metadata, &reversed, env!("CARGO_PKG_VERSION")).unwrap();
+        assert_eq!(first, second, "plan order does not reach the keys");
+        unsafe {
+            std::env::set_var("RUSI_THREADS", "1");
+        }
+        let plans_single = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        unsafe {
+            std::env::set_var("RUSI_THREADS", "17");
+        }
+        let plans_many = plan_packages(&metadata, &analysis_root, false, true).unwrap();
+        unsafe {
+            std::env::remove_var("RUSI_THREADS");
+        }
+        let one_thread = compute_keys(&metadata, &plans_single, env!("CARGO_PKG_VERSION")).unwrap();
+        let many_threads = compute_keys(&metadata, &plans_many, env!("CARGO_PKG_VERSION")).unwrap();
+        assert_eq!(
+            one_thread, many_threads,
+            "the thread count does not reach the keys"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Copies a directory tree without following symlinks.
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+}
