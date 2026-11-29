@@ -32,6 +32,8 @@ cargo run -p rusi-cli -- analyze --dir /path/to/repo --discover --exclude 'test/
 cargo run -p rusi-cli -- analyze --dir . --max-call-candidates 0 --out rusi-full-callgraph.json   # no fan-out cap
 cargo run -p rusi-cli -- analyze --dir . --deps --out rusi-deps.json                              # also analyze dependency crates
 cargo run -p rusi-cli -- analyze --dir . --deps --dataflow security-deps --out rusi-deps-taint.json  # + dependency bodies, for taint through a dependency
+cargo run -p rusi-cli -- cache stats --json   # what the dependency package cache holds, as JSON
+cargo run -p rusi-cli -- cache prune --all    # remove every cached package entry
 ```
 
 ## What Rusi reads

@@ -34,6 +34,7 @@ use syn::{
 
 mod api_discovery;
 mod body_stage;
+pub mod cache_dir;
 mod cfg;
 mod endpoint_auth;
 mod import_resolution;
@@ -43,6 +44,7 @@ mod module_tree;
 pub mod multi;
 mod package_cache;
 mod package_key;
+pub mod package_store;
 pub mod stats;
 
 use api_discovery::discover_api_endpoints;
