@@ -1,0 +1,25 @@
+thirdparty/rusi/README.md
+  s_b595202aa6409d::t_f6bf74ba4c89ca 547-605
+thirdparty/rusi/THREAT_MODEL.md
+  s_b595202aa6409d::t_dc1edcaec537ed 61-84,124-126,191-194
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_b595202aa6409d::t_951d0158cabeb4 553-565,605-611,615-621,625-630
+  s_b595202aa6409d::t_bcb9368a01b94b 532,631-702
+  s_b595202aa6409d::t_bc5c9da7a7d325 533
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ebfa881df51413af6f02c8b93d8fda839d974987",
+  "prompts": {},
+  "sessions": {
+    "s_b595202aa6409d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_5c2a995e-4c99-4933-8612-9f2a25a00125",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
