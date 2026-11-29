@@ -1,0 +1,26 @@
+thirdparty/golem/internal/exporter/jsonstream.go
+  s_9a841b6bccbee8::t_1c27d203d99457 1-289,291
+  s_9a841b6bccbee8::t_d24450062648e8 290,292
+thirdparty/golem/internal/exporter/exporter.go
+  s_9a841b6bccbee8::t_fc304184d14c15 120-124,129
+thirdparty/golem/internal/exporter/exporter_test.go
+  s_9a841b6bccbee8::t_db094cbb4ee7e0 6,31-109,111-192,195-197,199-207,210-252,254-267,269-270,272-274,276-456
+thirdparty/golem/internal/exporter/sarif_test.go
+  s_9a841b6bccbee8::t_d22d965ba01b74 92-93,135-166,168-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b38f290c86d0b8fadf38b91e6f7503bf8fe3ca03",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
