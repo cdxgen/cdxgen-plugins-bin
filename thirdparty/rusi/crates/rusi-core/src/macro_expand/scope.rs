@@ -418,13 +418,77 @@ struct CrateMacros {
 }
 
 /// The scope table built from the pre-pass.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct MacroScopeTable {
     crates: BTreeMap<String, CrateMacros>,
     /// Crate names (underscores) in the workspace's resolve graph.
     dependency_crates: HashSet<String>,
-    /// Expansion work spent by the whole analysis.
-    ledger: super::WorkLedger,
+    /// Expansion work spent so far, one ledger per side of the analysis.
+    ledgers: ExpansionLedgers,
+}
+
+/// The expansion work ledgers of one analysis: the analyzed project's own
+/// budget and the one the dependency packages' files share.
+#[derive(Debug, Clone)]
+pub(crate) struct ExpansionLedgers {
+    workspace: super::WorkLedger,
+    dependency: super::WorkLedger,
+}
+
+impl ExpansionLedgers {
+    fn ledger(&self, scope: super::ExpansionScope) -> &super::WorkLedger {
+        match scope {
+            super::ExpansionScope::Workspace => &self.workspace,
+            super::ExpansionScope::Dependency => &self.dependency,
+        }
+    }
+
+    fn ledger_mut(&mut self, scope: super::ExpansionScope) -> &mut super::WorkLedger {
+        match scope {
+            super::ExpansionScope::Workspace => &mut self.workspace,
+            super::ExpansionScope::Dependency => &mut self.dependency,
+        }
+    }
+
+    /// The work `scope`'s ledger has charged so far.
+    pub(crate) fn spent(&self, scope: super::ExpansionScope) -> usize {
+        self.ledger(scope).spent()
+    }
+
+    /// Whether `scope`'s ledger has passed its ceiling.
+    pub(crate) fn exhausted(&self, scope: super::ExpansionScope) -> bool {
+        self.ledger(scope).exhausted()
+    }
+
+    /// Adds `work` to `scope`'s ledger and returns whether it is still
+    /// within its ceiling.
+    pub(crate) fn charge(&self, scope: super::ExpansionScope, work: usize) -> bool {
+        self.ledger(scope).charge(work)
+    }
+
+    /// Replaces `scope`'s ledger, for the repair tables.
+    pub(crate) fn set(&mut self, scope: super::ExpansionScope, ledger: super::WorkLedger) {
+        *self.ledger_mut(scope) = ledger;
+    }
+}
+
+impl Default for ExpansionLedgers {
+    fn default() -> Self {
+        Self {
+            workspace: super::WorkLedger::with_ceiling(super::MAX_WORKSPACE_EXPANSION_WORK),
+            dependency: super::WorkLedger::with_ceiling(super::MAX_DEPENDENCY_EXPANSION_WORK),
+        }
+    }
+}
+
+impl Default for MacroScopeTable {
+    fn default() -> Self {
+        Self {
+            crates: BTreeMap::new(),
+            dependency_crates: HashSet::new(),
+            ledgers: ExpansionLedgers::default(),
+        }
+    }
 }
 
 /// The name an import binds: its alias, or the last segment of its path.
@@ -578,17 +642,58 @@ impl MacroScopeTable {
             .get(reference.index)
     }
 
-    /// The analysis-wide expansion work ledger.
-    pub(crate) fn ledger(&self) -> &super::WorkLedger {
-        &self.ledger
+    /// Charges `work` to the ledger `scope` expands against, and reports
+    /// whether the expansion may still be walked.
+    pub(crate) fn charge_expansion(
+        &self,
+        scope: super::ExpansionScope,
+        work: usize,
+    ) -> super::ExpansionCharge {
+        if self.ledgers.charge(scope, work) {
+            super::ExpansionCharge::Within
+        } else {
+            let reported = self.scope_report_once(scope);
+            super::ExpansionCharge::Exhausted { reported }
+        }
     }
 
-    /// Replaces the ledger, for the tables the repair pass builds from a
-    /// clone of this one: the measurement pass analyses with an unbounded
-    /// ledger, the file at the deterministic cut with one pre-charged to the
+    /// Whether `scope`'s ledger has passed its ceiling, which stops every
+    /// later invocation before it costs anything.
+    pub(crate) fn expansion_exhausted(&self, scope: super::ExpansionScope) -> bool {
+        self.ledgers.exhausted(scope)
+    }
+
+    /// True for the first reader of `scope`'s crossing, so the diagnostic is
+    /// emitted once.
+    fn scope_report_once(&self, scope: super::ExpansionScope) -> bool {
+        // The WorkLedger hands out report rights through an atomic swap, and
+        // charge_expansion has just read the exhausted state, so reading
+        // through a fresh borrow is enough; the flag itself lives in the
+        // ledger.
+        match scope {
+            super::ExpansionScope::Workspace => self.ledgers.workspace.report_once(),
+            super::ExpansionScope::Dependency => self.ledgers.dependency.report_once(),
+        }
+    }
+
+    /// Replaces the ledger of `scope`, for the tables the repair pass builds
+    /// from a clone of this one: the measurement pass analyses with unbounded
+    /// ledgers, the file at the deterministic cut with one pre-charged to the
     /// work before it, and the files after the cut with a closed one.
-    pub(crate) fn replace_ledger(&mut self, ledger: super::WorkLedger) {
-        self.ledger = ledger;
+    pub(crate) fn replace_ledger(
+        &mut self,
+        scope: super::ExpansionScope,
+        ledger: super::WorkLedger,
+    ) {
+        self.ledgers.set(scope, ledger);
+    }
+
+    /// Sets both ledgers to the measurement kind: every charge succeeds, so
+    /// each file expands up to its own file ceiling and records the work it
+    /// truly needs.
+    pub(crate) fn make_measurement(&mut self) {
+        self.ledgers.workspace = super::WorkLedger::unbounded();
+        self.ledgers.dependency = super::WorkLedger::unbounded();
     }
 
     /// How many levels of nested expansion the crate allows. rustc stops at

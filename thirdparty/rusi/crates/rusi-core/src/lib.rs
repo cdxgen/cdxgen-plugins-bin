@@ -1518,6 +1518,11 @@ fn analyze_on_this_thread(
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
                 record_id_components,
+                expansion_scope: if package_ctx.workspace_member {
+                    macro_expand::ExpansionScope::Workspace
+                } else {
+                    macro_expand::ExpansionScope::Dependency
+                },
             });
         }
     }
@@ -1553,7 +1558,7 @@ fn analyze_on_this_thread(
     let (mut macro_scope_table, dependency_trees) = stats::time_phase("macro_prepass", || {
         build_macro_table(&metadata, options.debug, package_plans)
     });
-    macro_scope_table.replace_ledger(macro_expand::WorkLedger::unbounded());
+    macro_scope_table.make_measurement();
     let macro_table = std::sync::Arc::new(macro_scope_table);
     // The stored results of cache-loaded packages take their files' places
     // inside the pass, keyed the way the pass sorts: the file's report path.
@@ -1588,15 +1593,15 @@ fn analyze_on_this_thread(
     // before anything rewrites the values: import resolution is the first
     // pass that does.
     if let Some(cache) = cache_run.as_mut() {
-        // A value whose evidence was shaped by the analysis-wide expansion
-        // ceiling must not enter the store: the cut file's recorded work is
-        // the work left before the line, and the files after it record
-        // almost none, so loading them would put a wrong number into
-        // another run's cut. Files before the cut keep the expansions a run
-        // without the ceiling would give them, and a loading run re-derives
-        // its own cut from the recorded work, so those may be stored.
-        let cut_path = expansion_decisions
-            .cut
+        // A value whose evidence was shaped by an expansion budget must not
+        // enter the store: the cut file's recorded work is the work left
+        // before the line, and the files after it record almost none, so
+        // loading them would put a wrong number into another run's cut.
+        // Files before the cut keep the expansions a run without the budget
+        // would give them, and a loading run re-derives its own cut from the
+        // recorded work, so those may be stored. Stored packages are
+        // dependencies, so the dependency side's cut is the one that matters.
+        let cut_path = expansion_decisions.cuts[macro_expand::ExpansionScope::Dependency as usize]
             .as_ref()
             .map(|cut| cut.path.as_str());
         // Analyzed files by report path, which is unique per file; two
@@ -2629,6 +2634,9 @@ struct FileAnalysisTask {
     /// is when it keeps [`AnalyzedFile::id_components`]: a dependency file
     /// in a run with the cache on. Every other run skips the copies.
     record_id_components: bool,
+    /// Which expansion budget the file charges: the analyzed project's own,
+    /// or the one the dependency packages share.
+    expansion_scope: macro_expand::ExpansionScope,
 }
 
 /// The text of every file to analyze, in task order, read once by discovery
@@ -3494,27 +3502,30 @@ fn build_macro_table(
     )
 }
 
-/// Runs the per-file analysis pass and applies the analysis-wide expansion
-/// ceiling in path order.
+/// Runs the per-file analysis pass and applies the expansion budgets in path
+/// order, one budget for the analyzed project's own files and one for the
+/// dependency packages' files.
 ///
-/// The workers claim files in path order under an unbounded ledger, so a
-/// file's recorded expansion work is what its own file ceiling allows, and
-/// they stop claiming once the ledger, which every claimed file charges as it
-/// expands, passes [`macro_expand::MAX_ANALYSIS_EXPANSION_WORK`]. The claimed
-/// files always form a prefix in path order and their recorded work adds up
-/// to the ledger's total, so the file whose running total in path order
-/// crosses the ceiling is among them. Everything from that file on is analysed again
-/// in a repair pass: the cut file with whatever work is left before the line,
-/// its ledger reporting the crossing once at the invocation that crosses it,
-/// and the files after it without expansion. Which invocations keep their
-/// expansions is therefore a function of the input alone, not of the order
-/// the workers finish in.
+/// The workers claim files in path order under unbounded measurement ledgers,
+/// so a file's recorded expansion work is what its own file ceiling allows,
+/// and they stop claiming once both claim ledgers, which every finished file
+/// charges, have passed their ceilings. A file whose side already crossed is
+/// analyzed with a closed table right away, so it never expands, and its
+/// result needs no repair. The claimed files always form a prefix in path
+/// order and their recorded work adds up to their ledger's total, so the file
+/// of a side whose running total in path order crosses that side's ceiling is
+/// among them. Everything from that file on is analysed again in a repair
+/// pass: the cut file with whatever work is left before the line, its ledger
+/// reporting the crossing once at the invocation that crosses it, and the
+/// files after it without expansion. Which invocations keep their expansions
+/// is therefore a function of the input alone, not of the order the workers
+/// finish in.
 ///
-/// A run that stays under the ceiling expands exactly what it would with no
-/// analysis-wide ceiling and analyses each file once. A run that crosses it
-/// re-analyses the cut file and the files claimed past it, and the work
-/// spent past the ceiling is at most one file ceiling per worker, the files
-/// in flight when the total crossed it.
+/// A side that stays under its ceiling expands exactly what it would with no
+/// ceiling and analyses each of its files once. A side that crosses it
+/// re-analyses the cut file and the files claimed past it, and the work spent
+/// past the ceiling is at most one file ceiling per worker, the files in
+/// flight when the total crossed it.
 fn analyze_files_in_path_order(
     analysis_tasks: &[FileAnalysisTask],
     analysis_root: &Path,
@@ -3528,9 +3539,28 @@ fn analyze_files_in_path_order(
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
         .collect();
     tasks.sort_by(|left, right| left.0.cmp(&right.0));
-    // `use_stored` is false on the repair pass: a file the analysis-wide
-    // ceiling cut must be analyzed again from source, whatever a loaded
-    // value said, exactly as a run without the cache would analyze it.
+    // The claim ledgers carry the real ceilings, so the claim test below and
+    // the cuts re-derived in path order afterwards read the same crossing.
+    // A side that has crossed closes every file of that side claimed after
+    // the crossing, which is the result its repair would produce anyway.
+    let claim_ledgers = macro_expand::ExpansionLedgers::default();
+    // The closed tables the claim pass analyzes past-cut files with, built
+    // once and shared: a table clone carries every crate's definitions.
+    let closed_table_of = |scope: macro_expand::ExpansionScope| {
+        let mut table = (**macro_table).clone();
+        table.replace_ledger(
+            scope,
+            macro_expand::WorkLedger::closed_with(scope.ceiling()),
+        );
+        std::sync::Arc::new(table)
+    };
+    let closed_tables = [
+        closed_table_of(macro_expand::ExpansionScope::Workspace),
+        closed_table_of(macro_expand::ExpansionScope::Dependency),
+    ];
+    // `use_stored` is false on the repair pass: a file a budget cut must be
+    // analyzed again from source, whatever a loaded value said, exactly as a
+    // run without the cache would analyze it.
     let analyze = |path: &str,
                    task: &FileAnalysisTask,
                    table: &std::sync::Arc<macro_expand::MacroScopeTable>,
@@ -3541,7 +3571,6 @@ fn analyze_files_in_path_order(
             // would have charged, so the claim stopping and the cut
             // position below come out where a run without the cache puts
             // them.
-            table.ledger().charge(file.macro_expansion_work);
             return Ok(file.clone());
         }
         analyze_file(
@@ -3564,66 +3593,110 @@ fn analyze_files_in_path_order(
             })
         })
     };
+    // Analyzes one file of the measurement pass: a file whose side has not
+    // crossed expands up to its own file ceiling and records the work it
+    // truly needs, which then charges its side's claim ledger; a file whose
+    // side has crossed is past that side's cut and is analyzed without
+    // expansion right away.
+    let measure = |(path, task): &(String, &FileAnalysisTask)| {
+        let scope = task.expansion_scope;
+        if claim_ledgers.exhausted(scope) {
+            let closed = &closed_tables[scope as usize];
+            return (analyze(path, task, closed, false), true);
+        }
+        let result = analyze(path, task, macro_table, true);
+        if let Ok(file) = result.as_ref() {
+            claim_ledgers.charge(scope, file.macro_expansion_work);
+        }
+        (result, false)
+    };
     let work_of = |result: &Result<AnalyzedFile, Box<Diagnostic>>| {
         result
             .as_ref()
             .map(|file| file.macro_expansion_work)
             .unwrap_or(0)
     };
-    // The ledger counts the work of files still in flight, so claiming stops
-    // as soon as the files already claimed are known to cross the ceiling.
-    let mut slots = parallel_map_prefix_until(
-        &tasks,
-        |(path, task)| analyze(path, task, macro_table, true),
-        || macro_table.ledger().spent() > macro_expand::MAX_ANALYSIS_EXPANSION_WORK,
-    );
-    let mut cumulative = 0usize;
-    let mut cut = None;
-    for (index, slot) in slots.iter().enumerate() {
-        let Some(result) = slot else {
+    // Claiming stops once both sides have crossed, because no later file can
+    // keep an expansion whatever its own work turns out to be.
+    let mut slots = parallel_map_prefix_until(&tasks, measure, || {
+        claim_ledgers.spent(macro_expand::ExpansionScope::Workspace)
+            > macro_expand::MAX_WORKSPACE_EXPANSION_WORK
+            && claim_ledgers.spent(macro_expand::ExpansionScope::Dependency)
+                > macro_expand::MAX_DEPENDENCY_EXPANSION_WORK
+    });
+    // The deterministic cut of each side: the first file of the side in path
+    // order whose running total crosses the side's ceiling, with the work of
+    // the side's files before it. Files a claim found already past their
+    // side's cut carry their final result and are not repaired. An unclaimed
+    // slot sits past both cuts: claiming stopped only once both ledgers had
+    // crossed, and a crossed ledger puts a measured crossing somewhere in the
+    // side's claimed files, because every claimed file finishes and charges
+    // before the pass ends.
+    let mut cuts: [Option<(usize, usize)>; 2] = [None, None];
+    let mut totals = [0usize; 2];
+    for (index, (_, task)) in tasks.iter().enumerate() {
+        let scope = task.expansion_scope;
+        let side = scope as usize;
+        let Some((result, _)) = &slots[index] else {
             break;
         };
         let work = work_of(result);
-        if cumulative.saturating_add(work) > macro_expand::MAX_ANALYSIS_EXPANSION_WORK {
-            cut = Some((index, cumulative));
-            break;
+        if cuts[side].is_none() && totals[side].saturating_add(work) > scope.ceiling() {
+            cuts[side] = Some((index, totals[side]));
         }
-        cumulative += work;
+        totals[side] += work;
     }
     let mut decisions = ExpansionDecisions {
         open: macro_table.clone(),
-        cut: None,
+        cuts: [None, None],
     };
-    if let Some((cut_index, before_cut)) = cut {
+    for side in 0..2 {
+        let Some((cut_index, before_cut)) = cuts[side] else {
+            continue;
+        };
+        let scope = if side == 0 {
+            macro_expand::ExpansionScope::Workspace
+        } else {
+            macro_expand::ExpansionScope::Dependency
+        };
         let expansion_cut = ExpansionCut {
             path: tasks[cut_index].0.clone(),
             before_cut,
         };
-        let cut_table = std::sync::Arc::new(decisions.cut_table(&expansion_cut));
-        let closed_table = std::sync::Arc::new(decisions.closed_table());
-        decisions.cut = Some(expansion_cut);
+        let cut_table = std::sync::Arc::new(decisions.cut_table(scope, &expansion_cut));
+        let closed_table = std::sync::Arc::new(decisions.closed_table(scope));
+        decisions.cuts[side] = Some(expansion_cut);
         // The texts discovery kept were taken by the first pass where it ran,
-        // so the repair re-reads the files it re-analyses.
+        // so the repair re-reads the files it re-analyses. The cut file gets
+        // a table charged with the work before it, the files after it a table
+        // that expands nothing, and the files the claim pass already analyzed
+        // closed keep the result they carry.
+        let repair_targets: Vec<usize> = (cut_index..tasks.len())
+            .filter(|&index| {
+                tasks[index].1.expansion_scope == scope
+                    && slots[index]
+                        .as_ref()
+                        .is_some_and(|(_, was_closed)| !*was_closed)
+                    || (slots[index].is_none() && tasks[index].1.expansion_scope == scope)
+            })
+            .collect();
         let repaired = stats::time_phase("expansion_repair", || {
-            parallel_map_prefix_until(
-                &tasks[cut_index..],
-                |(path, task)| {
-                    let table = if std::ptr::eq(*task, tasks[cut_index].1) {
-                        &cut_table
-                    } else {
-                        &closed_table
-                    };
-                    analyze(path, task, table, false)
-                },
-                || false,
-            )
+            parallel_map_collect(&repair_targets, |&index| {
+                let (path, task) = &tasks[index];
+                let table = if index == cut_index {
+                    &cut_table
+                } else {
+                    &closed_table
+                };
+                (index, analyze(path, task, table, false))
+            })
         });
-        for (offset, result) in repaired.into_iter().enumerate() {
-            slots[cut_index + offset] = result;
+        for (index, result) in repaired {
+            slots[index] = Some((result, true));
         }
     }
     let mut parsed = Vec::with_capacity(slots.len());
-    for result in slots.into_iter().flatten() {
+    for (result, _) in slots.into_iter().flatten() {
         match result {
             Ok(file) => parsed.push(file),
             Err(diagnostic) => diagnostics.push(*diagnostic),
@@ -3636,47 +3709,68 @@ fn analyze_files_in_path_order(
 /// The macro table state each file was analysed with, so a file read again
 /// later expands what it expanded the first time.
 ///
-/// The files before the file where the analysis-wide ceiling was crossed
+/// The files of a side before the file where that side's budget was crossed
 /// expanded under the table the pass was given, the file itself under a table
 /// charged with the work before it, and the files after it under a table that
 /// expands nothing. Paths compare as the pass sorted them. A table's ledger
-/// counts the work charged to it, so the table for the cut file is built
-/// again for each reading: one that an earlier reading had charged past the
-/// ceiling would expand nothing.
+/// counts the work charged to it, so the table for a cut file is built again
+/// for each reading: one that an earlier reading had charged past the ceiling
+/// would expand nothing.
 struct ExpansionDecisions {
     open: std::sync::Arc<macro_expand::MacroScopeTable>,
-    cut: Option<ExpansionCut>,
+    /// One cut per side, indexed as [`macro_expand::ExpansionScope`]: 0 is
+    /// the workspace, 1 the dependency packages.
+    cuts: [Option<ExpansionCut>; 2],
 }
 
 struct ExpansionCut {
     /// The relative path of the file where the ceiling was crossed.
     path: String,
-    /// The expansion work of the files before it, in path order.
+    /// The expansion work of the side's files before it, in path order.
     before_cut: usize,
 }
 
 impl ExpansionDecisions {
-    /// A table for the file at `cut`, charged with the work before it.
-    fn cut_table(&self, cut: &ExpansionCut) -> macro_expand::MacroScopeTable {
+    /// A table for the file at `cut`, charged with the work before it. The
+    /// other side's ledger is left as measurement left it, because a file
+    /// only charges its own side.
+    fn cut_table(
+        &self,
+        scope: macro_expand::ExpansionScope,
+        cut: &ExpansionCut,
+    ) -> macro_expand::MacroScopeTable {
         let mut table = (*self.open).clone();
-        table.replace_ledger(macro_expand::WorkLedger::pre_charged(cut.before_cut));
+        table.replace_ledger(
+            scope,
+            macro_expand::WorkLedger::pre_charged_with(cut.before_cut, scope.ceiling()),
+        );
         table
     }
 
-    /// A table that expands nothing, for the files after the cut.
-    fn closed_table(&self) -> macro_expand::MacroScopeTable {
+    /// A table whose `scope` ledger expands nothing, for the files after the
+    /// cut.
+    fn closed_table(&self, scope: macro_expand::ExpansionScope) -> macro_expand::MacroScopeTable {
         let mut table = (*self.open).clone();
-        table.replace_ledger(macro_expand::WorkLedger::closed());
+        table.replace_ledger(
+            scope,
+            macro_expand::WorkLedger::closed_with(scope.ceiling()),
+        );
         table
     }
 
-    /// The table the file at the relative path `path` was analysed with.
-    fn table_for(&self, path: &str) -> std::sync::Arc<macro_expand::MacroScopeTable> {
-        match &self.cut {
+    /// The table the file of `scope` at the relative path `path` was
+    /// analysed with.
+    fn table_for(
+        &self,
+        path: &str,
+        scope: macro_expand::ExpansionScope,
+    ) -> std::sync::Arc<macro_expand::MacroScopeTable> {
+        let side = scope as usize;
+        match &self.cuts[side] {
             Some(cut) => match path.cmp(cut.path.as_str()) {
                 std::cmp::Ordering::Less => self.open.clone(),
-                std::cmp::Ordering::Equal => std::sync::Arc::new(self.cut_table(cut)),
-                std::cmp::Ordering::Greater => std::sync::Arc::new(self.closed_table()),
+                std::cmp::Ordering::Equal => std::sync::Arc::new(self.cut_table(scope, cut)),
+                std::cmp::Ordering::Greater => std::sync::Arc::new(self.closed_table(scope)),
             },
             None => self.open.clone(),
         }
@@ -3701,6 +3795,7 @@ fn analyze_file(
         collect_bodies,
         source_slot,
         record_id_components,
+        expansion_scope,
         ..
     } = task;
     EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
@@ -3732,6 +3827,7 @@ fn analyze_file(
         evaluator.clone(),
         *collect_bodies,
         macro_table.clone(),
+        *expansion_scope,
     );
     collector.record_id_components = *record_id_components;
     // The task's cfg environment is shared across the package's files, so the
@@ -3866,6 +3962,9 @@ struct SourceCollector {
     /// Workspace macro definitions and their scoping, collected by the
     /// pre-pass before this collector runs.
     macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
+    /// Which expansion budget this file charges: the analyzed project's own,
+    /// or the one the dependency packages share.
+    expansion_scope: macro_expand::ExpansionScope,
     /// One frame per macro expansion being visited, innermost last.
     expansion_stack: Vec<ExpansionFrame>,
     /// Source of the per-invocation suffix that keeps transcriber-literal
@@ -4366,6 +4465,7 @@ impl SourceCollector {
         evaluator: std::sync::Arc<CfgEvaluator>,
         collect_bodies: bool,
         macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
+        expansion_scope: macro_expand::ExpansionScope,
     ) -> Self {
         Self {
             file_ctx,
@@ -4395,6 +4495,7 @@ impl SourceCollector {
             id_components: Vec::new(),
             record_id_components: false,
             macro_table,
+            expansion_scope,
             expansion_stack: Vec::new(),
             expansion_counter: 0,
             expansion_tokens: 0,
@@ -4810,11 +4911,11 @@ impl SourceCollector {
             );
             return false;
         }
-        // Work already spent in this file or in the analysis stops every
+        // Work already spent in this file or on the file's side stops every
         // later invocation before it costs anything; the diagnostic was
         // emitted when the ceiling was reached.
         if self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK
-            || self.macro_table.ledger().exhausted()
+            || self.macro_table.expansion_exhausted(self.expansion_scope)
         {
             return false;
         }
@@ -5076,14 +5177,16 @@ impl SourceCollector {
         true
     }
 
-    /// Adds expansion work to this file's total and to the analysis's, and
-    /// says so once when either ceiling is passed. Returns whether the
-    /// expansion may still be walked.
+    /// Adds expansion work to this file's total and to the budget of the
+    /// side the file belongs to, and says so once when either ceiling is
+    /// passed. Returns whether the expansion may still be walked.
     fn charge_expansion_work(&mut self, mac: &syn::Macro, work: usize) -> bool {
         let written_path = path_to_string(&mac.path);
         let was_within_file = self.file_work <= macro_expand::MAX_FILE_EXPANSION_WORK;
         self.file_work = self.file_work.saturating_add(work);
-        let within_analysis = self.macro_table.ledger().charge(work);
+        let charge = self
+            .macro_table
+            .charge_expansion(self.expansion_scope, work);
         if self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK {
             if was_within_file {
                 self.push_macro_diagnostic(
@@ -5097,14 +5200,18 @@ impl SourceCollector {
             }
             return false;
         }
-        if !within_analysis {
-            if self.macro_table.ledger().report_once() {
+        if let macro_expand::ExpansionCharge::Exhausted { reported } = charge {
+            if reported {
+                let side = match self.expansion_scope {
+                    macro_expand::ExpansionScope::Workspace => "of the workspace",
+                    macro_expand::ExpansionScope::Dependency => "of the dependency packages",
+                };
                 self.push_macro_diagnostic(
                     mac,
                     format!(
-                        "the macro expansions of the analysis passed the work budget {} at \
+                        "the macro expansions {side} passed the work budget {} at \
                          `{written_path}!`; later invocations in any file are not expanded",
-                        macro_expand::MAX_ANALYSIS_EXPANSION_WORK
+                        self.expansion_scope.ceiling()
                     ),
                 );
             }
@@ -5153,7 +5260,7 @@ impl SourceCollector {
             || self.expansion_stack.len()
                 >= self.macro_table.recursion_limit(&self.file_ctx.crate_path)
             || self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK
-            || self.macro_table.ledger().exhausted()
+            || self.macro_table.expansion_exhausted(self.expansion_scope)
         {
             return;
         }
@@ -27832,14 +27939,14 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
                 diagnostic.kind == "macro"
                     && diagnostic.message.contains(&format!(
                         "passed the work budget {}",
-                        super::macro_expand::MAX_ANALYSIS_EXPANSION_WORK
+                        super::macro_expand::MAX_WORKSPACE_EXPANSION_WORK
                     ))
             })
             .collect();
         assert_eq!(
             budget_diagnostics.len(),
             1,
-            "exactly one analysis-budget diagnostic is reported"
+            "exactly one workspace-budget diagnostic is reported"
         );
         let cut_file = budget_diagnostics[0]
             .file_path

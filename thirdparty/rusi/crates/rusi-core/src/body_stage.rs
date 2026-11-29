@@ -382,7 +382,7 @@ fn lower_file(
         &body_task,
         input.analysis_root,
         no_texts,
-        &input.decisions.table_for(path),
+        &input.decisions.table_for(path, task.expansion_scope),
         stats::FileWorkPhase::BodyStage,
     )
     .ok()?;

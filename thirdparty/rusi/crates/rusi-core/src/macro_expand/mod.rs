@@ -31,8 +31,8 @@ pub use hygiene::SuffixStripWriter;
 pub(crate) use hygiene::strip_suffixes;
 use matcher::MatchError;
 pub(crate) use scope::{
-    CratePrepass, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable, Pos, is_std_macro,
-    prepass_from_parsed,
+    CratePrepass, ExpansionLedgers, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable,
+    Pos, is_std_macro, prepass_from_parsed,
 };
 /// The members of [`MacroFilePrepass`] itself, for the tests that build one
 /// by hand; the analysis reads them through the pre-pass value.
@@ -65,29 +65,55 @@ pub(crate) const MAX_RECURSION_LIMIT: usize = 256;
 /// limit permits.
 pub(crate) const MAX_EXPANSION_TOKENS: usize = 50_000;
 
-/// Ceiling on the expansion work in one source file, and in the whole
-/// analysis. Work is the tokens an expansion produces plus a tenth of the
-/// matcher steps it used. A hostile macro costs one invocation budget per
-/// copy, so the per-invocation bound alone lets many copies add up to minutes.
-/// The whole small corpus and the fixture together spend under 4,000 tokens
-/// and 700 steps, a counting muncher at the deepest allowed recursion limit
-/// about 85,000, so the file ceiling leaves real code a factor of several
-/// hundred over the corpus and room for several of those.
+/// Ceiling on the expansion work in one source file, and ceilings on the
+/// expansion work several files may spend together. Work is the tokens an
+/// expansion produces plus a tenth of the matcher steps it used. A hostile
+/// macro costs one invocation budget per copy, so the per-invocation bound
+/// alone lets many copies add up to minutes. The whole small corpus and the
+/// fixture together spend under 4,000 tokens and 700 steps, a counting
+/// muncher at the deepest allowed recursion limit about 85,000, so the file
+/// ceiling leaves real code a factor of several hundred over the corpus and
+/// room for several of those.
 ///
-/// The file ceiling is enforced while each file is analysed. The analysis
-/// ceiling is applied in path order: the per-file pass claims files in path
-/// order and records how much work each one needs, and the first file whose
-/// running total crosses [`MAX_ANALYSIS_EXPANSION_WORK`] marks the cut. That
-/// file and everything after it in path order is analysed again in a repair
-/// pass, the cut file keeping whatever work is left before the line and the
-/// files after it expanding nothing, so which invocations lose their
-/// expansions is a function of the input alone rather than of the order the
-/// workers charge in. A run that stays under the ceiling expands exactly what
-/// it would without one. Workers stop claiming files once the ledger passes
-/// the ceiling, so the work spent past it is at most one file ceiling per
-/// worker, the files in flight at that moment.
+/// The file ceiling is enforced while each file is analysed. The other
+/// ceilings are applied in path order: the per-file pass claims files in
+/// path order and records how much work each one needs, and the first file
+/// whose running total crosses its budget marks the cut for that budget.
+/// That file and everything after it in the budget's path order is analysed
+/// again in a repair pass, the cut file keeping whatever work is left before
+/// the line and the files after it expanding nothing, so which invocations
+/// lose their expansions is a function of the input alone rather than of the
+/// order the workers charge in. A run that stays under a budget expands
+/// exactly what it would without one. Workers stop claiming files once every
+/// budget has passed its ceiling, so the work spent past a ceiling is at most
+/// one file ceiling per worker, the files in flight at that moment.
 pub(crate) const MAX_FILE_EXPANSION_WORK: usize = 500_000;
-pub(crate) const MAX_ANALYSIS_EXPANSION_WORK: usize = 2_000_000;
+/// The analyzed project's own files charge this ceiling. Dependency volume
+/// cannot take the project's own expansions: the two sides sort apart in path
+/// order (dependency files sit outside the analysis root and carry absolute
+/// paths), so one shared run-wide ledger let a large dependency closure spend
+/// the whole budget before the first workspace file was charged, which is
+/// what issue #255 measured on axum and hyper. The workspace's own work stays
+/// under 230,000 on every corpus project, so real projects are nowhere near
+/// hostile here; a hostile workspace is still bounded at this ceiling.
+pub(crate) const MAX_WORKSPACE_EXPANSION_WORK: usize = 2_000_000;
+/// The expansion budget of one dependency package, whose files charge it in
+/// path order within the package. A package's result then depends only on the
+/// package and its macro sources, not on which other packages share the run,
+/// which is what lets the dependency cache store every package that stayed
+/// under its own budget (issue #255). The largest per-package total the
+/// measurements in that issue produced was 1,253,033 units (rustix 1.1.3 in
+/// the axum closure); 4,000,000 leaves real crates a factor of three over
+/// that, while a counting muncher at the deepest allowed recursion limit
+/// spends about 85,000 units per copy, so a hostile package of copies is cut
+/// after roughly forty of them.
+pub(crate) const MAX_PACKAGE_EXPANSION_WORK: usize = 4_000_000;
+/// A run-wide guard over the dependency packages' files together, as the
+/// last bound against a closure of many hostile packages: [`MAX_PACKAGE_EXPANSION_WORK`]
+/// times 64 packages. A single package is already cut at its own budget, so
+/// the guard only moves when dozens of hostile packages are analysed at
+/// once; on real closures it never moves.
+pub(crate) const MAX_DEPENDENCY_RUN_EXPANSION_WORK: usize = 64 * MAX_PACKAGE_EXPANSION_WORK;
 
 /// How many iterations one repetition may take in a match. rustc has no such
 /// cap; the matcher's work grows with every iteration, so a cap keeps an
@@ -274,31 +300,55 @@ mod scope_tests;
 #[cfg(test)]
 mod tests;
 
+/// Which side of the analysis a file charges its expansion work to: the
+/// analyzed project's own budget, or the one the dependency packages share.
+///
+/// The two sides sort apart in path order, so a side's cut is a function of
+/// that side's files alone. The discriminants index the per-side arrays the
+/// pass keeps its cuts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpansionScope {
+    /// The analyzed project's own files.
+    Workspace = 0,
+    /// A dependency package's files.
+    Dependency = 1,
+}
+
+impl ExpansionScope {
+    /// The ceiling this side's ledger carries.
+    pub(crate) fn ceiling(self) -> usize {
+        match self {
+            Self::Workspace => MAX_WORKSPACE_EXPANSION_WORK,
+            Self::Dependency => MAX_DEPENDENCY_EXPANSION_WORK,
+        }
+    }
+}
+
+/// The result of charging expansion work against a side's ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpansionCharge {
+    /// The ledger still has room, so the expansion may be walked.
+    Within,
+    /// The ledger passed its ceiling. The flag says whether this caller is
+    /// the first to see the crossing, so the diagnostic is emitted once.
+    Exhausted { reported: bool },
+}
+
 /// Expansion work spent so far in one analysis, shared by every thread that
 /// analyses a file.
 ///
 /// The per-file pass charges this ledger in whatever order the workers finish,
 /// so while it measures it carries no ceiling and only tells the workers when
 /// to stop claiming files: which invocations keep their expansions is decided
-/// afterwards from the per-file work in path order (see
-/// `MAX_ANALYSIS_EXPANSION_WORK`). The repair pass builds ledgers that carry
-/// the ceiling again, one pre-charged with the work the files before the cut
-/// spent and one closed outright for the files after it.
+/// afterwards from the per-file work in path order (see the side ceilings
+/// above). The repair pass builds ledgers that carry the ceiling again, one
+/// pre-charged with the work the files before the cut spent and one closed
+/// outright for the files after it.
 #[derive(Debug)]
 pub(crate) struct WorkLedger {
     spent: std::sync::atomic::AtomicUsize,
     reported: std::sync::atomic::AtomicBool,
     ceiling: usize,
-}
-
-impl Default for WorkLedger {
-    fn default() -> Self {
-        Self {
-            spent: std::sync::atomic::AtomicUsize::new(0),
-            reported: std::sync::atomic::AtomicBool::new(false),
-            ceiling: MAX_ANALYSIS_EXPANSION_WORK,
-        }
-    }
 }
 
 impl Clone for WorkLedger {
@@ -313,6 +363,15 @@ impl Clone for WorkLedger {
 }
 
 impl WorkLedger {
+    /// A fresh ledger that carries `ceiling` and reports the crossing once.
+    pub(crate) fn with_ceiling(ceiling: usize) -> Self {
+        Self {
+            spent: std::sync::atomic::AtomicUsize::new(0),
+            reported: std::sync::atomic::AtomicBool::new(false),
+            ceiling,
+        }
+    }
+
     /// The measurement ledger: every charge succeeds, so each file expands up
     /// to its own file ceiling and records the work it truly needs. The
     /// ceiling is never crossed during measurement, so nothing is reported.
@@ -325,24 +384,24 @@ impl WorkLedger {
     }
 
     /// A ledger for the file at the deterministic cut: `spent` is the work the
-    /// files before it spent, so this file's expansions stop exactly where the
-    /// analysis ceiling is crossed, and `report_once` hands the crossing to
-    /// the invocation that crosses it.
-    pub(crate) fn pre_charged(spent: usize) -> Self {
+    /// files before it spent, so this file's expansions stop exactly where
+    /// `ceiling` is crossed, and `report_once` hands the crossing to the
+    /// invocation that crosses it.
+    pub(crate) fn pre_charged_with(spent: usize, ceiling: usize) -> Self {
         Self {
             spent: std::sync::atomic::AtomicUsize::new(spent),
             reported: std::sync::atomic::AtomicBool::new(false),
-            ceiling: MAX_ANALYSIS_EXPANSION_WORK,
+            ceiling,
         }
     }
 
     /// A ledger for the files after the cut: nothing may expand, nothing is
     /// reported.
-    pub(crate) fn closed() -> Self {
+    pub(crate) fn closed_with(ceiling: usize) -> Self {
         Self {
-            spent: std::sync::atomic::AtomicUsize::new(MAX_ANALYSIS_EXPANSION_WORK + 1),
+            spent: std::sync::atomic::AtomicUsize::new(ceiling + 1),
             reported: std::sync::atomic::AtomicBool::new(true),
-            ceiling: MAX_ANALYSIS_EXPANSION_WORK,
+            ceiling,
         }
     }
 
