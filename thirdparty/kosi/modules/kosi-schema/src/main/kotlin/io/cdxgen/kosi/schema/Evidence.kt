@@ -22,10 +22,10 @@ data class ModuleRef(
         w.str("modulePath", modulePath)
         w.str("name", name)
         w.str("platform", platform)
+        w.str("purl", purl)
         w.beginArray("sourceRoots")
         for (root in sourceRoots.sorted()) w.str(root)
         w.endArray()
-        w.str("purl", purl)
         w.str("workspaceMember", workspaceMember)
         w.endObject()
     }
@@ -97,8 +97,8 @@ data class ImportUsage(
         w.str("alias", alias)
         w.str("filePath", filePath)
         w.str("name", name)
-        w.str("purl", purl)
         position.writeJson(w, "position")
+        w.str("purl", purl)
         w.bool("star", star)
         w.endObject()
     }
@@ -136,8 +136,8 @@ data class AnnotationEvidence(
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.str("name", name)
-        if (value != null) w.str("value", value)
         position.writeJson(w, "position")
+        if (value != null) w.str("value", value)
         w.endObject()
     }
 
@@ -194,8 +194,8 @@ data class Declaration(
         w.beginArray("overrides")
         for (o in overrides.sorted()) w.str(o)
         w.endArray()
-        w.str("purl", purl)
         position.writeJson(w, "position")
+        w.str("purl", purl)
         w.str("qualifiedName", qualifiedName)
         w.str("returnType", returnType)
         w.str("signature", signature)

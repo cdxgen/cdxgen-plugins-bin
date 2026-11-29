@@ -14,14 +14,25 @@ package io.cdxgen.kosi.kir
  */
 object KirWriter {
 
-    fun write(module: KirModule): String = buildString {
-        appendLine(KirModule.FORMAT)
+    fun write(module: KirModule): String {
+        val sink = java.io.StringWriter()
+        write(module, sink)
+        return sink.toString()
+    }
+
+    /**
+     * Streams the module's KIR text into [out], one function at a time; the
+     * bytes are the ones [write] returns. The round-trip gate reads the dump
+     * back whole, so the CLI keeps that one in memory by design.
+     */
+    fun write(module: KirModule, out: Appendable) {
+        out.appendLine(KirModule.FORMAT)
         for (function in module.functions.sortedBy { it.canonicalName }) {
-            writeFunction(this, function)
+            writeFunction(out, function)
         }
     }
 
-    private fun writeFunction(out: StringBuilder, f: KirFunction) {
+    private fun writeFunction(out: Appendable, f: KirFunction) {
         out.appendLine("function ${q(f.canonicalName)}")
         out.appendLine("  jvm ${qn(f.jvmDescriptor)}")
         out.appendLine("  purl ${q(f.purl)}")

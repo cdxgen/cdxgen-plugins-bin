@@ -214,3 +214,93 @@ class JsonReaderTest {
         assertEquals(tricky, obj.str("tricky"), "every escaped character must survive the round trip")
     }
 }
+
+// The streaming mode must produce the same bytes the buffered mode does, in
+// compact and pretty form, so no output changes when a caller switches to a
+// sink.
+class StreamingJsonWriterTest {
+
+    /** A sink that collects what it is handed, the way a file writer would. */
+    private class CollectingSink : java.io.Writer() {
+        val out = StringBuilder()
+        override fun write(cbuf: CharArray, off: Int, len: Int) {
+            out.appendRange(cbuf, off, off + len)
+        }
+        override fun write(str: String) {
+            out.append(str)
+        }
+        override fun flush() {}
+        override fun close() {}
+    }
+
+    // Every object writes its members in the sorted order the contract
+    // promises; the streaming writer throws when an emitter does not.
+    private fun writeDocument(w: JsonWriter): JsonWriter {
+        w.beginObject()
+        w.str("alpha", "one")
+        w.beginArray("empty-items")
+        w.endArray()
+        w.beginArray("items")
+        w.beginObject()
+        w.str("n", "a")
+        w.str("tricky", "brace{close},colon:comma\\quote\"tab\t")
+        w.endObject()
+        w.beginObject()
+        w.num("count", 2)
+        w.str("n", "b")
+        w.endObject()
+        // An array directly inside an array carries no key.
+        w.beginArray()
+        w.str("x")
+        w.endArray()
+        w.endArray()
+        w.nul("missing")
+        w.bool("ok", true)
+        w.beginObject("stats")
+        w.beginObject("nested-empty")
+        w.endObject()
+        w.dbl("ratio", 123.456789012)
+        w.endObject()
+        w.endObject()
+        return w
+    }
+
+    @Test
+    fun streamingMatchesBufferedByteForByte() {
+        for (pretty in listOf(false, true)) {
+            val buffered = writeDocument(JsonWriter(pretty = pretty)).render()
+            val sink = CollectingSink()
+            val streaming = JsonWriter(pretty = pretty, sink = sink)
+            writeDocument(streaming)
+            streaming.finish()
+            assertEquals(buffered, sink.out.toString(), "pretty=$pretty")
+        }
+    }
+
+    @Test
+    fun streamingRejectsKeysOutOfSortedOrder() {
+        val sink = CollectingSink()
+        val w = JsonWriter(sink = sink)
+        w.beginObject()
+        w.str("b", "1")
+        val error = assertFailsWith<IllegalArgumentException> { w.str("a", "2") }
+        assertTrue(error.message!!.contains("sorted order"), error.message)
+        w.str("c", "3")
+        w.endObject()
+        w.finish()
+        // The bytes written before and after the throw stay written; the
+        // document is incomplete, which is why the error is loud instead of
+        // a silent reorder.
+        assertEquals("""{"b":"1","c":"3"}""", sink.out.toString())
+    }
+
+    @Test
+    fun streamingRenderIsAnError() {
+        val sink = CollectingSink()
+        val w = JsonWriter(sink = sink)
+        w.beginObject()
+        w.endObject()
+        w.finish()
+        assertFailsWith<IllegalStateException> { w.render() }
+    }
+}

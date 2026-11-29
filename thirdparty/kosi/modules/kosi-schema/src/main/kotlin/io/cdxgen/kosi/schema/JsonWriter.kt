@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.schema
 
+import java.io.Writer
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -15,14 +16,23 @@ import java.math.RoundingMode
  *  - the output is minified unless [pretty] is set, which uses a two-space
  *    indent.
  *
- * Containers buffer until closed so objects can be key-sorted; primitives are
- * rendered immediately. Duplicate keys are a programmer error and throw.
+ * A writer built with a [sink] streams: each value is written through as soon
+ * as it is complete, so the document is never held in memory and the peak
+ * stays at the largest single element. Streaming relies on the emitters'
+ * key order: an object's members must arrive in the sorted order the contract
+ * promises, and a member that arrives out of order throws rather than reorder
+ * silently. A writer built without a sink buffers the document the way this
+ * class always has, and [render] hands it back whole; tests and the few
+ * outputs that exist to be read back in memory still do that.
+ *
+ * Duplicate keys are a programmer error and throw. Pretty output is byte for
+ * byte what [prettify] produces for the same minified document.
  *
  * Convention for `writeJson(w, key)` emitters: a type renders itself with
  * `beginObject(key)` / `endObject()`, so a caller nests it under a report key
  * by passing the key, or inside an array by leaving the key null.
  */
-class JsonWriter(private val pretty: Boolean = false) {
+class JsonWriter(private val pretty: Boolean = false, private val sink: Writer? = null) {
 
     private sealed interface Node {
         fun render(): String
@@ -30,6 +40,13 @@ class JsonWriter(private val pretty: Boolean = false) {
 
     private class ObjectNode : Node {
         val members = LinkedHashMap<String, String>()
+
+        /** Streaming: the last key that arrived, for the sorted-order check. */
+        var lastKey: String? = null
+
+        /** Streaming: whether any member has been emitted. */
+        var wrote = false
+
         override fun render(): String {
             if (members.isEmpty()) return "{}"
             val out = StringBuilder("{")
@@ -45,6 +62,10 @@ class JsonWriter(private val pretty: Boolean = false) {
 
     private class ArrayNode : Node {
         val items = mutableListOf<String>()
+
+        /** Streaming: whether any item has been emitted. */
+        var wrote = false
+
         override fun render(): String =
             if (items.isEmpty()) "[]" else items.joinToString(prefix = "[", postfix = "]", separator = ",")
     }
@@ -53,24 +74,57 @@ class JsonWriter(private val pretty: Boolean = false) {
 
     private val stack = ArrayDeque<Frame>()
 
+    /** Streaming: how many containers are open; their brackets sit one shallower. */
+    private var depth = 0
+
     fun beginObject(key: String? = null) {
         checkTopLevel()
-        stack.addLast(Frame(key, ObjectNode()))
+        if (streaming) {
+            memberPrefix(key)
+            emit("{")
+            stack.addLast(Frame(key, ObjectNode()))
+            depth++
+        } else {
+            stack.addLast(Frame(key, ObjectNode()))
+        }
     }
 
     fun endObject() {
-        val frame = popFrame<ObjectNode>()
-        commit(frame.key, frame.node.render())
+        if (streaming) {
+            val frame = popFrame<ObjectNode>()
+            depth--
+            val node = frame.node as ObjectNode
+            if (node.wrote) newlineIndent(depth)
+            emit("}")
+        } else {
+            val frame = popFrame<ObjectNode>()
+            commit(frame.key, frame.node.render())
+        }
     }
 
     fun beginArray(key: String? = null) {
         checkTopLevel()
-        stack.addLast(Frame(key, ArrayNode()))
+        if (streaming) {
+            memberPrefix(key)
+            emit("[")
+            stack.addLast(Frame(key, ArrayNode()))
+            depth++
+        } else {
+            stack.addLast(Frame(key, ArrayNode()))
+        }
     }
 
     fun endArray() {
-        val frame = popFrame<ArrayNode>()
-        commit(frame.key, frame.node.render())
+        if (streaming) {
+            val frame = popFrame<ArrayNode>()
+            depth--
+            val node = frame.node as ArrayNode
+            if (node.wrote) newlineIndent(depth)
+            emit("]")
+        } else {
+            val frame = popFrame<ArrayNode>()
+            commit(frame.key, frame.node.render())
+        }
     }
 
     fun str(key: String, value: String?) = commit(key, if (value == null) "null" else renderString(value))
@@ -95,20 +149,76 @@ class JsonWriter(private val pretty: Boolean = false) {
 
     /** Renders the finished document. Exactly one top-level value is expected. */
     fun render(): String {
+        check(sink == null) { "a streaming writer has no in-memory document; finish with finish()" }
         check(stack.isEmpty()) { "unbalanced writer: ${stack.size} frame(s) still open" }
         check(root != null) { "nothing written" }
         return if (pretty) prettify(root!!) else root!!
+    }
+
+    /**
+     * Flushes the destination of a streaming writer. Call once the document
+     * is complete; everything buffered on the way reaches its consumer here.
+     */
+    fun finish() {
+        check(sink != null) { "finish() belongs to a streaming writer; buffered writers call render()" }
+        check(stack.isEmpty()) { "unbalanced writer: ${stack.size} frame(s) still open" }
+        check(root != null) { "nothing written" }
+        sink.flush()
     }
 
     // ---- internals -------------------------------------------------------
 
     private var root: String? = null
 
+    private val streaming: Boolean
+        get() = sink != null
+
     private fun checkTopLevel() {
         check(stack.isNotEmpty() || root == null) { "more than one top-level value" }
     }
 
+    /**
+     * The prefix a member of the enclosing object or the next item of the
+     * enclosing array begins with: the comma, the pretty newline and indent,
+     * and for a member the key and its colon. A container member runs this
+     * when it begins, a scalar member when it is committed.
+     */
+    private fun memberPrefix(key: String?) {
+        val frame = stack.lastOrNull()
+        if (frame == null) {
+            check(root == null) { "more than one top-level value" }
+            root = ""
+            return
+        }
+        when (val node = frame.node) {
+            is ObjectNode -> {
+                checkNotNull(key) { "object member without key" }
+                val last = node.lastKey
+                require(last == null || last < key) {
+                    "object keys must arrive in sorted order: \"$last\" then \"$key\""
+                }
+                node.lastKey = key
+                if (node.wrote) emit(",")
+                if (pretty) newlineIndent(depth)
+                emit(renderString(key))
+                emit(if (pretty) ": " else ":")
+                node.wrote = true
+            }
+            is ArrayNode -> {
+                check(key == null) { "array items must not carry a key" }
+                if (node.wrote) emit(",")
+                if (pretty) newlineIndent(depth)
+                node.wrote = true
+            }
+        }
+    }
+
     private fun commit(key: String?, rendered: String) {
+        if (streaming) {
+            memberPrefix(key)
+            emit(rendered)
+            return
+        }
         val frame = stack.lastOrNull()
         if (frame == null) {
             check(root == null) { "more than one top-level value" }
@@ -126,6 +236,18 @@ class JsonWriter(private val pretty: Boolean = false) {
                 node.items.add(rendered)
             }
         }
+    }
+
+    private fun emit(text: String) {
+        val s = sink ?: return
+        s.write(text)
+    }
+
+    private fun newlineIndent(until: Int) {
+        if (!pretty) return
+        val s = sink ?: return
+        s.write("\n")
+        repeat(until) { s.write("  ") }
     }
 
     private inline fun <reified T : Node> popFrame(): Frame {

@@ -199,23 +199,63 @@ object BenchRunner {
         val failures: List<String> = emptyList(),
     ) {
         fun toJson(w: JsonWriter, key: String? = null) {
+            // Members arrive in the sorted order the writer contract promises,
+            // which is also the order the bytes had when objects sorted them
+            // at render time.
             w.beginObject(key)
             w.num("annotations", annotations)
+            bodylessRecords?.let { w.num("bodylessRecords", it) }
+            bytecodeSummaries?.let { w.num("bytecodeSummaries", it) }
             callsResolved?.let { w.num("callsResolved", it) }
             callsTotal?.let { w.num("callsTotal", it) }
+            classpathFileMissing?.let { w.bool("classpathFileMissing", it) }
             collapsedEdges?.let { w.num("collapsedEdges", it) }
-            w.dbl("connectivity", connectivity)
+            configValuesResolved?.let { w.num("configValuesResolved", it) }
+            configValuesTotal?.let { w.num("configValuesTotal", it) }
             connectedNodes?.let { w.num("connectedNodes", it) }
             connectedViaEdge?.let { w.num("connectedViaEdge", it) }
-            resolvedCallRatio?.let { w.dbl("resolvedCallRatio", it) }
+            w.dbl("connectivity", connectivity)
+            crossDependencyBytecodeSlices?.let { w.num("crossDependencyBytecodeSlices", it) }
+            crossDependencySlices?.let { w.num("crossDependencySlices", it) }
+            crossModuleSlices?.let { w.num("crossModuleSlices", it) }
+            cryptoAssets?.let { w.num("cryptoAssets", it) }
+            cryptoFlowSlices?.let { w.num("cryptoFlowSlices", it) }
+            w.beginArray("cryptoMappingHits")
+            for (hit in cryptoMappingHits.sorted()) w.str(hit)
+            w.endArray()
+            w.beginObject("cryptoModePaddingByForm")
+            for (form in cryptoModePaddingByForm.keys.sorted()) {
+                val pair = cryptoModePaddingByForm[form] ?: continue
+                w.beginArray(form)
+                w.num((pair.getOrNull(0) ?: 0).toLong())
+                w.num((pair.getOrNull(1) ?: 0).toLong())
+                w.endArray()
+            }
+            w.endObject()
+            defaultOriginSlices?.let { w.num("defaultOriginSlices", it) }
+            dependencyClasses?.let { w.num("dependencyClasses", it) }
+            dependencyFunctions?.let { w.num("dependencyFunctions", it) }
+            depsCutClasses?.let { w.num("depsCutClasses", it) }
             w.str("digest", digest.combined)
+            endpointCount?.let { w.num("endpointCount", it) }
+            w.beginObject("endpointRecallByFramework")
+            for (framework in endpointRecallByFramework.keys.sorted()) {
+                val pair = endpointRecallByFramework[framework] ?: continue
+                w.beginArray(framework)
+                w.num((pair.getOrNull(0) ?: 0).toLong())
+                w.num((pair.getOrNull(1) ?: 0).toLong())
+                w.endArray()
+            }
+            w.endObject()
+            endpointRootedSlices?.let { w.num("endpointRootedSlices", it) }
+            endpointsResolvedHandler?.let { w.num("endpointsResolvedHandler", it) }
             w.num("fail", fail)
+            fixpointCapHits?.let { w.num("fixpointCapHits", it) }
             w.num("flowPositives", flowPositives)
             w.num("flowPositivesMatched", flowPositivesMatched)
             w.num("flowTruePositives", flowTruePositives)
-            functionsLowered?.let { w.num("functionsLowered", it) }
             functionsAnalysed?.let { w.num("functionsAnalysed", it) }
-            fixpointCapHits?.let { w.num("fixpointCapHits", it) }
+            functionsLowered?.let { w.num("functionsLowered", it) }
             graphAlgorithm?.let { w.str("graphAlgorithm", it) }
             graphDependencyEdges?.let { w.num("graphDependencyEdges", it) }
             graphDependencyNodes?.let { w.num("graphDependencyNodes", it) }
@@ -227,15 +267,17 @@ object BenchRunner {
             graphStdlibNodes?.let { w.num("graphStdlibNodes", it) }
             graphSyntheticEdges?.let { w.num("graphSyntheticEdges", it) }
             graphSyntheticNodes?.let { w.num("graphSyntheticNodes", it) }
+            w.num("integrityViolations", integrityViolations)
             w.beginObject("loweringFailures")
             for (construct in loweringFailures.keys.sorted()) {
                 w.num(construct, (loweringFailures[construct] ?: 0).toLong())
             }
             w.endObject()
-            w.num("integrityViolations", integrityViolations)
+            minFindings?.let { w.num("minFindings", it) }
             w.num("negatives", negatives)
             w.num("parseErrors", parseErrors)
             w.num("pass", pass)
+            peakRssBytes?.let { w.num("peakRssBytes", it) }
             w.num("positives", positives)
             w.num("positivesPassed", positivesPassed)
             w.num("positivesRecallDenominator", positivesRecallDenominator)
@@ -244,63 +286,24 @@ object BenchRunner {
             reachedPublicCallables?.let { w.num("reachedPublicCallables", it) }
             reachedViaEdge?.let { w.num("reachedViaEdge", it) }
             w.dbl("recall", recall)
+            resolvedCallRatio?.let { w.dbl("resolvedCallRatio", it) }
+            sccIterationCapHits?.let { w.num("sccIterationCapHits", it) }
+            sccsProcessed?.let { w.num("sccsProcessed", it) }
             w.num("sliceCount", sliceCount)
+            w.str("slot", slot)
+            w.str("slug", slug)
             w.beginObject("summariesByOrigin")
             for (origin in summariesByOrigin.keys.sorted()) {
                 w.num(origin, (summariesByOrigin[origin] ?: 0).toLong())
             }
             w.endObject()
-            defaultOriginSlices?.let { w.num("defaultOriginSlices", it) }
-            summaryCrossingSlices?.let { w.num("summaryCrossingSlices", it) }
             summariesComputed?.let { w.num("summariesComputed", it) }
-            crossModuleSlices?.let { w.num("crossModuleSlices", it) }
-            sccsProcessed?.let { w.num("sccsProcessed", it) }
-            sccIterationCapHits?.let { w.num("sccIterationCapHits", it) }
+            summaryCrossingSlices?.let { w.num("summaryCrossingSlices", it) }
             suspendCrossingSlices?.let { w.num("suspendCrossingSlices", it) }
-            endpointCount?.let { w.num("endpointCount", it) }
-            endpointsResolvedHandler?.let { w.num("endpointsResolvedHandler", it) }
-            endpointRootedSlices?.let { w.num("endpointRootedSlices", it) }
-            w.beginObject("endpointRecallByFramework")
-            for (framework in endpointRecallByFramework.keys.sorted()) {
-                val pair = endpointRecallByFramework[framework] ?: continue
-                w.beginArray(framework)
-                w.num((pair.getOrNull(0) ?: 0).toLong())
-                w.num((pair.getOrNull(1) ?: 0).toLong())
-                w.endArray()
-            }
-            w.endObject()
-            configValuesTotal?.let { w.num("configValuesTotal", it) }
-            configValuesResolved?.let { w.num("configValuesResolved", it) }
-            cryptoAssets?.let { w.num("cryptoAssets", it) }
-            w.beginArray("cryptoMappingHits")
-            for (hit in cryptoMappingHits.sorted()) w.str(hit)
-            w.endArray()
-            cryptoFlowSlices?.let { w.num("cryptoFlowSlices", it) }
-            w.beginObject("cryptoModePaddingByForm")
-            for (form in cryptoModePaddingByForm.keys.sorted()) {
-                val pair = cryptoModePaddingByForm[form] ?: continue
-                w.beginArray(form)
-                w.num((pair.getOrNull(0) ?: 0).toLong())
-                w.num((pair.getOrNull(1) ?: 0).toLong())
-                w.endArray()
-            }
-            w.endObject()
-            w.str("slot", slot)
-            w.str("slug", slug)
-            peakRssBytes?.let { w.num("peakRssBytes", it) }
+            w.str("tier", tier)
             w.num("wallMillis", wallMillis)
-            bytecodeSummaries?.let { w.num("bytecodeSummaries", it) }
-            crossDependencyBytecodeSlices?.let { w.num("crossDependencyBytecodeSlices", it) }
-            bodylessRecords?.let { w.num("bodylessRecords", it) }
-            dependencyClasses?.let { w.num("dependencyClasses", it) }
-            dependencyFunctions?.let { w.num("dependencyFunctions", it) }
-            depsCutClasses?.let { w.num("depsCutClasses", it) }
             w.num("xfail", xfail)
             w.num("xpass", xpass)
-            w.str("tier", tier)
-            crossDependencySlices?.let { w.num("crossDependencySlices", it) }
-            minFindings?.let { w.num("minFindings", it) }
-            classpathFileMissing?.let { w.bool("classpathFileMissing", it) }
             w.endObject()
         }
 
@@ -319,23 +322,35 @@ object BenchRunner {
         val peakRssBytes: Long,
     ) {
         fun toJson(): String {
-            val w = JsonWriter()
+            val sink = java.io.StringWriter()
+            toJson(sink)
+            return sink.toString()
+        }
+
+        /**
+         * Streams the bench report into [sink]; the bytes are the ones
+         * [toJson] returns. The members arrive in the sorted order the
+         * writer contract promises, which is also the order the bytes had
+         * before, since objects are emitted key-sorted either way.
+         */
+        fun toJson(sink: java.io.Writer) {
+            val w = JsonWriter(sink = sink)
             w.beginObject()
-            w.str("toolCommit", toolCommit)
-            w.num("medianWallMillis", medianWallMillis)
-            w.num("worstWallMillis", worstWallMillis)
-            w.num("peakRssBytes", peakRssBytes)
             w.beginObject("failures")
             for (r in results.filter { it.failures.isNotEmpty() }) {
                 r.failuresJson(w, r.slug + "/" + r.slot)
             }
             w.endObject()
+            w.num("medianWallMillis", medianWallMillis)
+            w.num("peakRssBytes", peakRssBytes)
             w.beginArray("results")
             for (r in results) r.toJson(w)
             w.endArray()
+            w.str("toolCommit", toolCommit)
             totals().toJson(w, "totals")
+            w.num("worstWallMillis", worstWallMillis)
             w.endObject()
-            return w.render()
+            w.finish()
         }
 
         fun totals(): FixtureResult {

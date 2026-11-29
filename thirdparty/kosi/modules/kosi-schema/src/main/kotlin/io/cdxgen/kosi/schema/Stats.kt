@@ -102,37 +102,23 @@ data class Stats(
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.num("bodylessRecords", bodylessRecords)
-        w.num("dependencyClasses", dependencyClasses)
-        w.num("dependencyFunctions", dependencyFunctions)
         w.num("callsResolved", callsResolved)
         w.num("callsTotal", callsTotal)
+        classpath.writeJson(w, "classpath")
         w.num("crossDependencySliceCount", crossDependencySliceCount)
         w.num("crossModuleSliceCount", crossModuleSliceCount)
-        classpath.writeJson(w, "classpath")
-        w.str("degraded", degraded)
         w.num("declarationCount", declarationCount)
+        w.str("degraded", degraded)
+        w.num("dependencyClasses", dependencyClasses)
+        w.num("dependencyFunctions", dependencyFunctions)
         w.num("fileCount", fileCount)
-        w.beginObject("loweringFailures")
-        for (key in loweringFailures.keys.sorted()) {
-            w.num(key, (loweringFailures[key] ?: 0).toLong())
-        }
-        w.endObject()
         w.num("fixpointCapHits", fixpointCapHits)
         w.num("functionsAnalysed", functionsAnalysed)
         w.num("functionsLowered", functionsLowered)
         w.num("importCount", importCount)
-        w.num("reachableSliceCount", reachableSliceCount)
-        w.num("sccIterationCapHits", sccIterationCapHits)
-        w.num("sccsProcessed", sccsProcessed)
-        w.dbl("resolvedCallRatio", resolvedCallRatio)
-        w.num("suspendCrossingSliceCount", suspendCrossingSliceCount)
-        w.num("sliceCount", sliceCount)
-        w.num("sinkCount", sinkCount)
-        w.num("sourceCount", sourceCount)
-        w.num("unnameableInvokes", unnameableInvokes)
-        w.beginObject("truncations")
-        for (key in truncations.keys.sorted()) {
-            w.num(key, (truncations[key] ?: 0).toLong())
+        w.beginObject("loweringFailures")
+        for (key in loweringFailures.keys.sorted()) {
+            w.num(key, (loweringFailures[key] ?: 0).toLong())
         }
         w.endObject()
         w.beginObject("policySkips")
@@ -140,9 +126,23 @@ data class Stats(
             w.num(key, (policySkips[key] ?: 0).toLong())
         }
         w.endObject()
-        w.num("unknownCallPropagations", unknownCallPropagations)
-        w.num("usageCount", usageCount)
+        w.num("reachableSliceCount", reachableSliceCount)
+        w.dbl("resolvedCallRatio", resolvedCallRatio)
+        w.num("sccIterationCapHits", sccIterationCapHits)
+        w.num("sccsProcessed", sccsProcessed)
+        w.num("sinkCount", sinkCount)
+        w.num("sliceCount", sliceCount)
+        w.num("sourceCount", sourceCount)
         sourceCoverage.writeJson(w, "sourceCoverage")
+        w.num("suspendCrossingSliceCount", suspendCrossingSliceCount)
+        w.beginObject("truncations")
+        for (key in truncations.keys.sorted()) {
+            w.num(key, (truncations[key] ?: 0).toLong())
+        }
+        w.endObject()
+        w.num("unknownCallPropagations", unknownCallPropagations)
+        w.num("unnameableInvokes", unnameableInvokes)
+        w.num("usageCount", usageCount)
         w.endObject()
     }
 }
@@ -181,10 +181,10 @@ data class SourceCoverage(
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.num("discovered", discovered.toLong())
-        w.num("present", present.toLong())
-        w.num("testPresent", testPresent.toLong())
-        w.dbl("ratio", ratio)
         w.dbl("nonTestRatio", nonTestRatio)
+        w.num("present", present.toLong())
+        w.dbl("ratio", ratio)
+        w.num("testPresent", testPresent.toLong())
         w.endObject()
     }
 }
@@ -214,9 +214,9 @@ data class ClasspathStats(
         w.beginArray("attempts")
         for (attempt in attempts) {
             w.beginObject()
-            w.str("strategy", attempt.strategy)
             w.num("jars", attempt.jars.toLong())
             w.str("note", attempt.note)
+            w.str("strategy", attempt.strategy)
             w.endObject()
         }
         w.endArray()

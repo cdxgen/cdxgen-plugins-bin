@@ -34,6 +34,7 @@ data class CryptoAsset(
         w.str("algorithm", name)
         if (algorithmFamily != null) w.str("algorithmFamily", algorithmFamily) else w.nul("algorithmFamily")
         if (curve != null) w.str("curve", curve) else w.nul("curve")
+        w.str("form", form)
         if (keySizeBits != null) w.num("keySizeBits", keySizeBits) else w.nul("keySizeBits")
         if (mode != null) w.str("mode", mode) else w.nul("mode")
         w.str("operation", operation)
@@ -41,7 +42,6 @@ data class CryptoAsset(
         position?.writeJson(w, "position")
         if (primitive != null) w.str("primitive", primitive) else w.nul("primitive")
         w.str("resolution", resolution)
-        w.str("form", form)
         w.endObject()
     }
 }

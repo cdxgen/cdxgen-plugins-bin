@@ -17,10 +17,21 @@ object WitnessPaths {
     data class Path(val root: String, val edgeIds: List<String>)
 
     fun write(callGraph: CallGraph, maxPaths: Int): String {
+        val sink = java.io.StringWriter()
+        write(sink, callGraph, maxPaths)
+        return sink.toString()
+    }
+
+    /**
+     * Streams the witness paths into [sink] instead of building the document
+     * as one String; the bytes are the ones [write] returns. Only the graph
+     * indexes stay in memory, and those the analysis already held.
+     */
+    fun write(sink: java.io.Writer, callGraph: CallGraph, maxPaths: Int) {
         val nodesById = callGraph.nodes.associateBy { it.id }
         val adjacency = callGraph.edges.groupBy({ it.sourceId }) { edge -> edge.targetId to edge.id }
         val rootNodes = callGraph.reachability.filter { it.distance == 0 }.map { it.nodeId }.toSet()
-        val w = JsonWriter()
+        val w = JsonWriter(sink = sink)
         w.beginObject()
         w.num("maxPathsPerSymbol", maxPaths)
         w.beginArray("symbols")
@@ -49,7 +60,7 @@ object WitnessPaths {
         }
         w.endArray()
         w.endObject()
-        return w.render()
+        w.finish()
     }
 
     /** Does [root] reach [target] (nodes with distance 0 reach themselves)? */

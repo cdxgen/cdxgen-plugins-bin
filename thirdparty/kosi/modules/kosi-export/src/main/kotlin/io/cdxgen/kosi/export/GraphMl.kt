@@ -13,7 +13,17 @@ import io.cdxgen.kosi.schema.CallGraph
 object GraphMl {
 
     fun write(graph: CallGraph, title: String): String {
-        val out = StringBuilder()
+        val sink = java.io.StringWriter()
+        write(sink, graph, title)
+        return sink.toString()
+    }
+
+    /**
+     * Streams the GraphML document into [out]: one node and edge at a time,
+     * so a large call graph is never held a second time beside the graph
+     * itself. The bytes are the ones [write] returns.
+     */
+    fun write(out: Appendable, graph: CallGraph, title: String) {
         out.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         out.appendLine(
             "<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\" " +
@@ -59,7 +69,6 @@ object GraphMl {
         }
         out.appendLine("  </graph>")
         out.appendLine("</graphml>")
-        return out.toString()
     }
 
     private val NODE_KEYS = linkedMapOf(
@@ -84,11 +93,11 @@ object GraphMl {
         "collapsedPackages" to "string",
     )
 
-    private fun attr(out: StringBuilder, key: String, value: String) {
+    private fun attr(out: Appendable, key: String, value: String) {
         out.appendLine("""      <data key="$key">${Xml.escape(value)}</data>""")
     }
 
-    private fun attrBool(out: StringBuilder, key: String, value: Boolean) {
+    private fun attrBool(out: Appendable, key: String, value: Boolean) {
         out.appendLine("""      <data key="$key">$value</data>""")
     }
 }
@@ -97,7 +106,17 @@ object GraphMl {
 object Gexf {
 
     fun write(graph: CallGraph, title: String): String {
-        val out = StringBuilder()
+        val sink = java.io.StringWriter()
+        write(sink, graph, title)
+        return sink.toString()
+    }
+
+    /**
+     * Streams the GEXF document into [out]: one node and edge at a time, the
+     * same contract as the GraphML writer. The bytes are the ones [write]
+     * returns.
+     */
+    fun write(out: Appendable, graph: CallGraph, title: String) {
         out.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         out.appendLine(
             """<gexf xmlns="http://gexf.net/1.3" version="1.3" """ +
@@ -178,16 +197,15 @@ object Gexf {
         out.appendLine("    </edges>")
         out.appendLine("  </graph>")
         out.appendLine("</gexf>")
-        return out.toString()
     }
 
-    private inline fun attvalues(out: StringBuilder, block: AttvaluesBuilder.() -> Unit) {
+    private inline fun attvalues(out: Appendable, block: AttvaluesBuilder.() -> Unit) {
         out.appendLine("        <attvalues>")
         AttvaluesBuilder(out).block()
         out.appendLine("        </attvalues>")
     }
 
-    private class AttvaluesBuilder(private val out: StringBuilder) {
+    private class AttvaluesBuilder(private val out: Appendable) {
         fun value(id: String, v: String) {
             out.appendLine("""          <attvalue for="$id" value="${Xml.escape(v)}"/>""")
         }
