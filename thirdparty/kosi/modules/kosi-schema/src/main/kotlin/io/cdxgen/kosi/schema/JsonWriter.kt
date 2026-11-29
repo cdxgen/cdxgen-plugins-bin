@@ -16,14 +16,16 @@ import java.math.RoundingMode
  *  - the output is minified unless [pretty] is set, which uses a two-space
  *    indent.
  *
+ * Emitters write each object's members in that sorted order, and a member
+ * that arrives out of order throws [IllegalArgumentException] in both modes
+ * below, so an emitter's unit tests on a buffered writer catch the same
+ * mistake a streaming writer would hit at run time.
+ *
  * A writer built with a [sink] streams: each value is written through as soon
  * as it is complete, so the document is never held in memory and the peak
- * stays at the largest single element. Streaming relies on the emitters'
- * key order: an object's members must arrive in the sorted order the contract
- * promises, and a member that arrives out of order throws rather than reorder
- * silently. A writer built without a sink buffers the document the way this
- * class always has, and [render] hands it back whole; tests and the few
- * outputs that exist to be read back in memory still do that.
+ * stays at the largest single element. A writer built without a sink buffers
+ * the document, and [render] hands it back whole; tests and the few outputs
+ * that exist to be read back in memory do that.
  *
  * Duplicate keys are a programmer error and throw. Pretty output is byte for
  * byte what [prettify] produces for the same minified document.
@@ -39,9 +41,10 @@ class JsonWriter(private val pretty: Boolean = false, private val sink: Writer? 
     }
 
     private class ObjectNode : Node {
+        /** Buffered: the rendered members, in the sorted order they arrived. */
         val members = LinkedHashMap<String, String>()
 
-        /** Streaming: the last key that arrived, for the sorted-order check. */
+        /** The last key that arrived, for the sorted-order check. */
         var lastKey: String? = null
 
         /** Streaming: whether any member has been emitted. */
@@ -51,7 +54,7 @@ class JsonWriter(private val pretty: Boolean = false, private val sink: Writer? 
             if (members.isEmpty()) return "{}"
             val out = StringBuilder("{")
             var first = true
-            for ((key, value) in members.toSortedMap()) {
+            for ((key, value) in members) {
                 if (!first) out.append(',')
                 first = false
                 appendQuoted(out, key).append(':').append(value)
@@ -192,15 +195,10 @@ class JsonWriter(private val pretty: Boolean = false, private val sink: Writer? 
         }
         when (val node = frame.node) {
             is ObjectNode -> {
-                checkNotNull(key) { "object member without key" }
-                val last = node.lastKey
-                require(last == null || last < key) {
-                    "object keys must arrive in sorted order: \"$last\" then \"$key\""
-                }
-                node.lastKey = key
+                val name = checkMemberKey(node, key)
                 if (node.wrote) emit(",")
                 if (pretty) newlineIndent(depth)
-                emit(renderString(key))
+                emit(renderString(name))
                 emit(if (pretty) ": " else ":")
                 node.wrote = true
             }
@@ -227,15 +225,31 @@ class JsonWriter(private val pretty: Boolean = false, private val sink: Writer? 
         }
         when (val node = frame.node) {
             is ObjectNode -> {
-                checkNotNull(key) { "object member without key" }
-                require(!node.members.containsKey(key)) { "duplicate key: $key" }
-                node.members[key] = rendered
+                node.members[checkMemberKey(node, key)] = rendered
             }
             is ArrayNode -> {
                 check(key == null) { "array items must not carry a key" }
                 node.items.add(rendered)
             }
         }
+    }
+
+    /**
+     * Admits [key] as the next member of [node]: it must be present, new, and
+     * sort after the member before it. A buffered writer checks when the
+     * member is committed and a streaming writer when it begins, which is the
+     * same sequence, because a container member is the only open frame of its
+     * parent from its begin to its end.
+     */
+    private fun checkMemberKey(node: ObjectNode, key: String?): String {
+        val name = checkNotNull(key) { "object member without key" }
+        val last = node.lastKey
+        require(last != name) { "duplicate key: $name" }
+        require(last == null || last < name) {
+            "object keys must arrive in sorted order: \"$last\" then \"$name\""
+        }
+        node.lastKey = name
+        return name
     }
 
     private fun emit(text: String) {

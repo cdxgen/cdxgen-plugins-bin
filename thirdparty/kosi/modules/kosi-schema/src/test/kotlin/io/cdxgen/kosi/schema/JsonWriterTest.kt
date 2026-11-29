@@ -38,17 +38,33 @@ class JsonWriterTest {
     }
 
     @Test
-    fun keysAreSortedByteWise() {
+    fun keysInByteOrderAreAccepted() {
         val w = JsonWriter()
         w.beginObject()
-        w.str("zeta", "1")
-        w.str("Alpha", "2")
-        w.str("beta", "3")
+        // Byte order puts digits before letters and uppercase before lowercase.
         w.num("10", 4)
         w.num("2", 5)
+        w.str("Alpha", "2")
+        w.str("beta", "3")
+        w.str("zeta", "1")
         w.endObject()
-        // Byte order puts digits before letters and uppercase before lowercase.
         assertEquals("""{"10":4,"2":5,"Alpha":"2","beta":"3","zeta":"1"}""", w.render())
+    }
+
+    @Test
+    fun bufferedRejectsKeysOutOfSortedOrder() {
+        // The buffered writer enforces the order the streaming writer relies
+        // on, with the same exception and message, so an emitter tested on a
+        // buffered writer cannot pass its tests and then fail when it streams.
+        val w = JsonWriter()
+        w.beginObject()
+        w.str("b", "1")
+        val error = assertFailsWith<IllegalArgumentException> { w.str("a", "2") }
+        assertTrue(error.message!!.contains("sorted order"), error.message)
+        // A container member is checked under its own key too, when it ends.
+        w.beginArray("aa")
+        val nested = assertFailsWith<IllegalArgumentException> { w.endArray() }
+        assertTrue(nested.message!!.contains("sorted order"), nested.message)
     }
 
     @Test
@@ -192,16 +208,16 @@ class JsonReaderTest {
         val tricky = "quote\" back\\ nl\n cr\r tab\t bs\u0008 ff\u000C ctrl\u0001 uni héllo→"
         val w = JsonWriter()
         w.beginObject()
-        w.str("name", "kosi")
         w.num("count", 42)
-        w.dbl("ratio", 0.25)
-        w.bool("ok", true)
-        w.nul("none")
-        w.str("tricky", tricky)
         w.beginArray("list")
         w.str("x")
         w.str("y")
         w.endArray()
+        w.str("name", "kosi")
+        w.nul("none")
+        w.bool("ok", true)
+        w.dbl("ratio", 0.25)
+        w.str("tricky", tricky)
         w.endObject()
         val doc = w.render()
         val obj = JsonReader.parse(doc).asObject()
