@@ -34,8 +34,13 @@ pub(crate) use scope::{
     CratePrepass, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable, Pos, is_std_macro,
     prepass_from_parsed,
 };
+/// The members of [`MacroFilePrepass`] itself, for the tests that build one
+/// by hand; the analysis reads them through the pre-pass value.
+#[cfg(test)]
+pub(crate) use scope::{ModDecl, PositionedUse};
 
 use proc_macro2::{TokenStream, TokenTree};
+use serde::{Deserialize, Serialize};
 
 /// How deeply nested workspace macro invocations are expanded unless the
 /// crate says otherwise: rustc's default `recursion_limit`. Token-tree
@@ -105,16 +110,17 @@ pub(crate) const MAX_MATCH_STEPS: usize = 250_000;
 pub(super) const MAX_NESTING: usize = 64;
 
 /// One `macro_rules!` rule, kept as token text so the table can be shared
-/// across the analysis threads (`proc_macro2` types are not `Send`). The
+/// across the analysis threads (`proc_macro2` types are not `Send`) and so a
+/// package's definitions can be serialized for the dependency cache. The
 /// patterns are parsed per invocation, on the analysing thread.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct MacroRule {
     pub(super) matcher: String,
     pub(super) transcriber: String,
 }
 
 /// One `macro_rules!` definition found by the pre-pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct MacroDefinition {
     pub(crate) name: String,
     /// Module path of the defining file, relative to its crate root.

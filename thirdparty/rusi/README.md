@@ -536,6 +536,10 @@ The stable analysis path parallelizes file analysis, summary inference, and per-
 
 Analysis threads run with a 16 MiB stack, the size rustc uses for its own compiler threads, so deeply nested expressions that rustc accepts (generated tables and parsers) do not overflow rusi. Set `RUST_MIN_STACK=<bytes>` to change it.
 
+## Debugging aids
+
+Set `RUSI_DEBUG_ROUNDTRIP=1` on a `--deps` run to push every dependency package's analysis results through the encoding the dependency cache stores them in: each package's module tree, macro pre-pass output and per-file results are encoded at the point they are complete, decoded, and the run continues with the decoded values. A report produced this way must be byte for byte identical to the same run without the variable, which makes the variable a direct check that the encoding is lossless. The run fails with an error when a package's values do not survive the round trip, and the debug log (`--debug`) counts the packages and files that went through it.
+
 Example benchmark commands:
 
 ```bash

@@ -20,6 +20,7 @@ use rusi_schema::{
     ModuleRef, PackageEvidence, Position, Report, RuntimeInfo, SecuritySignal, Stats, ToolInfo,
 };
 pub(crate) use rusi_schema::{relative_display_path, stable_id};
+use serde::{Deserialize, Serialize};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -40,6 +41,7 @@ mod macro_expand;
 mod modeling;
 mod module_tree;
 pub mod multi;
+mod package_cache;
 pub mod stats;
 
 use api_discovery::discover_api_endpoints;
@@ -196,7 +198,7 @@ struct FileContext {
     module_path: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct SimplifiedCall {
     callee_text: String,
     position: Position,
@@ -235,7 +237,7 @@ struct SimplifiedCall {
 }
 
 /// The parts of a fully qualified call, as written at the call site.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct QualifiedTraitCall {
     /// The self type (`Product` of `<Product as ToJson<ApiCtx>>::to_json`),
     /// when the call writes one.
@@ -249,7 +251,7 @@ struct QualifiedTraitCall {
 /// A `static` item's initializer, kept apart from function bodies because it
 /// runs in none of them: `static TOKEN: LazyLock<String> = LazyLock::new(||
 /// env::var(..))` seeds `TOKEN` the way a `TOKEN.set(..)` call would.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct StaticInitializer {
     name: String,
     value: SimpleExpr,
@@ -257,7 +259,7 @@ struct StaticInitializer {
     package_path: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct FunctionRecord {
     declaration: Declaration,
     package_path: String,
@@ -313,7 +315,7 @@ struct FunctionRecord {
     expanded_from: Option<rusi_schema::ExpandedFrom>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Operation {
     Assign {
         target: String,
@@ -337,7 +339,7 @@ enum Operation {
 /// The operations `start..end` of a function, recorded while walking one
 /// loop: the loop header's own operations (a `for` pattern's binding, a
 /// `while` condition) and its body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct LoopRegion {
     start: usize,
     end: usize,
@@ -729,7 +731,7 @@ impl<S: Clone + StateSize> OperationWalk<'_, '_, S> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum SimpleExpr {
     Var(String),
     Call {
@@ -1174,8 +1176,11 @@ fn discover_auto_passthroughs(
 /// Parsed evidence collected from a single Rust source file.
 ///
 /// The bootstrap engine extracts structural facts here first and then reuses
-/// them for callgraph construction and data-flow slicing.
-#[derive(Debug, Clone)]
+/// them for callgraph construction and data-flow slicing. The type derives
+/// `Serialize` and `Deserialize` because one dependency package's analyzed
+/// files are part of what the dependency cache stores; the encoding is owned
+/// by `package_cache`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct AnalyzedFile {
     file: FileEvidence,
     declarations: Vec<Declaration>,
@@ -1194,10 +1199,16 @@ struct AnalyzedFile {
     /// Every `use` in the file, consumed by package-wide import resolution.
     use_records: Vec<UseRecord>,
     /// Struct field types, for typing `self.field`-shaped receivers.
-    field_types: HashMap<String, String>,
+    ///
+    /// A `BTreeMap` rather than a `HashMap` so a package's files encode to the
+    /// same bytes on every run: HashMap iteration order changes between
+    /// processes. Readers only look keys up, so ordering costs nothing.
+    field_types: BTreeMap<String, String>,
     /// Element type of each container-typed struct field, for typing indexed
     /// and iterated receivers (`self.handlers[i]`).
-    field_element_types: HashMap<String, String>,
+    ///
+    /// A `BTreeMap` for the same reason as `field_types`.
+    field_element_types: BTreeMap<String, String>,
     /// Macro paths in this file whose bodies could not be recovered as Rust.
     unanalyzed_macros: BTreeSet<String>,
     /// Per-invocation macro findings (no rule matched, budget reached) that
@@ -1309,6 +1320,14 @@ fn analyze_on_this_thread(
         options.include_tests,
         options.include_dependencies,
     )?;
+    // The debugging aid reads one variable once per run: every dependency
+    // package's values then travel through the cache encoding at the points
+    // a cache loader would substitute them, and the report comes out of the
+    // decoded values alone.
+    let debug_roundtrip = options.include_dependencies && debug_roundtrip_enabled();
+    if debug_roundtrip {
+        roundtrip_module_trees(&mut package_plans, options.debug)?;
+    }
     let package_contexts: Vec<PackageContext> = package_plans
         .iter()
         .map(|plan| plan.package_ctx.clone())
@@ -1448,6 +1467,9 @@ fn analyze_on_this_thread(
             &mut diagnostics,
         )
     });
+    if debug_roundtrip {
+        roundtrip_analyzed_files(&mut analyzed_files, &workspace_packages, options.debug)?;
+    }
     // Macro resolution was the last reader of the scope table, except for the
     // body stage, which reads again the files that hold a reached dependency
     // function. Its definitions cover every analyzed crate, so everything else
@@ -2484,6 +2506,135 @@ fn plan_packages(
     Ok(plans)
 }
 
+/// Whether `RUSI_DEBUG_ROUNDTRIP` asks for the cache encoding round trip.
+///
+/// The variable is read once per run. Setting it makes every dependency
+/// package's values travel through the encoding the dependency cache stores
+/// them in, at the two points of the `--deps` path a cache loader would
+/// substitute them at, so the report is produced from the decoded values
+/// alone. The rusi README describes it as a debugging aid.
+fn debug_roundtrip_enabled() -> bool {
+    std::env::var("RUSI_DEBUG_ROUNDTRIP")
+        .ok()
+        .is_some_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+}
+
+/// Encodes and decodes each dependency package's module tree and macro
+/// pre-pass output, and leaves the decoded values in their place.
+///
+/// This is the first point a cache loader would substitute values at: the
+/// tree and the pre-passes are complete, and `build_macro_table`, the first
+/// reader that looks across packages, has not run yet. The file texts
+/// discovery read stay in the tree; the encoded value does not hold them.
+/// A decode that does not reproduce the values it was given is an error, so
+/// the run fails loudly instead of reporting from changed values.
+fn roundtrip_module_trees(plans: &mut [PackageAnalysisPlan], debug: bool) -> Result<()> {
+    let mut packages = 0usize;
+    for plan in plans.iter_mut() {
+        if plan.package_ctx.workspace_member {
+            continue;
+        }
+        let crate_name = plan.package_ctx.crate_name.clone();
+        let unit = package_cache::PackageAnalysis {
+            files: plan.module_tree.files.clone(),
+            prepasses: plan.module_tree.prepasses.clone(),
+            notes: plan.module_tree.notes.clone(),
+            analyzed_files: Vec::new(),
+        };
+        let decoded = roundtrip_package(&unit)
+            .with_context(|| format!("package `{crate_name}` module tree"))?;
+        let tree = &mut plan.module_tree;
+        tree.files = decoded.files;
+        tree.prepasses = decoded.prepasses;
+        tree.notes = decoded.notes;
+        packages += 1;
+    }
+    debug_log(
+        debug,
+        format_args!("pass=package-cache-roundtrip stage=module-tree packages={packages}"),
+    );
+    Ok(())
+}
+
+/// Encodes and decodes each dependency package's analyzed files, and leaves
+/// the decoded values in their place, keeping the run's order.
+///
+/// This is the second point a cache loader would substitute values at: the
+/// files are complete, and `resolve_imports`, the first pass that changes
+/// them, has not run yet. A decode that does not reproduce the values it was
+/// given is an error, so the run fails loudly instead of reporting from
+/// changed values.
+fn roundtrip_analyzed_files(
+    analyzed_files: &mut [AnalyzedFile],
+    workspace_packages: &HashSet<String>,
+    debug: bool,
+) -> Result<()> {
+    let mut by_crate: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, analyzed) in analyzed_files.iter().enumerate() {
+        by_crate
+            .entry(analyzed.crate_path.clone())
+            .or_default()
+            .push(index);
+    }
+    let mut packages = 0usize;
+    let mut files = 0usize;
+    for (crate_path, indexes) in &by_crate {
+        if workspace_packages.contains(crate_path) {
+            continue;
+        }
+        let unit = package_cache::PackageAnalysis {
+            files: Vec::new(),
+            prepasses: Vec::new(),
+            notes: Vec::new(),
+            analyzed_files: indexes
+                .iter()
+                .map(|&index| analyzed_files[index].clone())
+                .collect(),
+        };
+        let decoded = roundtrip_package(&unit)
+            .with_context(|| format!("package `{crate_path}` analyzed files"))?;
+        if decoded.analyzed_files.len() != indexes.len() {
+            return Err(anyhow::anyhow!(
+                "the decoded package `{crate_path}` holds {} analyzed files, expected {}",
+                decoded.analyzed_files.len(),
+                indexes.len()
+            ));
+        }
+        for (index, decoded_file) in std::iter::zip(indexes, decoded.analyzed_files) {
+            analyzed_files[*index] = decoded_file;
+        }
+        packages += 1;
+        files += indexes.len();
+    }
+    debug_log(
+        debug,
+        format_args!(
+            "pass=package-cache-roundtrip stage=analyzed-files packages={packages} files={files}"
+        ),
+    );
+    Ok(())
+}
+
+/// One package's values through the encoding, with the decoded copy checked
+/// against the original. Equality is not the whole proof: a field the
+/// encoding drops may also be missing from `PartialEq`, which is why the
+/// corpus comparison compares whole reports as well.
+fn roundtrip_package(
+    unit: &package_cache::PackageAnalysis,
+) -> Result<package_cache::PackageAnalysis> {
+    let bytes = package_cache::encode(unit)?;
+    let decoded = package_cache::decode(&bytes)?;
+    if &decoded != unit {
+        return Err(anyhow::anyhow!(
+            "the decoded package's values differ from the ones encoded"
+        ));
+    }
+    Ok(decoded)
+}
+
 /// Resolves imports per package and rewrites call targets through the resulting
 /// alias table, so calls made through glob imports, renamed imports, and
 /// `pub use` facades name the module that actually declares the callee.
@@ -3140,11 +3291,12 @@ struct SourceCollector {
     trait_impl_records: Vec<TraitImplRecord>,
     trait_def_records: Vec<TraitDefRecord>,
     /// `"<TypeToken>::<field>" -> <TypeToken of the field>`, so a receiver
-    /// written `self.sink` can be typed once `self`'s type is known.
-    field_types: HashMap<String, String>,
+    /// written `self.sink` can be typed once `self`'s type is known. Ordered
+    /// so the file's analyzed result encodes to the same bytes every run.
+    field_types: BTreeMap<String, String>,
     /// Element type of each container-typed struct field, keyed like
     /// [`SourceCollector::field_types`].
-    field_element_types: HashMap<String, String>,
+    field_element_types: BTreeMap<String, String>,
     /// Type names declared in this file (`struct`/`enum`/`union`/`trait`/
     /// `type`), keyed by module path and name (see [`module_item_key`]),
     /// which is how an impl's self type is told apart from an imported one.
@@ -3217,7 +3369,7 @@ struct ExpansionFrame {
     sequence: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[allow(dead_code)]
 struct TraitImplRecord {
     trait_name: String,
@@ -3258,7 +3410,7 @@ struct TraitImplRecord {
 /// tells a reviewer their code is wrong. `Self::Assoc` returns and types whose
 /// names merely contain `Self` are the two shapes that bias exists for — see
 /// [`returns_self_type`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct TraitDefRecord {
     name: String,
     /// Why the trait is *clearly* not object safe, one entry per violating
@@ -3704,8 +3856,8 @@ impl SourceCollector {
             current_function: None,
             trait_impl_records: Vec::new(),
             trait_def_records: Vec::new(),
-            field_types: HashMap::new(),
-            field_element_types: HashMap::new(),
+            field_types: BTreeMap::new(),
+            field_element_types: BTreeMap::new(),
             local_type_names: HashSet::new(),
             unanalyzed_macros: BTreeSet::new(),
             macro_diagnostics: Vec::new(),

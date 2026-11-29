@@ -487,6 +487,59 @@ dependency functions in the closure and how many were reached, the files lowered
 and two counts that should read zero (a function named whose record the
 lowering did not produce, and a function only the lowering produces).
 
+### 3.7 The dependency package cache boundary
+
+A dependency package's analysis results can be stored and loaded again, because
+what the backend computes for one package is finished before any pass that
+reads across packages runs. The unit is one dependency package, and its value
+is held by `PackageAnalysis` in `crates/rusi-core/src/package_cache.rs`: the
+package's entries in the module tree (`DiscoveredFile`), the macro pre-pass
+output of each file (`MacroFilePrepass`), the notes discovery recorded
+(`ModuleTreeNote`), and the `AnalyzedFile` of each of its files. That module
+also owns the encoding the values travel in; nothing outside it may depend on
+how they are encoded.
+
+The values are complete, and nothing cross-package has touched them, at two
+points, because the run consumes them at different times. The module tree and
+the pre-pass output are complete when `plan_packages` returns, and the first
+reader that looks across packages is `build_macro_table`, which merges every
+package's pre-passes into the scope table. A file's `AnalyzedFile` is complete
+when `analyze_files_in_path_order` returns, and the first pass that changes a
+file is `resolve_imports`, which rewrites its call targets through its own
+crate's imports. A loader substitutes loaded values at these two points and
+nothing else in the run has to change. The file text the module tree holds
+(`ModuleTree.sources`) is not part of the value: a run that loads a package
+does not reparse its files, so the text has no consumer there.
+
+The values separate cleanly at those points. Every field belongs to exactly
+one package, and nothing holds an index into a vector shared across packages.
+Two facts about their content still belong to the key and the loader rather
+than to the boundary. A package's analyzed files can be shaped by the macro
+definitions of the other packages in the run, because the scope table a file
+expands against holds every analyzed crate's definitions, so a key over one
+package has to cover its dependency closure. And the analysis-wide expansion
+ceiling (section 3.5) is applied in path order over every file of the run, so
+which of a file's invocations kept their expansions embeds the cut decision of
+the run that produced the value. Real input stays far under that ceiling; it
+exists to bound hostile input.
+
+Some fields hold paths as the producing run spelled them: the absolute path of
+each `DiscoveredFile` and of each `ModuleTreeNote`, and every file path string
+inside the analyzed evidence, `Position.filename` included
+(`FileEvidence.path`, `MacroDefinition.file_path`, `ExpandedFrom.file_path`,
+and the `file_path` of declarations, usages, signals, function records and
+macro diagnostics), which for dependency files are absolute because they sit
+outside the analysis root. Whether a key
+covers these or a loader rewrites them is decided by the deliverables that add
+the key and the loading path; the boundary only guarantees the bytes say what
+the producing run said.
+
+Setting `RUSI_DEBUG_ROUNDTRIP=1` makes a `--deps` run encode every dependency
+package's values at these two points, decode them, and continue with the
+decoded values in place of the originals, so a report is produced from what
+survives the encoding alone. The rusi README documents it as a debugging aid;
+a run with it set must report exactly what the same run without it reports.
+
 ## 4. The compiler backend
 
 ### 4.1 Structure

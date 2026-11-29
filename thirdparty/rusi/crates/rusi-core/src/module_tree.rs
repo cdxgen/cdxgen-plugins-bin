@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use cargo_metadata::Package;
+use serde::{Deserialize, Serialize};
 
 use crate::PackageContext;
 use crate::cfg::CfgEvaluator;
@@ -38,7 +39,10 @@ pub(crate) struct CrateRoot {
 }
 
 /// One Rust file to analyze, with the module path it actually occupies.
-#[derive(Debug, Clone)]
+///
+/// Part of a package's serialized analysis values (`package_cache`); `path`
+/// is absolute, as discovery found it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct DiscoveredFile {
     pub(crate) path: PathBuf,
     /// Module path relative to the crate root, empty for the root itself.
@@ -75,10 +79,10 @@ pub(crate) struct ModuleTree {
     pub(crate) notes: Vec<ModuleTreeNote>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct ModuleTreeNote {
     pub(crate) message: String,
-    /// Package-relative path of the file the note is about, when known.
+    /// Path of the file the note is about, as discovery found it, when known.
     pub(crate) file_path: Option<PathBuf>,
 }
 

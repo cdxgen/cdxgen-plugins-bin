@@ -316,6 +316,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rusi-schema",
+ "serde",
  "serde_json",
  "syn",
 ]

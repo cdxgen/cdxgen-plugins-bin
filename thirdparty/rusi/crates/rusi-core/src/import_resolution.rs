@@ -22,9 +22,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusi_schema::Declaration;
+use serde::{Deserialize, Serialize};
 
 /// One `use` declaration, flattened to a single imported name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UseRecord {
     /// Module path (relative to the crate root) containing the `use`.
     pub(crate) module_path: Vec<String>,
