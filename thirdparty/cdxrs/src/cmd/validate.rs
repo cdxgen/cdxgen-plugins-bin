@@ -26,9 +26,12 @@ pub fn run(
 
     let findings = validate::validate_bom(&bom);
 
-    // Serialize and write findings document
-    let output = crate::bom::write::serialize_doc(&findings)?;
-    io_mod::write_output(output_path, output.as_bytes())?;
+    // Stream the findings document into the destination: it holds one finding
+    // per violation, so it grows with the BOM, and building it as a String
+    // first only duplicated the peak.
+    io_mod::write_output_streaming(output_path, |writer| {
+        crate::bom::write::write_document(&findings, writer)
+    })?;
 
     // Signal exit code 3 when the BOM has error findings. The findings
     // document is already on stdout; this just controls the process exit.

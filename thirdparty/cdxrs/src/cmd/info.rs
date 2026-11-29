@@ -41,8 +41,9 @@ pub fn run(
     let bom = read::parse_value(&data)?;
     let result = compute_info(&bom);
 
-    let output = crate::bom::write::serialize_doc(&result)?;
-    io_mod::write_output(output_path, output.as_bytes())?;
+    io_mod::write_output_streaming(output_path, |writer| {
+        crate::bom::write::write_document(&result, writer)
+    })?;
     Ok(())
 }
 
