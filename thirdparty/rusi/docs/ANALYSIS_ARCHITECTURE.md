@@ -539,6 +539,83 @@ package's values at these two points, decode them, and continue with the
 decoded values in place of the originals, so a report is produced from what
 survives the encoding alone. The rusi README documents it as a debugging aid;
 a run with it set must report exactly what the same run without it reports.
+### 3.7.1 The package key inputs
+
+`crates/rusi-core/src/package_key.rs` computes the SHA-256 key of one
+dependency package. The key covers every input the pipeline reads before the
+value is complete; this list is the reference a change that adds an input
+must update, and the change that adds the input updates the key in the same
+commit.
+
+What `plan_packages`, the module tree walk, the macro pre-pass,
+`build_macro_table` and `analyze_file` read that is not a constant of the
+rusi binary, and how the key covers each:
+
+1. The package's source files and how discovery chose them. Every file the
+   module tree reached or the orphan sweep picked up is hashed by content,
+   sorted by the path relative to the package root, and the file's discovery
+   text is used when it is still in the tree. A different file set hashes
+   differently, so target selection, `mod` resolution, `#[path]` and
+   `#[cfg_attr(..., path)]` are covered through their result. `include!` is
+   never followed; an `include!`-ed `.rs` file only reaches the analysis as
+   an orphan file of its own, where its content is hashed like any other.
+2. The package identity: name, version and the cargo source string (registry
+   or git, empty for a path package). The manifest path, the package root
+   and every other absolute path are excluded: file paths are hashed
+   relative to the package root, so the same package version keys the same
+   from two checkout directories and two registry caches.
+3. The resolved cfg environment the file analysis evaluated against, hashed
+   as the evaluator holds it: the host atoms and `target_*` keys of
+   `rustc --print cfg` (rusi has no target triple; these keys are the
+   target facts it reads), the resolved feature set of the package from the
+   cargo resolve graph, the `--cfg` words of `RUSTFLAGS`,
+   `CARGO_ENCODED_RUSTFLAGS` and the workspace `.cargo/config.toml`
+   (`.cargo/config`), and the cfg names the package's build script prints
+   plus whether build dependencies make them unknowable. The build script's
+   bytes are hashed separately.
+4. The analysis tier: whether the package is a workspace member or a
+   resolved dependency, hashed as one flag. Dependency files are analyzed
+   without bodies in the item stage; the body stage (section 3.6) re-reads
+   files of reached dependency functions after the item stage, which is
+   after both points where the cached value is complete, so its output is
+   not part of the unit the key covers.
+5. Whether tests were included (`--include-tests`), which decides
+   `cfg(test)` and selects the test, bench and example targets of workspace
+   members as discovery roots.
+6. The edition of the package, hashed as the string: it decides whether a
+   macro pattern's `$pat` accepts a top-level or-pattern, through
+   `MacroDefinition.edition_2021`.
+7. The crate names of every package in the resolved graph, sorted: the
+   scope table answers an invocation path by crate name across the whole
+   run (`dependency_crates`), so the set itself reaches every file's
+   analysis.
+8. The keys of the planned packages the resolve graph links the package to
+   over normal and build dependencies, sorted by package id. This is the
+   Merkle step: a change to a dependency's exported macros moves its key,
+   which moves every package whose closure carries it. Dev-only edges are
+   excluded; the dependency tier never analyzes dev targets of a
+   dependency. A back-edge closes the walk with a placeholder, and sorted
+   iteration makes the cut deterministic.
+9. The cache-key format version and the rusi version.
+
+The run-wide macro expansion ceiling (section 3.5) is deliberately not
+covered. The cut is a function of the whole run's file list in path order,
+which is run-wide state a per-package key cannot carry without giving up
+per-package reuse; real input stays far below the ceiling, so the
+expansions a value embeds are identical whatever run produced it, and a run
+that reaches the ceiling is hostile input where the cache must not be
+trusted to begin with. A later deliverable that stores values decides
+whether such a run writes the cache at all.
+
+Nothing else the run reads reaches the key: `rustc --version` and
+`cargo --version` inform report metadata only, `RUST_MIN_STACK` and
+`RUSI_THREADS` shape execution only, `env!`/`option_env!`/`include_str!`/
+`include_bytes!` are never evaluated, and the analysis root's location
+changes nothing about a dependency file's evidence because dependency paths
+are absolute in the value. Two runs whose keys match analyzed the same
+bytes against the same environment; the loader (a later deliverable) still
+rewrites the absolute paths inside the stored value, which the key cannot
+see and must not see.
 
 ## 4. The compiler backend
 
