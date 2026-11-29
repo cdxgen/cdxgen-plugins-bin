@@ -1,7 +1,6 @@
 package exporter
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -27,19 +26,17 @@ type SARIFOptions struct {
 // WriteSARIF renders a report's data-flow slices as SARIF 2.1.0 results, one
 // result per flow, with the flow path attached as a code-flow so a reviewer can
 // step through it.
+//
+// The results are written one at a time in the order a whole-document
+// marshalling would place them (sorted by flow key, then rule id): a report
+// with a flow per call site produces a document whose size follows the
+// evidence, and building every result map before writing held the whole of it
+// in memory. The envelope is written by hand in the key order encoding/json
+// sorts map keys into, with each piece rendered through the same encoder
+// settings, so the bytes match the document a marshal-all would produce.
 func WriteSARIF(w io.Writer, report *model.Report, options SARIFOptions) error {
-	document, err := buildSARIF(report, options)
-	if err != nil {
-		return err
-	}
-	encoder := json.NewEncoder(w)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(document)
-}
-
-func buildSARIF(report *model.Report, options SARIFOptions) (map[string]any, error) {
 	if report == nil {
-		return nil, fmt.Errorf("nil report")
+		return fmt.Errorf("nil report")
 	}
 	toolName := options.ToolName
 	if toolName == "" {
@@ -56,51 +53,12 @@ func buildSARIF(report *model.Report, options SARIFOptions) (map[string]any, err
 	}
 
 	rules := map[string]map[string]any{}
-	results := make([]map[string]any, 0, len(slices))
 	for _, slice := range slices {
-		ruleID := slice.RuleID
-		if ruleID == "" {
-			ruleID = "GOLEM-DATAFLOW-GENERIC"
-		}
+		ruleID := sarifRuleID(slice)
 		if _, ok := rules[ruleID]; !ok {
-			rules[ruleID] = map[string]any{
-				"id":                   ruleID,
-				"name":                 nonEmptyString(slice.RuleName, ruleID),
-				"shortDescription":     map[string]any{"text": nonEmptyString(slice.RuleName, ruleID)},
-				"defaultConfiguration": map[string]any{"level": sarifLevel(slice.Severity)},
-				"properties": map[string]any{
-					"security-severity": fmt.Sprintf("%.1f", securitySeverity(slice.RiskScore, slice.Severity)),
-					"tags":              []string{"security", "taint", nonEmptyString(slice.SinkCategory, "flow")},
-				},
-			}
+			rules[ruleID] = sarifRule(ruleID, slice)
 		}
-		sinkNode := nodes[slice.SinkID]
-		result := map[string]any{
-			"ruleId": ruleID,
-			"level":  sarifLevel(slice.Severity),
-			"message": map[string]any{
-				"text": sarifMessage(slice),
-			},
-			"locations": []map[string]any{sarifLocation(sinkNode.Position, options.BaseURI)},
-			"partialFingerprints": map[string]any{
-				"golemFlowKey": slice.FlowKey,
-			},
-			"properties": map[string]any{
-				"sourceCategory": slice.SourceCategory,
-				"sinkCategory":   slice.SinkCategory,
-				"taintKinds":     slice.TaintKinds,
-				"confidence":     slice.Confidence,
-				"pathLength":     slice.PathLength,
-				"riskScore":      slice.RiskScore,
-				"purls":          slice.PURLs,
-			},
-		}
-		if flow := sarifCodeFlow(slice, nodes, options.BaseURI); flow != nil {
-			result["codeFlows"] = []map[string]any{flow}
-		}
-		results = append(results, result)
 	}
-
 	ruleList := make([]map[string]any, 0, len(rules))
 	for _, rule := range rules {
 		ruleList = append(ruleList, rule)
@@ -108,28 +66,149 @@ func buildSARIF(report *model.Report, options SARIFOptions) (map[string]any, err
 	sort.Slice(ruleList, func(i, j int) bool {
 		return ruleList[i]["id"].(string) < ruleList[j]["id"].(string)
 	})
-	sort.Slice(results, func(i, j int) bool {
-		left := results[i]["partialFingerprints"].(map[string]any)["golemFlowKey"].(string)
-		right := results[j]["partialFingerprints"].(map[string]any)["golemFlowKey"].(string)
-		if left != right {
-			return left < right
+	// The results order a whole-document marshalling would produce.
+	order := make([]int, len(slices))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool {
+		left, right := slices[order[i]], slices[order[j]]
+		if left.FlowKey != right.FlowKey {
+			return left.FlowKey < right.FlowKey
 		}
-		return results[i]["ruleId"].(string) < results[j]["ruleId"].(string)
+		return sarifRuleID(left) < sarifRuleID(right)
 	})
 
+	driver := map[string]any{
+		"name":           toolName,
+		"version":        nonEmptyString(options.ToolVersion, report.Tool.Version),
+		"informationUri": "https://github.com/cdxgen/cdxgen-plugins-bin",
+		"rules":          ruleList,
+	}
+
+	// encodeValue renders v with its internal lines at the given indent,
+	// which is what a whole-document marshalling would place under a key
+	// printed one indent shallower. HTML escaping stays on: the encoder
+	// this replaces never turned it off.
+	encodeValue := func(v any, depth int) ([]byte, error) {
+		return encodeIndent(v, depth, true, true)
+	}
+	if _, err := io.WriteString(w, "{\n  \"$schema\": "); err != nil {
+		return err
+	}
+	if err := writeBytes(w, SARIFSchema, encodeValue, 0); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, ",\n  \"runs\": [\n    {\n      \"results\": "); err != nil {
+		return err
+	}
+	if len(order) == 0 {
+		if _, err := io.WriteString(w, "[]"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := io.WriteString(w, "["); err != nil {
+			return err
+		}
+		for position, index := range order {
+			if position > 0 {
+				if _, err := io.WriteString(w, ","); err != nil {
+					return err
+				}
+			}
+			// A result element sits at indent 4: eight spaces before its
+			// brace, and its own keys one indent deeper, which is what
+			// encodeIndent produces for depth 4.
+			result := sarifResult(slices[index], nodes, options)
+			b, err := encodeValue(result, 4)
+			if err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, "\n        "); err != nil {
+				return err
+			}
+			if _, err := w.Write(b); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(w, "\n      ]"); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(w, ",\n      \"tool\": "); err != nil {
+		return err
+	}
+	if err := writeBytes(w, map[string]any{"driver": driver}, encodeValue, 3); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, "\n    }\n  ],\n  \"version\": "); err != nil {
+		return err
+	}
+	if err := writeBytes(w, "2.1.0", encodeValue, 0); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "\n}\n")
+	return err
+}
+
+// writeBytes renders one envelope value and writes it. The depth only
+// matters for values that span lines: the driver object's keys sit one indent
+// deeper than the `tool` key the envelope prints at indent 3.
+func writeBytes(w io.Writer, v any, encodeValue func(any, int) ([]byte, error), depth int) error {
+	b, err := encodeValue(v, depth)
+	if err != nil {
+		return err
+	}
+	_, werr := w.Write(b)
+	return werr
+}
+
+func sarifRuleID(slice model.DataFlowSlice) string {
+	if slice.RuleID == "" {
+		return "GOLEM-DATAFLOW-GENERIC"
+	}
+	return slice.RuleID
+}
+
+func sarifRule(ruleID string, slice model.DataFlowSlice) map[string]any {
 	return map[string]any{
-		"$schema": SARIFSchema,
-		"version": "2.1.0",
-		"runs": []map[string]any{{
-			"tool": map[string]any{"driver": map[string]any{
-				"name":           toolName,
-				"version":        nonEmptyString(options.ToolVersion, report.Tool.Version),
-				"informationUri": "https://github.com/cdxgen/cdxgen-plugins-bin",
-				"rules":          ruleList,
-			}},
-			"results": results,
-		}},
-	}, nil
+		"id":                   ruleID,
+		"name":                 nonEmptyString(slice.RuleName, ruleID),
+		"shortDescription":     map[string]any{"text": nonEmptyString(slice.RuleName, ruleID)},
+		"defaultConfiguration": map[string]any{"level": sarifLevel(slice.Severity)},
+		"properties": map[string]any{
+			"security-severity": fmt.Sprintf("%.1f", securitySeverity(slice.RiskScore, slice.Severity)),
+			"tags":              []string{"security", "taint", nonEmptyString(slice.SinkCategory, "flow")},
+		},
+	}
+}
+
+func sarifResult(slice model.DataFlowSlice, nodes map[string]model.DataFlowNode, options SARIFOptions) map[string]any {
+	sinkNode := nodes[slice.SinkID]
+	result := map[string]any{
+		"ruleId": sarifRuleID(slice),
+		"level":  sarifLevel(slice.Severity),
+		"message": map[string]any{
+			"text": sarifMessage(slice),
+		},
+		"locations": []map[string]any{sarifLocation(sinkNode.Position, options.BaseURI)},
+		"partialFingerprints": map[string]any{
+			"golemFlowKey": slice.FlowKey,
+		},
+		"properties": map[string]any{
+			"sourceCategory": slice.SourceCategory,
+			"sinkCategory":   slice.SinkCategory,
+			"taintKinds":     slice.TaintKinds,
+			"confidence":     slice.Confidence,
+			"pathLength":     slice.PathLength,
+			"riskScore":      slice.RiskScore,
+			"purls":          slice.PURLs,
+		},
+	}
+	if flow := sarifCodeFlow(slice, nodes, options.BaseURI); flow != nil {
+		result["codeFlows"] = []map[string]any{flow}
+	}
+	return result
 }
 
 func sarifMessage(slice model.DataFlowSlice) string {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/analyzer"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/exporter"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
 )
 
 // version is injected at build time (-X main.version=...); "dev" marks a
@@ -212,7 +213,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(*dataflowGraphOut, []byte(exporter.DataFlowGraph(report.DataFlow, graphFormat)), 0o644); err != nil {
+		if err := writeDataFlowGraphFile(*dataflowGraphOut, report.DataFlow, graphFormat); err != nil {
 			return err
 		}
 	}
@@ -227,6 +228,18 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 		writer = file
 	}
 	return exporter.Write(writer, report, format, *pretty)
+}
+
+// writeDataFlowGraphFile streams the graph export into the file: the document
+// grows with the evidence, and materializing it as a []byte only duplicated
+// the peak at the moment of writing.
+func writeDataFlowGraphFile(path string, df *model.DataFlowEvidence, format exporter.DataFlowGraphFormat) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return exporter.DataFlowGraph(file, df, format)
 }
 
 func splitCSV(value string) []string {
