@@ -1,0 +1,49 @@
+thirdparty/rusi/crates/rusi-core/src/multi.rs
+  s_ae171c9e8fa57b::t_bc5eb793126592 309
+thirdparty/rusi/crates/rusi-schema/src/lib.rs
+  s_ae171c9e8fa57b::t_9033271a56a37e 948-954
+thirdparty/rusi/crates/rusi-cli/src/export.rs
+  s_ae171c9e8fa57b::t_06465647988051 208-209,1118-1119
+  s_ae171c9e8fa57b::t_12cf4b73eb870d 1148
+  s_ae171c9e8fa57b::t_71317c8a77159b 199,206-207,210-214
+  s_ae171c9e8fa57b::t_7ce0d0a687a44b 159-164,170-181
+  s_ae171c9e8fa57b::t_a65d9ae3b1c165 7
+  s_ae171c9e8fa57b::t_b21a5f1ea53c7a 169
+  s_ae171c9e8fa57b::t_746b2fbdc3ecf6 99-101,107,110-116,128,131-137
+thirdparty/rusi/crates/rusi-cli/src/main.rs
+  s_ae171c9e8fa57b::t_417eb3b33b4e7f 171-177,184-190
+  s_ae171c9e8fa57b::t_0c4d7b1892e3c3 272-276,283-298,302-312
+  s_ae171c9e8fa57b::t_23ba7aaace25cc 11-12
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_ae171c9e8fa57b::t_83291333c62b96 22497-22507,22509-22515
+  s_ae171c9e8fa57b::t_b48a242430798a 1913-1917
+  s_ae171c9e8fa57b::t_324f9fb487866e 50
+  s_ae171c9e8fa57b::t_fbb1615e3a2cdd 22508
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  s_ae171c9e8fa57b::t_06465647988051 29
+thirdparty/rusi/crates/rusi-core/src/macro_expand/hygiene.rs
+  s_ae171c9e8fa57b::t_cc2fdd4dae55a1 17,29,38-42,69-90,92-171,175,186-196
+  s_ae171c9e8fa57b::t_fa3fed763c00fc 197,808-810,813-849,853,856-865,871-876,881,884-892
+  s_ae171c9e8fa57b::t_dd6c7de95718eb 811-812
+  s_ae171c9e8fa57b::t_b95e6434bcd1fb 91
+  s_ae171c9e8fa57b::t_28d109b71a0728 850-852,854-855,877-880,882-883
+  s_ae171c9e8fa57b::t_68995d7e2b395b 172-174,176-185
+  s_ae171c9e8fa57b::t_06465647988051 866-870
+  s_ae171c9e8fa57b::t_f38c5602d58b91 198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d4da721b4d9f5a3a34977c907f9ce8ebbe676dc3",
+  "prompts": {},
+  "sessions": {
+    "s_ae171c9e8fa57b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_f0a36790-742c-4c0b-8243-1b97f1b1e2da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
