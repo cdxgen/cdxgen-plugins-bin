@@ -22,7 +22,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -477,149 +476,20 @@ func runHost(args []string) error {
 
 // writeJSON stamps the schema, tool and version envelope onto the report
 // without moving the payload keys, so existing consumers keep working.
-//
-// The arrays stream: json.Encoder marshals the whole value into an internal
-// buffer before it writes anything, so a host with a large CA store would
-// hold the whole report twice. The envelope is written by hand in struct
-// field order, with each element and small value rendered through the same
-// encoder settings, so the bytes match a whole-document Encode.
 func writeJSON(out output) error {
+	return writeJSONTo(os.Stdout, out)
+}
+
+// writeJSONTo writes the stamped report to w through the streaming walker
+// with HTML escaping off, as the report has always been encoded. The
+// materials, inspections, hostFindings and warnings arrays are written one
+// element at a time, so a host with a large CA store never holds a second,
+// encoded copy of the whole report.
+func writeJSONTo(w io.Writer, out output) error {
 	out.Schema = trustInspectorSchemaVersion
 	out.Tool = "trustinspector-cdxgen"
 	out.ToolVersion = version
-	if _, err := io.WriteString(os.Stdout, "{"); err != nil {
-		return err
-	}
-	fields := newStreamingFields(os.Stdout)
-	if err := fields.string("schema", out.Schema); err != nil {
-		return err
-	}
-	if err := fields.string("tool", out.Tool); err != nil {
-		return err
-	}
-	if err := fields.string("toolVersion", out.ToolVersion); err != nil {
-		return err
-	}
-	if out.Options != nil {
-		if err := fields.value("options", *out.Options); err != nil {
-			return err
-		}
-	}
-	if err := fields.array("materials", out.Materials); err != nil {
-		return err
-	}
-	if err := fields.array("inspections", out.Inspections); err != nil {
-		return err
-	}
-	if err := fields.array("hostFindings", out.HostFindings); err != nil {
-		return err
-	}
-	if err := fields.array("warnings", out.Warnings); err != nil {
-		return err
-	}
-	return fields.end()
-}
-
-// streamingFields writes a JSON object whose members appear in the order the
-// output struct declares them, which is the order encoding/json uses for
-// structs. Values pass through an Encoder configured as writeJSON configures
-// it (HTML escaping off, two-space indent is never set here), so each value's
-// bytes are exactly what a whole-report Encode writes.
-type streamingFields struct {
-	w     io.Writer
-	first bool
-}
-
-func newStreamingFields(w io.Writer) *streamingFields {
-	return &streamingFields{w: w, first: true}
-}
-
-// encode renders v the way the report encoder would: HTML escaping off, no
-// indentation, one trailing newline that is trimmed before the value joins
-// the document.
-func (f *streamingFields) encode(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
-func (f *streamingFields) key(name string) error {
-	if !f.first {
-		if _, err := io.WriteString(f.w, ","); err != nil {
-			return err
-		}
-	}
-	f.first = false
-	_, err := fmt.Fprintf(f.w, "\"%s\":", name)
-	return err
-}
-
-func (f *streamingFields) string(name string, v string) error {
-	if err := f.key(name); err != nil {
-		return err
-	}
-	b, err := f.encode(v)
-	if err != nil {
-		return err
-	}
-	_, err = f.w.Write(b)
-	return err
-}
-
-// value writes a complete value such as the options struct.
-func (f *streamingFields) value(name string, v any) error {
-	if err := f.key(name); err != nil {
-		return err
-	}
-	b, err := f.encode(v)
-	if err != nil {
-		return err
-	}
-	_, err = f.w.Write(b)
-	return err
-}
-
-// array streams a slice field with omitempty semantics: an empty slice is
-// omitted, and a longer one is written element by element.
-func (f *streamingFields) array(name string, items any) error {
-	length := reflect.ValueOf(items).Len()
-	if length == 0 {
-		return nil
-	}
-	if err := f.key(name); err != nil {
-		return err
-	}
-	if _, err := io.WriteString(f.w, "["); err != nil {
-		return err
-	}
-	// Each element goes through its own small buffer, so the memory held is
-	// one element, never the report.
-	itemsValue := reflect.ValueOf(items)
-	for i := 0; i < length; i++ {
-		if i > 0 {
-			if _, err := io.WriteString(f.w, ","); err != nil {
-				return err
-			}
-		}
-		b, err := f.encode(itemsValue.Index(i).Interface())
-		if err != nil {
-			return err
-		}
-		if _, err := f.w.Write(b); err != nil {
-			return err
-		}
-	}
-	_, err := io.WriteString(f.w, "]")
-	return err
-}
-
-func (f *streamingFields) end() error {
-	_, err := io.WriteString(f.w, "}\n")
-	return err
+	return writeJSONStream(w, &out, false)
 }
 
 func readLines(r io.Reader) ([]string, error) {
