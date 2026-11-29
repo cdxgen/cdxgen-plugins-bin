@@ -142,7 +142,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<PackageAnalysis> {
 /// phase can write the entry after the per-file analysis pass. The macro
 /// scope table builds from its own copy of the pre-passes.
 pub(crate) struct StoredPackageTree {
-    pub(crate) crate_name: String,
     pub(crate) package_name: String,
     pub(crate) version: String,
     pub(crate) package_id: cargo_metadata::PackageId,

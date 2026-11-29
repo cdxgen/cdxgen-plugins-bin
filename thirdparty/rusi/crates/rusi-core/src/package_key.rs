@@ -109,11 +109,39 @@ impl KeyHasher {
     }
 }
 
-/// Computes the key of every planned package and returns it by package id.
-/// Only dependency packages' keys are consumed today; workspace members'
-/// keys are computed as well because a dependency's Merkle closure can
-/// reach one through a path dependency, and dropping them early would make
-/// the closure lie.
+/// The keys a run computed, and the packages that got none.
+pub(crate) struct PackageKeys {
+    /// The key of every keyed package, by package id.
+    pub(crate) keys: HashMap<PackageId, String>,
+    /// Why a planned package got no key, one line per package, for the
+    /// debug log. A package without a key is analyzed from source and never
+    /// stored; that is the whole cost of any failure here.
+    pub(crate) unkeyed: Vec<String>,
+}
+
+/// Which planned packages may be keyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyScope {
+    /// Dependency packages only. A run never stores or loads a workspace
+    /// member, and keying one would read and hash every file under its root
+    /// (for a member at the repository root, the whole checkout). A
+    /// dependency whose closure reaches a workspace member through a path
+    /// dependency gets no key either: its value depends on workspace code.
+    Dependencies,
+    /// Every planned package, workspace members included. The key tests use
+    /// it to show what moves a member's key.
+    #[cfg(test)]
+    All,
+}
+
+/// Computes the key of every planned package in `scope` and returns it by
+/// package id.
+///
+/// Nothing here fails the run. A package whose files cannot be enumerated or
+/// read, that the metadata does not list, or whose closure reaches a package
+/// outside the scope, gets no key, and neither does any package whose
+/// closure reaches it, since its key would not cover everything its
+/// analysis read.
 ///
 /// `rusi_version` is a parameter rather than a constant so a test can pin
 /// it and show that a version change moves every key.
@@ -121,7 +149,8 @@ pub(crate) fn compute_keys(
     metadata: &Metadata,
     plans: &[PackageAnalysisPlan],
     rusi_version: &str,
-) -> Result<HashMap<PackageId, String>> {
+    scope: KeyScope,
+) -> PackageKeys {
     let packages_by_manifest = packages_by_manifest(metadata);
     // The crate names of the whole resolved graph reach every file's
     // analysis through the scope table, so they are hashed into every key.
@@ -142,23 +171,37 @@ pub(crate) fn compute_keys(
         plans_by_manifest,
         resolved_crate_names,
         rusi_version,
+        scope,
         computed: HashMap::new(),
         visiting: HashSet::new(),
+        unkeyed: Vec::new(),
     };
     for plan in plans {
+        if scope == KeyScope::Dependencies && plan.package_ctx.workspace_member {
+            continue;
+        }
         let Some(package) = state
             .packages_by_manifest
             .get(&plan.package_ctx.manifest_path)
+            .copied()
         else {
-            anyhow::bail!(
-                "package {} is not among the metadata's packages",
-                plan.package_ctx.package_name
-            );
+            state.unkeyed.push(format!(
+                "package={}@{} reason=not among the metadata's packages",
+                plan.package_ctx.package_name, plan.package_ctx.module_ref.version
+            ));
+            continue;
         };
-        let package: &Package = package;
-        compute_one(metadata, package, plan, &mut state)?;
+        compute_one(metadata, package, plan, &mut state);
     }
-    Ok(state.computed)
+    let keys = state
+        .computed
+        .into_iter()
+        .filter_map(|(id, key)| key.map(|key| (id, key)))
+        .collect();
+    PackageKeys {
+        keys,
+        unkeyed: state.unkeyed,
+    }
 }
 
 struct KeyState<'a> {
@@ -166,28 +209,50 @@ struct KeyState<'a> {
     plans_by_manifest: HashMap<PathBuf, &'a PackageAnalysisPlan>,
     resolved_crate_names: Vec<String>,
     rusi_version: &'a str,
-    computed: HashMap<PackageId, String>,
+    scope: KeyScope,
+    /// Every package the walk finished, with its key or `None` when it has
+    /// none.
+    computed: HashMap<PackageId, Option<String>>,
     visiting: HashSet<PackageId>,
+    unkeyed: Vec<String>,
 }
 
+/// The key of one package, or `None` when it cannot have one.
 fn compute_one(
     metadata: &Metadata,
     package: &Package,
     plan: &PackageAnalysisPlan,
     state: &mut KeyState<'_>,
-) -> Result<String> {
+) -> Option<String> {
     if let Some(existing) = state.computed.get(&package.id) {
-        return Ok(existing.clone());
+        return existing.clone();
     }
     if !state.visiting.insert(package.id.clone()) {
         // A back-edge: this package is already being computed higher in the
         // walk. Sorted dependency iteration makes the cut deterministic.
-        return Ok(String::new());
+        return Some(String::new());
     }
-    let key = build_key(metadata, package, plan, state)?;
+    let key = if state.scope == KeyScope::Dependencies && plan.package_ctx.workspace_member {
+        state.unkeyed.push(format!(
+            "package={}@{} reason=workspace member in a dependency closure",
+            package.name, package.version
+        ));
+        None
+    } else {
+        match build_key(metadata, package, plan, state) {
+            Ok(key) => key,
+            Err(error) => {
+                state.unkeyed.push(format!(
+                    "package={}@{} reason={error:#}",
+                    package.name, package.version
+                ));
+                None
+            }
+        }
+    };
     state.visiting.remove(&package.id);
     state.computed.insert(package.id.clone(), key.clone());
-    Ok(key)
+    key
 }
 
 fn build_key(
@@ -195,7 +260,7 @@ fn build_key(
     package: &Package,
     plan: &PackageAnalysisPlan,
     state: &mut KeyState<'_>,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let mut hasher = KeyHasher::new();
     hasher.0.update(state.rusi_version.as_bytes());
     hasher.0.update([0]);
@@ -242,12 +307,14 @@ fn build_key(
     write_enumerated_file_hashes(&mut hasher, &plan.package_ctx.root_dir)?;
     write_build_script_hash(&mut hasher, package)?;
 
-    let mut dependency_keys = dependency_keys(metadata, package, state)?;
+    let Some(mut dependency_keys) = dependency_keys(metadata, package, state) else {
+        return Ok(None);
+    };
     dependency_keys.sort();
     for dependency_key in dependency_keys {
         hasher.field("dependency-key", dependency_key.as_bytes());
     }
-    Ok(hex(&hasher.finish()))
+    Ok(Some(hex(&hasher.finish())))
 }
 
 /// The package's Cargo targets, the list [`crate::module_tree::crate_roots`]
@@ -366,11 +433,12 @@ fn write_build_script_hash(hasher: &mut KeyHasher, package: &Package) -> Result<
 /// analysis: its files can expand the macros of the crates it links
 /// against, and an unplanned dependency contributes no analysis at all;
 /// its crate name is already covered by the resolved-crate-name field.
+/// `None` when any of them has no key.
 fn dependency_keys(
     metadata: &Metadata,
     package: &Package,
     state: &mut KeyState<'_>,
-) -> Result<Vec<String>> {
+) -> Option<Vec<String>> {
     let Some(node) = metadata
         .resolve
         .as_ref()
@@ -378,7 +446,7 @@ fn dependency_keys(
     else {
         // No resolve graph: the run has no dependencies planned, so the
         // closure is empty.
-        return Ok(Vec::new());
+        return Some(Vec::new());
     };
     let mut ids: Vec<PackageId> = node
         .deps
@@ -409,7 +477,7 @@ fn dependency_keys(
             keys.push(compute_one(metadata, dependency, plan, state)?);
         }
     }
-    Ok(keys)
+    Some(keys)
 }
 
 /// Maps each metadata package to its canonicalized manifest path, the way
@@ -452,7 +520,7 @@ mod tests {
 
     use cargo_metadata::PackageId;
 
-    use super::compute_keys;
+    use super::{KeyScope, compute_keys};
     use crate::{load_metadata, plan_packages};
 
     /// Every test here plans fixture workspaces and reads `RUSTFLAGS`, and
@@ -551,7 +619,7 @@ edition = "2021"
         let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
             .expect("planning succeeds")
             .plans;
-        compute_keys(&metadata, &plans, rusi_version).expect("keys compute")
+        compute_keys(&metadata, &plans, rusi_version, KeyScope::All).keys
     }
 
     /// The key of the metadata package whose name is exactly `name`; the
@@ -701,8 +769,8 @@ resolver = "2"
         let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
             .unwrap()
             .plans;
-        let one = compute_keys(&metadata, &plans, "4.5.0").unwrap();
-        let other = compute_keys(&metadata, &plans, "9.9.9").unwrap();
+        let one = compute_keys(&metadata, &plans, "4.5.0", KeyScope::All).keys;
+        let other = compute_keys(&metadata, &plans, "9.9.9", KeyScope::All).keys;
         for (id, key_a) in &one {
             let key_b = other.get(id).expect("the other run keyed the same set");
             assert_ne!(key_a, key_b, "the version changes the key of {}", id.repr);
@@ -834,10 +902,16 @@ resolver = "2"
             .unwrap()
             .plans;
 
-        let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION")).unwrap();
+        let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION"), KeyScope::All).keys;
         let mut reversed = plans;
         reversed.reverse();
-        let second = compute_keys(&metadata, &reversed, env!("CARGO_PKG_VERSION")).unwrap();
+        let second = compute_keys(
+            &metadata,
+            &reversed,
+            env!("CARGO_PKG_VERSION"),
+            KeyScope::All,
+        )
+        .keys;
         assert_eq!(first, second, "plan order does not reach the keys");
         unsafe {
             std::env::set_var("RUSI_THREADS", "1");
@@ -855,8 +929,20 @@ resolver = "2"
         unsafe {
             std::env::remove_var("RUSI_THREADS");
         }
-        let one_thread = compute_keys(&metadata, &plans_single, env!("CARGO_PKG_VERSION")).unwrap();
-        let many_threads = compute_keys(&metadata, &plans_many, env!("CARGO_PKG_VERSION")).unwrap();
+        let one_thread = compute_keys(
+            &metadata,
+            &plans_single,
+            env!("CARGO_PKG_VERSION"),
+            KeyScope::All,
+        )
+        .keys;
+        let many_threads = compute_keys(
+            &metadata,
+            &plans_many,
+            env!("CARGO_PKG_VERSION"),
+            KeyScope::All,
+        )
+        .keys;
         assert_eq!(
             one_thread, many_threads,
             "the thread count does not reach the keys"

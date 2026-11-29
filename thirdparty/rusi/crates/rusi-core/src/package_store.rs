@@ -212,6 +212,25 @@ pub struct PackageStore {
     unwritable: std::sync::atomic::AtomicBool,
 }
 
+/// Why [`PackageStore::get`] returned no entry. Either way the package is
+/// analyzed from source; the distinction only reaches the debug log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryMiss {
+    /// No entry under the key.
+    Absent,
+    /// An entry, or something in its place, that could not be used.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for EntryMiss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntryMiss::Absent => f.write_str("absent"),
+            EntryMiss::Unreadable(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// A loaded entry: the payload bytes and the `roots` section beside them.
 #[derive(Debug, Clone)]
 pub struct LoadedEntry {
@@ -398,26 +417,32 @@ impl PackageStore {
     /// problem is a miss whose reason the caller logs: a stored value is
     /// trusted only after the checksum over the decompressed payload
     /// matches the header.
-    pub fn get(&self, key: &str, max_entry_bytes: u64) -> Result<LoadedEntry, String> {
+    pub fn get(&self, key: &str, max_entry_bytes: u64) -> Result<LoadedEntry, EntryMiss> {
+        let unreadable = |reason: String| EntryMiss::Unreadable(reason);
         if !is_key_name(key) {
-            return Err("the key is not 64 lowercase hex characters".to_string());
+            return Err(unreadable(
+                "the key is not 64 lowercase hex characters".to_string(),
+            ));
         }
         let path = self.packages_dir.join(key);
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err("absent".to_string());
+                return Err(EntryMiss::Absent);
             }
-            Err(error) => return Err(format!("failed to inspect the entry: {error}")),
+            Err(error) => {
+                return Err(unreadable(format!("failed to inspect the entry: {error}")));
+            }
         };
         if metadata.file_type().is_symlink() {
-            return Err("the entry is a symlink".to_string());
+            return Err(unreadable("the entry is a symlink".to_string()));
         }
         if !metadata.is_file() {
-            return Err("the entry is not a regular file".to_string());
+            return Err(unreadable("the entry is not a regular file".to_string()));
         }
-        let bytes = std::fs::read(&path).map_err(|error| format!("failed to read: {error}"))?;
-        let entry = read_header(&bytes, max_entry_bytes)?;
+        let bytes =
+            std::fs::read(&path).map_err(|error| unreadable(format!("failed to read: {error}")))?;
+        let entry = read_header(&bytes, max_entry_bytes).map_err(unreadable)?;
         // A read counts as a use: the modification time is what the sweep's
         // idle limit reads, because access times are unreliable on the file
         // systems rusi runs on. A failed touch only costs retention accuracy.
@@ -681,10 +706,14 @@ fn read_header(bytes: &[u8], max_entry_bytes: u64) -> Result<HeaderEntry, String
              {max_entry_bytes}"
         ));
     }
-    let header_total = HEADER_SIZE as u64 + compressed_len + roots_len;
-    if header_total != bytes.len() as u64 {
+    // Checked, because the lengths come from the file: a sum that wraps
+    // could match the entry's size and send the slicing below out of range.
+    let header_total = (HEADER_SIZE as u64)
+        .checked_add(compressed_len)
+        .and_then(|total| total.checked_add(roots_len));
+    if header_total != Some(bytes.len() as u64) {
         return Err(format!(
-            "the header's lengths add up to {header_total} bytes, but the entry holds {}",
+            "the header's lengths do not add up to the entry's {} bytes",
             bytes.len()
         ));
     }
@@ -839,7 +868,7 @@ mod tests {
     fn a_missing_entry_is_an_absent_miss() {
         let (base, store) = temp_store("absent");
         let reason = store.get(&key(2), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert_eq!(reason, "absent");
+        assert_eq!(reason, EntryMiss::Absent);
         drop_store(&base);
     }
 
@@ -866,7 +895,10 @@ mod tests {
         bytes.truncate(HEADER_SIZE - 4);
         write_raw(&store, &key(3), &bytes);
         let reason = store.get(&key(3), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert!(reason.contains("shorter than its header"), "{reason}");
+        assert!(
+            reason.to_string().contains("shorter than its header"),
+            "{reason}"
+        );
         drop_store(&base);
     }
 
@@ -878,7 +910,7 @@ mod tests {
         bytes[8..12].copy_from_slice(&(ENTRY_FORMAT_VERSION + 1).to_le_bytes());
         write_raw(&store, &key(4), &bytes);
         let reason = store.get(&key(4), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert!(reason.contains("format version"), "{reason}");
+        assert!(reason.to_string().contains("format version"), "{reason}");
         drop_store(&base);
     }
 
@@ -890,7 +922,10 @@ mod tests {
         bytes[12..16].copy_from_slice(&(PAYLOAD_FORMAT_VERSION + 1).to_le_bytes());
         write_raw(&store, &key(5), &bytes);
         let reason = store.get(&key(5), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert!(reason.contains("payload format version"), "{reason}");
+        assert!(
+            reason.to_string().contains("payload format version"),
+            "{reason}"
+        );
         drop_store(&base);
     }
 
@@ -902,7 +937,7 @@ mod tests {
         corrupt(&store, &key(6), HEADER_SIZE + 2, b'x');
         let reason = store.get(&key(6), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
         assert!(
-            reason.contains("checksum") || reason.contains("decompress"),
+            reason.to_string().contains("checksum") || reason.to_string().contains("decompress"),
             "{reason}"
         );
         drop_store(&base);
@@ -916,7 +951,23 @@ mod tests {
         bytes[20..28].copy_from_slice(&(DEFAULT_MAX_ENTRY_BYTES + 1).to_le_bytes());
         write_raw(&store, &key(7), &bytes);
         let reason = store.get(&key(7), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert!(reason.contains("over the cap"), "{reason}");
+        assert!(reason.to_string().contains("over the cap"), "{reason}");
+        drop_store(&base);
+    }
+
+    #[test]
+    fn section_lengths_that_wrap_around_are_a_miss() {
+        let (base, store) = temp_store("wrapping-lengths");
+        store.put(&key(18), b"payload", b"[]").expect("put");
+        let mut bytes = raw_entry(&store, &key(18));
+        // Lengths whose sum wraps to exactly the entry's size: an unchecked
+        // sum would accept them and slice far past the end of the bytes.
+        let roots_len = (bytes.len() - HEADER_SIZE + 1) as u64;
+        bytes[28..36].copy_from_slice(&u64::MAX.to_le_bytes());
+        bytes[68..76].copy_from_slice(&roots_len.to_le_bytes());
+        write_raw(&store, &key(18), &bytes);
+        let reason = store.get(&key(18), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
+        assert!(reason.to_string().contains("do not add up"), "{reason}");
         drop_store(&base);
     }
 
@@ -934,7 +985,7 @@ mod tests {
         write_raw(&store, &key(8), &bytes);
         let reason = store.get(&key(8), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
         assert!(
-            reason.contains("decompress") || reason.contains("header says"),
+            reason.to_string().contains("decompress") || reason.to_string().contains("header says"),
             "{reason}"
         );
         drop_store(&base);
@@ -949,7 +1000,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, store.packages_dir().join(key(9)))
             .expect("create symlink");
         let reason = store.get(&key(9), DEFAULT_MAX_ENTRY_BYTES).unwrap_err();
-        assert!(reason.contains("symlink"), "{reason}");
+        assert!(reason.to_string().contains("symlink"), "{reason}");
         // The loader never followed the link, so the planted file is intact.
         assert_eq!(std::fs::read(&outside).expect("planted file"), b"planted");
         let _ = std::fs::remove_file(&outside);
@@ -968,7 +1019,7 @@ mod tests {
         assert_eq!(store.stats().other_files, 3);
         assert_eq!(
             store.get(&key(10), DEFAULT_MAX_ENTRY_BYTES).unwrap_err(),
-            "absent"
+            EntryMiss::Absent
         );
         drop_store(&base);
     }
@@ -989,7 +1040,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, root.join("packages")).expect("create symlink");
         let reason =
             PackageStore::open(&root).expect_err("a symlinked packages/ directory is refused");
-        assert!(reason.contains("symlink"), "{reason}");
+        assert!(reason.to_string().contains("symlink"), "{reason}");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&real);
     }

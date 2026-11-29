@@ -1504,6 +1504,7 @@ fn analyze_on_this_thread(
         // pass: under `security-deps`, where taint is meant to flow through
         // it, the body stage lowers the functions the workspace reaches.
         let collect_bodies = plan.package_ctx.workspace_member;
+        let record_id_components = cache_run.is_some() && !plan.package_ctx.workspace_member;
         let shared_ctx = std::sync::Arc::new(package_ctx.clone());
         let shared_evaluator = std::sync::Arc::new(plan.evaluator.clone());
         for (index, file) in plan.module_tree.files.iter().enumerate() {
@@ -1516,6 +1517,7 @@ fn analyze_on_this_thread(
                 crate_path: module_tree::crate_path(package_ctx, file),
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
+                record_id_components,
             });
         }
     }
@@ -1559,11 +1561,10 @@ fn analyze_on_this_thread(
     // the pass's repair, so the cut lands where a run without the cache puts
     // it whether a value was loaded or not.
     let mut precomputed: HashMap<String, AnalyzedFile> = HashMap::new();
-    let mut loaded_crates: HashSet<String> = HashSet::new();
-    for files in loaded.drain() {
-        loaded_crates.insert(files.0.clone());
-        for file in files.1 {
-            loaded_crates.insert(file.crate_path.clone());
+    let mut loaded_packages: HashSet<cargo_metadata::PackageId> = HashSet::new();
+    for (package_id, files) in loaded.drain() {
+        loaded_packages.insert(package_id);
+        for file in files {
             precomputed.insert(
                 relative_display_path(&analysis_root, Path::new(&file.file.path)),
                 file,
@@ -1585,10 +1586,7 @@ fn analyze_on_this_thread(
     }
     // Store what the run produced, one entry per missed dependency package,
     // before anything rewrites the values: import resolution is the first
-    // pass that does. When the run crossed the analysis-wide expansion
-    // ceiling anywhere, nothing is stored: the cut is a decision about the
-    // whole run's file list in path order, and a stored value that embeds it
-    // would not describe what another run computes.
+    // pass that does.
     if let Some(cache) = cache_run.as_mut() {
         // A value whose evidence was shaped by the analysis-wide expansion
         // ceiling must not enter the store: the cut file's recorded work is
@@ -1601,19 +1599,13 @@ fn analyze_on_this_thread(
             .cut
             .as_ref()
             .map(|cut| cut.path.as_str());
-        let analyzed_by_crate: HashMap<&str, Vec<&AnalyzedFile>> = {
-            let mut by_crate: HashMap<&str, Vec<&AnalyzedFile>> = HashMap::new();
-            for analyzed in &analyzed_files {
-                if workspace_packages.contains(&analyzed.crate_path) {
-                    continue;
-                }
-                by_crate
-                    .entry(analyzed.crate_path.as_str())
-                    .or_default()
-                    .push(analyzed);
-            }
-            by_crate
-        };
+        // Analyzed files by report path, which is unique per file; two
+        // versions of one crate share a crate name, so the crate cannot be
+        // what groups a package's files.
+        let analyzed_by_path: HashMap<&str, &AnalyzedFile> = analyzed_files
+            .iter()
+            .map(|analyzed| (analyzed.file.path.as_str(), analyzed))
+            .collect();
         let roots_json = package_cache::encode_roots(&stored_roots)?;
         for tree in dependency_trees {
             let label = format!("package={}@{}", tree.package_name, tree.version);
@@ -1637,15 +1629,20 @@ fn analyze_on_this_thread(
                 );
                 continue;
             }
-            if loaded_crates.contains(&tree.crate_name) {
+            if loaded_packages.contains(&tree.package_id) {
                 // A hit: the entry is already in the store and the run's
                 // values came from it.
                 continue;
             }
-            let analyzed = analyzed_by_crate
-                .get(tree.crate_name.as_str())
-                .cloned()
-                .unwrap_or_default();
+            let analyzed: Vec<&AnalyzedFile> = tree
+                .files
+                .iter()
+                .filter_map(|file| {
+                    analyzed_by_path
+                        .get(relative_display_path(&analysis_root, &file.path).as_str())
+                        .copied()
+                })
+                .collect();
             if analyzed.len() != tree.files.len() {
                 // A file whose read or parse failed left no analyzed result
                 // behind; the failure is a diagnostic of the run, and a
@@ -2628,6 +2625,10 @@ struct FileAnalysisTask {
     collect_bodies: bool,
     /// Position of the file's text in [`FileTexts`], where discovery left it.
     source_slot: usize,
+    /// Whether the file's result may be stored in the package cache, which
+    /// is when it keeps [`AnalyzedFile::id_components`]: a dependency file
+    /// in a run with the cache on. Every other run skips the copies.
+    record_id_components: bool,
 }
 
 /// The text of every file to analyze, in task order, read once by discovery
@@ -2655,15 +2656,7 @@ impl FileTexts {
     }
 }
 
-/// Resolves cfg options and the module tree for every package to analyze.
-///
-/// The target atoms are shared across packages (one host, one `rustc`), while
-/// the feature set is per package, taken from the resolved dependency graph.
-///
-/// With `include_dependencies`, the resolved dependency packages are planned
-/// too, but only their library targets: a dependency's binaries, tests, and
-/// examples are not part of the artifact being analyzed.
-/// One dependency package's values as the cache returned them, with the
+/// The package cache as one run uses it: the store, its limits, and the
 /// counters the run's debug log reports.
 struct PackageCacheRun {
     store: package_store::PackageStore,
@@ -2706,9 +2699,9 @@ struct PlanningOutcome {
     /// The dependency package keys, when they were computed for the cache or
     /// for the `RUSI_DEBUG_PACKAGE_KEYS` aid.
     keys: Option<HashMap<cargo_metadata::PackageId, String>>,
-    /// The analyzed files of every package a cache hit substituted, keyed by
-    /// the crate the files belong to.
-    loaded: HashMap<String, Vec<AnalyzedFile>>,
+    /// The analyzed files of every package a cache hit substituted, by
+    /// package id.
+    loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>>,
 }
 
 /// Resolves cfg options and the module tree for every package to analyze.
@@ -2784,13 +2777,21 @@ fn plan_packages(
     // set, exists before it. This is what lets a hit skip the walk.
     let keys = if include_dependencies && (cache.is_some() || want_keys) {
         let started = std::time::Instant::now();
-        let keys = package_key::compute_keys(metadata, &plans, env!("CARGO_PKG_VERSION"))
-            .context("failed to compute the dependency package keys")?;
+        let package_key::PackageKeys { keys, unkeyed } = package_key::compute_keys(
+            metadata,
+            &plans,
+            env!("CARGO_PKG_VERSION"),
+            package_key::KeyScope::Dependencies,
+        );
+        for line in &unkeyed {
+            debug_log(debug, format_args!("{line} status=unkeyed"));
+        }
         debug_log(
             debug,
             format_args!(
-                "pass=package-keys packages={} ms={}",
+                "pass=package-keys packages={} unkeyed={} ms={}",
                 keys.len(),
+                unkeyed.len(),
                 started.elapsed().as_millis()
             ),
         );
@@ -2799,7 +2800,7 @@ fn plan_packages(
         None
     };
 
-    let mut loaded: HashMap<String, Vec<AnalyzedFile>> = HashMap::new();
+    let mut loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>> = HashMap::new();
     let current_roots = cache
         .is_some()
         .then(|| current_path_roots(&plans, analysis_root));
@@ -2821,7 +2822,7 @@ fn plan_packages(
             let loaded_entry = match cache.store.get(key, cache.limits.max_entry_bytes) {
                 Ok(entry) => entry,
                 Err(reason) => {
-                    if reason == "absent" {
+                    if reason == package_store::EntryMiss::Absent {
                         cache.misses += 1;
                         debug_log(
                             cache.debug,
@@ -2896,7 +2897,7 @@ fn plan_packages(
             tree.prepasses = decoded.prepasses;
             tree.notes = decoded.notes;
             tree.sources = vec![None; tree.files.len()];
-            loaded.insert(package_ctx.crate_name.clone(), decoded.analyzed_files);
+            loaded.insert(package_ctx.package_id.clone(), decoded.analyzed_files);
             cache.hits += 1;
         }
     }
@@ -3443,7 +3444,6 @@ fn build_macro_table(
         let mut stored_tree = None;
         if !package_ctx.workspace_member {
             stored_tree = Some(package_cache::StoredPackageTree {
-                crate_name: package_ctx.crate_name.clone(),
                 package_name: package_ctx.package_name.clone(),
                 version: package_ctx.module_ref.version.clone(),
                 package_id: package_ctx.package_id.clone(),
@@ -3700,6 +3700,7 @@ fn analyze_file(
         crate_path,
         collect_bodies,
         source_slot,
+        record_id_components,
         ..
     } = task;
     EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
@@ -3732,6 +3733,7 @@ fn analyze_file(
         *collect_bodies,
         macro_table.clone(),
     );
+    collector.record_id_components = *record_id_components;
     // The task's cfg environment is shared across the package's files, so the
     // collector holds a handle rather than a copy.
     collector.visit_file(&syntax);
@@ -3836,8 +3838,10 @@ struct SourceCollector {
     /// reached function reads.
     static_names: Vec<String>,
     /// The components behind every record id that names this file's display
-    /// path (see [`AnalyzedFile::id_components`]).
+    /// path (see [`AnalyzedFile::id_components`]), kept only when
+    /// `record_id_components` is set.
     id_components: Vec<(String, Vec<String>)>,
+    record_id_components: bool,
     /// `(function id, global name)` for every store into a global, kept
     /// whether or not bodies are collected.
     global_writes: Vec<(String, String)>,
@@ -4389,6 +4393,7 @@ impl SourceCollector {
             static_names: Vec::new(),
             global_writes: Vec::new(),
             id_components: Vec::new(),
+            record_id_components: false,
             macro_table,
             expansion_stack: Vec::new(),
             expansion_counter: 0,
@@ -4461,6 +4466,9 @@ impl SourceCollector {
     /// value moves between directories.
     fn path_dependent_id(&mut self, prefix: &str, components: &[&str]) -> String {
         let id = stable_id(prefix, components);
+        if !self.record_id_components {
+            return id;
+        }
         self.id_components.push((
             id.clone(),
             components
@@ -5292,8 +5300,7 @@ impl SourceCollector {
         if let Some((category, severity, summary)) = rule.finding {
             let evidence_key = self.evidence_span_key(span);
             let finding = CryptoFinding {
-                id: self
-                    .path_dependent_id("crypto-finding", &[category, rule.symbol, &evidence_key]),
+                id: stable_id("crypto-finding", &[category, rule.symbol, &evidence_key]),
                 category: category.to_string(),
                 severity: severity.to_string(),
                 confidence: "medium".to_string(),

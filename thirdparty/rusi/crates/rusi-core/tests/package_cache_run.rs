@@ -360,6 +360,89 @@ fn a_read_only_cache_directory_writes_nothing() {
     fs::remove_dir_all(&cache).unwrap();
 }
 
+/// Two versions of one crate share a crate name but are two packages; each
+/// is stored under its own key, and a warm run loads both.
+#[test]
+fn two_versions_of_one_crate_are_each_stored() {
+    let _guard = guard();
+    let ws = temp_dir("twins");
+    let cache = temp_dir("twins-cache");
+    write_workspace(&ws);
+    for (dir, version, value) in [("twin-1", "1.0.0", 1), ("twin-2", "2.0.0", 2)] {
+        fs::create_dir_all(ws.join(dir).join("src")).unwrap();
+        fs::write(
+            ws.join(dir).join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"twin\"\nversion = \"{version}\"\nedition = \"2021\"\n\n\
+                 [workspace]\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join(dir).join("src/lib.rs"),
+            format!("pub fn twin() -> u32 {{ {value} }}\n"),
+        )
+        .unwrap();
+    }
+    let manifest = ws.join("app/Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!(
+            "{text}twin_one = {{ path = \"../twin-1\", package = \"twin\" }}\n\
+             twin_two = {{ path = \"../twin-2\", package = \"twin\" }}\n"
+        ),
+    )
+    .unwrap();
+    with_cache_dir(&cache, || {
+        let cold = report_of(&ws, false);
+        assert_eq!(
+            entry_names(&cache).len(),
+            5,
+            "both versions of the crate are stored beside the other three"
+        );
+        let warm = report_of(&ws, false);
+        let plain = report_of(&ws, true);
+        assert_eq!(cold, plain);
+        assert_eq!(warm, plain);
+    });
+    fs::remove_dir_all(&ws).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+}
+
+/// A dependency file the run cannot read gives that package no key: it is
+/// analyzed from source and not stored, the packages that do not reach it
+/// are stored as usual, and the run does not fail.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_dependency_file_only_keeps_its_package_out() {
+    let _guard = guard();
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the test runs as root, which can read any file");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let ws = temp_dir("unreadable");
+    let cache = temp_dir("unreadable-cache");
+    write_workspace(&ws);
+    let data = ws.join("dep-lib/data.bin");
+    fs::write(&data, b"opaque").unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o000)).unwrap();
+    with_cache_dir(&cache, || {
+        let cached = report_of(&ws, false);
+        let plain = report_of(&ws, true);
+        assert_eq!(cached, plain);
+        assert_eq!(
+            entry_names(&cache).len(),
+            2,
+            "mid-lib and leaf-lib are stored, dep-lib is not"
+        );
+    });
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_dir_all(&ws).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+}
+
 /// A changed dependency source moves its own key and the keys of the
 /// packages above it; the others keep hitting. The reports stay identical
 /// to a run without the cache.

@@ -59,7 +59,7 @@ fn analyze(dir: &Path, cache: &Path, extra_args: &[&str]) -> Vec<u8> {
     let output = binary()
         .args(["analyze", "--dir"])
         .arg(dir)
-        .args(["--deps", "--out", "-"])
+        .args(["--deps"])
         .args(extra_args)
         .env("RUSI_CACHE_DIR", cache)
         .output()
@@ -68,6 +68,12 @@ fn analyze(dir: &Path, cache: &Path, extra_args: &[&str]) -> Vec<u8> {
         output.status.success(),
         "analysis succeeds: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    // Without --out the report goes to stdout; an empty stdout would make
+    // every comparison below vacuous.
+    assert!(
+        output.stdout.starts_with(b"{"),
+        "the report is written to stdout"
     );
     output.stdout
 }
@@ -219,20 +225,19 @@ fn two_concurrent_runs_leave_only_decodable_entries() {
     let cache = temp_dir("concurrent-cache");
     write_workspace(&ws);
     let plain = analyze(&ws.join("app"), &cache, &["--no-cache"]);
-    let _ = plain;
 
     let dir = ws.join("app");
     let dir_arg = dir.to_string_lossy().into_owned();
     let cache_arg = cache.to_string_lossy().into_owned();
     let first = binary()
-        .args(["analyze", "--dir", &dir_arg, "--deps", "--out", "-"])
+        .args(["analyze", "--dir", &dir_arg, "--deps"])
         .env("RUSI_CACHE_DIR", &cache_arg)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("the first process starts");
     let second = binary()
-        .args(["analyze", "--dir", &dir_arg, "--deps", "--out", "-"])
+        .args(["analyze", "--dir", &dir_arg, "--deps"])
         .env("RUSI_CACHE_DIR", &cache_arg)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
