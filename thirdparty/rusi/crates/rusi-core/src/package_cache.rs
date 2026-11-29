@@ -43,6 +43,11 @@
 //! the text is an input to the analysis pass, not one of its results.
 //!
 //! Nothing outside this module may depend on how the values are encoded.
+//!
+//! The encoding is `serde_json`. A format that does not describe itself, such
+//! as `postcard`, cannot decode these values: the schema types inside them
+//! carry `#[serde(default, skip_serializing_if)]` attributes for the report
+//! JSON, and such a format reads a skipped field as the bytes of the next one.
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -126,151 +131,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<PackageAnalysis> {
         ));
     }
     Ok(payload.package)
-}
-
-/// The encoding measurement harness: the candidate payload encodings, and
-/// the per-package measurements the comparison table is built from.
-///
-/// This exists for the measurement only, behind the `package-cache-eval`
-/// feature, and nothing in the shipped binary compiles it. The harness runs
-/// the `--deps` path over a corpus project with `RUSI_EVAL_ENCODINGS_OUT`
-/// set to a JSONL file; every dependency package's values are then encoded
-/// and decoded with each candidate and one record per package is appended
-/// to the file. `scripts/eval/encoding_comparison.py` drives it over a
-/// corpus tier and aggregates the records.
-///
-/// The candidates are `serde_json` plain and `serde_json` compressed with
-/// zstd. A compact binary encoding was measured too and rejected with cause:
-/// the schema types the unit holds (FileEvidence, Declaration, LibraryUsage,
-/// SecuritySignal) carry `#[serde(default, skip_serializing_if)]` attributes
-/// for the report JSON, and a serializer that does not describe itself reads
-/// a skipped field as the bytes of the next one, so `postcard` decoding
-/// fails with `DeserializeBadOption` on the first package that has an empty
-/// per-file evidence vector. Covering them would take a mirror type per
-/// schema type, held in step with the schema forever, for an encoding whose
-/// compression is already available one wrapper away in zstd.
-#[cfg(feature = "package-cache-eval")]
-pub(crate) mod eval {
-    use std::path::Path;
-    use std::time::Instant;
-
-    use serde::Serialize;
-
-    use super::{PackageAnalysis, PackageAnalysisPayload, PackageAnalysisRef};
-
-    /// One candidate's encode and decode times and the bytes it produced.
-    #[derive(Debug, Serialize)]
-    pub(crate) struct EncodingMeasurement {
-        crate_name: String,
-        files: usize,
-        analyzed_files: usize,
-        json_bytes: usize,
-        zstd_bytes: usize,
-        json_encode_ns: u128,
-        zstd_encode_ns: u128,
-        json_decode_ns: u128,
-        zstd_decode_ns: u128,
-    }
-
-    /// Encodes and decodes one package's values with every candidate.
-    ///
-    /// Each stage is timed alone: the JSON encode, the compression, the
-    /// decompression and the JSON parse. The zstd totals the comparison
-    /// table reports are the stages either side of them added back, because
-    /// a compressed payload costs the JSON encode plus the compression, and
-    /// returns the values for the decompression plus the JSON parse.
-    pub(crate) fn measure(
-        crate_name: &str,
-        package: &PackageAnalysis,
-    ) -> anyhow::Result<EncodingMeasurement> {
-        let files = package.files.len();
-        let analyzed_files = package.analyzed_files.len();
-
-        let start = Instant::now();
-        let json = serde_json::to_vec(&PackageAnalysisRef {
-            format_version: super::PAYLOAD_FORMAT_VERSION,
-            package,
-        })?;
-        let json_encode_ns = start.elapsed().as_nanos();
-
-        let start = Instant::now();
-        let compressed = zstd::encode_all(&json[..], 3)?;
-        let compress_ns = start.elapsed().as_nanos();
-
-        let start = Instant::now();
-        let uncompressed = zstd::decode_all(&compressed[..])?;
-        let decompress_ns = start.elapsed().as_nanos();
-
-        let start = Instant::now();
-        let payload: PackageAnalysisPayload = serde_json::from_slice(&json)?;
-        let json_decode_ns = start.elapsed().as_nanos();
-        if payload.format_version != super::PAYLOAD_FORMAT_VERSION {
-            anyhow::bail!("json payload of version {}", payload.format_version);
-        }
-
-        if uncompressed != json {
-            anyhow::bail!("zstd round trip of `{crate_name}` changed the payload");
-        }
-        Ok(EncodingMeasurement {
-            crate_name: crate_name.to_string(),
-            files,
-            analyzed_files,
-            json_bytes: json.len(),
-            zstd_bytes: compressed.len(),
-            json_encode_ns,
-            zstd_encode_ns: json_encode_ns + compress_ns,
-            json_decode_ns,
-            zstd_decode_ns: decompress_ns + json_decode_ns,
-        })
-    }
-
-    /// Appends one measurement to the JSONL file the harness collects.
-    pub(crate) fn append_record(path: &Path, record: &EncodingMeasurement) -> anyhow::Result<()> {
-        use std::io::Write;
-
-        let line = serde_json::to_string(record)?;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        writeln!(file, "{line}")?;
-        Ok(())
-    }
-}
-
-/// The harness entry point behind the `package-cache-eval` feature. Run over
-/// one corpus project at a time:
-///
-/// ```text
-/// RUSI_EVAL_ENCODINGS_PROJECT=<project dir> /// RUSI_EVAL_ENCODINGS_OUT=<records.jsonl> /// cargo test -p rusi-core --features package-cache-eval ///     -- --ignored measure_package_encodings
-/// ```
-///
-/// The test runs the full `--deps` analysis of the project; the hook in the
-/// `--deps` path appends one measurement record per dependency package to
-/// the output file. `scripts/eval/encoding_comparison.py` loops over a
-/// corpus tier and aggregates the records against the production phase
-/// times a `--stats-json` run of the same project carries.
-#[cfg(all(test, feature = "package-cache-eval"))]
-mod eval_tests {
-    use crate::AnalyzeOptionsInput;
-
-    #[test]
-    #[ignore]
-    fn measure_package_encodings() {
-        let project = std::env::var("RUSI_EVAL_ENCODINGS_PROJECT")
-            .expect("set RUSI_EVAL_ENCODINGS_PROJECT to a project directory");
-        let out = std::env::var("RUSI_EVAL_ENCODINGS_OUT")
-            .expect("set RUSI_EVAL_ENCODINGS_OUT to a JSONL file");
-        // The analysis reads the output path once per run; the variable is
-        // set before the run starts, on this thread.
-        unsafe { std::env::set_var("RUSI_EVAL_ENCODINGS_OUT", &out) };
-        let options = AnalyzeOptionsInput {
-            dir: project.into(),
-            include_dependencies: true,
-            ..AnalyzeOptionsInput::default()
-        };
-        crate::analyze(options).expect("analysis of the project");
-    }
 }
 
 #[cfg(test)]

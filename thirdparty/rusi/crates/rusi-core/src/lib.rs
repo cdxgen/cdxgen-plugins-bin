@@ -1328,33 +1328,6 @@ fn analyze_on_this_thread(
     if debug_roundtrip {
         roundtrip_module_trees(&mut package_plans, options.debug)?;
     }
-    // The encoding measurement takes each dependency package's tree values
-    // here, where they are complete, and attaches the analyzed files after
-    // the analysis pass. The feature exists for the measurement alone; the
-    // shipped binary compiles none of it.
-    #[cfg(feature = "package-cache-eval")]
-    let encoding_eval_out = std::env::var("RUSI_EVAL_ENCODINGS_OUT")
-        .ok()
-        .map(PathBuf::from);
-    #[cfg(feature = "package-cache-eval")]
-    let mut encoding_eval_stage: HashMap<String, package_cache::PackageAnalysis> = HashMap::new();
-    #[cfg(feature = "package-cache-eval")]
-    if encoding_eval_out.is_some() {
-        for plan in package_plans.iter_mut() {
-            if plan.package_ctx.workspace_member {
-                continue;
-            }
-            encoding_eval_stage.insert(
-                plan.package_ctx.crate_name.clone(),
-                package_cache::PackageAnalysis {
-                    files: plan.module_tree.files.clone(),
-                    prepasses: plan.module_tree.prepasses.clone(),
-                    notes: plan.module_tree.notes.clone(),
-                    analyzed_files: Vec::new(),
-                },
-            );
-        }
-    }
     let package_contexts: Vec<PackageContext> = package_plans
         .iter()
         .map(|plan| plan.package_ctx.clone())
@@ -1496,31 +1469,6 @@ fn analyze_on_this_thread(
     });
     if debug_roundtrip {
         roundtrip_analyzed_files(&mut analyzed_files, &workspace_packages, options.debug)?;
-    }
-    #[cfg(feature = "package-cache-eval")]
-    if let Some(out) = &encoding_eval_out {
-        let mut by_crate: HashMap<String, Vec<usize>> = HashMap::new();
-        for (index, analyzed) in analyzed_files.iter().enumerate() {
-            by_crate
-                .entry(analyzed.crate_path.clone())
-                .or_default()
-                .push(index);
-        }
-        for (crate_name, indexes) in &by_crate {
-            if workspace_packages.contains(crate_name) {
-                continue;
-            }
-            let Some(mut unit) = encoding_eval_stage.remove(crate_name) else {
-                continue;
-            };
-            unit.analyzed_files = indexes
-                .iter()
-                .map(|&index| analyzed_files[index].clone())
-                .collect();
-            let measurement = package_cache::eval::measure(crate_name, &unit)
-                .with_context(|| format!("encoding measurement of package `{crate_name}`"))?;
-            package_cache::eval::append_record(out, &measurement)?;
-        }
     }
     // Macro resolution was the last reader of the scope table, except for the
     // body stage, which reads again the files that hold a reached dependency

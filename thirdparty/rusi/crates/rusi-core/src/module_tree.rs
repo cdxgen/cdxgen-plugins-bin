@@ -40,8 +40,8 @@ pub(crate) struct CrateRoot {
 
 /// One Rust file to analyze, with the module path it actually occupies.
 ///
-/// Serialized as part of a package's cached analysis values; `path` holds an
-/// absolute path, which a cache loader rewrites for the machine it runs on.
+/// Part of a package's serialized analysis values (`package_cache`); `path`
+/// is absolute, as discovery found it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct DiscoveredFile {
     pub(crate) path: PathBuf,
@@ -82,7 +82,7 @@ pub(crate) struct ModuleTree {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct ModuleTreeNote {
     pub(crate) message: String,
-    /// Package-relative path of the file the note is about, when known.
+    /// Path of the file the note is about, as discovery found it, when known.
     pub(crate) file_path: Option<PathBuf>,
 }
 
