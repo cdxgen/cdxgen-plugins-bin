@@ -1,0 +1,23 @@
+thirdparty/trustinspector/jsonstream_test.go
+  s_9a841b6bccbee8::t_36e1aa8ebdeef4 1-100
+thirdparty/trustinspector/jsonstream.go
+  s_9a841b6bccbee8::t_8b34ba6fb2e1b6 1-276
+thirdparty/trustinspector/main.go
+  s_9a841b6bccbee8::t_f846b88e917d69 480-488,492
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c7ae7fee434f9ade58162db08ffb504d168c2f9d",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
