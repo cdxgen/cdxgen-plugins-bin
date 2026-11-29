@@ -1,0 +1,21 @@
+thirdparty/trustinspector/main.go
+  s_ae171c9e8fa57b::t_ccba9d7a82a530 490-492
+  s_ae171c9e8fa57b::t_4ebda10eb44cd2 534
+  s_ae171c9e8fa57b::t_2f63d759c10005 25,480-485,493-533,535-542,544-622
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d261764eaa559d53f1ac9c569c99b5ab1299acaa",
+  "prompts": {},
+  "sessions": {
+    "s_ae171c9e8fa57b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_f0a36790-742c-4c0b-8243-1b97f1b1e2da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
