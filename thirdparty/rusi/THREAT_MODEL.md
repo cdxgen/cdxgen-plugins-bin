@@ -58,6 +58,30 @@ That means the compiler backend inherits the execution model of Cargo and `rustc
 
 For that reason, the compiler backend should be treated as **trusted-input or isolated-environment only**. Use a disposable worker, container, or VM if the repository is not already trusted.
 
+### Dependency package cache
+
+With `--deps`, rusi stores per-package analysis results under the per-user
+cache directory (`RUSI_CACHE_DIR`, else `$XDG_CACHE_HOME/rusi`, else
+`~/.cache/rusi`, else `%LOCALAPPDATA%\rusi`) and loads them again on later
+runs. This moves the trust boundary: **anyone who can write to the cache
+directory can change what rusi reports about any project analyzed on this
+account**, which is the same trust `~/.cargo` already requires, since a
+planted dependency source or registry cache reaches a build the same way.
+The store refuses a `packages/` directory that is a symlink or owned by
+another account, entries are written by rename onto their final names, and
+every entry carries a SHA-256 checksum, but the checksum guards against
+corruption, not against that person: someone who can write the entry can
+recompute the checksum too. Entries are data that the analysis reads; they
+are never executed, and nothing in the cache is built or run (that is the
+compiler wrapper's tree, a separate directory the same account trusts).
+
+A report produced from a cached run is byte for byte identical to one
+produced from source; the comparisons that hold this are part of the test
+suite and of the corpus evaluation. `--no-cache`, or a non-empty
+`RUSI_NO_CACHE`, turns the cache off for a run and is the switch to reach
+for when the directory's contents are in doubt; `rusi cache prune --all`
+empties it.
+
 ## Untrusted input assumptions
 
 Rusi assumes the analyzed repository may be malicious, malformed, or intentionally expensive to analyze.
@@ -97,6 +121,9 @@ Mitigations:
 - use `--callgraph none` or `--dataflow none` when structure is enough
 - isolate compiler runs
 - enforce external CPU, wall-clock, and memory limits in CI
+- the dependency package cache is bounded by retention limits
+  (`RUSI_CACHE_MAX_SIZE`, `RUSI_CACHE_MAX_AGE`, `RUSI_CACHE_MAX_ENTRY`),
+  with `rusi cache prune` and `rusi cache stats` to inspect and shrink it
 
 Current hardening:
 
@@ -161,6 +188,10 @@ Still, analysts should assume the following can appear in reports:
 ## Supply-chain considerations
 
 The stable backend depends on Cargo metadata resolution and local manifests.
+With the dependency package cache enabled, the store under the cache
+directory is part of that supply chain: restoring it from a CI cache or
+sharing it between machines must be treated like restoring a registry, and
+its integrity is the account's own to protect.
 The compiler backend additionally depends on:
 
 - the selected toolchain

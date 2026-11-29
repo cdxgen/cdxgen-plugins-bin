@@ -544,6 +544,65 @@ Set `RUSI_DEBUG_ROUNDTRIP=1` on a `--deps` run to push every dependency package'
 
 Set `RUSI_DEBUG_PACKAGE_KEYS=1` on a `--deps` run to compute the dependency cache key of every dependency package: the SHA-256 over the cache-key format version, the rusi version, the package identity and source, the resolved cfg set (host atoms, features, rustflags cfgs, build-script cfgs), the crate names of the resolved graph, the package's discovered files hashed by content in package-relative path order, its build script, and the keys of the packages it depends on. With `--debug`, each dependency's key is logged as `package=<name>@<version> key=<hex>`, so two runs of the same tree from different checkout directories (or two machines, same host cfg) can be checked to key the same before any store exists. The computation runs only when the variable is set; wiring the keys into a store is a later deliverable.
 
+## Dependency package cache
+
+With `--deps`, rusi can store what it computes for each resolved dependency
+package and load it again on the next run, so the parsing passes for
+unchanged dependencies are skipped. Workspace packages are never cached.
+The store lives under the per-user cache directory in a `packages/`
+subdirectory: `RUSI_CACHE_DIR` if set (it must be absolute; a relative one
+turns the cache off for the run with a warning), else `$XDG_CACHE_HOME/rusi`
+if `XDG_CACHE_HOME` is absolute, else `~/.cache/rusi` (`%LOCALAPPDATA%\rusi`
+on Windows). A report from a cached run is byte for byte identical to a
+report from a run without the cache; every problem with an entry (truncated
+file, wrong version, bad checksum, symlink) is a miss logged under
+`--debug`, and the package is analyzed from source.
+
+Two commands maintain the store:
+
+```bash
+cargo run -p rusi-cli -- cache stats            # directory, entries, size, last-use times
+cargo run -p rusi-cli -- cache stats --json     # the same, as a sorted JSON object
+cargo run -p rusi-cli -- cache prune            # remove entries by age and total size
+cargo run -p rusi-cli -- cache prune --all      # remove every entry
+cargo run -p rusi-cli -- cache prune --max-size 1G --max-age 604800
+```
+
+`--no-cache` on `analyze` and `cryptos`, or a non-empty `RUSI_NO_CACHE`,
+turns the cache off for that run: nothing is read, nothing is written, and
+no sweep runs.
+
+Retention removes entries not read for 30 days, then the least recently
+used entries until the directory is under 2 GB, at the end of a run that
+wrote entries and at most once a day. The limits come from the
+environment:
+
+- `RUSI_CACHE_MAX_SIZE`, a byte count (`K`, `M`, `G`, `T` suffixes allowed),
+  default `2G`;
+- `RUSI_CACHE_MAX_AGE`, seconds, default `2592000` (30 days);
+- `RUSI_CACHE_MAX_ENTRY`, the uncompressed size one entry may have,
+  default `512M`. A stored value over this cap is a miss.
+
+A CI run can restore the store with the usual cache action, keyed by the
+lockfile so a changed dependency set starts cold:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.cache/rusi
+    key: rusi-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+```
+
+The key of a package covers its sources, its resolved cfg and feature set,
+its Cargo targets, the crate names of the resolved graph, the keys of the
+packages it depends on, and the rusi version. Two projects with different
+dependency sets therefore share no entries: a cache keyed by `Cargo.lock`
+hits across runs of one project, not across different projects.
+
+Anyone who can write to the cache directory can change what rusi reports;
+see the threat model for the trust that implies. The checksum over an entry
+guards against corruption, not against that person.
+
 Example benchmark commands:
 
 ```bash
