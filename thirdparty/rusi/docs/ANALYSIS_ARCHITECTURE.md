@@ -524,10 +524,12 @@ the run that produced the value. Real input stays far under that ceiling; it
 exists to bound hostile input.
 
 Some fields hold paths as the producing run spelled them: the absolute path of
-each `DiscoveredFile` and of each `ModuleTreeNote`, and the file path strings
-inside the analyzed evidence (`FileEvidence.path`, `Position.filename`,
-`MacroDefinition.file_path`, `ExpandedFrom.file_path`), which for dependency
-files are absolute because they sit outside the analysis root. Whether a key
+each `DiscoveredFile` and of each `ModuleTreeNote`, and every file path string
+inside the analyzed evidence, `Position.filename` included
+(`FileEvidence.path`, `MacroDefinition.file_path`, `ExpandedFrom.file_path`,
+and the `file_path` of declarations, usages, signals, function records and
+macro diagnostics), which for dependency files are absolute because they sit
+outside the analysis root. Whether a key
 covers these or a loader rewrites them is decided by the deliverables that add
 the key and the loading path; the boundary only guarantees the bytes say what
 the producing run said.
