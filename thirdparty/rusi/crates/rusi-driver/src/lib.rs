@@ -160,9 +160,13 @@ impl DriverProtocolEnvelope {
     }
 
     pub fn read_from_path(path: &Path) -> Result<Self> {
-        let content = fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let envelope = serde_json::from_str(&content)
+        // Read through a buffered reader instead of `read_to_string`: the
+        // envelope holds the whole per-crate evidence, and a second copy of it
+        // as a `String` only raised the peak beside the parsed value.
+        let file =
+            fs::File::open(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let reader = std::io::BufReader::new(file);
+        let envelope: Self = serde_json::from_reader(reader)
             .with_context(|| format!("failed to parse driver protocol from {}", path.display()))?;
         Ok(envelope)
     }

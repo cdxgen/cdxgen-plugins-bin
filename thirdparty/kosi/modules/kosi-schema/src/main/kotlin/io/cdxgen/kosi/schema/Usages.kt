@@ -21,8 +21,8 @@ data class LibraryUsage(
         w.str("id", id)
         w.str("modulePath", modulePath)
         w.str("name", name)
-        w.str("purl", purl)
         position.writeJson(w, "position")
+        w.str("purl", purl)
         w.str("simpleName", simpleName)
         w.str("usageKind", usageKind)
         w.endObject()
@@ -61,8 +61,8 @@ data class SecuritySignal(
         w.str("filePath", filePath)
         w.str("message", message)
         w.str("modulePath", modulePath)
-        w.str("purl", purl)
         position.writeJson(w, "position")
+        w.str("purl", purl)
         symbol?.let { w.str("symbol", it) }
         w.endObject()
     }

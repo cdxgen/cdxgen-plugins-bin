@@ -1,10 +1,10 @@
-use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufWriter, Write as _};
+use std::io::{self, BufWriter, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
+use rusi_core::SuffixStripWriter;
 use rusi_schema::{
     CallGraph, CallGraphEdge, CallGraphNode, DataFlowEvidence, DataFlowNode, DataFlowSlice,
     call_type_confidence,
@@ -96,16 +96,24 @@ fn call_graph_node_index(call_graph: &CallGraph) -> IndexMap<&str, &CallGraphNod
         .collect()
 }
 
+/// Writes one export document. `strip_suffixes` selects the writer that drops
+/// macro-hygiene renaming suffixes on the way out, so an export of a renamed
+/// report shows the names the source wrote, the same way the report file does.
 pub fn write_call_graph_export(
     call_graph: &CallGraph,
     format: &str,
     path: &Path,
     pretty: bool,
+    strip_suffixes: bool,
 ) -> Result<()> {
     match format {
-        "json" => write_json_export(path, call_graph, pretty),
-        "graphml" => write_text_export(path, &render_call_graph_graphml(call_graph)),
-        "gexf" => write_text_export(path, &render_call_graph_gexf(call_graph)),
+        "json" => write_json_export(path, call_graph, pretty, strip_suffixes),
+        "graphml" => write_text_export(path, strip_suffixes, |writer| {
+            render_call_graph_graphml(call_graph, writer)
+        }),
+        "gexf" => write_text_export(path, strip_suffixes, |writer| {
+            render_call_graph_gexf(call_graph, writer)
+        }),
         other => {
             anyhow::bail!("unsupported export format {other}; expected one of json, graphml, gexf")
         }
@@ -117,11 +125,16 @@ pub fn write_data_flow_export(
     format: &str,
     path: &Path,
     pretty: bool,
+    strip_suffixes: bool,
 ) -> Result<()> {
     match format {
-        "json" => write_json_export(path, data_flow, pretty),
-        "graphml" => write_text_export(path, &render_data_flow_graphml(data_flow)),
-        "gexf" => write_text_export(path, &render_data_flow_gexf(data_flow)),
+        "json" => write_json_export(path, data_flow, pretty, strip_suffixes),
+        "graphml" => write_text_export(path, strip_suffixes, |writer| {
+            render_data_flow_graphml(data_flow, writer)
+        }),
+        "gexf" => write_text_export(path, strip_suffixes, |writer| {
+            render_data_flow_gexf(data_flow, writer)
+        }),
         other => {
             anyhow::bail!("unsupported export format {other}; expected one of json, graphml, gexf")
         }
@@ -143,11 +156,29 @@ fn ensure_parent(path: &Path) -> Result<()> {
 /// whole document as a `String` first. Graph exports for large targets can be
 /// hundreds of MB; the intermediate `String` doubled peak memory. Output is
 /// minified by default; `pretty` selects indented output.
-fn write_json_export<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Result<()> {
+fn write_json_export<T: Serialize>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+    strip_suffixes: bool,
+) -> Result<()> {
     ensure_parent(path)?;
     let file = fs::File::create(path)
         .with_context(|| format!("failed to create export {}", path.display()))?;
     let mut writer = BufWriter::new(file);
+    if strip_suffixes {
+        let mut stripped = SuffixStripWriter::new(&mut writer);
+        let result = if pretty {
+            serde_json::to_writer_pretty(&mut stripped, value)
+        } else {
+            serde_json::to_writer(&mut stripped, value)
+        };
+        result.with_context(|| format!("failed to write export {}", path.display()))?;
+        stripped
+            .finish()
+            .with_context(|| format!("failed to flush export {}", path.display()))?;
+        return Ok(());
+    }
     let result = if pretty {
         serde_json::to_writer_pretty(&mut writer, value)
     } else {
@@ -159,15 +190,40 @@ fn write_json_export<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Resu
         .with_context(|| format!("failed to flush export {}", path.display()))
 }
 
-fn write_text_export(path: &Path, content: &str) -> Result<()> {
+/// Render an XML export straight into the destination file rather than
+/// building the whole document as an in-memory `String` first. Graph exports
+/// for large targets reach hundreds of MB; the `String` held a second copy of
+/// the document on top of the graph being rendered.
+fn write_text_export(
+    path: &Path,
+    strip_suffixes: bool,
+    render: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
+) -> Result<()> {
     ensure_parent(path)?;
-    fs::write(path, content).with_context(|| format!("failed to write export {}", path.display()))
+    let file = fs::File::create(path)
+        .with_context(|| format!("failed to create export {}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    if strip_suffixes {
+        let mut stripped = SuffixStripWriter::new(&mut writer);
+        render(&mut stripped)
+            .with_context(|| format!("failed to write export {}", path.display()))?;
+        stripped
+            .finish()
+            .with_context(|| format!("failed to flush export {}", path.display()))?;
+        return Ok(());
+    }
+    render(&mut writer).with_context(|| format!("failed to write export {}", path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("failed to flush export {}", path.display()))
 }
 
-fn render_call_graph_graphml(call_graph: &CallGraph) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://graphml.graphdrawing.org/xmlns http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd\">\n");
+fn render_call_graph_graphml<W: io::Write + ?Sized>(
+    call_graph: &CallGraph,
+    out: &mut W,
+) -> io::Result<()> {
+    out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+    out.write_all(b"<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://graphml.graphdrawing.org/xmlns http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd\">\n")?;
     for (id, target, name, ty) in [
         ("graph_mode", "graph", "mode", "string"),
         ("graph_diagnostics", "graph", "diagnostics", "string"),
@@ -204,116 +260,107 @@ fn render_call_graph_graphml(call_graph: &CallGraph) -> String {
         ("edge_position_column", "edge", "positionColumn", "int"),
         ("edge_properties", "edge", "properties", "string"),
     ] {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "  <key id=\"{id}\" for=\"{target}\" attr.name=\"{name}\" attr.type=\"{ty}\"/>"
-        );
+        )?;
     }
-    xml.push_str("  <graph id=\"callgraph\" edgedefault=\"directed\">\n");
-    push_graphml_data(&mut xml, "graph_mode", &call_graph.mode, 2);
+    out.write_all(b"  <graph id=\"callgraph\" edgedefault=\"directed\">\n")?;
+    push_graphml_data(out, "graph_mode", &call_graph.mode, 2)?;
     push_graphml_data(
-        &mut xml,
+        out,
         "graph_diagnostics",
         &json_text(&call_graph.diagnostics),
         2,
-    );
+    )?;
     for node in &call_graph.nodes {
-        let _ = writeln!(xml, "    <node id=\"{}\">", xml_escape(&node.id));
-        render_call_graph_node_graphml(&mut xml, node);
-        xml.push_str("    </node>\n");
+        writeln!(out, "    <node id=\"{}\">", xml_escape(&node.id))?;
+        render_call_graph_node_graphml(out, node)?;
+        out.write_all(b"    </node>\n")?;
     }
     let nodes = call_graph_node_index(call_graph);
     for edge in &call_graph.edges {
         let exported = ExportedEdge::build(edge, &nodes);
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "    <edge id=\"{}\" source=\"{}\" target=\"{}\">",
             xml_escape(&edge.id),
             xml_escape(&edge.source_id),
             xml_escape(&edge.target_id)
-        );
-        push_graphml_data(&mut xml, "edge_source_name", exported.source_name, 3);
-        push_graphml_data(&mut xml, "edge_target_name", exported.target_name, 3);
-        push_graphml_data(&mut xml, "edge_source_purl", exported.source_purl, 3);
-        push_graphml_data(&mut xml, "edge_target_purl", exported.target_purl, 3);
-        push_graphml_data(&mut xml, "edge_purls", &json_text(&exported.purls), 3);
-        push_graphml_data(&mut xml, "edge_call_type", &edge.call_type, 3);
+        )?;
+        push_graphml_data(out, "edge_source_name", exported.source_name, 3)?;
+        push_graphml_data(out, "edge_target_name", exported.target_name, 3)?;
+        push_graphml_data(out, "edge_source_purl", exported.source_purl, 3)?;
+        push_graphml_data(out, "edge_target_purl", exported.target_purl, 3)?;
+        push_graphml_data(out, "edge_purls", &json_text(&exported.purls), 3)?;
+        push_graphml_data(out, "edge_call_type", &edge.call_type, 3)?;
         push_graphml_data(
-            &mut xml,
+            out,
             "edge_dispatch_trait",
             edge.dispatch_trait.as_deref().unwrap_or(""),
             3,
-        );
-        push_graphml_data(
-            &mut xml,
-            "edge_position_filename",
-            exported.position_filename,
-            3,
-        );
-        push_graphml_data(&mut xml, "edge_position_line", &edge.line.to_string(), 3);
-        push_graphml_data(
-            &mut xml,
-            "edge_position_column",
-            &edge.column.to_string(),
-            3,
-        );
-        push_graphml_data(
-            &mut xml,
-            "edge_properties",
-            &json_text(&exported.properties),
-            3,
-        );
-        xml.push_str("    </edge>\n");
+        )?;
+        push_graphml_data(out, "edge_position_filename", exported.position_filename, 3)?;
+        push_graphml_data(out, "edge_position_line", &edge.line.to_string(), 3)?;
+        push_graphml_data(out, "edge_position_column", &edge.column.to_string(), 3)?;
+        push_graphml_data(out, "edge_properties", &json_text(&exported.properties), 3)?;
+        out.write_all(b"    </edge>\n")?;
     }
-    xml.push_str("  </graph>\n</graphml>\n");
-    xml
+    out.write_all(b"  </graph>\n</graphml>\n")?;
+    Ok(())
 }
 
-fn render_call_graph_node_graphml(xml: &mut String, node: &CallGraphNode) {
-    push_graphml_data(xml, "node_name", &node.name, 3);
-    push_graphml_data(xml, "node_qualified_name", &node.qualified_name, 3);
-    push_graphml_data(xml, "node_kind", &node.kind, 3);
-    push_graphml_data(xml, "node_package_path", &node.package_path, 3);
-    push_graphml_data(xml, "node_purl", &node.purl, 3);
-    push_graphml_data(xml, "node_file_path", &node.file_path, 3);
-    push_graphml_data(xml, "node_local", &node.local.to_string(), 3);
-    push_graphml_data(xml, "node_external", &node.external.to_string(), 3);
+fn render_call_graph_node_graphml<W: io::Write + ?Sized>(
+    out: &mut W,
+    node: &CallGraphNode,
+) -> io::Result<()> {
+    push_graphml_data(out, "node_name", &node.name, 3)?;
+    push_graphml_data(out, "node_qualified_name", &node.qualified_name, 3)?;
+    push_graphml_data(out, "node_kind", &node.kind, 3)?;
+    push_graphml_data(out, "node_package_path", &node.package_path, 3)?;
+    push_graphml_data(out, "node_purl", &node.purl, 3)?;
+    push_graphml_data(out, "node_file_path", &node.file_path, 3)?;
+    push_graphml_data(out, "node_local", &node.local.to_string(), 3)?;
+    push_graphml_data(out, "node_external", &node.external.to_string(), 3)?;
     push_graphml_data(
-        xml,
+        out,
         "node_receiver",
         node.receiver.as_deref().unwrap_or(""),
         3,
-    );
-    push_graphml_data(xml, "node_position_filename", &node.position.filename, 3);
+    )?;
+    push_graphml_data(out, "node_position_filename", &node.position.filename, 3)?;
     push_graphml_data(
-        xml,
+        out,
         "node_position_line",
         &node.position.line.to_string(),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "node_position_column",
         &node.position.column.to_string(),
         3,
-    );
+    )?;
+    Ok(())
 }
 
-fn render_call_graph_gexf(call_graph: &CallGraph) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<gexf xmlns=\"http://www.gexf.net/1.3\" version=\"1.3\">\n");
-    xml.push_str("  <meta lastmodifieddate=\"2026-06-01\">\n");
-    xml.push_str("    <creator>rusi</creator>\n");
-    xml.push_str("    <description>Rust call graph export</description>\n");
-    xml.push_str("  </meta>\n");
-    let _ = writeln!(
-        xml,
+fn render_call_graph_gexf<W: io::Write + ?Sized>(
+    call_graph: &CallGraph,
+    out: &mut W,
+) -> io::Result<()> {
+    out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+    out.write_all(b"<gexf xmlns=\"http://www.gexf.net/1.3\" version=\"1.3\">\n")?;
+    out.write_all(b"  <meta lastmodifieddate=\"2026-06-01\">\n")?;
+    out.write_all(b"    <creator>rusi</creator>\n")?;
+    out.write_all(b"    <description>Rust call graph export</description>\n")?;
+    out.write_all(b"  </meta>\n")?;
+    writeln!(
+        out,
         "  <graph defaultedgetype=\"directed\" mode=\"{}\">",
         xml_escape(&call_graph.mode)
-    );
+    )?;
     render_gexf_attributes(
-        &mut xml,
+        out,
         "node",
         &[
             ("name", "name", "string"),
@@ -329,9 +376,9 @@ fn render_call_graph_gexf(call_graph: &CallGraph) -> String {
             ("position_line", "positionLine", "integer"),
             ("position_column", "positionColumn", "integer"),
         ],
-    );
+    )?;
     render_gexf_attributes(
-        &mut xml,
+        out,
         "edge",
         &[
             ("source_name", "sourceName", "string"),
@@ -346,86 +393,73 @@ fn render_call_graph_gexf(call_graph: &CallGraph) -> String {
             ("position_column", "positionColumn", "integer"),
             ("properties", "properties", "string"),
         ],
-    );
-    xml.push_str("    <nodes>\n");
+    )?;
+    out.write_all(b"    <nodes>\n")?;
     for node in &call_graph.nodes {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "      <node id=\"{}\" label=\"{}\">",
             xml_escape(&node.id),
             xml_escape(&node.name)
-        );
-        xml.push_str("        <attvalues>\n");
-        push_gexf_attvalue(&mut xml, "name", &node.name, 5);
-        push_gexf_attvalue(&mut xml, "qualified_name", &node.qualified_name, 5);
-        push_gexf_attvalue(&mut xml, "kind", &node.kind, 5);
-        push_gexf_attvalue(&mut xml, "package_path", &node.package_path, 5);
-        push_gexf_attvalue(&mut xml, "purl", &node.purl, 5);
-        push_gexf_attvalue(&mut xml, "file_path", &node.file_path, 5);
-        push_gexf_attvalue(&mut xml, "local", &node.local.to_string(), 5);
-        push_gexf_attvalue(&mut xml, "external", &node.external.to_string(), 5);
-        push_gexf_attvalue(
-            &mut xml,
-            "receiver",
-            node.receiver.as_deref().unwrap_or(""),
-            5,
-        );
-        push_gexf_attvalue(&mut xml, "position_filename", &node.position.filename, 5);
-        push_gexf_attvalue(
-            &mut xml,
-            "position_line",
-            &node.position.line.to_string(),
-            5,
-        );
-        push_gexf_attvalue(
-            &mut xml,
-            "position_column",
-            &node.position.column.to_string(),
-            5,
-        );
-        xml.push_str("        </attvalues>\n");
-        xml.push_str("      </node>\n");
+        )?;
+        out.write_all(b"        <attvalues>\n")?;
+        push_gexf_attvalue(out, "name", &node.name, 5)?;
+        push_gexf_attvalue(out, "qualified_name", &node.qualified_name, 5)?;
+        push_gexf_attvalue(out, "kind", &node.kind, 5)?;
+        push_gexf_attvalue(out, "package_path", &node.package_path, 5)?;
+        push_gexf_attvalue(out, "purl", &node.purl, 5)?;
+        push_gexf_attvalue(out, "file_path", &node.file_path, 5)?;
+        push_gexf_attvalue(out, "local", &node.local.to_string(), 5)?;
+        push_gexf_attvalue(out, "external", &node.external.to_string(), 5)?;
+        push_gexf_attvalue(out, "receiver", node.receiver.as_deref().unwrap_or(""), 5)?;
+        push_gexf_attvalue(out, "position_filename", &node.position.filename, 5)?;
+        push_gexf_attvalue(out, "position_line", &node.position.line.to_string(), 5)?;
+        push_gexf_attvalue(out, "position_column", &node.position.column.to_string(), 5)?;
+        out.write_all(b"        </attvalues>\n")?;
+        out.write_all(b"      </node>\n")?;
     }
-    xml.push_str("    </nodes>\n    <edges>\n");
+    out.write_all(b"    </nodes>\n    <edges>\n")?;
     let nodes = call_graph_node_index(call_graph);
     for edge in &call_graph.edges {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "      <edge id=\"{}\" source=\"{}\" target=\"{}\" label=\"{}\">",
             xml_escape(&edge.id),
             xml_escape(&edge.source_id),
             xml_escape(&edge.target_id),
             xml_escape(&edge.call_type)
-        );
-        xml.push_str("        <attvalues>\n");
+        )?;
+        out.write_all(b"        <attvalues>\n")?;
         let exported = ExportedEdge::build(edge, &nodes);
-        push_gexf_attvalue(&mut xml, "source_name", exported.source_name, 5);
-        push_gexf_attvalue(&mut xml, "target_name", exported.target_name, 5);
-        push_gexf_attvalue(&mut xml, "source_purl", exported.source_purl, 5);
-        push_gexf_attvalue(&mut xml, "target_purl", exported.target_purl, 5);
-        push_gexf_attvalue(&mut xml, "purls", &json_text(&exported.purls), 5);
-        push_gexf_attvalue(&mut xml, "call_type", &edge.call_type, 5);
+        push_gexf_attvalue(out, "source_name", exported.source_name, 5)?;
+        push_gexf_attvalue(out, "target_name", exported.target_name, 5)?;
+        push_gexf_attvalue(out, "source_purl", exported.source_purl, 5)?;
+        push_gexf_attvalue(out, "target_purl", exported.target_purl, 5)?;
+        push_gexf_attvalue(out, "purls", &json_text(&exported.purls), 5)?;
+        push_gexf_attvalue(out, "call_type", &edge.call_type, 5)?;
         push_gexf_attvalue(
-            &mut xml,
+            out,
             "dispatch_trait",
             edge.dispatch_trait.as_deref().unwrap_or(""),
             5,
-        );
-        push_gexf_attvalue(&mut xml, "position_filename", exported.position_filename, 5);
-        push_gexf_attvalue(&mut xml, "position_line", &edge.line.to_string(), 5);
-        push_gexf_attvalue(&mut xml, "position_column", &edge.column.to_string(), 5);
-        push_gexf_attvalue(&mut xml, "properties", &json_text(&exported.properties), 5);
-        xml.push_str("        </attvalues>\n");
-        xml.push_str("      </edge>\n");
+        )?;
+        push_gexf_attvalue(out, "position_filename", exported.position_filename, 5)?;
+        push_gexf_attvalue(out, "position_line", &edge.line.to_string(), 5)?;
+        push_gexf_attvalue(out, "position_column", &edge.column.to_string(), 5)?;
+        push_gexf_attvalue(out, "properties", &json_text(&exported.properties), 5)?;
+        out.write_all(b"        </attvalues>\n")?;
+        out.write_all(b"      </edge>\n")?;
     }
-    xml.push_str("    </edges>\n  </graph>\n</gexf>\n");
-    xml
+    out.write_all(b"    </edges>\n  </graph>\n</gexf>\n")?;
+    Ok(())
 }
 
-fn render_data_flow_graphml(data_flow: &DataFlowEvidence) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://graphml.graphdrawing.org/xmlns http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd\">\n");
+fn render_data_flow_graphml<W: io::Write + ?Sized>(
+    data_flow: &DataFlowEvidence,
+    out: &mut W,
+) -> io::Result<()> {
+    out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+    out.write_all(b"<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://graphml.graphdrawing.org/xmlns http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd\">\n")?;
     for (id, target, name, ty) in [
         ("graph_mode", "graph", "mode", "string"),
         ("graph_patterns", "graph", "patterns", "string"),
@@ -491,155 +525,160 @@ fn render_data_flow_graphml(data_flow: &DataFlowEvidence) -> String {
         ("edge_edge_ids", "edge", "edgeIds", "string"),
         ("edge_properties", "edge", "properties", "string"),
     ] {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "  <key id=\"{id}\" for=\"{target}\" attr.name=\"{name}\" attr.type=\"{ty}\"/>"
-        );
+        )?;
     }
-    xml.push_str("  <graph id=\"dataflow\" edgedefault=\"directed\">\n");
-    push_graphml_data(&mut xml, "graph_mode", &data_flow.mode, 2);
+    out.write_all(b"  <graph id=\"dataflow\" edgedefault=\"directed\">\n")?;
+    push_graphml_data(out, "graph_mode", &data_flow.mode, 2)?;
+    push_graphml_data(out, "graph_patterns", &json_text(&data_flow.patterns), 2)?;
     push_graphml_data(
-        &mut xml,
-        "graph_patterns",
-        &json_text(&data_flow.patterns),
-        2,
-    );
-    push_graphml_data(
-        &mut xml,
+        out,
         "graph_diagnostics",
         &json_text(&data_flow.diagnostics),
         2,
-    );
+    )?;
     for node in &data_flow.nodes {
-        let _ = writeln!(xml, "    <node id=\"{}\">", xml_escape(&node.id));
-        render_data_flow_node_graphml(&mut xml, node);
-        xml.push_str("    </node>\n");
+        writeln!(out, "    <node id=\"{}\">", xml_escape(&node.id))?;
+        render_data_flow_node_graphml(out, node)?;
+        out.write_all(b"    </node>\n")?;
     }
     for slice in &data_flow.slices {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "    <edge id=\"{}\" source=\"{}\" target=\"{}\">",
             xml_escape(&slice.id),
             xml_escape(&slice.source_id),
             xml_escape(&slice.sink_id)
-        );
-        render_data_flow_slice_graphml(&mut xml, slice);
-        xml.push_str("    </edge>\n");
+        )?;
+        render_data_flow_slice_graphml(out, slice)?;
+        out.write_all(b"    </edge>\n")?;
     }
-    xml.push_str("  </graph>\n</graphml>\n");
-    xml
+    out.write_all(b"  </graph>\n</graphml>\n")?;
+    Ok(())
 }
 
-fn render_data_flow_node_graphml(xml: &mut String, node: &DataFlowNode) {
-    push_graphml_data(xml, "node_kind", &node.kind, 3);
-    push_graphml_data(xml, "node_name", &node.name, 3);
-    push_graphml_data(xml, "node_package_path", &node.package_path, 3);
-    push_graphml_data(xml, "node_purl", &node.purl, 3);
-    push_graphml_data(xml, "node_function", &node.function, 3);
-    push_graphml_data(xml, "node_source", &node.source.to_string(), 3);
-    push_graphml_data(xml, "node_sink", &node.sink.to_string(), 3);
-    push_graphml_data(xml, "node_category", &node.category, 3);
+fn render_data_flow_node_graphml<W: io::Write + ?Sized>(
+    out: &mut W,
+    node: &DataFlowNode,
+) -> io::Result<()> {
+    push_graphml_data(out, "node_kind", &node.kind, 3)?;
+    push_graphml_data(out, "node_name", &node.name, 3)?;
+    push_graphml_data(out, "node_package_path", &node.package_path, 3)?;
+    push_graphml_data(out, "node_purl", &node.purl, 3)?;
+    push_graphml_data(out, "node_function", &node.function, 3)?;
+    push_graphml_data(out, "node_source", &node.source.to_string(), 3)?;
+    push_graphml_data(out, "node_sink", &node.sink.to_string(), 3)?;
+    push_graphml_data(out, "node_category", &node.category, 3)?;
     push_graphml_data(
-        xml,
+        out,
         "node_parameter_index",
         &node
             .parameter_index
             .map(|value| value.to_string())
             .unwrap_or_default(),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "node_type_name",
         node.type_name.as_deref().unwrap_or(""),
         3,
-    );
-    push_graphml_data(xml, "node_position_filename", &node.position.filename, 3);
+    )?;
+    push_graphml_data(out, "node_position_filename", &node.position.filename, 3)?;
     push_graphml_data(
-        xml,
+        out,
         "node_position_line",
         &node.position.line.to_string(),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "node_position_column",
         &node.position.column.to_string(),
         3,
-    );
-    push_graphml_data(xml, "node_properties", &json_text(&node.properties), 3);
+    )?;
+    push_graphml_data(out, "node_properties", &json_text(&node.properties), 3)?;
+    Ok(())
 }
 
-fn render_data_flow_slice_graphml(xml: &mut String, slice: &DataFlowSlice) {
-    push_graphml_data(xml, "edge_source_name", &slice.source_name, 3);
-    push_graphml_data(xml, "edge_target_name", &slice.sink_name, 3);
-    push_graphml_data(xml, "edge_source_function", &slice.source_function, 3);
-    push_graphml_data(xml, "edge_target_function", &slice.sink_function, 3);
+fn render_data_flow_slice_graphml<W: io::Write + ?Sized>(
+    out: &mut W,
+    slice: &DataFlowSlice,
+) -> io::Result<()> {
+    push_graphml_data(out, "edge_source_name", &slice.source_name, 3)?;
+    push_graphml_data(out, "edge_target_name", &slice.sink_name, 3)?;
+    push_graphml_data(out, "edge_source_function", &slice.source_function, 3)?;
+    push_graphml_data(out, "edge_target_function", &slice.sink_function, 3)?;
     push_graphml_data(
-        xml,
+        out,
         "edge_source_package_path",
         &slice.source_package_path,
         3,
-    );
-    push_graphml_data(xml, "edge_target_package_path", &slice.sink_package_path, 3);
-    push_graphml_data(xml, "edge_source_purl", &slice.source_purl, 3);
-    push_graphml_data(xml, "edge_target_purl", &slice.target_purl, 3);
-    push_graphml_data(xml, "edge_purls", &json_text(&slice.purls), 3);
-    push_graphml_data(xml, "edge_source_category", &slice.source_category, 3);
-    push_graphml_data(xml, "edge_target_category", &slice.sink_category, 3);
-    push_graphml_data(xml, "edge_path_length", &slice.path_length.to_string(), 3);
+    )?;
+    push_graphml_data(out, "edge_target_package_path", &slice.sink_package_path, 3)?;
+    push_graphml_data(out, "edge_source_purl", &slice.source_purl, 3)?;
+    push_graphml_data(out, "edge_target_purl", &slice.target_purl, 3)?;
+    push_graphml_data(out, "edge_purls", &json_text(&slice.purls), 3)?;
+    push_graphml_data(out, "edge_source_category", &slice.source_category, 3)?;
+    push_graphml_data(out, "edge_target_category", &slice.sink_category, 3)?;
+    push_graphml_data(out, "edge_path_length", &slice.path_length.to_string(), 3)?;
     push_graphml_data(
-        xml,
+        out,
         "edge_source_parameter_index",
         &slice
             .source_parameter_index
             .map(|value| value.to_string())
             .unwrap_or_default(),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "edge_target_parameter_index",
         &slice
             .sink_parameter_index
             .map(|value| value.to_string())
             .unwrap_or_default(),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "edge_source_type_name",
         slice.source_type_name.as_deref().unwrap_or(""),
         3,
-    );
+    )?;
     push_graphml_data(
-        xml,
+        out,
         "edge_target_type_name",
         slice.sink_type_name.as_deref().unwrap_or(""),
         3,
-    );
-    push_graphml_data(xml, "edge_rule_name", &slice.rule_name, 3);
-    push_graphml_data(xml, "edge_description", &slice.description, 3);
-    push_graphml_data(xml, "edge_node_ids", &json_text(&slice.node_ids), 3);
-    push_graphml_data(xml, "edge_edge_ids", &json_text(&slice.edge_ids), 3);
-    push_graphml_data(xml, "edge_properties", &json_text(&slice.properties), 3);
+    )?;
+    push_graphml_data(out, "edge_rule_name", &slice.rule_name, 3)?;
+    push_graphml_data(out, "edge_description", &slice.description, 3)?;
+    push_graphml_data(out, "edge_node_ids", &json_text(&slice.node_ids), 3)?;
+    push_graphml_data(out, "edge_edge_ids", &json_text(&slice.edge_ids), 3)?;
+    push_graphml_data(out, "edge_properties", &json_text(&slice.properties), 3)?;
+    Ok(())
 }
 
-fn render_data_flow_gexf(data_flow: &DataFlowEvidence) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<gexf xmlns=\"http://www.gexf.net/1.3\" version=\"1.3\">\n");
-    xml.push_str("  <meta lastmodifieddate=\"2026-06-01\">\n");
-    xml.push_str("    <creator>rusi</creator>\n");
-    xml.push_str("    <description>Rust data-flow slice export</description>\n");
-    xml.push_str("  </meta>\n");
-    let _ = writeln!(
-        xml,
+fn render_data_flow_gexf<W: io::Write + ?Sized>(
+    data_flow: &DataFlowEvidence,
+    out: &mut W,
+) -> io::Result<()> {
+    out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+    out.write_all(b"<gexf xmlns=\"http://www.gexf.net/1.3\" version=\"1.3\">\n")?;
+    out.write_all(b"  <meta lastmodifieddate=\"2026-06-01\">\n")?;
+    out.write_all(b"    <creator>rusi</creator>\n")?;
+    out.write_all(b"    <description>Rust data-flow slice export</description>\n")?;
+    out.write_all(b"  </meta>\n")?;
+    writeln!(
+        out,
         "  <graph defaultedgetype=\"directed\" mode=\"{}\">",
         xml_escape(&data_flow.mode)
-    );
+    )?;
     render_gexf_attributes(
-        &mut xml,
+        out,
         "node",
         &[
             ("kind", "kind", "string"),
@@ -657,9 +696,9 @@ fn render_data_flow_gexf(data_flow: &DataFlowEvidence) -> String {
             ("position_column", "positionColumn", "integer"),
             ("properties", "properties", "string"),
         ],
-    );
+    )?;
     render_gexf_attributes(
-        &mut xml,
+        out,
         "edge",
         &[
             ("source_name", "sourceName", "string"),
@@ -684,164 +723,158 @@ fn render_data_flow_gexf(data_flow: &DataFlowEvidence) -> String {
             ("edge_ids", "edgeIds", "string"),
             ("properties", "properties", "string"),
         ],
-    );
-    xml.push_str("    <nodes>\n");
+    )?;
+    out.write_all(b"    <nodes>\n")?;
     for node in &data_flow.nodes {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "      <node id=\"{}\" label=\"{}\">",
             xml_escape(&node.id),
             xml_escape(&node.name)
-        );
-        xml.push_str("        <attvalues>\n");
-        push_gexf_attvalue(&mut xml, "kind", &node.kind, 5);
-        push_gexf_attvalue(&mut xml, "name", &node.name, 5);
-        push_gexf_attvalue(&mut xml, "package_path", &node.package_path, 5);
-        push_gexf_attvalue(&mut xml, "purl", &node.purl, 5);
-        push_gexf_attvalue(&mut xml, "function", &node.function, 5);
-        push_gexf_attvalue(&mut xml, "source", &node.source.to_string(), 5);
-        push_gexf_attvalue(&mut xml, "sink", &node.sink.to_string(), 5);
-        push_gexf_attvalue(&mut xml, "category", &node.category, 5);
+        )?;
+        out.write_all(b"        <attvalues>\n")?;
+        push_gexf_attvalue(out, "kind", &node.kind, 5)?;
+        push_gexf_attvalue(out, "name", &node.name, 5)?;
+        push_gexf_attvalue(out, "package_path", &node.package_path, 5)?;
+        push_gexf_attvalue(out, "purl", &node.purl, 5)?;
+        push_gexf_attvalue(out, "function", &node.function, 5)?;
+        push_gexf_attvalue(out, "source", &node.source.to_string(), 5)?;
+        push_gexf_attvalue(out, "sink", &node.sink.to_string(), 5)?;
+        push_gexf_attvalue(out, "category", &node.category, 5)?;
         push_gexf_attvalue(
-            &mut xml,
+            out,
             "parameter_index",
             &node
                 .parameter_index
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
             5,
-        );
-        push_gexf_attvalue(
-            &mut xml,
-            "type_name",
-            node.type_name.as_deref().unwrap_or(""),
-            5,
-        );
-        push_gexf_attvalue(&mut xml, "position_filename", &node.position.filename, 5);
-        push_gexf_attvalue(
-            &mut xml,
-            "position_line",
-            &node.position.line.to_string(),
-            5,
-        );
-        push_gexf_attvalue(
-            &mut xml,
-            "position_column",
-            &node.position.column.to_string(),
-            5,
-        );
-        push_gexf_attvalue(&mut xml, "properties", &json_text(&node.properties), 5);
-        xml.push_str("        </attvalues>\n");
-        xml.push_str("      </node>\n");
+        )?;
+        push_gexf_attvalue(out, "type_name", node.type_name.as_deref().unwrap_or(""), 5)?;
+        push_gexf_attvalue(out, "position_filename", &node.position.filename, 5)?;
+        push_gexf_attvalue(out, "position_line", &node.position.line.to_string(), 5)?;
+        push_gexf_attvalue(out, "position_column", &node.position.column.to_string(), 5)?;
+        push_gexf_attvalue(out, "properties", &json_text(&node.properties), 5)?;
+        out.write_all(b"        </attvalues>\n")?;
+        out.write_all(b"      </node>\n")?;
     }
-    xml.push_str("    </nodes>\n    <edges>\n");
+    out.write_all(b"    </nodes>\n    <edges>\n")?;
     for slice in &data_flow.slices {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "      <edge id=\"{}\" source=\"{}\" target=\"{}\" label=\"{}\">",
             xml_escape(&slice.id),
             xml_escape(&slice.source_id),
             xml_escape(&slice.sink_id),
             xml_escape(&slice.rule_name)
-        );
-        xml.push_str("        <attvalues>\n");
-        push_gexf_attvalue(&mut xml, "source_name", &slice.source_name, 5);
-        push_gexf_attvalue(&mut xml, "target_name", &slice.sink_name, 5);
-        push_gexf_attvalue(&mut xml, "source_function", &slice.source_function, 5);
-        push_gexf_attvalue(&mut xml, "target_function", &slice.sink_function, 5);
+        )?;
+        out.write_all(b"        <attvalues>\n")?;
+        push_gexf_attvalue(out, "source_name", &slice.source_name, 5)?;
+        push_gexf_attvalue(out, "target_name", &slice.sink_name, 5)?;
+        push_gexf_attvalue(out, "source_function", &slice.source_function, 5)?;
+        push_gexf_attvalue(out, "target_function", &slice.sink_function, 5)?;
+        push_gexf_attvalue(out, "source_package_path", &slice.source_package_path, 5)?;
+        push_gexf_attvalue(out, "target_package_path", &slice.sink_package_path, 5)?;
+        push_gexf_attvalue(out, "source_purl", &slice.source_purl, 5)?;
+        push_gexf_attvalue(out, "target_purl", &slice.target_purl, 5)?;
+        push_gexf_attvalue(out, "purls", &json_text(&slice.purls), 5)?;
+        push_gexf_attvalue(out, "source_category", &slice.source_category, 5)?;
+        push_gexf_attvalue(out, "target_category", &slice.sink_category, 5)?;
+        push_gexf_attvalue(out, "path_length", &slice.path_length.to_string(), 5)?;
         push_gexf_attvalue(
-            &mut xml,
-            "source_package_path",
-            &slice.source_package_path,
-            5,
-        );
-        push_gexf_attvalue(&mut xml, "target_package_path", &slice.sink_package_path, 5);
-        push_gexf_attvalue(&mut xml, "source_purl", &slice.source_purl, 5);
-        push_gexf_attvalue(&mut xml, "target_purl", &slice.target_purl, 5);
-        push_gexf_attvalue(&mut xml, "purls", &json_text(&slice.purls), 5);
-        push_gexf_attvalue(&mut xml, "source_category", &slice.source_category, 5);
-        push_gexf_attvalue(&mut xml, "target_category", &slice.sink_category, 5);
-        push_gexf_attvalue(&mut xml, "path_length", &slice.path_length.to_string(), 5);
-        push_gexf_attvalue(
-            &mut xml,
+            out,
             "source_parameter_index",
             &slice
                 .source_parameter_index
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
             5,
-        );
+        )?;
         push_gexf_attvalue(
-            &mut xml,
+            out,
             "target_parameter_index",
             &slice
                 .sink_parameter_index
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
             5,
-        );
+        )?;
         push_gexf_attvalue(
-            &mut xml,
+            out,
             "source_type_name",
             slice.source_type_name.as_deref().unwrap_or(""),
             5,
-        );
+        )?;
         push_gexf_attvalue(
-            &mut xml,
+            out,
             "target_type_name",
             slice.sink_type_name.as_deref().unwrap_or(""),
             5,
-        );
-        push_gexf_attvalue(&mut xml, "rule_name", &slice.rule_name, 5);
-        push_gexf_attvalue(&mut xml, "description", &slice.description, 5);
-        push_gexf_attvalue(&mut xml, "node_ids", &json_text(&slice.node_ids), 5);
-        push_gexf_attvalue(&mut xml, "edge_ids", &json_text(&slice.edge_ids), 5);
-        push_gexf_attvalue(&mut xml, "properties", &json_text(&slice.properties), 5);
-        xml.push_str("        </attvalues>\n");
-        xml.push_str("      </edge>\n");
+        )?;
+        push_gexf_attvalue(out, "rule_name", &slice.rule_name, 5)?;
+        push_gexf_attvalue(out, "description", &slice.description, 5)?;
+        push_gexf_attvalue(out, "node_ids", &json_text(&slice.node_ids), 5)?;
+        push_gexf_attvalue(out, "edge_ids", &json_text(&slice.edge_ids), 5)?;
+        push_gexf_attvalue(out, "properties", &json_text(&slice.properties), 5)?;
+        out.write_all(b"        </attvalues>\n")?;
+        out.write_all(b"      </edge>\n")?;
     }
-    xml.push_str("    </edges>\n  </graph>\n</gexf>\n");
-    xml
+    out.write_all(b"    </edges>\n  </graph>\n</gexf>\n")?;
+    Ok(())
 }
 
-fn render_gexf_attributes(xml: &mut String, class: &str, attributes: &[(&str, &str, &str)]) {
-    let _ = writeln!(xml, "    <attributes class=\"{class}\">");
+fn render_gexf_attributes<W: io::Write + ?Sized>(
+    out: &mut W,
+    class: &str,
+    attributes: &[(&str, &str, &str)],
+) -> io::Result<()> {
+    writeln!(out, "    <attributes class=\"{class}\">")?;
     for (id, title, ty) in attributes {
-        let _ = writeln!(
-            xml,
+        writeln!(
+            out,
             "      <attribute id=\"{}\" title=\"{}\" type=\"{}\"/>",
             xml_escape(id),
             xml_escape(title),
             xml_escape(ty)
-        );
+        )?;
     }
-    let _ = writeln!(xml, "    </attributes>");
+    writeln!(out, "    </attributes>")
 }
 
-fn push_graphml_data(xml: &mut String, key: &str, value: &str, indent: usize) {
+fn push_graphml_data<W: io::Write + ?Sized>(
+    out: &mut W,
+    key: &str,
+    value: &str,
+    indent: usize,
+) -> io::Result<()> {
     if value.is_empty() {
-        return;
+        return Ok(());
     }
-    let _ = writeln!(
-        xml,
+    writeln!(
+        out,
         "{}<data key=\"{}\">{}</data>",
         "  ".repeat(indent),
         xml_escape(key),
         xml_escape(value)
-    );
+    )
 }
 
-fn push_gexf_attvalue(xml: &mut String, key: &str, value: &str, indent: usize) {
+fn push_gexf_attvalue<W: io::Write + ?Sized>(
+    out: &mut W,
+    key: &str,
+    value: &str,
+    indent: usize,
+) -> io::Result<()> {
     if value.is_empty() {
-        return;
+        return Ok(());
     }
-    let _ = writeln!(
-        xml,
+    writeln!(
+        out,
         "{}<attvalue for=\"{}\" value=\"{}\"/>",
         "  ".repeat(indent),
         xml_escape(key),
         xml_escape(value)
-    );
+    )
 }
 
 fn xml_escape(value: &str) -> String {
@@ -880,6 +913,14 @@ mod tests {
         render_call_graph_gexf, render_call_graph_graphml, render_data_flow_gexf,
         render_data_flow_graphml, write_call_graph_export, write_data_flow_export, xml_escape,
     };
+
+    /// Renders one of the XML formats into a `String` through the streaming
+    /// path the export uses, so the assertions see what a consumer would.
+    fn render_xml(render: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>) -> String {
+        let mut buffer = Vec::new();
+        render(&mut buffer).expect("render succeeds");
+        String::from_utf8(buffer).expect("rendered XML is valid UTF-8")
+    }
 
     #[test]
     fn xml_escape_replaces_invalid_control_characters() {
@@ -968,12 +1009,12 @@ mod tests {
             },
         };
 
-        let graphml = render_call_graph_graphml(&call_graph);
+        let graphml = render_xml(|writer| render_call_graph_graphml(&call_graph, writer));
         assert!(graphml.contains("sourcePurl"));
         assert!(graphml.contains("<data key=\"node_purl\">pkg:cargo/demo@0.1.0</data>"));
         assert!(graphml.contains("pkg:cargo/demo@0.1.0"));
 
-        let gexf = render_call_graph_gexf(&call_graph);
+        let gexf = render_xml(|writer| render_call_graph_gexf(&call_graph, writer));
         assert!(gexf.contains("targetPurl"));
         assert!(gexf.contains("title=\"purl\""));
         assert!(gexf.contains("pkg:cargo/demo@0.1.0"));
@@ -1058,12 +1099,12 @@ mod tests {
             stats: DataFlowStats::default(),
         };
 
-        let graphml = render_data_flow_graphml(&data_flow);
+        let graphml = render_xml(|writer| render_data_flow_graphml(&data_flow, writer));
         assert!(graphml.contains("targetPurl"));
         assert!(graphml.contains("<data key=\"node_purl\">pkg:cargo/demo@0.1.0</data>"));
         assert!(graphml.contains("env-to-process-exec"));
 
-        let gexf = render_data_flow_gexf(&data_flow);
+        let gexf = render_xml(|writer| render_data_flow_gexf(&data_flow, writer));
         assert!(gexf.contains("sourcePurl"));
         assert!(gexf.contains("title=\"purl\""));
         assert!(gexf.contains("pkg:cargo/demo@0.1.0"));
@@ -1074,7 +1115,8 @@ mod tests {
             data_flow.slices.len() as u64 + data_flow.nodes.len() as u64
         ));
         let path = dir.join("data_flow.json");
-        write_data_flow_export(&data_flow, "json", &path, false).expect("json export succeeds");
+        write_data_flow_export(&data_flow, "json", &path, false, false)
+            .expect("json export succeeds");
         let written = std::fs::read_to_string(&path).expect("read json export");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
@@ -1103,7 +1145,7 @@ mod tests {
         let path = dir.join("call_graph.json");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap_or_else(|| Path::new(".")));
 
-        write_call_graph_export(&call_graph, "json", &path, false)
+        write_call_graph_export(&call_graph, "json", &path, false, false)
             .expect("json export creates parents");
         let written = std::fs::read_to_string(&path).expect("read json export");
         let parsed: CallGraph = serde_json::from_str(&written).expect("json export round-trips");

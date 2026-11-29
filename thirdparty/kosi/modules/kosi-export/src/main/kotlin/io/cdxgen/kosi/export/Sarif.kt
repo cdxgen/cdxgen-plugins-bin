@@ -25,35 +25,33 @@ object Sarif {
         toolVersion: String,
         apiEndpoints: List<io.cdxgen.kosi.schema.ApiEndpoint> = emptyList(),
     ): String {
-        val w = JsonWriter(false)
+        val sink = java.io.StringWriter()
+        write(sink, dataFlow, toolName, toolVersion, apiEndpoints)
+        return sink.toString()
+    }
+
+    /**
+     * Streams the SARIF document into [sink]: one result is written as soon
+     * as it is complete, so a report with a flow per call site never holds
+     * the whole document again. The bytes are the ones [write] returns.
+     */
+    fun write(
+        sink: java.io.Writer,
+        dataFlow: DataFlowEvidence,
+        toolName: String,
+        toolVersion: String,
+        apiEndpoints: List<io.cdxgen.kosi.schema.ApiEndpoint> = emptyList(),
+    ) {
+        val w = JsonWriter(false, sink)
         // JsonWriter sorts object keys: the bytes are deterministic across
         // runs, which the corpus' byte-identity gates read, even though
         // SARIF's own examples order keys conventionally.
         w.beginObject()
         w.str("\$schema", SCHEMA)
-        w.str("version", VERSION)
         w.beginArray("runs")
         w.beginObject()
-        w.beginObject("tool")
-        w.beginObject("driver")
-        w.str("informationUri", "https://github.com/cdxgen/cdxgen-plugins-bin/tree/main/thirdparty/kosi")
-        w.str("name", toolName)
-        w.str("semanticVersion", toolVersion)
-        w.beginArray("rules")
-        for (rule in rules(dataFlow)) {
-            w.beginObject()
-            w.str("id", rule.id)
-            w.beginObject("fullDescription")
-            w.str("text", rule.description)
-            w.endObject()
-            w.beginObject("properties")
-            w.str("category", rule.category)
-            w.str("name", rule.name)
-            w.endObject()
-            w.endObject()
-        }
-        w.endArray()
-        w.endObject()
+        w.beginObject("properties")
+        w.str("dataflowMode", dataFlow.mode)
         w.endObject()
         val byId = dataFlow.nodes.associateBy { it.id }
         // A slice that entered through an endpoint carries the endpoint's
@@ -104,9 +102,9 @@ object Sarif {
             )
             w.endObject()
             w.beginObject("properties")
-            w.beginArray("origins")
-            for (o in slice.origins.sorted()) w.str(o)
-            w.endArray()
+            w.str("confidence", slice.confidence)
+            w.bool("crossesDependency", slice.crossesDependency)
+            w.bool("crossesModule", slice.crossesModule)
             endpointBySliceId[slice.id]?.let { ep ->
                 w.beginObject("endpoint")
                 w.beginArray("authentication")
@@ -122,17 +120,16 @@ object Sarif {
                 w.endArray()
                 w.endObject()
             }
-            w.str("confidence", slice.confidence)
-            w.bool("crossesDependency", slice.crossesDependency)
-            w.bool("crossesModule", slice.crossesModule)
             w.str("flowKey", slice.flowKey)
             w.str("kosiSliceId", slice.id)
+            w.beginArray("origins")
+            for (o in slice.origins.sorted()) w.str(o)
+            w.endArray()
             w.str("riskScore", slice.riskScore)
             w.beginArray("taintKinds")
             for (t in slice.taintKinds) w.str(t)
             w.endArray()
             w.endObject()
-            w.str("ruleId", slice.ruleId)
             w.beginArray("relatedLocations")
             for (nodeId in slice.nodeIds) {
                 byId[nodeId]?.let {
@@ -142,16 +139,36 @@ object Sarif {
                 }
             }
             w.endArray()
+            w.str("ruleId", slice.ruleId)
             w.endObject()
         }
         w.endArray()
-        w.beginObject("properties")
-        w.str("dataflowMode", dataFlow.mode)
+        w.beginObject("tool")
+        w.beginObject("driver")
+        w.str("informationUri", "https://github.com/cdxgen/cdxgen-plugins-bin/tree/main/thirdparty/kosi")
+        w.str("name", toolName)
+        w.beginArray("rules")
+        for (rule in rules(dataFlow)) {
+            w.beginObject()
+            w.beginObject("fullDescription")
+            w.str("text", rule.description)
+            w.endObject()
+            w.str("id", rule.id)
+            w.beginObject("properties")
+            w.str("category", rule.category)
+            w.str("name", rule.name)
+            w.endObject()
+            w.endObject()
+        }
+        w.endArray()
+        w.str("semanticVersion", toolVersion)
+        w.endObject()
         w.endObject()
         w.endObject()
         w.endArray()
+        w.str("version", VERSION)
         w.endObject()
-        return w.render()
+        w.finish()
     }
 
     private class Rule(val id: String, val name: String, val description: String, val category: String)

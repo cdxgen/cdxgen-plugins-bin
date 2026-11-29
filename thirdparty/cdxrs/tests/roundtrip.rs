@@ -26,6 +26,14 @@ fn golden_files() -> Vec<String> {
     files
 }
 
+/// Serializes `parsed` through the streaming writer the commands use and
+/// returns the text, so the assertions see what a consumer would read.
+fn reserialize(parsed: &Value) -> String {
+    let mut buffer = Vec::new();
+    write::write_document(parsed, &mut buffer).expect("serialization must not fail");
+    String::from_utf8(buffer).expect("serialized BOM is valid UTF-8")
+}
+
 /// Parse a golden BOM, serialize it back, and assert byte-identical output.
 /// This is run for every vendored golden file.
 fn assert_roundtrip_identical(path: &str) {
@@ -34,7 +42,7 @@ fn assert_roundtrip_identical(path: &str) {
     let parsed: Value =
         read::parse_value(&original).unwrap_or_else(|e| panic!("parse failed for {path}: {e}"));
 
-    let reserialized = write::serialize_value_pretty(&parsed).expect("serialization must not fail");
+    let reserialized = reserialize(&parsed);
 
     let original_str = String::from_utf8(original.clone()).expect("golden files are valid UTF-8");
 
@@ -123,7 +131,7 @@ fn test_unknown_fields_preserved() {
 "#;
     let data = bom_with_extensions.as_bytes();
     let parsed = read::parse_value(data).expect("parse must succeed");
-    let reserialized = write::serialize_value_pretty(&parsed).expect("serialize must succeed");
+    let reserialized = reserialize(&parsed);
 
     // Byte-identical for alphabetically-sorted input.
     assert_eq!(

@@ -8,8 +8,8 @@ use rusi_core::multi::{
     CrateReport, common_root, discover_crate_dirs, merge_reports, root_relative_prefix,
 };
 use rusi_core::{
-    AnalysisScope, AnalyzeOptionsInput, BACKEND_COMPILER, BACKEND_STABLE, analyze,
-    analyze_with_optional_compiler,
+    AnalysisScope, AnalyzeOptionsInput, BACKEND_COMPILER, BACKEND_STABLE, SuffixStripWriter,
+    analyze, analyze_with_optional_compiler,
 };
 use rusi_driver::{DriverOptions, run_driver};
 use rusi_schema::Report;
@@ -168,14 +168,26 @@ fn run_analysis_command(args: AnalysisArgs, scope: AnalysisScope) -> Result<()> 
             .call_graph
             .as_ref()
             .context("callgraph export requested but no call graph was produced")?;
-        write_call_graph_export(call_graph, &args.callgraph_export_format, path, args.pretty)?;
+        write_call_graph_export(
+            call_graph,
+            &args.callgraph_export_format,
+            path,
+            args.pretty,
+            report.hygiene_renamed,
+        )?;
     }
     if let Some(path) = args.dataflow_out.as_ref() {
         let data_flow = report
             .data_flow
             .as_ref()
             .context("dataflow export requested but no data flow was produced")?;
-        write_data_flow_export(data_flow, &args.dataflow_export_format, path, args.pretty)?;
+        write_data_flow_export(
+            data_flow,
+            &args.dataflow_export_format,
+            path,
+            args.pretty,
+            report.hygiene_renamed,
+        )?;
     }
 
     rusi_core::stats::time_phase("report_write", || {
@@ -257,25 +269,47 @@ fn analyze_directories(args: &AnalysisArgs, scope: AnalysisScope) -> Result<Repo
 /// `String` was a full second copy of the output and a major contributor to
 /// peak memory; streaming through a `BufWriter` removes it.
 ///
+/// A report whose analysis renamed macro-hygiene bindings writes through a
+/// [`SuffixStripWriter`], which drops the renaming suffixes from the bytes on
+/// their way out. The report struct keeps them, so the strip costs no second
+/// copy of the document.
+///
 /// Output is minified by default; `pretty` selects indented output.
 fn write_report_json(report: &Report, out: Option<&Path>, pretty: bool) -> Result<()> {
     match out {
         Some(path) => {
             let file = fs::File::create(path)
                 .with_context(|| format!("failed to create {}", path.display()))?;
-            let mut writer = BufWriter::new(file);
-            write_json(&mut writer, report, pretty)
-                .with_context(|| format!("failed to write report to {}", path.display()))?;
-            writer
-                .flush()
-                .with_context(|| format!("failed to flush report to {}", path.display()))?;
+            let buffered = BufWriter::new(file);
+            if report.hygiene_renamed {
+                let mut writer = SuffixStripWriter::new(buffered);
+                write_json(&mut writer, report, pretty)
+                    .with_context(|| format!("failed to write report to {}", path.display()))?;
+                writer
+                    .finish()
+                    .with_context(|| format!("failed to flush report to {}", path.display()))?;
+            } else {
+                let mut writer = buffered;
+                write_json(&mut writer, report, pretty)
+                    .with_context(|| format!("failed to write report to {}", path.display()))?;
+                writer
+                    .flush()
+                    .with_context(|| format!("failed to flush report to {}", path.display()))?;
+            }
         }
         None => {
             let stdout = std::io::stdout();
-            let mut writer = BufWriter::new(stdout.lock());
-            write_json(&mut writer, report, pretty)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
+            let buffered = BufWriter::new(stdout.lock());
+            if report.hygiene_renamed {
+                let mut writer = SuffixStripWriter::new(buffered);
+                write_json(&mut writer, report, pretty)?;
+                writer.finish()?;
+            } else {
+                let mut writer = buffered;
+                write_json(&mut writer, report, pretty)?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
         }
     }
     Ok(())

@@ -15,7 +15,13 @@ object Baseline {
 
     fun save(result: BenchRunner.BenchResult, file: Path) {
         Files.createDirectories(file.toAbsolutePath().parent)
-        Files.writeString(file, result.toJson() + "\n", StandardCharsets.UTF_8)
+        // Streamed: the writer hands each value straight to the file, and the
+        // bytes are the ones result.toJson() returns plus the trailing newline
+        // every baseline has always ended with.
+        Files.newBufferedWriter(file, StandardCharsets.UTF_8).use { writer ->
+            result.toJson(writer)
+            writer.write("\n")
+        }
     }
 
     fun load(file: Path): BenchRunner.BenchResult? =

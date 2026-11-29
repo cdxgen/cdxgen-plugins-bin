@@ -58,6 +58,9 @@ data class ApiEndpoint(
     val transport: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
+        // Members arrive in the sorted order the writer contract promises,
+        // which is also the order the bytes had when objects sorted them at
+        // render time.
         w.beginObject(key)
         if (anyMethod) w.bool("anyMethod", true)
         w.beginArray("authentication")
@@ -66,15 +69,14 @@ data class ApiEndpoint(
         w.beginArray("consumes")
         for (c in consumes.sorted()) w.str(c)
         w.endArray()
-        w.str("foundBy", foundBy)
-        w.str("handlerCanonicalName", handlerCanonicalName)
-        w.str("handlerSymbol", handlerSymbol)
-        w.bool("substantiated", substantiated)
         w.beginArray("deepLinkHosts")
         for (d in (deepLinkHosts ?: emptyList()).sorted()) w.str(d)
         w.endArray()
         if (exported != null) w.bool("exported", exported) else w.nul("exported")
+        w.str("foundBy", foundBy)
         w.str("framework", framework)
+        w.str("handlerCanonicalName", handlerCanonicalName)
+        w.str("handlerSymbol", handlerSymbol)
         w.beginArray("httpMethod")
         for (m in httpMethods.sorted()) w.str(m)
         w.endArray()
@@ -85,15 +87,14 @@ data class ApiEndpoint(
         w.endArray()
         w.str("pathTemplate", pathTemplate)
         if (pathUnresolved != null) w.str("pathUnresolved", pathUnresolved)
-        w.str("purl", purl)
-        if (transport != null) w.str("transport", transport)
-        position?.writeJson(w, "position")
         w.beginArray("permissions")
         for (p in (permissions ?: emptyList()).sorted()) w.str(p)
         w.endArray()
+        position?.writeJson(w, "position")
         w.beginArray("produces")
         for (p in produces.sorted()) w.str(p)
         w.endArray()
+        w.str("purl", purl)
         w.beginArray("queryParameters")
         for (q in queryParameters.sorted()) w.str(q)
         w.endArray()
@@ -103,6 +104,8 @@ data class ApiEndpoint(
         w.beginArray("sliceIds")
         for (s in sliceIds.sorted()) w.str(s)
         w.endArray()
+        w.bool("substantiated", substantiated)
+        if (transport != null) w.str("transport", transport)
         w.endObject()
     }
 
@@ -136,8 +139,8 @@ data class ServiceRef(
         w.endArray()
         w.str("id", id)
         w.str("name", name)
-        w.str("protocol", protocol)
         position?.writeJson(w, "position")
+        w.str("protocol", protocol)
         w.str("resolution", resolution)
         w.beginArray("sliceIds")
         for (s in sliceIds.sorted()) w.str(s)
@@ -168,9 +171,9 @@ data class UrlEvidence(
         w.str("filePath", filePath)
         w.str("kind", kind)
         w.str("modulePath", modulePath)
+        position.writeJson(w, "position")
         w.str("raw", raw)
         w.str("resolution", resolution)
-        position.writeJson(w, "position")
         w.str("url", url)
         w.endObject()
     }

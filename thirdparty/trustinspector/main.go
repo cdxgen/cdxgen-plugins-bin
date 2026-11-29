@@ -477,12 +477,19 @@ func runHost(args []string) error {
 // writeJSON stamps the schema, tool and version envelope onto the report
 // without moving the payload keys, so existing consumers keep working.
 func writeJSON(out output) error {
+	return writeJSONTo(os.Stdout, out)
+}
+
+// writeJSONTo writes the stamped report to w through the streaming walker
+// with HTML escaping off, as the report has always been encoded. The
+// materials, inspections, hostFindings and warnings arrays are written one
+// element at a time, so a host with a large CA store never holds a second,
+// encoded copy of the whole report.
+func writeJSONTo(w io.Writer, out output) error {
 	out.Schema = trustInspectorSchemaVersion
 	out.Tool = "trustinspector-cdxgen"
 	out.ToolVersion = version
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	return enc.Encode(out)
+	return writeJSONStream(w, &out, false)
 }
 
 func readLines(r io.Reader) ([]string, error) {

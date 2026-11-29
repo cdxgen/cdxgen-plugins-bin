@@ -10,10 +10,13 @@ data class Position(
     val column: Int,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
+        // Members arrive in the sorted order the writer contract promises,
+        // which is also the order the bytes had when objects sorted them at
+        // render time.
         w.beginObject(key)
+        w.num("column", column)
         w.str("filename", filename)
         w.num("line", line)
-        w.num("column", column)
         w.endObject()
     }
 
@@ -336,10 +339,10 @@ data class Diagnostic(
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.str("code", code)
-        w.str("severity", severity.id)
+        if (count != null) w.num("count", count)
         w.str("message", message)
         position?.writeJson(w, "position")
-        if (count != null) w.num("count", count)
+        w.str("severity", severity.id)
         w.endObject()
     }
 

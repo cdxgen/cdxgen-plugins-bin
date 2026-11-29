@@ -945,6 +945,13 @@ pub struct Report {
     pub api_endpoints: Vec<ApiEndpoint>,
     pub diagnostics: Vec<Diagnostic>,
     pub stats: Stats,
+    /// Whether macro hygiene renamed any binding while the report was built.
+    /// Renamed identifiers still carry their suffix in this struct; the run
+    /// strips the suffixes from the bytes it writes, so the file and stdout
+    /// show the names the source wrote. Never serialized: it is a property of
+    /// how the report was produced, not evidence about the analyzed code.
+    #[serde(skip)]
+    pub hygiene_renamed: bool,
 }
 
 impl Report {

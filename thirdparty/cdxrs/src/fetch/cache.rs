@@ -37,7 +37,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,6 +75,26 @@ const ENFORCEMENT_SLACK_FLOOR_BYTES: u64 = 8 * 1024 * 1024;
 /// enough that a live writer in another process is never mistaken for an
 /// orphan.
 const ORPHAN_TEMP_MIN_AGE_SECS: u64 = 60 * 60;
+
+/// Counts the bytes a serialized entry pushes through it, so the byte-ceiling
+/// accounting can read the length off the writer instead of off a buffer the
+/// serialization used to build first.
+struct CountingWriter<W> {
+    inner: W,
+    count: u64,
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.count += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 /// Everything that identifies a cached response.
 ///
@@ -419,9 +439,6 @@ impl HttpCache {
 
         let mut stored = entry.clone();
         stored.url = redact_url(&key.url);
-        let Ok(data) = serde_json::to_vec(&stored) else {
-            return;
-        };
 
         // 0600 is requested at open time. Setting it afterwards leaves a window
         // in which the response body is world-readable under a 0644 umask.
@@ -432,18 +449,29 @@ impl HttpCache {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let Ok(mut file) = options.open(&tmp_path) else {
+        let Ok(file) = options.open(&tmp_path) else {
             return;
         };
-        if file.write_all(&data).is_ok() {
-            drop(file);
+        // Stream the entry into the temp file instead of building it as a
+        // `Vec<u8>` first: the entry carries the response body, and a second
+        // copy of it only raised the peak of a 200-response batch. The
+        // counting writer replaces the serialized length the byte-ceiling
+        // accounting used to read off the buffer.
+        let mut counted = CountingWriter {
+            inner: BufWriter::new(file),
+            count: 0,
+        };
+        let serialized = serde_json::to_writer(&mut counted, &stored).is_ok();
+        let bytes = counted.count;
+        if serialized && counted.inner.flush().is_ok() {
+            drop(counted);
             let _ = fs::rename(&tmp_path, &final_path);
             // Track bytes written so enforcement can be triggered without
             // walking the cache on every write.
             self.bytes_since_enforcement
-                .fetch_add(data.len() as u64, Ordering::Relaxed);
+                .fetch_add(bytes, Ordering::Relaxed);
         } else {
-            drop(file);
+            drop(counted);
             let _ = fs::remove_file(&tmp_path);
         }
         // Opportunistic byte-ceiling enforcement.

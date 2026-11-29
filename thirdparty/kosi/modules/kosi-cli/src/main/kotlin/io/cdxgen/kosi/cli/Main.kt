@@ -136,15 +136,24 @@ object Main {
         val out = parsed.outPath()
         val report = Analyzer.analyze(dir.toAbsolutePath(), options, commit)
         val reachableSymbols = parsed.value("reachable-symbols")
+        // Every document streams into its destination: the report, the graph
+        // exports, the witness paths and the SARIF sidecar are written value
+        // by value through a buffered writer, so none of them is held in
+        // memory whole at the moment the analysis structures it came from are
+        // still alive. Stdout keeps the trailing newline println added.
         when (val format = parsed.value("format", "json")) {
             "json" -> {
-                val json = report.toJson(options.pretty)
                 if (out != null) {
                     val outPath = Path.of(out)
                     outPath.toAbsolutePath().parent?.let { Files.createDirectories(it) }
-                    Files.writeString(outPath, json)
+                    Files.newBufferedWriter(outPath).use { writer ->
+                        report.toJson(writer, options.pretty)
+                    }
                 } else {
-                    println(json)
+                    val stdout = java.io.OutputStreamWriter(System.out)
+                    report.toJson(stdout, options.pretty)
+                    stdout.write(System.lineSeparator())
+                    stdout.flush()
                 }
             }
 
@@ -156,16 +165,23 @@ object Main {
                     "--format $format needs a call graph: run the resolved backend without --callgraph none " +
                         "(the syntax tier builds no graph)",
                 )
-                val rendered = when (format) {
-                    "graphml" -> io.cdxgen.kosi.export.GraphMl.write(graph, dir.fileName.toString())
-                    else -> io.cdxgen.kosi.export.Gexf.write(graph, dir.fileName.toString())
-                }
                 if (out != null) {
                     val outPath = Path.of(out)
                     outPath.toAbsolutePath().parent?.let { Files.createDirectories(it) }
-                    Files.writeString(outPath, rendered)
+                    Files.newBufferedWriter(outPath).use { writer ->
+                        when (format) {
+                            "graphml" -> io.cdxgen.kosi.export.GraphMl.write(writer, graph, dir.fileName.toString())
+                            else -> io.cdxgen.kosi.export.Gexf.write(writer, graph, dir.fileName.toString())
+                        }
+                    }
                 } else {
-                    println(rendered)
+                    val stdout = java.io.OutputStreamWriter(System.out)
+                    when (format) {
+                        "graphml" -> io.cdxgen.kosi.export.GraphMl.write(stdout, graph, dir.fileName.toString())
+                        else -> io.cdxgen.kosi.export.Gexf.write(stdout, graph, dir.fileName.toString())
+                    }
+                    stdout.write(System.lineSeparator())
+                    stdout.flush()
                 }
             }
 
@@ -179,7 +195,9 @@ object Main {
             )
             val target = Path.of(reachableSymbols)
             target.toAbsolutePath().parent?.let { Files.createDirectories(it) }
-            Files.writeString(target, io.cdxgen.kosi.graph.WitnessPaths.write(graph, options.maxPathsPerSymbol))
+            Files.newBufferedWriter(target).use { writer ->
+                io.cdxgen.kosi.graph.WitnessPaths.write(writer, graph, options.maxPathsPerSymbol)
+            }
         }
         // SARIF export of the data-flow slices, the trace as related
         // locations. A sidecar beside the report, the shape evinse and
@@ -191,15 +209,15 @@ object Main {
             )
             val target = Path.of(sarifOut)
             target.toAbsolutePath().parent?.let { Files.createDirectories(it) }
-            Files.writeString(
-                target,
+            Files.newBufferedWriter(target).use { writer ->
                 io.cdxgen.kosi.export.Sarif.write(
+                    writer,
                     dataFlow,
                     report.tool.name,
                     report.tool.version,
                     report.apiEndpoints,
-                ),
-            )
+                )
+            }
         }
         // Error-severity diagnostics mean the analysis is incomplete; surface
         // them without failing the run (they are data, not a crash).
@@ -452,19 +470,30 @@ object Main {
         // has repeatedly coincided with the runner tearing the step down
         // (four runs, always at report time), and a file survives whatever
         // kills the log stream. Local runs print to stdout as before.
-        val json = result.toJson()
         val reportDir = System.getenv("KOSI_REPORT_DIR")
         if (!reportDir.isNullOrBlank()) {
+            // Streamed into the file the CI harness reads; the document is
+            // never held whole beside the results it came from.
             val target = java.nio.file.Path.of(reportDir, "kosi-bench-report.json")
-            java.nio.file.Files.writeString(target, json)
-            println("kosi bench report: " + target.toAbsolutePath() + " (" + json.length + " chars)")
-        } else if (json.length > 262144) {
-            for (chunk in json.chunked(262144)) println(chunk)
+            java.nio.file.Files.newBufferedWriter(target).use { writer ->
+                result.toJson(writer)
+            }
+            println("kosi bench report: " + target.toAbsolutePath() + " (" + java.nio.file.Files.size(target) + " chars)")
         } else {
-            println(json)
+            val json = result.toJson()
+            if (json.length > 262144) {
+                for (chunk in json.chunked(262144)) println(chunk)
+            } else {
+                println(json)
+            }
+            if (System.getenv("KOSI_TRACE") != null && System.getenv("KOSI_TRACE") != "") {
+                System.err.println("TRACE: bench report written (" + json.length + " chars)")
+            }
         }
-        if (System.getenv("KOSI_TRACE") != null && System.getenv("KOSI_TRACE") != "") {
-            System.err.println("TRACE: bench report written (" + json.length + " chars)")
+        val reportDirEnv = System.getenv("KOSI_REPORT_DIR")
+        if (!reportDirEnv.isNullOrBlank() && System.getenv("KOSI_TRACE") != null && System.getenv("KOSI_TRACE") != "") {
+            val target = java.nio.file.Path.of(reportDirEnv, "kosi-bench-report.json")
+            System.err.println("TRACE: bench report written (" + java.nio.file.Files.size(target) + " chars)")
         }
         // Asking for a comparison IS asking for the gate: rendering it only
         // under --verbose meant `bench --compare <baseline>` computed every
@@ -690,22 +719,22 @@ object Main {
         val probe = StandaloneSessionProbe.probe()
         val w = io.cdxgen.kosi.schema.JsonWriter(pretty = parsed.bool("pretty"))
         w.beginObject()
+        w.str("commit", commit)
+        w.beginObject("compiler")
+        val band = io.cdxgen.kosi.front.CompilerInfo.versionBand()
+        w.str("firstNonDeprecated", band.firstNonDeprecated)
+        w.str("firstSupported", band.first)
+        w.str("latestStable", band.latestStable)
+        w.str("version", io.cdxgen.kosi.front.CompilerInfo.compilerVersion())
+        w.endObject()
         w.beginObject("components")
         // Both backends are PROBED, never asserted: since they share one
         // session substrate, so a build where the session cannot be created
         // has no working syntax tier either — and a constant "available"
         // string would report the opposite of the truth.
-        w.str("backend-syntax", if (syntaxProbe.available) "available" else syntaxProbe.detail)
-        w.str("backend-resolved", if (probe.available) "available" else probe.detail)
         w.str("analysis-api-standalone", if (probe.available) "available" else probe.detail)
-        w.endObject()
-        w.str("commit", commit)
-        w.beginObject("compiler")
-        val band = io.cdxgen.kosi.front.CompilerInfo.versionBand()
-        w.str("firstSupported", band.first)
-        w.str("firstNonDeprecated", band.firstNonDeprecated)
-        w.str("latestStable", band.latestStable)
-        w.str("version", io.cdxgen.kosi.front.CompilerInfo.compilerVersion())
+        w.str("backend-resolved", if (probe.available) "available" else probe.detail)
+        w.str("backend-syntax", if (syntaxProbe.available) "available" else syntaxProbe.detail)
         w.endObject()
         w.str("description", Analyzer.TOOL_DESCRIPTION)
         w.str("host", Analyzer.hostId())

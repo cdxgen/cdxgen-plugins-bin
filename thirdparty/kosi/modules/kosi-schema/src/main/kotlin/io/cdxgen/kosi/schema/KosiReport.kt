@@ -38,9 +38,9 @@ data class RuntimeInfo(
         w.beginObject(key)
         w.str("host", host)
         w.str("jvmVersion", jvmVersion)
+        w.str("kotlinVersion", kotlinVersion)
         languageVersionRange.writeJson(w, "languageVersionRange")
         w.bool("nativeImage", nativeImage)
-        w.str("kotlinVersion", kotlinVersion)
         w.str("workingDirectory", workingDirectory)
         w.endObject()
     }
@@ -139,6 +139,17 @@ data class KosiReport(
         val w = JsonWriter(pretty)
         writeJson(w)
         return w.render()
+    }
+
+    /**
+     * Streams the report into [sink]: every value is written as soon as it is
+     * complete, so the document is never held in memory whole. The bytes are
+     * the ones [toJson] returns.
+     */
+    fun toJson(sink: java.io.Writer, pretty: Boolean) {
+        val w = JsonWriter(pretty, sink)
+        writeJson(w)
+        w.finish()
     }
 
     companion object {

@@ -14,6 +14,7 @@
 //! and constructor names start with a capital letter.
 
 use std::collections::BTreeSet;
+use std::io;
 
 use proc_macro2::{Delimiter, Literal, Punct, Spacing, TokenStream, TokenTree};
 
@@ -25,8 +26,7 @@ pub(crate) const MARK: &str = "__rhyg";
 
 /// Removes every renaming suffix from `text`, so reports show the names the
 /// source wrote. The borrowed fast path keeps text without any suffix where
-/// it is. Tests read the stripped form through this borrowed wrapper; the
-/// analysis takes the in-place version directly.
+/// it is. Tests read the stripped form through this borrowed wrapper.
 #[cfg(test)]
 pub(crate) fn strip_suffixes(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains(MARK) {
@@ -35,10 +35,11 @@ pub(crate) fn strip_suffixes(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(strip_suffixes_in_place(text.to_string()))
 }
 
-/// The in-place form of [`strip_suffixes`] for text the caller owns whole,
-/// such as the serialized report: the buffer is compacted rather than
-/// copied, so the peak holds one text instead of two.
-pub(crate) fn strip_suffixes_in_place(text: String) -> String {
+/// The in-place form of [`strip_suffixes`] behind the test wrapper: the
+/// buffer is compacted rather than copied. Production writes go through
+/// [`SuffixStripWriter`], which never holds the text at all.
+#[cfg(test)]
+fn strip_suffixes_in_place(text: String) -> String {
     if !text.contains(MARK) {
         return text;
     }
@@ -63,6 +64,136 @@ pub(crate) fn strip_suffixes_in_place(text: String) -> String {
     // This text is the serialized report, not analyzed source, so the one
     // arithmetic that cannot fail carries an expect rather than a fallback.
     String::from_utf8(bytes).expect("suffix removal keeps the text valid UTF-8")
+}
+
+/// A writer that removes every renaming suffix from the bytes passing
+/// through it, so a serialized report can be stripped on its way to the
+/// destination without the document ever being held in memory.
+///
+/// The suffix is the marker [`MARK`] followed by the invocation's digits, and
+/// both always sit inside one JSON string, so removing them keeps the
+/// surrounding JSON valid whatever the schema carries. A marker is never
+/// matched across chunk boundaries blindly: bytes that could be the start of
+/// one are held back (never more than `MARK.len() - 1` of them) until the
+/// next write settles them, and [`finish`](Self::finish) flushes what is
+/// still held. After a full marker the writer drops the digits that follow
+/// it, even when the digit run continues into later writes.
+pub struct SuffixStripWriter<W> {
+    inner: W,
+    /// Bytes held back because they could start a marker the next write
+    /// completes. Always a proper prefix of the marker.
+    pending: Vec<u8>,
+    /// Whether a full marker was just removed and the bytes arriving next are
+    /// still the digits that end the suffix.
+    after_marker: bool,
+}
+
+impl<W: io::Write> SuffixStripWriter<W> {
+    pub fn new(inner: W) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+            after_marker: false,
+        }
+    }
+
+    /// Emits what is still held back and flushes the destination. Call this
+    /// once the document is complete; `flush` alone cannot emit the pending
+    /// bytes because a later write may still turn them into a marker.
+    pub fn finish(mut self) -> io::Result<W> {
+        if !self.pending.is_empty() {
+            let pending = std::mem::take(&mut self.pending);
+            self.inner.write_all(&pending)?;
+        }
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: io::Write> io::Write for SuffixStripWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut pos = 0usize;
+        if self.after_marker {
+            while pos < buf.len() && buf[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            // Digits that run into the next write keep dropping there.
+            if pos < buf.len() {
+                self.after_marker = false;
+            }
+        }
+        if !self.pending.is_empty() {
+            // Settle the held-back candidate against the fresh bytes by
+            // scanning the joined buffer. The join happens once per marker
+            // boundary, not per write: `pending` is empty again afterwards.
+            let mut joined = std::mem::take(&mut self.pending);
+            joined.extend_from_slice(&buf[pos..]);
+            self.strip(&joined)?;
+            return Ok(buf.len());
+        }
+        self.strip(&buf[pos..])?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: io::Write> SuffixStripWriter<W> {
+    /// The scan over bytes no longer held back. `buf` starts with the whole
+    /// pending candidate, which is a marker prefix, or nothing.
+    fn strip(&mut self, buf: &[u8]) -> io::Result<()> {
+        let mut pos = 0usize;
+        while pos < buf.len() {
+            match find_marker(&buf[pos..]) {
+                Some(at) => {
+                    self.inner.write_all(&buf[pos..pos + at])?;
+                    pos += at + MARK.len();
+                    while pos < buf.len() && buf[pos].is_ascii_digit() {
+                        pos += 1;
+                    }
+                    self.after_marker = pos >= buf.len();
+                }
+                None => {
+                    let keep = marker_prefix_tail(&buf[pos..]);
+                    let emit_to = buf.len() - keep;
+                    self.inner.write_all(&buf[pos..emit_to])?;
+                    self.pending.extend_from_slice(&buf[emit_to..]);
+                    pos = buf.len();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The offset of the first full marker in `buf`, if one is complete inside it.
+/// The scan skips past any byte that cannot start a marker: the report text is
+/// mostly not an underscore, and comparing six bytes at every offset was
+/// measurable over a dependency closure's report.
+fn find_marker(buf: &[u8]) -> Option<usize> {
+    let marker = MARK.as_bytes();
+    let first = marker[0];
+    let mut at = 0usize;
+    while at + marker.len() <= buf.len() {
+        if buf[at] == first && &buf[at..at + marker.len()] == marker {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// How many of the trailing bytes of `buf` are a prefix of the marker, so the
+/// next write can complete a marker that spans the boundary. A full marker
+/// cannot be the answer: the caller only asks after a failed search.
+fn marker_prefix_tail(buf: &[u8]) -> usize {
+    let max = (MARK.len() - 1).min(buf.len());
+    (1..=max)
+        .rev()
+        .find(|&len| MARK.as_bytes().starts_with(&buf[buf.len() - len..]))
+        .unwrap_or(0)
 }
 
 struct State {
@@ -672,5 +803,90 @@ fn rewrite_format_string(literal: &Literal, state: &State) -> Option<Literal> {
             Some(rewritten)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use std::io::Write as _;
+
+    use super::{MARK, SuffixStripWriter};
+
+    /// Runs one write of `chunks` (each a separate `write_all`) through the
+    /// strip writer and returns the bytes that reached the destination.
+    fn stripped(chunks: &[&str]) -> String {
+        let mut out = Vec::new();
+        {
+            let mut writer = SuffixStripWriter::new(&mut out);
+            for chunk in chunks {
+                writer.write_all(chunk.as_bytes()).expect("write succeeds");
+                writer.flush().expect("flush succeeds");
+            }
+            writer.finish().expect("finish succeeds");
+        }
+        String::from_utf8(out).expect("the stripped text is valid UTF-8")
+    }
+
+    #[test]
+    fn text_without_a_marker_passes_through() {
+        assert_eq!(stripped(&["{\"name\":\"plain\"}"]), "{\"name\":\"plain\"}");
+    }
+
+    #[test]
+    fn marker_and_digits_are_removed_in_one_write() {
+        assert_eq!(stripped(&[&format!("a{MARK}12b{MARK}3")]), "ab");
+    }
+
+    #[test]
+    fn a_marker_split_across_writes_is_removed() {
+        let whole = format!("x{MARK}7y");
+        let (left, right) = whole.split_at(whole.len() / 2);
+        assert_eq!(stripped(&[left, right]), "xy");
+    }
+
+    #[test]
+    fn digit_runs_split_across_writes_are_removed() {
+        let whole = format!("a{MARK}12345b");
+        // A marker cut mid-marker is a pending candidate: at the end of the
+        // stream it is literal text, after one more write it completes.
+        assert_eq!(stripped(&[&whole[..6]]), &whole[..6]);
+        assert_eq!(stripped(&[&whole[..6], &whole[6..]]), "ab");
+        // A marker followed by a digit run cut in two writes.
+        assert_eq!(stripped(&[&whole[..8], &whole[8..]]), "ab");
+    }
+
+    #[test]
+    fn a_marker_across_three_writes_is_removed() {
+        let whole = format!("a{MARK}9b");
+        let bytes = whole.as_bytes();
+        for cut in 1..bytes.len() {
+            let (head, rest) = whole.split_at(cut);
+            for cut2 in 1..rest.len() {
+                let (mid, tail) = rest.split_at(cut2);
+                assert_eq!(
+                    stripped(&[head, mid, tail]),
+                    "ab",
+                    "cuts at {cut} and {cut2}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn partial_candidates_that_never_complete_pass_through() {
+        // None of these joins completes the marker, so the bytes pass
+        // through verbatim.
+        assert_eq!(stripped(&["a__rh", "x"]), "a__rhx");
+        assert_eq!(stripped(&["__", "r", "h", "y"]), "__rhy");
+        assert_eq!(stripped(&["a__", "b"]), "a__b");
+        // ... and this one does, with no digits after it.
+        assert_eq!(stripped(&["__", "r", "h", "y", "g"]), "");
+    }
+
+    #[test]
+    fn a_marker_at_the_very_end_of_the_stream_is_removed() {
+        let whole = format!("tail{MARK}");
+        assert_eq!(stripped(&[&whole]), "tail");
+        assert_eq!(stripped(&["tail", &whole[4..]]), "tail");
     }
 }

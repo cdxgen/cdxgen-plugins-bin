@@ -248,7 +248,6 @@ data class AnalyzeOptions(
         w.beginArray("classpath")
         for (value in classpath.sorted()) w.str(value)
         w.endArray()
-        w.bool("endpointSources", endpointSources)
         w.str("classpathFile", classpathFile)
         if (classpathRoots != null) {
             w.beginArray("classpathRoots")
@@ -268,6 +267,7 @@ data class AnalyzeOptions(
         w.str("dependencyDetail", dependencyDetail.id)
         w.bool("deps", deps)
         w.num("depsMaxClasses", depsMaxClasses)
+        w.bool("endpointSources", endpointSources)
         w.str("format", format)
         w.bool("includeStdlib", includeStdlib)
         w.str("jdkHome", jdkHome)

@@ -13,7 +13,7 @@ use crate::error::CdxrsError;
 static COMPACT: AtomicBool = AtomicBool::new(false);
 
 /// Select compact (minified) JSON for every serializer in this module and the
-/// cmd serializers that route through `serialize_doc`. Set once from main.
+/// cmd serializers that route through `write_document`. Set once from main.
 pub fn set_compact(on: bool) {
     COMPACT.store(on, Ordering::Relaxed);
 }
@@ -22,36 +22,25 @@ fn compact() -> bool {
     COMPACT.load(Ordering::Relaxed)
 }
 
-fn render<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
-    if compact() {
-        serde_json::to_string(value)
-    } else {
-        serde_json::to_string_pretty(value)
-    }
-}
-
 /// Serialize any serializable document in the output format selected by
-/// `set_compact`, with the trailing newline the cmd serializers expect.
-pub fn serialize_doc<T: serde::Serialize + ?Sized>(value: &T) -> Result<String, CdxrsError> {
-    let serialized = render(value)?;
-    Ok(format!("{serialized}\n"))
-}
-
-/// Serialize a `serde_json::Value` to canonical JSON (2-space indent, trailing
-/// newline, alphabetically sorted keys).
+/// `set_compact`, followed by the trailing newline the cmd serializers expect.
 ///
-/// This is the inverse of `bom::read::parse_value` and produces byte-identical
-/// output on any golden BOM that was itself canonicalized by cdxgen's
-/// normalizer (sorted keys, 2-space indent).
-pub fn serialize_value_pretty(value: &serde_json::Value) -> Result<String, CdxrsError> {
-    let serialized = render(value)?;
-    Ok(format!("{serialized}\n"))
-}
-
-/// Serialize to bytes (same format as `serialize_value_pretty`).
-pub fn serialize_value_pretty_bytes(value: &serde_json::Value) -> Result<Vec<u8>, CdxrsError> {
-    let serialized = render(value)?;
-    let mut bytes = serialized.into_bytes();
-    bytes.push(b'\n');
-    Ok(bytes)
+/// The document streams into `writer` rather than being built as a `String` or
+/// `Vec<u8>` first: a findings document for a large BOM is as long as the BOM
+/// has findings, and holding it twice doubled the peak for no gain. This is
+/// the inverse of `bom::read::parse_value` and produces byte-identical output
+/// on any golden BOM that was itself canonicalized by cdxgen's normalizer
+/// (sorted keys, 2-space indent).
+pub fn write_document<T: serde::Serialize + ?Sized>(
+    value: &T,
+    writer: &mut dyn std::io::Write,
+) -> Result<(), CdxrsError> {
+    let result = if compact() {
+        serde_json::to_writer(&mut *writer, value)
+    } else {
+        serde_json::to_writer_pretty(&mut *writer, value)
+    };
+    result.map_err(CdxrsError::Json)?;
+    writer.write_all(b"\n")?;
+    Ok(())
 }
