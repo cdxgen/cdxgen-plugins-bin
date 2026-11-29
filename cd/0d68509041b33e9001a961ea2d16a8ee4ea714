@@ -1,0 +1,49 @@
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_ad1f8ed61e1b31::t_98787cc7ca50d9 5180-5182,5187-5189,5203-5208,5212,5214
+  s_ad1f8ed61e1b31::t_c05f46fca63915 1521-1525
+  s_ad1f8ed61e1b31::t_2cab0e6a7978fb 3546-3550,3555,3557-3560,3603-3605,3609
+  s_ad1f8ed61e1b31::t_c0ca361f815c92 27949
+  s_ad1f8ed61e1b31::t_5644a34aee7c41 3601
+  s_ad1f8ed61e1b31::t_21adfe019d7f48 3551-3554,3621-3626,3754-3757,4918,5263
+  s_ad1f8ed61e1b31::t_8151e94c9b7e70 3830
+  s_ad1f8ed61e1b31::t_e7d399810b65d5 4468,4498
+  s_ad1f8ed61e1b31::t_c676de08012c36 3965-3967
+  s_ad1f8ed61e1b31::t_b1590354272333 1561
+  s_ad1f8ed61e1b31::t_070aec3e7cc830 3640
+  s_ad1f8ed61e1b31::t_c8f1ad48f9abff 3505-3507,3509-3522,3524-3528,3542-3545,3556,3561-3563,3596-3600,3602,3606-3608,3610-3612,3619-3620,3627-3629,3635-3636,3638-3639,3645,3647,3651,3653-3661,3666-3668,3670-3682,3684-3692,3694-3695,3699,3712,3716-3718,3721-3723,3729,3734-3741,3743-3746,3750-3752,3761-3769,3772-3773
+  s_ad1f8ed61e1b31::t_c991542816b17a 4914
+  s_ad1f8ed61e1b31::t_c02088549cd47a 27942
+  s_ad1f8ed61e1b31::t_37de32c8c85717 3630-3634,3637,3644
+  s_ad1f8ed61e1b31::t_5543d97a6742ac 2637-2639
+  s_ad1f8ed61e1b31::t_7a3423035dafbf 3798
+  s_ad1f8ed61e1b31::t_536827a043ea3c 1596-1604
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  s_ad1f8ed61e1b31::t_5f6f7824b5b070 34-35
+  s_ad1f8ed61e1b31::t_7a1350734a4fcb 68-69,78-89,94-98,100-116
+  s_ad1f8ed61e1b31::t_1f4cbe06031486 303-306,309-311,313,315-336,343-346,366-374,387-390,394,400,402,404
+  s_ad1f8ed61e1b31::t_6c594bf23b6214 307-308,312,314
+  s_ad1f8ed61e1b31::t_505cea6aaa0430 70-76,91-93,99
+thirdparty/rusi/crates/rusi-core/src/body_stage.rs
+  s_ad1f8ed61e1b31::t_994f22267d046b 385
+thirdparty/rusi/crates/rusi-core/src/macro_expand/scope.rs
+  s_ad1f8ed61e1b31::t_a6f4ac70cb4d06 438-474,478-479
+  s_ad1f8ed61e1b31::t_36939abb77bb8a 645-651,653-654,657,660-662,664-665,673,676-681,689-696
+  s_ad1f8ed61e1b31::t_2bd0d6a5b00a8f 652,655-656,663,666-672,674-675,683-688
+  s_ad1f8ed61e1b31::t_fe828b9479f449 421,426-437,475-477,480-491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd0d68509041b33e9001a961ea2d16a8ee4ea714",
+  "prompts": {},
+  "sessions": {
+    "s_ad1f8ed61e1b31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_3d154f1e-f339-4279-b605-3da88c92f6da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
