@@ -733,6 +733,22 @@ fn collect_children(
             continue;
         };
         let name = item_mod.ident.to_string();
+        // A `#[cfg_attr(predicate, path = "...")]` whose predicate the host
+        // rejects names a file this host never compiles, whichever gate the
+        // `mod` item itself sits behind. Recording it the way a cfg-disabled
+        // `mod` is recorded lets the orphan sweep drop its tree in a
+        // dependency (rustix's `backend/linux_raw/` on a libc host, say); a
+        // workspace member keeps sweeping everything, as it does for a
+        // cfg-disabled `mod`. An inline module ignores `path`, so only an
+        // out-of-line one records anything.
+        if item_mod.content.is_none() {
+            for rejected in evaluator.rejected_cfg_attr_paths(&item_mod.attrs) {
+                if let Some(file) = contained_file(&attr_dir.join(&rejected), allowed_root) {
+                    let dir = child_module_dir(&file, false);
+                    children.push(WalkedChild::Disabled { file, dir });
+                }
+            }
+        }
         if !evaluator.attrs_enabled(&item_mod.attrs) {
             if item_mod.content.is_none()
                 && evaluator.attrs_disabled_on_every_target(&item_mod.attrs)

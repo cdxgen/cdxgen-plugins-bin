@@ -26699,6 +26699,82 @@ pub fn channel_sender() {
             &[("network-request", "channel_sender")],
         );
     }
+    /// A workspace whose member and its path dependency carry the same
+    /// `cfg_attr`-selected backend layout: one backend selected on every
+    /// host, one behind a custom cfg nothing sets. The dependency's rejected
+    /// backend must not be swept up as orphan evidence, the member's must,
+    /// and the selected backends must both be analyzed.
+    fn fixture_with_cfg_attr_backends(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        let lib_rs = "#[cfg_attr(never_selected_backend, path = \"rejected/mod.rs\")]\n\
+                      #[cfg_attr(not(never_selected_backend), path = \"selected/mod.rs\")]\
+                      \nmod backend;\n";
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        fs::create_dir_all(dependency.join("src")).expect("create dependency src");
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\ndep-lib = { path = \"../dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(app.join("src").join("lib.rs"), lib_rs).expect("write app source");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write dependency manifest");
+        fs::write(dependency.join("src").join("lib.rs"), lib_rs).expect("write dependency source");
+        for (package, module, function) in [
+            (&app, "selected", "app_selected_backend"),
+            (&app, "rejected", "app_rejected_backend"),
+            (&dependency, "selected", "dep_selected_backend"),
+            (&dependency, "rejected", "dep_rejected_backend"),
+        ] {
+            let dir = package.join("src").join(module);
+            fs::create_dir_all(&dir).expect("create backend directory");
+            fs::write(dir.join("mod.rs"), format!("pub fn {function}() {{}}\n"))
+                .expect("write backend module");
+        }
+        app
+    }
+
+    #[test]
+    fn a_rejected_cfg_attr_backend_is_not_swept_in_a_dependency() {
+        let root = fixture_with_cfg_attr_backends("cfg-attr-orphan-dep");
+        let report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let analyzed: Vec<String> = report
+            .files
+            .iter()
+            .map(|file| file.path.replace('\\', "/"))
+            .collect();
+        let holds = |suffix: &str| analyzed.iter().any(|path| path.ends_with(suffix));
+        // The backend each host selects is analyzed in both packages. The
+        // member's files are relative to the analysis root, the
+        // dependency's are absolute.
+        assert!(holds("src/selected/mod.rs"), "{analyzed:?}");
+        assert!(holds("dep/src/selected/mod.rs"), "{analyzed:?}");
+        // The member's rejected backend is still swept, flagged as an
+        // orphan, because the analyzed project's platform-specific code
+        // stays visible.
+        assert!(holds("src/rejected/mod.rs"), "{analyzed:?}");
+        // The dependency's rejected backend is not part of what it
+        // compiles here, so the sweep leaves it out.
+        assert!(
+            !holds("dep/src/rejected/mod.rs"),
+            "the dependency's rejected backend was swept: {analyzed:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A workspace with one target-specific dependency per platform family.
     fn fixture_with_target_dependencies(name: &str) -> PathBuf {
         let root = temp_dir(name);
