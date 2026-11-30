@@ -1,0 +1,18 @@
+thirdparty/rusi/scripts/eval/golden/axum.stable.digest.json
+  h_0926447d100ad2 1-6
+thirdparty/rusi/scripts/eval/golden/hyper.stable.digest.json
+  h_0926447d100ad2 1-6
+thirdparty/rusi/scripts/eval/golden/serde-json.stable.digest.json
+  h_0926447d100ad2 1-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69ea7711d983758645a8b9d75789ccd3986540a0",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
