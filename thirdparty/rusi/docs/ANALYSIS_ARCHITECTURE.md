@@ -310,8 +310,10 @@ remaining ceilings cap the work of many invocations together, each reported once
 500,000 per source file, enforced while the file is analysed; 2,000,000 for the
 analyzed project's own files; 4,000,000 per dependency package; and 256,000,000
 over the dependency packages together, as the last bound against a closure of
-many hostile packages (tokens produced plus a tenth of the matcher steps). Work
-is the tokens an expansion produces plus a tenth of the matcher steps it used.
+many hostile packages. Work is the tokens an expansion produces plus a tenth of
+the matcher steps it used. The run-wide guard counts only the work each package's
+own budget keeps, so a package that spends past its budget moves the guard by
+its budget and no more, whatever order the files are measured in.
 
 The workspace budget exists because dependency files carry absolute paths and
 workspace files relative ones, so the two sides sort apart in path order; a single

@@ -430,6 +430,17 @@ impl WorkLedger {
         self.spent.load(std::sync::atomic::Ordering::Relaxed) > self.ceiling
     }
 
+    /// Adds `work` and returns the part of it that fit under the ceiling:
+    /// all of it while the ledger has room, the room that was left for the
+    /// charge that crosses, and nothing after. Summed over any order of
+    /// charges, the result is the smaller of the total and the ceiling.
+    pub(crate) fn charge_kept(&self, work: usize) -> usize {
+        let before = self
+            .spent
+            .fetch_add(work, std::sync::atomic::Ordering::Relaxed);
+        work.min(self.ceiling.saturating_sub(before))
+    }
+
     /// Adds `work` and returns whether the analysis is still within its ceiling.
     pub(crate) fn charge(&self, work: usize) -> bool {
         let before = self

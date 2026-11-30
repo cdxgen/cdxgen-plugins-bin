@@ -485,17 +485,23 @@ impl ExpansionLedgers {
 
     /// Adds `work` to the ledgers a claim tracks for the file. A dependency
     /// file charges both its package's budget and the guard, so a claim
-    /// reads a crossing whichever of the two passes first.
+    /// reads a crossing whichever of the two passes first. The guard is
+    /// charged only the part of the work the package's own budget keeps:
+    /// work past a package's cut expands nothing in the final result, and
+    /// a worker can measure such a file before the claim sees the cut, so
+    /// counting it would let the order the workers finish in move the
+    /// guard. This is the same measure the path-order cut applies.
     pub(crate) fn charge(&self, scope: super::ExpansionScope, work: usize) {
         match scope {
             super::ExpansionScope::Workspace => {
                 self.workspace.charge(work);
             }
             super::ExpansionScope::Dependency { package_slot } => {
-                if let Some(ledger) = self.packages.get(package_slot) {
-                    ledger.charge(work);
-                }
-                self.guard.charge(work);
+                let kept = match self.packages.get(package_slot) {
+                    Some(ledger) => ledger.charge_kept(work),
+                    None => work,
+                };
+                self.guard.charge(kept);
             }
         }
     }

@@ -1351,9 +1351,20 @@ fn analyze_on_this_thread(
     let platform_filter = (!options.all_platforms && options.include_dependencies)
         .then(host_triple)
         .flatten();
+    // What the report says it planned: `host` only when cargo really
+    // filtered the graph, so a run whose filter could not be applied (no
+    // rustc to ask, or a cargo that rejects the flag) says `all`. A run
+    // without --deps plans no dependency packages and follows the flag.
+    let mut platforms_planned =
+        if options.all_platforms || (platform_filter.is_none() && options.include_dependencies) {
+            "all"
+        } else {
+            "host"
+        };
     let metadata = match load_metadata(&analysis_root, platform_filter.as_deref()) {
         Ok(metadata) => metadata,
         Err(error) if platform_filter.is_some() => {
+            platforms_planned = "all";
             debug_log(
                 options.debug,
                 format_args!(
@@ -1474,11 +1485,7 @@ fn analyze_on_this_thread(
             include_tests: options.include_tests,
             max_call_candidates: options.max_call_candidates,
             max_dep_call_candidates: on_demand_bodies.then_some(options.max_dep_call_candidates),
-            platforms: if options.all_platforms {
-                "all".to_string()
-            } else {
-                "host".to_string()
-            },
+            platforms: platforms_planned.to_string(),
         },
         modules: package_contexts
             .iter()
@@ -3745,26 +3752,35 @@ fn analyze_files_in_path_order(
                 workspace_total += work;
             }
             macro_expand::ExpansionScope::Dependency { package_slot } => {
+                // The guard counts what the package's own budget keeps of
+                // the file's work, the same measure the claim ledgers
+                // charge: a file past its package's cut expands nothing,
+                // and whether a worker measured it before the claim saw
+                // the cut depends on timing.
+                let package_before = package_totals.get(package_slot).copied().unwrap_or(0);
+                let kept = work
+                    .min(macro_expand::MAX_PACKAGE_EXPANSION_WORK.saturating_sub(package_before));
                 if guard_cut.is_none()
-                    && guard_total.saturating_add(work)
+                    && guard_total.saturating_add(kept)
                         > macro_expand::MAX_DEPENDENCY_RUN_EXPANSION_WORK
                 {
                     guard_cut = Some((index, guard_total));
                     guard_cut_package_slot = package_slot;
-                    guard_cut_package_total =
-                        package_totals.get(package_slot).copied().unwrap_or(0);
+                    guard_cut_package_total = package_before;
                 }
-                guard_total += work;
                 if let Some(slot_total) = package_totals.get_mut(package_slot) {
                     if package_cuts[package_slot].is_none()
                         && slot_total.saturating_add(work)
                             > macro_expand::MAX_PACKAGE_EXPANSION_WORK
                     {
+                        // The guard state the file starts from is the
+                        // run-wide work before it, not including its own.
                         package_cuts[package_slot] = Some((index, *slot_total));
                         package_cut_guard_totals[package_slot] = guard_total;
                     }
                     *slot_total += work;
                 }
+                guard_total += kept;
             }
         }
     }
