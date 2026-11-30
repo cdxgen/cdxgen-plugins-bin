@@ -86,14 +86,15 @@ empties it.
 
 The embedded backend keeps two new things between runs. The first is the
 build directory, `target/rusi-embedded-build` under the analyzed project,
-which a second run reuses when its mode and wrapper hash match what the
-directory records. The project's `target/` is writable by anything that
+which a second run reuses when its analysis settings and wrapper hash
+match what the directory records. The project's `target/` is writable by anything that
 can write the project, so **the freshness decisions cargo makes in that
 directory are trusted exactly as far as cargo itself trusts them**: a
 modified crate source whose fingerprint was forged looks fresh, the
 wrapper never runs for it, and the run reports that crate from the stored
-payload of the old source. The payload key covers the metadata hash,
-wrapper hash, mode and project path, not the crate's sources, because
+payload of the old source. The payload key covers the unit's identity,
+the wrapper hash, the analysis settings and the project path, not the
+crate's sources, because
 cargo's fingerprint is what stands in for source freshness there. A
 checkout you do not trust should be analyzed with `--no-cache` or from a
 clean tree, which clears the directory and rebuilds through the wrapper.
@@ -101,10 +102,12 @@ clean tree, which clears the directory and rebuilds through the wrapper.
 The second is the payload store, in the same user cache directory and
 under the same rules as the dependency package cache: refused when the
 directory is a symlink or another account's, written by rename, checksummed
-per entry, never executed, and only ever merged as analysis evidence. A
-planted payload can fabricate or suppress compiler-backed evidence for a
-project whose metadata hash and mode it was keyed under, which is the same
-boundary the package cache documents above.
+per entry, and never executed. A served payload is written into the run's
+artifact directory under the file name it carries, which the driver accepts
+only as a plain `.json` file name with no directory part, and is then
+merged as analysis evidence. A planted payload can fabricate or suppress
+compiler-backed evidence for a project and unit it was keyed under, which
+is the same boundary the package cache documents above.
 
 ## Untrusted input assumptions
 

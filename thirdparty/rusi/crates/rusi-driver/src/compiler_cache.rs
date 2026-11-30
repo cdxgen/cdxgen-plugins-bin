@@ -1,30 +1,25 @@
-//! The compiler backend's payload cache: what one crate's wrapper run
-//! produced, kept between runs so a crate cargo finds fresh can be taken
-//! from the store instead of recompiled.
+//! The compiler backend's payload cache: what one compilation unit's
+//! wrapper run produced, kept between runs so a unit cargo finds fresh can
+//! be taken from the store instead of recompiled.
 //!
-//! The unit is one crate of one analyzed project, keyed by the crate's
-//! `-C metadata` hash, the wrapper binary's content hash and the
-//! data-flow mode; the project's canonical path is hashed in with them,
-//! because a payload names the files of the checkout it came from. The
-//! entries live in the same `packages/` directory as the dependency
-//! package cache, with the same header, checksum, atomic write and
-//! retention, told apart by their own payload format version; the payload
-//! is the artifact the wrapper wrote beside its file name.
+//! The unit is one cargo compilation unit of one analyzed project, named by
+//! `rusi_schema::compiler_unit_id` (its canonical output directory and its
+//! `-C extra-filename` suffix), and keyed with the wrapper binary's content
+//! hash and the analysis settings the wrapper reads from its environment;
+//! the project's canonical path is hashed in with them, because a payload
+//! names the files of the checkout it came from. The entries live in the
+//! same `packages/` directory as the dependency package cache, with the
+//! same header, checksum, atomic write and retention, told apart by their
+//! own payload format version and key domain.
 //!
 //! A measurement against cargo 1.93 (this crate's tests) found that the
-//! fingerprint does NOT cover `RUSI_DATA_FLOW_MODE`: with the variable
-//! changed, every unit stays fresh and the wrapper never runs. A changed
-//! wrapper binary does move the fingerprint, so cargo rebuilds on its own.
-//! The driver therefore records the mode and the wrapper hash in the
-//! embedded build directory and clears the directory when the mode changed
+//! fingerprint does NOT cover the variables the wrapper reads, such as
+//! `RUSI_DATA_FLOW_MODE` and `RUSI_MAX_CALL_CANDIDATES`: with one changed,
+//! every unit stays fresh and the wrapper never runs. A changed wrapper
+//! binary does move the fingerprint, so cargo rebuilds on its own. The
+//! driver therefore records the settings and the wrapper hash in the
+//! embedded build directory and clears the directory when either changed
 //! or the cache is off.
-//!
-//! The same measurement found that cargo 1.93 passes a different hash in
-//! `-C metadata` from the one in `-C extra-filename`, whose form is what
-//! the artifact file names carry and what the driver can read off a fresh
-//! unit's message. The wrapper keys its payload by the extra-filename
-//! hash, falling back to `-C metadata` when no filename was set, so both
-//! sides of the cache name the crate the same way.
 
 use std::path::Path;
 
@@ -36,15 +31,31 @@ use sha2::{Digest, Sha256};
 /// Version of the compiler payload encoding this module writes and reads.
 /// The entry header carries it beside the entry layout version, so a
 /// change to the stored fields turns every stored entry into a miss.
-pub const COMPILER_PAYLOAD_FORMAT_VERSION: u32 = 3;
+pub const COMPILER_PAYLOAD_FORMAT_VERSION: u32 = 4;
 
-/// One crate's stored payload: the artifact file name the wrapper used,
-/// and the artifact's JSON text, kept verbatim so a served payload merges
-/// as the bytes the wrapper wrote.
+/// One unit's stored payload: the unit it belongs to, and the artifact the
+/// wrapper wrote for it, as the file name and the JSON text kept verbatim
+/// so a served payload merges as the bytes the wrapper wrote. A unit whose
+/// analysis found nothing carries neither.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredPayload {
-    pub file: String,
-    pub artifact_json: String,
+    pub unit: String,
+    pub file: Option<String>,
+    pub artifact_json: Option<String>,
+}
+
+impl StoredPayload {
+    /// The artifact file name, when it is a plain `.json` file name. The
+    /// name comes from the store, which another process could have
+    /// written, so a name with a directory part is refused rather than
+    /// joined into a path.
+    pub fn artifact_file_name(&self) -> Option<&str> {
+        let file = self.file.as_deref()?;
+        let plain = Path::new(file)
+            .file_name()
+            .is_some_and(|name| name == std::ffi::OsStr::new(file));
+        (plain && file.ends_with(".json") && !file.starts_with('.')).then_some(file)
+    }
 }
 
 /// The compiler payload cache, when the run has one.
@@ -74,25 +85,20 @@ impl CompilerPayloadCache {
     }
 
     /// The entry key: a domain tag, the payload format version, the
-    /// analyzed project's canonical path, the crate's metadata hash, the
-    /// wrapper's content hash and the data-flow mode.
-    pub fn key(
-        analysis_root: &Path,
-        metadata_hash: &str,
-        wrapper_hash: &str,
-        data_flow_mode: &str,
-    ) -> String {
+    /// analyzed project's canonical path, the unit's identity, the
+    /// wrapper's content hash and the analysis settings the wrapper reads.
+    pub fn key(analysis_root: &Path, unit_id: &str, wrapper_hash: &str, settings: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(b"rusi-compiler-payload");
         hasher.update(COMPILER_PAYLOAD_FORMAT_VERSION.to_le_bytes());
         hasher.update([0]);
         hasher.update(analysis_root.to_string_lossy().as_bytes());
         hasher.update([0]);
-        hasher.update(metadata_hash.as_bytes());
+        hasher.update(unit_id.as_bytes());
         hasher.update([0]);
         hasher.update(wrapper_hash.as_bytes());
         hasher.update([0]);
-        hasher.update(data_flow_mode.as_bytes());
+        hasher.update(settings.as_bytes());
         let digest: [u8; 32] = hasher.finalize().into();
         let mut text = String::with_capacity(64);
         for byte in digest {
@@ -123,10 +129,13 @@ impl CompilerPayloadCache {
         let Ok(bytes) = serde_json::to_vec(payload) else {
             return;
         };
-        let _ = self
+        if self
             .store
-            .put_of_version(key, &bytes, b"", COMPILER_PAYLOAD_FORMAT_VERSION);
-        STORED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            .put_of_version(key, &bytes, b"", COMPILER_PAYLOAD_FORMAT_VERSION)
+            .is_ok()
+        {
+            STORED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Whether a run that wrote entries should sweep, so the compiler
@@ -190,29 +199,53 @@ pub fn file_hash(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn key_of(root: &str, metadata: &str, wrapper: &str, mode: &str) -> String {
-        CompilerPayloadCache::key(Path::new(root), metadata, wrapper, mode)
+    fn key_of(root: &str, unit: &str, wrapper: &str, settings: &str) -> String {
+        CompilerPayloadCache::key(Path::new(root), unit, wrapper, settings)
     }
 
     #[test]
     fn the_key_moves_with_every_input() {
-        let base = key_of("/work/a", "m1", "w1", "security");
-        assert_eq!(base, key_of("/work/a", "m1", "w1", "security"));
-        assert_ne!(base, key_of("/work/b", "m1", "w1", "security"));
-        assert_ne!(base, key_of("/work/a", "m2", "w1", "security"));
-        assert_ne!(base, key_of("/work/a", "m1", "w2", "security"));
-        assert_ne!(base, key_of("/work/a", "m1", "w1", "security-deps"));
+        let base = key_of("/work/a", "u1", "w1", "mode=security");
+        assert_eq!(base, key_of("/work/a", "u1", "w1", "mode=security"));
+        assert_ne!(base, key_of("/work/b", "u1", "w1", "mode=security"));
+        assert_ne!(base, key_of("/work/a", "u2", "w1", "mode=security"));
+        assert_ne!(base, key_of("/work/a", "u1", "w2", "mode=security"));
+        assert_ne!(base, key_of("/work/a", "u1", "w1", "mode=security-deps"));
     }
 
     #[test]
     fn a_payload_round_trips_through_json() {
         let payload = StoredPayload {
-            file: "artifact-abc.json".to_string(),
-            artifact_json: "{}".to_string(),
+            unit: "unit-abc".to_string(),
+            file: Some("artifact-abc.json".to_string()),
+            artifact_json: Some("{}".to_string()),
         };
         let bytes = serde_json::to_vec(&payload).expect("encode");
         let decoded: StoredPayload = serde_json::from_slice(&bytes).expect("decode");
-        assert_eq!(decoded.file, "artifact-abc.json");
-        assert_eq!(decoded.artifact_json, "{}");
+        assert_eq!(decoded.unit, "unit-abc");
+        assert_eq!(decoded.artifact_file_name(), Some("artifact-abc.json"));
+        assert_eq!(decoded.artifact_json.as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn a_stored_artifact_name_with_a_directory_part_is_refused() {
+        let named = |file: &str| StoredPayload {
+            unit: "unit".to_string(),
+            file: Some(file.to_string()),
+            artifact_json: Some("{}".to_string()),
+        };
+        for file in [
+            "../escape.json",
+            "/tmp/abs.json",
+            "nested/a.json",
+            ".hidden.json",
+            "a.txt",
+        ] {
+            assert_eq!(named(file).artifact_file_name(), None, "{file}");
+        }
+        assert_eq!(
+            named("artifact-1.json").artifact_file_name(),
+            Some("artifact-1.json")
+        );
     }
 }

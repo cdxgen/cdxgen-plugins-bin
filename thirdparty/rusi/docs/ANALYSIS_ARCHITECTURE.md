@@ -937,15 +937,34 @@ kept for the files it did not reach, for example a crate whose compilation faile
 
 ### 4.8 The compiler payload cache
 
-The wrapper writes, beside every artifact, a payload copy under the crate's
-`-C metadata` hash, and the driver keeps those payloads in the same
+The wrapper writes, beside every artifact, a payload copy for the cargo
+unit it compiled, and the driver keeps those payloads in the same
 `packages/` directory as the dependency package cache (section 3.7.2),
-under a key that hashes the analyzed project's canonical path, the crate's
-metadata hash, the wrapper binary's content hash and the data-flow mode.
-When cargo finds a crate fresh and skips the wrapper, the driver serves the
-crate's artifact from the store; a fresh crate whose payload is missing or
-unreadable is rebuilt with `cargo clean -p` and the check re-runs, never
-silently left out of the report.
+under a key that hashes the analyzed project's canonical path, the unit's
+identity, the wrapper binary's content hash and the analysis settings the
+wrapper reads from its environment (the data-flow mode and the
+call-candidate ceiling). A unit's identity is its canonical output
+directory and its `-C extra-filename` suffix
+(`rusi_schema::compiler_unit_id`): the wrapper reads both from its command
+line, and the driver reads the same two from the unit's artifact paths in
+cargo's message stream. Cargo 1.100 gives every unit a directory of its
+own (`build/<package>/<hash>/out/`) and a build script no suffix; older
+layouts share `deps/` and tell units apart by the suffix in the file name,
+or put a build script in `build/<package>-<hash>/`, so the driver tries
+the suffix of the file name, then of the directory name, then none.
+Matching by directory rather than by `-C metadata` matters because cargo
+1.93 already passed a different hash in `-C metadata` from the one in the
+file names. The unit also takes part in the artifact's file name, so a
+library and its test build, or a crate built twice with different
+features, each keep their artifact and both are merged.
+
+When cargo finds a unit fresh and skips the wrapper, the driver serves the
+unit's artifact from the store. A unit whose analysis found nothing stores
+a payload without an artifact, so it is served as empty rather than
+rebuilt. A fresh unit with nothing servable is rebuilt with `cargo clean
+-p <package id spec>` and the check re-runs, up to three times; a unit
+still unserved after that is named in a `compiler-cache` diagnostic of
+the report.
 
 What cargo's fingerprint covers was measured, not assumed (cargo 1.93,
 `cargo check --message-format=json`, a two-crate workspace, fresh counts
@@ -953,10 +972,12 @@ read from the JSON stream and the wrapper's own invocation log): changing
 the wrapper binary, even in place, rebuilt every unit (0 fresh, the
 wrapper ran on every crate), so cargo tracks the wrapper and the driver
 need not interpose; changing `RUSI_DATA_FLOW_MODE` left every unit fresh,
-so the mode is not covered, and the driver records the mode and the
-wrapper hash in the embedded build directory and clears the directory when
-the mode changed, when the wrapper hash changed, or when the cache is off
+and so does any other variable the wrapper reads, such as
+`RUSI_MAX_CALL_CANDIDATES`. The driver therefore records those settings
+and the wrapper hash in the embedded build directory and clears the
+directory when any of them changed, or when the cache is off
 (`--no-cache`, `RUSI_NO_CACHE`), which needs the wrapper's own artifacts.
+A new variable the wrapper reads belongs in that record and in the key.
 
 ## 5. How the fixpoints converge
 

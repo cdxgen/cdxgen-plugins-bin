@@ -1085,19 +1085,23 @@ fn collect_embedded_compiler_evidence(
     if let Some(cache) = payload_cache.as_ref() {
         cache.sweep_if_due();
     }
-    // Cargo's fingerprint does not see the data-flow mode, so a run with a
-    // changed mode would find every crate fresh and never re-run the
-    // wrapper; the driver records the mode and the wrapper hash in the
-    // build directory and clears the directory when either changed. The
-    // wrapper itself cargo does track, and with the cache off the run needs
-    // the wrapper's own artifacts, not stored payloads, so the directory is
+    // Cargo's fingerprint does not see the variables the wrapper reads (the
+    // data-flow mode and the call-candidate ceiling), so a run with one of
+    // them changed would find every crate fresh and never re-run the
+    // wrapper; the driver records them and the wrapper hash in the build
+    // directory and clears the directory when any changed. The wrapper
+    // itself cargo does track, and with the cache off the run needs the
+    // wrapper's own artifacts, not stored payloads, so the directory is
     // cleared for a full rebuild either way.
-    let mode_marker = build_target_dir.join(".rusi-build-mode");
-    let wrapper_marker = build_target_dir.join(".rusi-wrapper-hash");
+    let settings = format!(
+        "mode={}\nmax_call_candidates={}\n",
+        options.data_flow_mode, options.max_call_candidates
+    );
+    let settings_marker = build_target_dir.join(".rusi-build-settings");
+    let recorded = format!("{settings}wrapper={wrapper_hash}\n");
     let keep_build_dir = payload_cache.is_some()
         && build_target_dir.exists()
-        && fs::read_to_string(&mode_marker).is_ok_and(|mode| mode == options.data_flow_mode)
-        && fs::read_to_string(&wrapper_marker).is_ok_and(|hash| hash == wrapper_hash);
+        && fs::read_to_string(&settings_marker).is_ok_and(|text| text == recorded);
     if emit_dir.exists() {
         fs::remove_dir_all(&emit_dir)
             .with_context(|| format!("failed to clear {}", emit_dir.display()))?;
@@ -1112,13 +1116,11 @@ fn collect_embedded_compiler_evidence(
         .with_context(|| format!("failed to create {}", build_target_dir.display()))?;
     ensure_directory_within_root(analysis_root, &emit_dir)?;
     ensure_directory_within_root(analysis_root, &build_target_dir)?;
-    fs::write(&mode_marker, &options.data_flow_mode)
-        .with_context(|| format!("failed to write {}", mode_marker.display()))?;
-    fs::write(&wrapper_marker, &wrapper_hash)
-        .with_context(|| format!("failed to write {}", wrapper_marker.display()))?;
+    fs::write(&settings_marker, &recorded)
+        .with_context(|| format!("failed to write {}", settings_marker.display()))?;
 
     let mut attempts = 0;
-    loop {
+    let unserved = loop {
         attempts += 1;
         let output = run_embedded_cargo_check(
             analysis_root,
@@ -1129,89 +1131,79 @@ fn collect_embedded_compiler_evidence(
             &build_target_dir,
         )?;
         let units = parse_cargo_units(&output.stdout);
-        // The payloads this run's wrapper wrote, keyed by metadata hash, and
-        // the fresh crates the wrapper never ran for.
+        // Every fresh unit is served from the store; the units the wrapper
+        // ran for wrote their own artifacts. A fresh unit with nothing
+        // servable must compile again for its artifact.
         let mut missing: Vec<CargoUnit> = Vec::new();
-        for unit in &units {
+        for unit in units.iter().filter(|unit| unit.fresh) {
             if !unit.produces_evidence(analysis_root, &options.data_flow_mode) {
                 continue;
             }
-            let Some(metadata_hash) = &unit.metadata_hash else {
-                // No metadata hash, so no payload can be keyed; the crate
-                // must compile for its artifact.
-                if unit.fresh {
-                    missing.push(unit.clone());
-                }
-                continue;
-            };
-            if unit.fresh {
-                let fetch_key = payload_cache.as_ref().map(|_| {
-                    compiler_cache::CompilerPayloadCache::key(
+            let served = payload_cache.as_ref().and_then(|cache| {
+                unit.unit_candidates.iter().find_map(|unit_id| {
+                    cache.get(&compiler_cache::CompilerPayloadCache::key(
                         analysis_root,
-                        metadata_hash,
+                        unit_id,
                         &wrapper_hash,
-                        &options.data_flow_mode,
-                    )
-                });
-                let served = fetch_key.as_deref().and_then(|key| {
-                    payload_cache
-                        .as_ref()
-                        .and_then(|payload_cache| payload_cache.get(key))
-                });
-                if served.is_none() {
-                    debug_log(
-                        options.debug,
-                        format_args!(
-                            "pass=embedded-payload status=fetch-miss metadata={metadata_hash} \
-                             key={}",
-                            fetch_key.unwrap_or_default()
-                        ),
-                    );
-                }
-                match served {
-                    Some(payload) => {
-                        let path = emit_dir.join(&payload.file);
-                        fs::write(&path, payload.artifact_json.as_bytes())
-                            .with_context(|| format!("failed to write {}", path.display()))?;
-                        debug_log(
-                            options.debug,
-                            format_args!(
-                                "pass=embedded-payload package={} metadata={} fresh=true \
-                                 served=true",
-                                unit.package_name, metadata_hash
-                            ),
-                        );
-                    }
-                    None => missing.push(unit.clone()),
-                }
-            }
-        }
-        compiler_cache::note_rebuilds(missing.len());
-        if missing.is_empty() || attempts >= 3 {
-            if !missing.is_empty() {
+                        &settings,
+                    ))
+                })
+            });
+            let Some(payload) = served else {
                 debug_log(
                     options.debug,
                     format_args!(
-                        "pass=embedded-payload status=gave-up missing={} attempts={attempts}",
-                        missing.len()
+                        "pass=embedded-payload status=fetch-miss package={} candidates={}",
+                        unit.package_id,
+                        unit.unit_candidates.len()
                     ),
                 );
+                missing.push(unit.clone());
+                continue;
+            };
+            match (
+                payload.artifact_file_name(),
+                payload.artifact_json.as_deref(),
+            ) {
+                (Some(file), Some(json)) => {
+                    let path = emit_dir.join(file);
+                    fs::write(&path, json.as_bytes())
+                        .with_context(|| format!("failed to write {}", path.display()))?;
+                }
+                // A unit whose analysis found nothing stores no artifact.
+                (None, None) if payload.file.is_none() => {}
+                _ => {
+                    missing.push(unit.clone());
+                    continue;
+                }
             }
+            debug_log(
+                options.debug,
+                format_args!(
+                    "pass=embedded-payload package={} fresh=true served=true",
+                    unit.package_id
+                ),
+            );
+        }
+        compiler_cache::note_rebuilds(missing.len());
+        if missing.is_empty() || attempts >= 3 {
             store_emitted_payloads(
                 analysis_root,
                 options,
                 payload_cache.as_ref(),
                 &emit_dir,
                 &wrapper_hash,
+                &settings,
             );
-            break;
+            break missing;
         }
-        // Fresh but no payload: the narrowest tool that makes cargo run the
-        // wrapper for exactly those crates again is `cargo clean -p` in the
-        // embedded build directory.
+        // Fresh but nothing servable: the narrowest tool that makes cargo
+        // run the wrapper for exactly those units again is `cargo clean -p`
+        // in the embedded build directory. A package id spec names one
+        // package even where two versions of a crate share a name.
         let mut packages: Vec<&str> = missing
             .iter()
-            .map(|unit| unit.package_name.as_str())
+            .map(|unit| unit.clean_spec.as_str())
             .collect();
         packages.sort_unstable();
         packages.dedup();
@@ -1247,31 +1239,51 @@ fn collect_embedded_compiler_evidence(
                 String::from_utf8_lossy(&cleaned.stderr)
             ));
         }
-    }
+    };
 
     let mut merger = CompilerEvidenceMerger::default();
-    let mut found = false;
+    // The artifacts merge in file name order, so the merged evidence does
+    // not depend on the order the directory lists them in.
+    let mut artifacts = Vec::new();
     for entry in
         fs::read_dir(&emit_dir).with_context(|| format!("failed to read {}", emit_dir.display()))?
     {
-        let entry = entry?;
-        let path = entry.path();
+        let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            let artifact: CompilerEvidence = serde_json::from_str(&content)
-                .with_context(|| format!("failed to parse compiler artifact {}", path.display()))?;
-            found = true;
-            merger.merge(artifact);
+            artifacts.push(path);
         }
     }
-    if !found {
+    artifacts.sort();
+    for path in &artifacts {
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let artifact: CompilerEvidence = serde_json::from_str(&content)
+            .with_context(|| format!("failed to parse compiler artifact {}", path.display()))?;
+        merger.merge(artifact);
+    }
+    if artifacts.is_empty() {
         return Err(anyhow::anyhow!(
             "embedded compiler backend produced no artifacts in {}",
             emit_dir.display()
         ));
     }
-    Ok(merger.finish())
+    let mut evidence = merger.finish();
+    // Units still unserved after the rebuilds are named in the report, so
+    // a run that lost their evidence says so instead of looking complete.
+    for unit in &unserved {
+        evidence.diagnostics.push(rusi_schema::Diagnostic {
+            kind: "compiler-cache".to_string(),
+            message: format!(
+                "the compiler backend could neither serve nor rebuild the evidence of {}; \
+                 run with --no-cache for a full rebuild",
+                unit.package_id
+            ),
+            package_path: None,
+            file_path: None,
+            position: None,
+        });
+    }
+    Ok(evidence)
 }
 
 /// Runs the embedded `cargo check` once, with a JSON message stream on
@@ -1322,30 +1334,54 @@ fn run_embedded_cargo_check(
             wrapper.display()
         ),
     );
-    let output = command.stderr(Stdio::inherit()).output().with_context(|| {
+    // Cargo's progress and warnings reach the terminal only in debug runs;
+    // otherwise they are kept for the failure message. Stdout carries the
+    // JSON message stream either way.
+    if options.debug {
+        command.stderr(Stdio::inherit());
+    }
+    let output = command.output().with_context(|| {
         format!(
             "failed to run embedded compiler backend for {}",
             analysis_root.display()
         )
     })?;
     if !output.status.success() {
-        return Err(anyhow::anyhow!(
-            "embedded compiler backend failed for {}: {}",
-            analysis_root.display(),
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(if options.debug {
+            anyhow::anyhow!(
+                "embedded compiler backend failed for {}; see debug output above",
+                analysis_root.display()
+            )
+        } else {
+            anyhow::anyhow!(
+                "embedded compiler backend failed for {}: {}",
+                analysis_root.display(),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
     }
     Ok(output)
 }
 
 /// One unit cargo reported: the package it belongs to, whether it was
-/// fresh, the `-C metadata` hash its artifact file name carries, and the
-/// source path its target compiles.
+/// fresh, the identities its artifact paths allow, and the source path its
+/// target compiles.
 #[derive(Debug, Clone)]
 struct CargoUnit {
-    package_name: String,
+    /// Cargo's package id, for the debug log and the report.
+    package_id: String,
+    /// What `cargo clean -p` is given to rebuild the unit: the package id
+    /// when it is a package id spec, the package name otherwise.
+    clean_spec: String,
     fresh: bool,
-    metadata_hash: Option<String>,
+    /// The `rusi_schema::compiler_unit_id` values the unit's artifact paths
+    /// allow, most specific first. The wrapper names the unit by its output
+    /// directory and `-C extra-filename`; the paths show the directory, and
+    /// the suffix sits in the file name for a library (`libfoo-<hash>.rmeta`),
+    /// in the directory name for a build script under the older layout
+    /// (`build/foo-<hash>/build-script-build`), and nowhere when cargo gave
+    /// the unit a directory of its own and no suffix.
+    unit_candidates: Vec<String>,
     src_path: Option<String>,
 }
 
@@ -1370,9 +1406,7 @@ impl CargoUnit {
     }
 }
 
-/// Parses cargo's JSON message stream for the compiler-artifact units. The
-/// metadata hash comes from the artifact file name, which carries the
-/// `-C extra-filename` cargo derived from the same hash.
+/// Parses cargo's JSON message stream for the compiler-artifact units.
 fn parse_cargo_units(stdout: &[u8]) -> Vec<CargoUnit> {
     let mut units = Vec::new();
     for line in stdout.split(|byte| *byte == b'\n') {
@@ -1385,78 +1419,101 @@ fn parse_cargo_units(stdout: &[u8]) -> Vec<CargoUnit> {
         let package_id = message
             .get("package_id")
             .and_then(|value| value.as_str())
-            .unwrap_or_default();
-        // A package id is `source#name@version` for a registry or git
-        // package and `path+file:///dir/Name#version` for a path package,
-        // whose tail after the hash is a bare version: its name is the last
-        // path segment of the directory.
-        let (head, tail) = match package_id.split_once('#') {
-            Some((head, tail)) => (head, tail),
-            None => (package_id, ""),
-        };
-        let package_name = match tail.split_once('@') {
-            Some((name, _version)) => name.to_string(),
-            None => head
-                .rsplit('/')
-                .find(|segment| !segment.is_empty())
-                .unwrap_or(package_id)
-                .to_string(),
-        };
+            .unwrap_or_default()
+            .to_string();
         let fresh = message
             .get("fresh")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
-        let mut metadata_hash = None;
-        for filename in message
+        let first_file = message
             .get("filenames")
             .and_then(|value| value.as_array())
-            .into_iter()
-            .flatten()
-        {
-            let Some(name) = filename
-                .as_str()
-                .and_then(|name| Path::new(name).file_name().and_then(|name| name.to_str()))
-            else {
-                continue;
-            };
-            if let Some(hash) = rmeta_metadata_hash(name) {
-                metadata_hash = Some(hash);
-                break;
-            }
-        }
+            .and_then(|files| files.first())
+            .and_then(|value| value.as_str())
+            .map(Path::new);
+        let unit_candidates = first_file.map(unit_candidates).unwrap_or_default();
         let src_path = message
             .get("target")
             .and_then(|target| target.get("src_path"))
             .and_then(|value| value.as_str())
             .map(str::to_string);
         units.push(CargoUnit {
-            package_name,
+            clean_spec: clean_spec(&package_id),
+            package_id,
             fresh,
-            metadata_hash,
+            unit_candidates,
             src_path,
         });
     }
     units
 }
 
-/// The metadata hash in an artifact file name: `lib<name>-<hash>.rmeta`,
-/// where the dash-suffix is the `-C extra-filename` cargo derived from the
-/// same value it passes as `-C metadata`.
-fn rmeta_metadata_hash(file_name: &str) -> Option<String> {
-    let rest = file_name.strip_suffix(".rmeta")?;
-    let dash = rest.rfind('-')?;
-    let hash = &rest[dash + 1..];
-    (hash.len() >= 8 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_string())
+/// The `cargo clean -p` argument for a package id. Cargo reports package
+/// ids as package id specs (`registry+https://...#name@1.0.0`,
+/// `path+file:///dir#0.1.0`), which `-p` accepts and which name exactly
+/// one package; an id in the older `name version (source)` form gives its
+/// name.
+fn clean_spec(package_id: &str) -> String {
+    if package_id.contains('#') {
+        package_id.to_string()
+    } else {
+        package_id
+            .split_whitespace()
+            .next()
+            .unwrap_or(package_id)
+            .to_string()
+    }
 }
 
-/// Stores the payloads this run's wrapper wrote, one entry per crate, so a
-/// later run can serve them when cargo finds the crate fresh.
+/// The unit identities an artifact path allows, most specific first; see
+/// [`CargoUnit::unit_candidates`].
+fn unit_candidates(artifact: &Path) -> Vec<String> {
+    let Some(parent) = artifact.parent() else {
+        return Vec::new();
+    };
+    let out_dir = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let out_dir_text = out_dir.to_string_lossy();
+    let file_stem = artifact
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split('.').next());
+    let dir_name = parent.file_name().and_then(|name| name.to_str());
+    let mut suffixes: Vec<&str> = Vec::new();
+    for suffix in [
+        file_stem.and_then(hash_suffix),
+        dir_name.and_then(hash_suffix),
+        Some(""),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !suffixes.contains(&suffix) {
+            suffixes.push(suffix);
+        }
+    }
+    suffixes
+        .into_iter()
+        .map(|suffix| rusi_schema::compiler_unit_id(&out_dir_text, suffix))
+        .collect()
+}
+
+/// The `-<hex>` suffix cargo appends as `-C extra-filename`, with its dash,
+/// when `name` ends with one.
+fn hash_suffix(name: &str) -> Option<&str> {
+    let dash = name.rfind('-')?;
+    let hash = &name[dash + 1..];
+    (hash.len() >= 8 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(&name[dash..])
+}
+
+/// Stores the payloads this run's wrapper wrote, one entry per unit, so a
+/// later run can serve them when cargo finds the unit fresh.
 fn store_emitted_payloads(
     analysis_root: &Path,
     options: &DriverOptions,
     cache: Option<&compiler_cache::CompilerPayloadCache>,
     emit_dir: &Path,
     wrapper_hash: &str,
+    settings: &str,
 ) {
     let Some(cache) = cache else {
         return;
@@ -1467,13 +1524,6 @@ fn store_emitted_payloads(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(metadata_hash) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::to_string)
-        else {
-            continue;
-        };
         let Ok(content) = fs::read(&path) else {
             continue;
         };
@@ -1482,16 +1532,16 @@ fn store_emitted_payloads(
         };
         let key = compiler_cache::CompilerPayloadCache::key(
             analysis_root,
-            &metadata_hash,
+            &payload.unit,
             wrapper_hash,
-            &options.data_flow_mode,
+            settings,
         );
         cache.put(&key, &payload);
         debug_log(
             options.debug,
             format_args!(
-                "pass=embedded-payload metadata={} fresh=false stored={}",
-                metadata_hash,
+                "pass=embedded-payload unit={} fresh=false stored={}",
+                payload.unit,
                 content.len()
             ),
         );
@@ -3642,8 +3692,12 @@ mod tests {
     /// when the backend fell back to the stub, the way the sibling tests
     /// do, via the report's `compiler-source-evidence` diagnostic.
     fn embedded_report(root: &Path, data_flow_mode: &str) -> Option<String> {
-        let envelope =
-            run_driver(&driver_options(root, data_flow_mode, false)).expect("driver run succeeds");
+        embedded_report_with(&driver_options(root, data_flow_mode, false))
+    }
+
+    /// [`embedded_report`] for options other than the defaults.
+    fn embedded_report_with(options: &DriverOptions) -> Option<String> {
+        let envelope = run_driver(options).expect("driver run succeeds");
         if envelope.backend_kind != BACKEND_KIND_EMBEDDED {
             return None;
         }
@@ -3742,6 +3796,161 @@ mod tests {
 
     #[test]
     #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn changing_the_call_candidate_ceiling_rebuilds_the_crates() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-ceiling");
+        let cache = temp_dir("payload-ceiling-cache");
+        with_cache_dir(&cache, || {
+            let mut options = driver_options(&root, "security", false);
+            options.max_call_candidates = 2;
+            if embedded_report_with(&options).is_none() {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            }
+            options.max_call_candidates = 0;
+            compiler_cache::reset_counters();
+            let warm = embedded_report_with(&options);
+            let (served, _rebuilt, _stored) = compiler_cache::counters();
+            assert_eq!(
+                served, 0,
+                "the wrapper reads the ceiling, which cargo does not fingerprint"
+            );
+            // The same tree with the cache off, which clears the build
+            // directory and runs the wrapper on every crate.
+            let mut cold_options = options.clone();
+            cold_options.no_cache = true;
+            let cold = embedded_report_with(&cold_options);
+            assert_eq!(
+                warm, cold,
+                "the run after a ceiling change matches a cold run"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    /// A project whose crate has a build script and a path proc-macro
+    /// dependency, the two kinds of unit whose artifacts carry no hash in
+    /// the file name.
+    fn project_with_build_script_and_proc_macro(label: &str) -> PathBuf {
+        let root = temp_dir(label).join("app");
+        fs::create_dir_all(root.join("src")).expect("create src");
+        fs::create_dir_all(root.join("pm").join("src")).expect("create proc-macro src");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\npm = { path = \"pm\" }\n\n[workspace]\n",
+        )
+        .expect("write manifest");
+        fs::write(
+            root.join("build.rs"),
+            "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+        )
+        .expect("write build script");
+        fs::write(
+            root.join("src").join("lib.rs"),
+            "pub fn run(cmd: &str) {\n    let _ = std::process::Command::new(cmd).status();\n}\n",
+        )
+        .expect("write lib");
+        fs::write(
+            root.join("pm").join("Cargo.toml"),
+            "[package]\nname = \"pm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [lib]\nproc-macro = true\n",
+        )
+        .expect("write proc-macro manifest");
+        fs::write(
+            root.join("pm").join("src").join("lib.rs"),
+            "extern crate proc_macro;\nuse proc_macro::TokenStream;\n\
+             #[proc_macro]\npub fn same(input: TokenStream) -> TokenStream {\n    input\n}\n",
+        )
+        .expect("write proc-macro");
+        root
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn a_build_script_and_a_proc_macro_are_served_not_rebuilt() {
+        let _guard = test_guard();
+        let root = project_with_build_script_and_proc_macro("payload-build-script");
+        let cache = temp_dir("payload-build-script-cache");
+        with_cache_dir(&cache, || {
+            let Some(first) = embedded_report(&root, "security") else {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            };
+            compiler_cache::reset_counters();
+            let second = embedded_report(&root, "security");
+            let (served, rebuilt, stored) = compiler_cache::counters();
+            assert_eq!(second.as_deref(), Some(first.as_str()));
+            assert_eq!(
+                rebuilt, 0,
+                "every fresh unit is served: {served} served, {stored} stored"
+            );
+            assert!(
+                served >= 3,
+                "the lib, build script and proc-macro are served: {served}"
+            );
+        });
+        let _ = fs::remove_dir_all(root.parent().expect("temp root"));
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn turning_on_tests_after_a_run_without_them_matches_a_cold_run() {
+        let _guard = test_guard();
+        // A library with test-only code: with tests on, cargo checks the
+        // library and its test build, two units compiled from the same
+        // root, and the evidence of both is merged.
+        let root = temp_dir("payload-tests").join("lib");
+        fs::create_dir_all(root.join("src")).expect("create src");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[[test]]\nname = \"outside\"\npath = \"tests/outside.rs\"\n",
+        )
+        .expect("write manifest");
+        fs::write(
+            root.join("src").join("lib.rs"),
+            "pub fn shared() -> Option<String> {\n    std::env::var(\"SHARED\").ok()\n}\n\n\
+             #[cfg(test)]\nmod tests {\n    pub fn only_in_tests() -> Option<String> {\n        \
+             std::env::var(\"ONLY_IN_TESTS\").ok()\n    }\n\n    #[test]\n    \
+             fn reads() {\n        let _ = only_in_tests();\n        let _ = super::shared();\n    }\n}\n",
+        )
+        .expect("write lib");
+        fs::create_dir_all(root.join("tests")).expect("create tests");
+        fs::write(
+            root.join("tests").join("outside.rs"),
+            "#[test]\nfn outside() {\n    let _ = lib::shared();\n}\n",
+        )
+        .expect("write integration test");
+        let cache = temp_dir("payload-tests-cache");
+        with_cache_dir(&cache, || {
+            if embedded_report(&root, "security").is_none() {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            }
+            let mut options = driver_options(&root, "security", false);
+            options.include_tests = true;
+            let warm = embedded_report_with(&options).expect("embedded run");
+            assert!(
+                warm.contains("only_in_tests"),
+                "the test build's evidence is in the report"
+            );
+            let mut cold_options = options.clone();
+            cold_options.no_cache = true;
+            let cold = embedded_report_with(&cold_options).expect("embedded run");
+            assert_eq!(
+                warm, cold,
+                "a served library unit does not replace its test build's artifact"
+            );
+        });
+        let _ = fs::remove_dir_all(root.parent().expect("temp root"));
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
     fn a_changed_wrapper_clears_the_build_directory() {
         let _guard = test_guard();
         let root = fixture_copy("basic-app", "payload-wrapper");
@@ -3756,8 +3965,13 @@ mod tests {
             let marker = root
                 .join("target")
                 .join("rusi-embedded-build")
-                .join(".rusi-wrapper-hash");
-            fs::write(&marker, "0".repeat(64)).expect("corrupt wrapper hash");
+                .join(".rusi-build-settings");
+            let recorded = fs::read_to_string(&marker).expect("settings recorded");
+            let (settings, _wrapper) = recorded
+                .split_once("wrapper=")
+                .expect("the wrapper hash is recorded");
+            fs::write(&marker, format!("{settings}wrapper={}\n", "0".repeat(64)))
+                .expect("replace wrapper hash");
             compiler_cache::reset_counters();
             let (served, rebuilt, _stored) = {
                 let second = embedded_report(&root, "security");
