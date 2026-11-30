@@ -1,0 +1,55 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_ad1f8ed61e1b31::t_2e56cccb42bcbf 178,190-196,200-204,208-213,219-220,231,261,283-285,292,299-300,315,355-371,373-380
+  s_ad1f8ed61e1b31::t_afa54df7218b98 298,302-309
+  s_ad1f8ed61e1b31::t_26833bca52b5cd 293-297,301,348-353,372
+  s_ad1f8ed61e1b31::t_37d174d7a6d85b 182-189,197-199,205-207,310
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  s_ad1f8ed61e1b31::t_652f792c4710ac 1359-1363,1366
+  s_ad1f8ed61e1b31::t_be74725a4bc04f 3614-3618,3621-3622
+  s_ad1f8ed61e1b31::t_ba61958c402b33 4158,4205,4275,4606,4764
+  s_ad1f8ed61e1b31::t_453d1d6c05189b 3563-3568,3589,3609-3613,3619-3620,3623-3817
+  s_ad1f8ed61e1b31::t_0c108afd431e7d 46-49,62
+  s_ad1f8ed61e1b31::t_9078f30e121114 3454,3479,3525,3830,3891,3951,4006,4043,4091,4405,4450
+  s_ad1f8ed61e1b31::t_1ec4af7bda9ad4 1170,3569-3588,3590-3608
+  s_ad1f8ed61e1b31::t_fc5144d27e05bd 1369-1370
+  s_ad1f8ed61e1b31::t_482200116f4b22 1391-1404
+  s_ad1f8ed61e1b31::t_74342ee18d70aa 1148
+  s_ad1f8ed61e1b31::t_131a3f4a82ed05 28-29
+  s_ad1f8ed61e1b31::t_1ae173b7c92e4c 1179-1180,1389-1390,1493
+  s_ad1f8ed61e1b31::t_26833bca52b5cd 1174
+  s_ad1f8ed61e1b31::t_d443b041e8f557 1189
+  s_ad1f8ed61e1b31::t_784bf04c929935 3161,3164
+  s_ad1f8ed61e1b31::t_c0be87537994e0 1156-1160
+  s_ad1f8ed61e1b31::t_28c35b2a338422 1355-1357,1364-1365,1367-1368
+  s_ad1f8ed61e1b31::t_249bdb4a5ae7ea 1081,1084-1100,1105,1115-1128,1130-1147,1149-1155,1171-1173,1175-1178,1181-1188,1190-1275,1277-1287,1294,1296-1297,1307,1325-1354,1358,1371-1383,1385-1388,1405-1425,1427-1437,1439-1440,1442-1468,1470-1492,1494-1497
+  s_ad1f8ed61e1b31::t_1ed282002d3fe7 1129,1161-1169
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_ad1f8ed61e1b31::t_bf1e01075be4c0 936-958
+thirdparty/rusi/THREAT_MODEL.md
+  s_ad1f8ed61e1b31::t_bf1e01075be4c0 85-108
+thirdparty/rusi/crates/rusi-driver/src/compiler_cache.rs
+  s_ad1f8ed61e1b31::t_d443b041e8f557 115-117,129,139-173
+  s_ad1f8ed61e1b31::t_26833bca52b5cd 42-43,47,211,216
+  s_ad1f8ed61e1b31::t_4008f0f4610979 1-41,44-46,48-111,113-114,118-128,130-138,174-210,212-215,217-218
+  s_ad1f8ed61e1b31::t_d72d15a5679043 112
+thirdparty/rusi/crates/rusi-driver/Cargo.toml
+  s_ad1f8ed61e1b31::t_4008f0f4610979 16
+thirdparty/rusi/Cargo.lock
+  s_ad1f8ed61e1b31::t_23ffd3756693b2 391
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "19f4007fe660c03b81f35518d27c7250e7965647",
+  "prompts": {},
+  "sessions": {
+    "s_ad1f8ed61e1b31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_3d154f1e-f339-4279-b605-3da88c92f6da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
