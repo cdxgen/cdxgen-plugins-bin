@@ -78,7 +78,13 @@ use crate::PackageAnalysisPlan;
 /// Version 2 hashes the package's targets and an enumeration of its root
 /// directory instead of the files discovery chose, so the key exists before
 /// the module tree walk and a cache hit can skip the walk.
-pub(crate) const KEY_FORMAT_VERSION: u64 = 2;
+///
+/// Version 3 turns every entry stored before the expansion budgets (issue
+/// #255) and host-only planning into a miss: a stored value carries the
+/// per-file expansion work the budgets now derive their cuts from, and a
+/// package's analyzed files are no longer those of every platform, so an
+/// entry written by a build without these changes must not load.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 3;
 
 /// The domain the hashed bytes start with, so keys of other producers can
 /// never collide with these by accident.
