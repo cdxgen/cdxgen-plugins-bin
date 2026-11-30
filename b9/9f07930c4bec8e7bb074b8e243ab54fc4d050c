@@ -1,0 +1,29 @@
+thirdparty/rusi/THREAT_MODEL.md
+  s_9a841b6bccbee8::t_b7481c4cbe2447 122
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_9a841b6bccbee8::t_4e97205003c81e 1354-1363,1367,1488,3755-3762,3764,3769,3776-3777,3783
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  s_9a841b6bccbee8::t_bdfc39097b26e4 433-443
+thirdparty/rusi/crates/rusi-core/src/macro_expand/scope.rs
+  s_9a841b6bccbee8::t_8e167122cdc186 488-493,500-504
+thirdparty/rusi/crates/rusi-core/src/macro_expand/scope_tests.rs
+  s_9a841b6bccbee8::t_f33ee89465a359 892-929
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_9a841b6bccbee8::t_cced1afd36eddc 313-316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b99f07930c4bec8e7bb074b8e243ab54fc4d050c",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
