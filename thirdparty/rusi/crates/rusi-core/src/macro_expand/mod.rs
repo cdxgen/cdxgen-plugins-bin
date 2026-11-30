@@ -300,50 +300,71 @@ mod scope_tests;
 #[cfg(test)]
 mod tests;
 
-/// Which side of the analysis a file charges its expansion work to: the
-/// analyzed project's own budget, or the one the dependency packages share.
+/// Which budgets a file charges its expansion work to: the analyzed
+/// project's own, or the pair a dependency package charges, its own budget
+/// and the run-wide guard over the dependency packages together.
 ///
-/// The two sides sort apart in path order, so a side's cut is a function of
-/// that side's files alone. The discriminants index the per-side arrays the
-/// pass keeps its cuts in.
+/// Dependency files sit outside the analysis root and carry absolute paths,
+/// so they sort apart from the workspace's relative paths, and one package's
+/// files occupy one stretch of the dependency files' path order. Each
+/// budget's cut is therefore a function of that budget's files alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpansionScope {
     /// The analyzed project's own files.
-    Workspace = 0,
-    /// A dependency package's files.
-    Dependency = 1,
+    Workspace,
+    /// A dependency package's files. The slot indexes the per-package
+    /// budgets of one run, and every file of the package carries the same
+    /// slot.
+    Dependency { package_slot: usize },
 }
 
-impl ExpansionScope {
-    /// The ceiling this side's ledger carries.
+/// Which budget a charge ran against, for the diagnostic that names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpansionBudget {
+    /// The analyzed project's own ceiling.
+    Workspace,
+    /// One dependency package's ceiling.
+    Package,
+    /// The run-wide guard over the dependency packages.
+    Guard,
+}
+
+impl ExpansionBudget {
+    /// The ceiling the diagnostic names.
     pub(crate) fn ceiling(self) -> usize {
         match self {
             Self::Workspace => MAX_WORKSPACE_EXPANSION_WORK,
-            Self::Dependency => MAX_DEPENDENCY_EXPANSION_WORK,
+            Self::Package => MAX_PACKAGE_EXPANSION_WORK,
+            Self::Guard => MAX_DEPENDENCY_RUN_EXPANSION_WORK,
         }
     }
 }
 
-/// The result of charging expansion work against a side's ledger.
+/// The result of charging expansion work against a file's budgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpansionCharge {
-    /// The ledger still has room, so the expansion may be walked.
+    /// Every budget the file charges still has room, so the expansion may be
+    /// walked.
     Within,
-    /// The ledger passed its ceiling. The flag says whether this caller is
-    /// the first to see the crossing, so the diagnostic is emitted once.
-    Exhausted { reported: bool },
+    /// A budget was crossed, so the expansion stops. The flag says whether
+    /// this caller is the first to see the crossing, so the diagnostic is
+    /// emitted once.
+    Exhausted {
+        budget: ExpansionBudget,
+        reported: bool,
+    },
 }
 
 /// Expansion work spent so far in one analysis, shared by every thread that
 /// analyses a file.
 ///
-/// The per-file pass charges this ledger in whatever order the workers finish,
-/// so while it measures it carries no ceiling and only tells the workers when
-/// to stop claiming files: which invocations keep their expansions is decided
-/// afterwards from the per-file work in path order (see the side ceilings
-/// above). The repair pass builds ledgers that carry the ceiling again, one
-/// pre-charged with the work the files before the cut spent and one closed
-/// outright for the files after it.
+/// The per-file pass charges these ledgers in whatever order the workers
+/// finish, so while it measures them they carry no ceiling and only tell the
+/// workers when to stop claiming files: which invocations keep their
+/// expansions is decided afterwards from the per-file work in path order
+/// (see the budgets above). The repair pass builds ledgers that carry the
+/// ceilings again, pre-charged with the work the files before a cut spent,
+/// or closed outright for the files after it.
 #[derive(Debug)]
 pub(crate) struct WorkLedger {
     spent: std::sync::atomic::AtomicUsize,
@@ -403,11 +424,6 @@ impl WorkLedger {
             reported: std::sync::atomic::AtomicBool::new(true),
             ceiling,
         }
-    }
-
-    /// The work charged so far, including that of expansions still running.
-    pub(crate) fn spent(&self) -> usize {
-        self.spent.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn exhausted(&self) -> bool {

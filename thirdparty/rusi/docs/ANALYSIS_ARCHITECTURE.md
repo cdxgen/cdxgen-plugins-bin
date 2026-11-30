@@ -305,21 +305,38 @@ Four bounds keep an expansion finite, each with its own `macro` diagnostic: a ne
 depth of 128 expansions (rustc's default, raised to the crate's
 `#![recursion_limit]` up to 256), a budget of 50,000 transcribed tokens for everything one
 hand-written invocation produces (nested and sibling expansions together), 16,384
-iterations of one repetition, and a step budget of 250,000 for the matcher. Two
-further ceilings cap the work of many invocations together, each reported once:
-500,000 per source file, enforced while the file is analysed, and 2,000,000 per
-analysis (tokens produced plus a tenth of the matcher steps), so copies of one
-hostile macro cannot add up. The per-file pass claims files in path order under an
-unbounded ledger and records each file's expansion work; the first file whose
-running total in path order crosses the analysis ceiling marks the cut, and a repair
-pass re-analyses that file with whatever work is left before the line and the files
-after it without expansion. Which invocations keep their expansions is therefore a
-function of the input alone, not of the order the workers charge the ledger in. A
-run that stays under the ceiling expands exactly what it would without one. Workers
-stop claiming files once the ledger passes the ceiling, so the work spent past it is
-at most one file ceiling per worker, and only the cut file and the few files
-claimed past it are analysed twice; for the rest, the repair pass is their only
-analysis.
+iterations of one repetition, and a step budget of 250,000 for the matcher. The
+remaining ceilings cap the work of many invocations together, each reported once:
+500,000 per source file, enforced while the file is analysed; 2,000,000 for the
+analyzed project's own files; 4,000,000 per dependency package; and 256,000,000
+over the dependency packages together, as the last bound against a closure of
+many hostile packages (tokens produced plus a tenth of the matcher steps). Work
+is the tokens an expansion produces plus a tenth of the matcher steps it used.
+
+The workspace budget exists because dependency files carry absolute paths and
+workspace files relative ones, so the two sides sort apart in path order; a single
+run-wide ledger let a large dependency closure spend the whole budget before the
+first workspace file was charged, which dropped the analyzed project's own
+expansions (issue #255). The per-package budget exists so that a package's result
+depends only on the package and its macro sources, not on which other packages
+share the run; the largest per-package total the measurements in that issue
+produced was 1,253,033 units (rustix 1.1.3 in the axum closure), so 4,000,000
+leaves real crates a factor of three, and real code was never near the ceiling:
+the workspace stays under 230,000 units on every corpus project, and no corpus
+package crosses its own budget.
+
+Every run-wide budget is applied in path order. The per-file pass claims files in
+path order under unbounded measurement ledgers and records each file's expansion
+work; the first file whose running total crosses a budget marks that budget's
+cut, and a repair pass re-analyses that file with whatever work is left before
+the line and the files after it without expansion. Which invocations keep their
+expansions is therefore a function of the input alone, not of the order the
+workers charge the ledgers in. A run that stays under a budget expands exactly
+what it would without one. A file claimed after its budgets have crossed is
+analysed without expansion right away, which is the result its repair would
+produce, so the work spent past a ceiling is at most one file ceiling per worker,
+the files in flight at that moment. Workers stop claiming files once every budget
+has crossed.
 Source that nests groups more than 64 deep is not read. No input is meant to make
 the module panic: it avoids `unwrap`, `expect`, direct identifier construction and
 unchecked indexing on data that comes from the source.
@@ -459,20 +476,20 @@ pointer held in data, and a global read through a path rather than a bare name.
 The functions these would reach have no body in this mode and no edge into them,
 where a run that lowered every body had the body and still no edge. Tests pin each.
 
-The expansion budget does not change. Section 3.5 describes how the analysis-wide
-ceiling is applied from per-file sums in path order, with a repair pass for the
-file where it is crossed. The item stage walks function bodies and expands the
+The expansion budgets do not change. Section 3.5 describes how each budget is
+applied from per-file sums in path order, with a repair pass for the file where
+it is crossed. The item stage walks function bodies and expands the
 macros in them exactly as the analysis with bodies does (only the lowering into
 operations is switched off), so its per-file expansion work, and therefore the
-cut, are what the analysis with bodies would compute, apart from the macros
+cuts, are what the analysis with bodies would compute, apart from the macros
 inside `static` initializers, which only the lowering expands. The stage keeps
-the table state each file was analysed with: files before the cut under the
-table the pass was given, the cut file under the table charged with the work
-before it, and files after it under the table that expands nothing. A file read
+the table state each file was analysed with: files a budget did not cut under the
+table the pass was given, a cut file under the table charged with the work
+before it, and files after a cut under the table that expands nothing. A file read
 again is analysed under that state, so it expands the invocations it expanded the
 first time and its bodies come out as they would from one pass. The macro
 invocations inside the bodies of unreached functions were charged in the item
-stage too, so the ceiling sees them. The one difference is the budget the
+stage too, so the budgets see them. The one difference is the budget the
 initializers of `static` items spend, which is charged to a file only when it is
 lowered with bodies.
 
@@ -517,11 +534,12 @@ Two facts about their content still belong to the key and the loader rather
 than to the boundary. A package's analyzed files can be shaped by the macro
 definitions of the other packages in the run, because the scope table a file
 expands against holds every analyzed crate's definitions, so a key over one
-package has to cover its dependency closure. And the analysis-wide expansion
-ceiling (section 3.5) is applied in path order over every file of the run, so
-which of a file's invocations kept their expansions embeds the cut decision of
-the run that produced the value. Real input stays far under that ceiling; it
-exists to bound hostile input.
+package has to cover its dependency closure. And the expansion budgets
+(section 3.5) refuse a package whose own budget was exhausted, because which
+of its invocations kept their expansions then embeds the cut decision of the
+run that produced the value. A package under its own budget keeps every
+expansion whatever the other packages of the run spent, so its value depends
+only on the package and its closure.
 
 Some fields hold paths as the producing run spelled them: the absolute path of
 each `DiscoveredFile` and of each `ModuleTreeNote`, and every file path string
@@ -609,16 +627,16 @@ roots discovery walks and which crate each file belongs to, so a manifest
 that gains a target or moves a `[lib] path` moves the key even when the
 files on disk do not change.
 
-The run-wide macro expansion ceiling (section 3.5) is deliberately not
-covered. The cut is a function of the whole run's file list in path order,
-which is run-wide state a per-package key cannot carry without giving up
-per-package reuse. The loader keeps a stored value from pinning one run's
-cut: the loaded results charge their recorded expansion work to the same
-ledger a fresh analysis charges, the cut lands where the loading run's own
-work puts it, and a stored package whose files the loading run cut is
-analyzed again by the repair pass, exactly as a run without the cache would
-analyze it (section 3.7.2). The store refuses values that embed a cut; see
-section 3.7.2.
+The expansion budgets (section 3.5) are deliberately not covered. A cut is a
+function of the file list of the budget it crossed in path order, which is
+run-wide state a per-package key cannot carry without giving up per-package
+reuse. The loader keeps a stored value from pinning one run's cut: the loaded
+results charge their recorded expansion work to the same ledgers a fresh
+analysis charges, a cut lands where the loading run's own work puts it, and a
+stored package whose files a budget of the loading run cuts is analyzed again
+by the repair pass, exactly as a run without the cache would analyze it
+(section 3.7.2). The store refuses values that embed a cut; see section
+3.7.2.
 
 Nothing else the run reads reaches the key: `rustc --version` and
 `cargo --version` inform report metadata only, `RUST_MIN_STACK` and
@@ -662,18 +680,21 @@ loaded `AnalyzedFile`s for the analysis; a miss walks, analyzes, and stores.
 
 The loaded analyzed results take their files' places inside the per-file
 analysis pass rather than beside it. Each one charges its recorded expansion
-work to the ledger the pass already keeps, so the analysis-wide ceiling and
-its repair pass (section 3.6) land on exactly the file where a run without
-the cache would put them, and a stored value cannot flatten the cut: a file
-the ceiling cuts is analyzed again from source by the repair pass whether a
+work to the claim ledgers the pass already keeps, so every budget and its
+repair pass (section 3.6) land on exactly the file where a run without
+the cache would put them, and a stored value cannot flatten a cut: a file
+a budget cuts is analyzed again from source by the repair pass whether a
 value was loaded for it or not. What may be stored follows from that. A
-value whose file sits at or after the run's cut carries the cut's evidence
-(the cut file's recorded work is the remainder before the line, the files
-after it record almost none), and loading it would put a wrong number into
-another run's cut, so such packages are not stored; a value whose files all
-sort before the cut keeps the expansions a run without the ceiling would
-give it, and the loading run re-derives its own cut from the recorded work.
-A package with a failed read or parse stores nothing, because the failure
+package under its own budget keeps the expansions a run without a budget
+would give it, and its value no longer depends on the other packages of the
+storing run, so it is stored. A package whose own budget was exhausted
+carries the cut's evidence (the cut file's recorded work is the remainder
+before the line, the files after it record almost none), and loading it would
+put a wrong number into another run's budget, so such packages are not
+stored. The same goes for a package whose files sit at or after the cut of
+the run-wide guard, where every dependency expands nothing; the guard moves
+only when dozens of hostile packages are analysed at once. A package with a
+failed read or parse stores nothing, because the failure
 is a diagnostic of the run and a stored value without it would let the next
 run report less.
 

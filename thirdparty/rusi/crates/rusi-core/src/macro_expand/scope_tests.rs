@@ -819,3 +819,73 @@ fn definitions_with_unreadable_bodies_are_skipped_not_fatal() {
         "workspace app:src/lib.rs:2"
     );
 }
+
+#[test]
+fn a_packages_budget_crosses_without_moving_the_other_packages_or_the_workspace() {
+    let ledgers = ExpansionLedgers::with_package_count(2);
+    let one = ExpansionScope::Dependency { package_slot: 0 };
+    let other = ExpansionScope::Dependency { package_slot: 1 };
+    let workspace = ExpansionScope::Workspace;
+    // One hostile package over its own budget exhausts itself and moves the
+    // run-wide guard nothing else can feel yet.
+    assert_eq!(
+        ledgers.charge_expansion(one, MAX_PACKAGE_EXPANSION_WORK),
+        ExpansionCharge::Within
+    );
+    assert_eq!(
+        ledgers.charge_expansion(one, 1),
+        ExpansionCharge::Exhausted {
+            budget: ExpansionBudget::Package,
+            reported: true
+        }
+    );
+    assert!(ledgers.exhausted(one));
+    assert!(
+        !ledgers.exhausted(other),
+        "a sibling package keeps its budget"
+    );
+    assert!(
+        !ledgers.exhausted(workspace),
+        "the workspace keeps its budget"
+    );
+
+    // The guard moves only when many hostile packages push the run-wide
+    // total past it. Sixty-four packages filled to their own budgets reach
+    // the guard's ceiling exactly, and the next package's first unit is the
+    // guard's to refuse.
+    let hostile = ExpansionLedgers::with_package_count(
+        MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK + 1,
+    );
+    for package_slot in 0..(MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK) {
+        assert_eq!(
+            hostile.charge_expansion(
+                ExpansionScope::Dependency { package_slot },
+                MAX_PACKAGE_EXPANSION_WORK
+            ),
+            ExpansionCharge::Within,
+            "package {package_slot} stays under its own budget"
+        );
+        assert!(
+            !hostile.exhausted(ExpansionScope::Dependency { package_slot }),
+            "package {package_slot} is not exhausted"
+        );
+    }
+    assert_eq!(
+        hostile.charge_expansion(
+            ExpansionScope::Dependency {
+                package_slot: MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK
+            },
+            1
+        ),
+        ExpansionCharge::Exhausted {
+            budget: ExpansionBudget::Guard,
+            reported: true
+        }
+    );
+    assert!(
+        hostile.exhausted(ExpansionScope::Dependency {
+            package_slot: MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK
+        }),
+        "the guard stops a package whose own budget still has room"
+    );
+}
