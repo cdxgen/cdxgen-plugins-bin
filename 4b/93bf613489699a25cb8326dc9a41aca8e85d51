@@ -1,0 +1,20 @@
+thirdparty/rusi/crates/rusi-core/src/package_key.rs
+  s_ad1f8ed61e1b31::t_16d7e60d756c20 81-86
+  s_ad1f8ed61e1b31::t_f9a546ef5af4cc 87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b93bf613489699a25cb8326dc9a41aca8e85d51",
+  "prompts": {},
+  "sessions": {
+    "s_ad1f8ed61e1b31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_3d154f1e-f339-4279-b605-3da88c92f6da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
