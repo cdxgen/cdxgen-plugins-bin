@@ -1,0 +1,29 @@
+thirdparty/rusi/THREAT_MODEL.md
+  s_9a841b6bccbee8::t_d8b75089067b0d 89-90,95-97,105-110
+thirdparty/rusi/crates/rusi-driver/src/compiler_cache.rs
+  s_9a841b6bccbee8::t_805dced483ad5f 1-3,5-13,16-21,34,36-39,42-58,88-90,97,101,132,134-138,202-203,208-213,219-221,225-249
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  s_9a841b6bccbee8::t_bb6c9b9b5dd8cc 1088-1094,1096-1101,1104,1119-1120,1123,1134-1136,1138,1142-1144,1146,1148-1152,1156-1158,1161-1178,1180-1189,1196,1198,1200-1203,1206,1242,1245-1247,1251,1253,1256-1264,1270-1286,1337-1343,1350-1361,1367-1368,1371-1375,1377-1384,1409,1422-1423,1428,1431-1434,1441-1442,1444,1451-1505,1508-1509,1516,1535,1537,1543-1544,3695-3700,3797-3951,3968-3974
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_9a841b6bccbee8::t_795b1d069b6578 178,182-198,200-207,210-214,223-224,235,265,288,296-302,305-307,314,329-362,365,369,375-377
+thirdparty/rusi/crates/rusi-schema/src/lib.rs
+  s_9a841b6bccbee8::t_6b52d7987b6c10 10-19
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_9a841b6bccbee8::t_5ec974ff82d2fb 940-941,943-967,975-978,980
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "76d8c5d9b98b468a9df6217a0dbb2d0ee1cfd7ae",
+  "prompts": {},
+  "sessions": {
+    "s_9a841b6bccbee8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d6317d63-6d3e-4df0-bcaa-98ab71527b87",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
