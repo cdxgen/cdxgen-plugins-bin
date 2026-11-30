@@ -933,6 +933,29 @@ note to the merged report even where the compiler had expanded those bodies. Not
 about macro bodies are left out for the files the compiler payload covers, and
 kept for the files it did not reach, for example a crate whose compilation failed.
 
+### 4.8 The compiler payload cache
+
+The wrapper writes, beside every artifact, a payload copy under the crate's
+`-C metadata` hash, and the driver keeps those payloads in the same
+`packages/` directory as the dependency package cache (section 3.7.2),
+under a key that hashes the analyzed project's canonical path, the crate's
+metadata hash, the wrapper binary's content hash and the data-flow mode.
+When cargo finds a crate fresh and skips the wrapper, the driver serves the
+crate's artifact from the store; a fresh crate whose payload is missing or
+unreadable is rebuilt with `cargo clean -p` and the check re-runs, never
+silently left out of the report.
+
+What cargo's fingerprint covers was measured, not assumed (cargo 1.93,
+`cargo check --message-format=json`, a two-crate workspace, fresh counts
+read from the JSON stream and the wrapper's own invocation log): changing
+the wrapper binary, even in place, rebuilt every unit (0 fresh, the
+wrapper ran on every crate), so cargo tracks the wrapper and the driver
+need not interpose; changing `RUSI_DATA_FLOW_MODE` left every unit fresh,
+so the mode is not covered, and the driver records the mode and the
+wrapper hash in the embedded build directory and clears the directory when
+the mode changed, when the wrapper hash changed, or when the cache is off
+(`--no-cache`, `RUSI_NO_CACHE`), which needs the wrapper's own artifacts.
+
 ## 5. How the fixpoints converge
 
 Both backends reach fixpoints at two levels, over a function's control flow and over the

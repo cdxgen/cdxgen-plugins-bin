@@ -388,6 +388,7 @@ dependencies = [
  "rusi-schema",
  "serde",
  "serde_json",
+ "sha2",
  "syn",
 ]
 

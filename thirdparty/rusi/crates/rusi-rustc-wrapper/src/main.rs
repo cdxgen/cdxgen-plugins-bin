@@ -175,15 +175,49 @@ fn block_terminator<'a, 'tcx>(
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let mut callbacks = WrapperCallbacks::from_env();
+    callbacks.metadata_hash = compiler_metadata_hash(&args);
     run_compiler(args.get(1..).unwrap_or(&[]), &mut callbacks);
 }
 
-#[derive(Debug, Clone)]
+/// The hash cargo derives for this crate, which keys the payload the
+/// driver keeps between runs. The driver can only see the artifact file
+/// names, whose suffix is `-C extra-filename`, so that is the hash this
+/// reads, falling back to `-C metadata` when no filename is set (cargo
+/// 1.93 passes different values for the two: the filename hash is the one
+/// both sides of the cache can agree on). Cargo gives every crate a hash;
+/// a missing one only means no payload is written and the crate is rebuilt
+/// whenever its artifact is needed again.
+fn compiler_metadata_hash(args: &[String]) -> Option<String> {
+    let mut minus_c = false;
+    let mut metadata = None;
+    let mut extra_filename = None;
+    for arg in args {
+        if minus_c {
+            if let Some(hash) = arg.strip_prefix("metadata=") {
+                metadata = Some(hash.to_string());
+            } else if let Some(filename) = arg.strip_prefix("extra-filename=") {
+                extra_filename = filename.strip_prefix('-').map(str::to_string);
+            }
+            minus_c = false;
+        } else if arg == "-C" {
+            minus_c = true;
+        } else if let Some(hash) = arg.strip_prefix("-Cmetadata=") {
+            metadata = Some(hash.to_string());
+        } else if let Some(filename) = arg.strip_prefix("-Cextra-filename=") {
+            extra_filename = filename.strip_prefix('-').map(str::to_string);
+        }
+    }
+    extra_filename.or(metadata)
+}
+
+#[derive(Debug, Clone, Default)]
 struct WrapperCallbacks {
     emit_dir: Option<PathBuf>,
     analysis_root: Option<PathBuf>,
     data_flow_mode: String,
     debug: bool,
+    /// The `-C metadata` hash of the crate this process compiles.
+    metadata_hash: Option<String>,
 }
 
 impl WrapperCallbacks {
@@ -194,6 +228,7 @@ impl WrapperCallbacks {
             data_flow_mode: std::env::var("RUSI_DATA_FLOW_MODE")
                 .unwrap_or_else(|_| "security".to_string()),
             debug: std::env::var_os("RUSI_DEBUG").is_some(),
+            metadata_hash: None,
         }
     }
 
@@ -223,6 +258,7 @@ impl Callbacks for WrapperCallbacks {
             return Compilation::Continue;
         }
         let emit_dir = self.emit_dir.clone().expect("emit dir present");
+        let metadata_hash = self.metadata_hash.clone();
         let analysis_root = self.analysis_root.clone().expect("analysis root present");
         let crate_path = local_crate_source_path(tcx);
         if !data_flow_mode_collects_external_bodies(&self.data_flow_mode)
@@ -244,17 +280,39 @@ impl Callbacks for WrapperCallbacks {
             );
             return Compilation::Continue;
         }
-        if let Err(error) = collect_and_write_artifact(tcx, &analysis_root, &emit_dir, self.debug) {
+        if let Err(error) =
+            collect_and_write_artifact(tcx, &analysis_root, &emit_dir, metadata_hash, self.debug)
+        {
             eprintln!("rusi wrapper failed: {error:#}");
         }
         Compilation::Continue
     }
 }
 
+/// The payload the driver keeps between runs, beside the artifact it
+/// merges: the artifact's JSON text, exactly as it was written, and the
+/// name it was written under, keyed by the crate's metadata hash. The rest
+/// of the key, the wrapper's content hash and the data-flow mode, is the
+/// driver's. The text is kept verbatim so a served artifact merges as the
+/// bytes the wrapper wrote, not as a re-encoding of them.
+#[derive(serde::Serialize)]
+struct StoredPayload<'a> {
+    file: &'a str,
+    artifact_json: &'a str,
+}
+
+/// The owned form the driver decodes from the store.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredPayloadOwned {
+    file: String,
+    artifact: CompilerEvidence,
+}
+
 fn collect_and_write_artifact(
     tcx: TyCtxt<'_>,
     analysis_root: &Path,
     emit_dir: &Path,
+    metadata_hash: Option<String>,
     debug: bool,
 ) -> Result<()> {
     let (analysis_root, emit_dir) = prepare_emit_dir(analysis_root, emit_dir)?;
@@ -287,18 +345,39 @@ fn collect_and_write_artifact(
             output_path.display()
         ),
     );
-    // Stream the artifact into a buffered writer rather than building the
-    // whole pretty-printed JSON as a `String` first: the artifact holds the
-    // per-crate evidence, and the extra copy of it peaked beside the
-    // collector's own structures.
-    let file = fs::File::create(&output_path)
-        .with_context(|| format!("failed to create {}", output_path.display()))?;
-    let mut writer = BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, &artifact)
+    // The artifact's JSON text is produced once and used for both writes:
+    // the artifact file and the payload copy, so a served payload merges
+    // as the same bytes the wrapper wrote.
+    let artifact_json = serde_json::to_string_pretty(&artifact)
+        .with_context(|| format!("failed to encode {}", output_path.display()))?;
+    fs::write(&output_path, &artifact_json)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
-    writer
-        .flush()
-        .with_context(|| format!("failed to flush {}", output_path.display()))?;
+    // The payload copy lives in a subdirectory, which the driver's merge
+    // does not enter: it reads the top-level artifacts only.
+    if let Some(metadata_hash) = metadata_hash {
+        let file_name = output_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow::anyhow!("the artifact name is not unicode"))?;
+        let payloads = emit_dir.join("payloads");
+        fs::create_dir_all(&payloads)
+            .with_context(|| format!("failed to create {}", payloads.display()))?;
+        let payload_path = payloads.join(format!("{metadata_hash}.json"));
+        let payload = fs::File::create(&payload_path)
+            .with_context(|| format!("failed to create {}", payload_path.display()))?;
+        serde_json::to_writer(
+            &payload,
+            &StoredPayload {
+                file: file_name,
+                artifact_json: &artifact_json,
+            },
+        )
+        .with_context(|| format!("failed to write {}", payload_path.display()))?;
+        debug_log(
+            debug,
+            format_args!("pass=rustc-wrapper-payload path={}", payload_path.display()),
+        );
+    }
     Ok(())
 }
 
