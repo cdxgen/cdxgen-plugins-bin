@@ -118,6 +118,14 @@ pub struct AnalyzeOptionsInput {
     /// Run without the dependency package cache: no reads, no writes, no
     /// sweep. Set by `--no-cache`, or by a non-empty `RUSI_NO_CACHE`.
     pub no_cache: bool,
+    /// Plan every platform's packages in a `--deps` run, not only the host's.
+    ///
+    /// Cargo resolves one dependency graph per platform, and a lockfile
+    /// usually carries packages the host build never compiles (windows-sys
+    /// on macOS, say), which the analysis would otherwise read and expand
+    /// for nothing. The default asks `cargo metadata` for the host's graph
+    /// with `--filter-platform`; this flag keeps every locked platform.
+    pub all_platforms: bool,
 }
 
 /// Default ceiling on edges emitted per ambiguous call site.
@@ -142,6 +150,7 @@ impl Default for AnalyzeOptionsInput {
             max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             include_dependencies: false,
             no_cache: false,
+            all_platforms: false,
         }
     }
 }
@@ -1332,7 +1341,30 @@ fn analyze_on_this_thread(
         options.debug,
         format_args!("pass=metadata root={}", analysis_root.display()),
     );
-    let metadata = load_metadata(&analysis_root)?;
+    // A --deps run plans the packages the host build uses: cargo resolves
+    // one dependency graph per platform, and a lockfile usually carries
+    // packages this host never compiles. Platform selection is cargo's own
+    // logic, so the run asks it, through --filter-platform, rather than
+    // re-walking the resolve graph against the cfg set. A cargo too old to
+    // read the flag falls back to the unfiltered graph, which is the
+    // --all-platforms behaviour, with a note in the debug log.
+    let platform_filter = (!options.all_platforms && options.include_dependencies)
+        .then(host_triple)
+        .flatten();
+    let metadata = match load_metadata(&analysis_root, platform_filter.as_deref()) {
+        Ok(metadata) => metadata,
+        Err(error) if platform_filter.is_some() => {
+            debug_log(
+                options.debug,
+                format_args!(
+                    "pass=metadata platforms=all reason={error}; the installed cargo may not \
+                     read --filter-platform"
+                ),
+            );
+            load_metadata(&analysis_root, None)?
+        }
+        Err(error) => return Err(error),
+    };
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref());
     let mut diagnostics = Vec::new();
@@ -1442,6 +1474,11 @@ fn analyze_on_this_thread(
             include_tests: options.include_tests,
             max_call_candidates: options.max_call_candidates,
             max_dep_call_candidates: on_demand_bodies.then_some(options.max_dep_call_candidates),
+            platforms: if options.all_platforms {
+                "all".to_string()
+            } else {
+                "host".to_string()
+            },
         },
         modules: package_contexts
             .iter()
@@ -2453,10 +2490,22 @@ fn merge_data_flow_evidence(
     }
 }
 
-fn load_metadata(dir: &Path) -> Result<Metadata> {
+fn load_metadata(dir: &Path, filter_platform: Option<&str>) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
+    if let Some(triple) = filter_platform {
+        command.other_options(vec!["--filter-platform".to_string(), triple.to_string()]);
+    }
     command.exec().context("cargo metadata failed")
+}
+
+/// The host target triple, as `rustc -vV` reports it, which
+/// `cargo metadata --filter-platform` reads. `None` when `rustc` cannot be
+/// asked, in which case the run plans every platform rather than guessing.
+fn host_triple() -> Option<String> {
+    capture_command_output("rustc", &["-vV"])
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::to_string))
 }
 
 /// Build a map of HTTP framework crate name → purl, looking up resolved
@@ -24495,6 +24544,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -24525,7 +24575,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
             custom_data_flow_patterns: None,
             include_tests: false,
             debug: false,
-            }
+            all_platforms: false,
+        }
     }
 
     #[test]
@@ -24677,7 +24728,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
             custom_data_flow_patterns: None,
             include_tests: false,
             debug: false,
-            };
+            all_platforms: false,
+        };
         let compiler_payload = CompilerBackendPayload {
             rustc_version: Some("rustc 1.101.0-nightly (2d20b42b8 2026-11-04)".to_string()),
             cargo_version: Some("cargo 1.101.0-nightly (0f8bc8e7a 2026-10-30)".to_string()),
@@ -24869,6 +24921,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -25240,6 +25293,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -26644,6 +26698,75 @@ pub fn channel_sender() {
             &[("env", "network-request", "request_query")],
             &[("network-request", "channel_sender")],
         );
+    }
+    /// A workspace with one target-specific dependency per platform family.
+    fn fixture_with_target_dependencies(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        for (directory, package) in [("win-dep", "win-dep"), ("unix-dep", "unix-dep")] {
+            let dep = root.join(directory);
+            fs::create_dir_all(dep.join("src")).expect("create dependency src");
+            fs::write(
+                dep.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\
+                     \n\n[workspace]\n"
+                ),
+            )
+            .expect("write dependency manifest");
+            fs::write(dep.join("src").join("lib.rs"), "pub fn platform_dep() {}\n")
+                .expect("write dependency source");
+        }
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [target.'cfg(windows)'.dependencies]\nwin-dep = { path = \"../win-dep\" }\n\n\
+             [target.'cfg(unix)'.dependencies]\nunix-dep = { path = \"../unix-dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(app.join("src").join("lib.rs"), "pub fn app() {}\n").expect("write app source");
+        app
+    }
+
+    #[test]
+    fn a_target_specific_dependency_is_planned_for_the_host_or_on_all_platforms() {
+        let root = fixture_with_target_dependencies("target-specific-planning");
+        let planned = |report: &rusi_schema::Report, package: &str| {
+            report.packages.iter().any(|entry| entry.name == package)
+        };
+        let host_report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("host analysis succeeds");
+        assert_eq!(host_report.options.platforms, "host");
+        // The dependency of the host's platform family is planned, the other
+        // family's is not.
+        assert_eq!(planned(&host_report, "unix-dep"), cfg!(unix));
+        assert_eq!(planned(&host_report, "win-dep"), cfg!(windows));
+        let all_report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            all_platforms: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("all-platforms analysis succeeds");
+        assert_eq!(all_report.options.platforms, "all");
+        assert!(
+            planned(&all_report, "unix-dep"),
+            "all platforms plans unix-dep"
+        );
+        assert!(
+            planned(&all_report, "win-dep"),
+            "all platforms plans win-dep"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A workspace pair over the same dependency directory: one app depends

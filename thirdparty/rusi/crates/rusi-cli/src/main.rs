@@ -158,6 +158,15 @@ struct AnalysisArgs {
     #[arg(
         long,
         default_value_t = false,
+        help = "Plan every platform's packages a --deps run resolves, not only the host's. By \
+                default the run analyzes the packages the host build uses, which skips crates \
+                other platforms pull in (windows-sys on macOS, say). The compiler backend \
+                always builds for the host"
+    )]
+    all_platforms: bool,
+    #[arg(
+        long,
+        default_value_t = false,
         help = "Print analysis progress to stderr"
     )]
     debug: bool,
@@ -413,6 +422,7 @@ fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) ->
         max_dep_call_candidates: args.max_dep_call_candidates,
         include_dependencies: args.deps,
         no_cache: args.no_cache,
+        all_platforms: args.all_platforms,
     };
     apply_modeling(&mut options, scope, &args.modeling)?;
     if options.backend == BACKEND_COMPILER {
@@ -598,6 +608,7 @@ mod tests {
         run_analysis_command(
             AnalysisArgs {
                 deps: false,
+                all_platforms: false,
                 max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
                 max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: vec![fixture_path("basic-app")],
@@ -654,6 +665,7 @@ mod tests {
         run_analysis_command(
             AnalysisArgs {
                 deps: false,
+                all_platforms: false,
                 max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
                 max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
                 dir: vec![fixture_path("basic-app")],

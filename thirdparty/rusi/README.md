@@ -91,6 +91,19 @@ from the file path and a `module-resolution` diagnostic, so nothing is silently
 dropped. Module files are only followed inside the package directory: a
 `#[path]` attribute or symlink pointing outside it is skipped and reported.
 
+By default a `--deps` run plans only the packages the host build uses: cargo
+resolves one dependency graph per platform, and a lockfile usually carries
+packages this host never compiles (windows-sys, wasi, and their kin on a macOS
+or Linux host), which would be read and expanded for nothing. The run asks
+`cargo metadata` for the host's graph with `--filter-platform`, using the host
+triple `rustc -vV` reports, so platform selection stays cargo's own logic.
+`--all-platforms` on `analyze` and `cryptos` keeps every locked platform, the
+behaviour of releases before host-only planning; the report's `options`
+section names the choice in its `platforms` field, `host` or `all`. A cargo
+too old to read `--filter-platform` falls back to the unfiltered graph, with
+a note in the `--debug` log. The compiler backend always builds for the host,
+so the flag does not change what it compiles.
+
 ### Compiler backend
 
 The optional `compiler` backend uses an embedded nightly `rustc` wrapper and MIR/HIR-derived evidence. It can add:

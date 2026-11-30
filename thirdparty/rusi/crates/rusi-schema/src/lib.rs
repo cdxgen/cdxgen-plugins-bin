@@ -332,6 +332,17 @@ pub struct AnalysisOptions {
     /// (`--deps --dataflow security-deps`), the one mode that has such sites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_dep_call_candidates: Option<usize>,
+    /// Which platform's packages a `--deps` run plans: `host` covers only
+    /// what the host build uses (the default), `all` covers every platform
+    /// the lockfile resolves (`--all-platforms`). Reports written before the
+    /// field existed planned every platform, so it defaults to `all` on
+    /// read.
+    #[serde(default = "default_platforms")]
+    pub platforms: String,
+}
+
+fn default_platforms() -> String {
+    "all".to_string()
 }
 
 fn default_max_call_candidates() -> usize {

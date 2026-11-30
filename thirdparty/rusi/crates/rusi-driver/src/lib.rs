@@ -3113,6 +3113,7 @@ mod tests {
             include_tests: true,
             debug: false,
             no_cache: false,
+            all_platforms: false,
         };
         let driver_options = DriverOptions::from_analyze_options(&options);
         assert_eq!(driver_options.analysis_root, options.dir);
