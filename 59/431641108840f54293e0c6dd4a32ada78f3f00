@@ -1,0 +1,26 @@
+thirdparty/rusi/crates/rusi-core/src/module_tree.rs
+  s_ad1f8ed61e1b31::t_f83c185e5f8e43 736-751
+thirdparty/rusi/crates/rusi-core/src/cfg.rs
+  s_ad1f8ed61e1b31::t_8e0c1321dcab6d 512-554,996
+  s_ad1f8ed61e1b31::t_7931b58c5d02d0 974-995
+  s_ad1f8ed61e1b31::t_7e67fb84ef9b41 973
+  s_ad1f8ed61e1b31::t_7ed607db8053b0 997-999
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_ad1f8ed61e1b31::t_909cd75514102b 26702-26777
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "59431641108840f54293e0c6dd4a32ada78f3f00",
+  "prompts": {},
+  "sessions": {
+    "s_ad1f8ed61e1b31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_3d154f1e-f339-4279-b605-3da88c92f6da",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
