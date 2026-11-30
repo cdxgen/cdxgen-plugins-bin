@@ -236,8 +236,17 @@ impl WrapperCallbacks {
         }
     }
 
+    /// Whether this compilation is one the analysis reports. Cargo sets
+    /// `CARGO_CRATE_NAME` for every unit it compiles; a build script that
+    /// runs `$RUSTC_WRAPPER $RUSTC` on a probe of its own (anyhow's
+    /// `build/probe.rs`, say) leaves it unset. Such a probe is not part of
+    /// any crate, cargo reports no unit for it, and it runs only when the
+    /// build script runs, so collecting it would make the report depend on
+    /// whether cargo found the build script fresh.
     fn should_collect(&self) -> bool {
-        self.emit_dir.is_some() && self.analysis_root.is_some()
+        self.emit_dir.is_some()
+            && self.analysis_root.is_some()
+            && std::env::var_os("CARGO_CRATE_NAME").is_some()
     }
 }
 
