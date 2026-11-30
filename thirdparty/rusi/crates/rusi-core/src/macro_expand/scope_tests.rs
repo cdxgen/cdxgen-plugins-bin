@@ -819,3 +819,111 @@ fn definitions_with_unreadable_bodies_are_skipped_not_fatal() {
         "workspace app:src/lib.rs:2"
     );
 }
+
+#[test]
+fn a_packages_budget_crosses_without_moving_the_other_packages_or_the_workspace() {
+    let ledgers = ExpansionLedgers::with_package_count(2);
+    let one = ExpansionScope::Dependency { package_slot: 0 };
+    let other = ExpansionScope::Dependency { package_slot: 1 };
+    let workspace = ExpansionScope::Workspace;
+    // One hostile package over its own budget exhausts itself and moves the
+    // run-wide guard nothing else can feel yet.
+    assert_eq!(
+        ledgers.charge_expansion(one, MAX_PACKAGE_EXPANSION_WORK),
+        ExpansionCharge::Within
+    );
+    assert_eq!(
+        ledgers.charge_expansion(one, 1),
+        ExpansionCharge::Exhausted {
+            budget: ExpansionBudget::Package,
+            reported: true
+        }
+    );
+    assert!(ledgers.exhausted(one));
+    assert!(
+        !ledgers.exhausted(other),
+        "a sibling package keeps its budget"
+    );
+    assert!(
+        !ledgers.exhausted(workspace),
+        "the workspace keeps its budget"
+    );
+
+    // The guard moves only when many hostile packages push the run-wide
+    // total past it. Sixty-four packages filled to their own budgets reach
+    // the guard's ceiling exactly, and the next package's first unit is the
+    // guard's to refuse.
+    let hostile = ExpansionLedgers::with_package_count(
+        MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK + 1,
+    );
+    for package_slot in 0..(MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK) {
+        assert_eq!(
+            hostile.charge_expansion(
+                ExpansionScope::Dependency { package_slot },
+                MAX_PACKAGE_EXPANSION_WORK
+            ),
+            ExpansionCharge::Within,
+            "package {package_slot} stays under its own budget"
+        );
+        assert!(
+            !hostile.exhausted(ExpansionScope::Dependency { package_slot }),
+            "package {package_slot} is not exhausted"
+        );
+    }
+    assert_eq!(
+        hostile.charge_expansion(
+            ExpansionScope::Dependency {
+                package_slot: MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK
+            },
+            1
+        ),
+        ExpansionCharge::Exhausted {
+            budget: ExpansionBudget::Guard,
+            reported: true
+        }
+    );
+    assert!(
+        hostile.exhausted(ExpansionScope::Dependency {
+            package_slot: MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK
+        }),
+        "the guard stops a package whose own budget still has room"
+    );
+}
+
+#[test]
+fn work_past_a_packages_budget_never_reaches_the_guard() {
+    // A package that spends twice its budget charges the guard with its
+    // budget only, in whichever order its files finish: the work past the
+    // package's cut expands nothing in the final result, so it must not
+    // move the run-wide guard the other packages are measured against.
+    let guard_packages = MAX_DEPENDENCY_RUN_EXPANSION_WORK / MAX_PACKAGE_EXPANSION_WORK;
+    for quarters in [[3, 5], [5, 3]] {
+        let ledgers = ExpansionLedgers::with_package_count(guard_packages + 1);
+        let hostile = ExpansionScope::Dependency { package_slot: 0 };
+        for quarter in quarters {
+            ledgers.charge(hostile, MAX_PACKAGE_EXPANSION_WORK / 4 * quarter);
+        }
+        assert!(ledgers.exhausted(hostile));
+        // With the hostile package counted at its budget, the other
+        // packages filled to theirs bring the guard to its ceiling exactly.
+        for package_slot in 1..guard_packages {
+            ledgers.charge(
+                ExpansionScope::Dependency { package_slot },
+                MAX_PACKAGE_EXPANSION_WORK,
+            );
+        }
+        let last = ExpansionScope::Dependency {
+            package_slot: guard_packages,
+        };
+        assert!(
+            !ledgers.exhausted(last),
+            "the guard is at its ceiling, not past it"
+        );
+        ledgers.charge(last, 1);
+        assert!(ledgers.exhausted(last), "one more unit crosses the guard");
+    }
+    let ledger = WorkLedger::with_ceiling(10);
+    assert_eq!(ledger.charge_kept(4), 4);
+    assert_eq!(ledger.charge_kept(9), 6);
+    assert_eq!(ledger.charge_kept(3), 0);
+}

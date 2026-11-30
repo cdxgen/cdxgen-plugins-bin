@@ -25,6 +25,8 @@ use syn::{
     ItemMacro, ItemMod, ItemStatic, Lit, LitStr, Meta, ReturnType, Signature, Token,
 };
 
+mod compiler_cache;
+
 pub const BACKEND_KIND_STUB: &str = "compiler-stub";
 pub const BACKEND_KIND_EMBEDDED: &str = "compiler-embedded";
 pub const DRIVER_PROTOCOL_VERSION: &str = "rusi.driver/v0";
@@ -41,6 +43,10 @@ pub struct DriverOptions {
     /// compiler backend's trait-callback fan-out the way it bounds the stable
     /// backend's over-approximated sites.
     pub max_call_candidates: usize,
+    /// Run without the payload cache: the embedded build directory is
+    /// cleared and rebuilt, and no payloads are read or stored. Set by
+    /// `--no-cache`, or by a non-empty `RUSI_NO_CACHE`.
+    pub no_cache: bool,
 }
 
 impl DriverOptions {
@@ -53,6 +59,7 @@ impl DriverOptions {
             rustc_toolchain: "auto".to_string(),
             debug: options.debug,
             max_call_candidates: options.max_call_candidates,
+            no_cache: options.no_cache,
         }
     }
 }
@@ -1071,13 +1078,35 @@ fn collect_embedded_compiler_evidence(
     capabilities: &DriverCapabilities,
 ) -> Result<CompilerEvidence> {
     let wrapper = ensure_embedded_wrapper_built(capabilities, options.debug)?;
+    let wrapper_hash = compiler_cache::file_hash(&wrapper)?;
     let emit_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded"])?;
     let build_target_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded-build"])?;
+    let payload_cache = compiler_cache::CompilerPayloadCache::resolve(options.no_cache);
+    if let Some(cache) = payload_cache.as_ref() {
+        cache.sweep_if_due();
+    }
+    // Cargo's fingerprint does not see the variables the wrapper reads (the
+    // data-flow mode and the call-candidate ceiling), so a run with one of
+    // them changed would find every crate fresh and never re-run the
+    // wrapper; the driver records them and the wrapper hash in the build
+    // directory and clears the directory when any changed. The wrapper
+    // itself cargo does track, and with the cache off the run needs the
+    // wrapper's own artifacts, not stored payloads, so the directory is
+    // cleared for a full rebuild either way.
+    let settings = format!(
+        "mode={}\nmax_call_candidates={}\n",
+        options.data_flow_mode, options.max_call_candidates
+    );
+    let settings_marker = build_target_dir.join(".rusi-build-settings");
+    let recorded = format!("{settings}wrapper={wrapper_hash}\n");
+    let keep_build_dir = payload_cache.is_some()
+        && build_target_dir.exists()
+        && fs::read_to_string(&settings_marker).is_ok_and(|text| text == recorded);
     if emit_dir.exists() {
         fs::remove_dir_all(&emit_dir)
             .with_context(|| format!("failed to clear {}", emit_dir.display()))?;
     }
-    if build_target_dir.exists() {
+    if !keep_build_dir && build_target_dir.exists() {
         fs::remove_dir_all(&build_target_dir)
             .with_context(|| format!("failed to clear {}", build_target_dir.display()))?;
     }
@@ -1087,16 +1116,197 @@ fn collect_embedded_compiler_evidence(
         .with_context(|| format!("failed to create {}", build_target_dir.display()))?;
     ensure_directory_within_root(analysis_root, &emit_dir)?;
     ensure_directory_within_root(analysis_root, &build_target_dir)?;
+    fs::write(&settings_marker, &recorded)
+        .with_context(|| format!("failed to write {}", settings_marker.display()))?;
 
+    let mut attempts = 0;
+    let unserved = loop {
+        attempts += 1;
+        let output = run_embedded_cargo_check(
+            analysis_root,
+            options,
+            capabilities,
+            &wrapper,
+            &emit_dir,
+            &build_target_dir,
+        )?;
+        let units = parse_cargo_units(&output.stdout);
+        // Every fresh unit is served from the store; the units the wrapper
+        // ran for wrote their own artifacts. A fresh unit with nothing
+        // servable must compile again for its artifact.
+        let mut missing: Vec<CargoUnit> = Vec::new();
+        for unit in units.iter().filter(|unit| unit.fresh) {
+            if !unit.produces_evidence(analysis_root, &options.data_flow_mode) {
+                continue;
+            }
+            let served = payload_cache.as_ref().and_then(|cache| {
+                unit.unit_candidates.iter().find_map(|unit_id| {
+                    cache.get(&compiler_cache::CompilerPayloadCache::key(
+                        analysis_root,
+                        unit_id,
+                        &wrapper_hash,
+                        &settings,
+                    ))
+                })
+            });
+            let Some(payload) = served else {
+                debug_log(
+                    options.debug,
+                    format_args!(
+                        "pass=embedded-payload status=fetch-miss package={} candidates={}",
+                        unit.package_id,
+                        unit.unit_candidates.len()
+                    ),
+                );
+                missing.push(unit.clone());
+                continue;
+            };
+            match (
+                payload.artifact_file_name(),
+                payload.artifact_json.as_deref(),
+            ) {
+                (Some(file), Some(json)) => {
+                    let path = emit_dir.join(file);
+                    fs::write(&path, json.as_bytes())
+                        .with_context(|| format!("failed to write {}", path.display()))?;
+                }
+                // A unit whose analysis found nothing stores no artifact.
+                (None, None) if payload.file.is_none() => {}
+                _ => {
+                    missing.push(unit.clone());
+                    continue;
+                }
+            }
+            debug_log(
+                options.debug,
+                format_args!(
+                    "pass=embedded-payload package={} fresh=true served=true",
+                    unit.package_id
+                ),
+            );
+        }
+        compiler_cache::note_rebuilds(missing.len());
+        if missing.is_empty() || attempts >= 3 {
+            store_emitted_payloads(
+                analysis_root,
+                options,
+                payload_cache.as_ref(),
+                &emit_dir,
+                &wrapper_hash,
+                &settings,
+            );
+            break missing;
+        }
+        // Fresh but nothing servable: the narrowest tool that makes cargo
+        // run the wrapper for exactly those units again is `cargo clean -p`
+        // in the embedded build directory. A package id spec names one
+        // package even where two versions of a crate share a name.
+        let mut packages: Vec<&str> = missing
+            .iter()
+            .map(|unit| unit.clean_spec.as_str())
+            .collect();
+        packages.sort_unstable();
+        packages.dedup();
+        debug_log(
+            options.debug,
+            format_args!(
+                "pass=embedded-payload status=rebuild missing={} packages={:?}",
+                missing.len(),
+                packages
+            ),
+        );
+        let mut clean = Command::new("cargo");
+        clean.current_dir(analysis_root);
+        if capabilities.rustup_available && !capabilities.resolved_toolchain.is_empty() {
+            clean.arg(format!("+{}", capabilities.resolved_toolchain));
+        }
+        clean.arg("clean");
+        for package in &packages {
+            clean.args(["-p", package]);
+        }
+        clean.env("CARGO_TARGET_DIR", &build_target_dir);
+        let cleaned = clean.output().with_context(|| {
+            format!(
+                "failed to clean {} in {}",
+                packages.join(", "),
+                analysis_root.display()
+            )
+        })?;
+        if !cleaned.status.success() {
+            return Err(anyhow::anyhow!(
+                "cargo clean failed for {}: {}",
+                packages.join(", "),
+                String::from_utf8_lossy(&cleaned.stderr)
+            ));
+        }
+    };
+
+    let mut merger = CompilerEvidenceMerger::default();
+    // The artifacts merge in file name order, so the merged evidence does
+    // not depend on the order the directory lists them in.
+    let mut artifacts = Vec::new();
+    for entry in
+        fs::read_dir(&emit_dir).with_context(|| format!("failed to read {}", emit_dir.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            artifacts.push(path);
+        }
+    }
+    artifacts.sort();
+    for path in &artifacts {
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let artifact: CompilerEvidence = serde_json::from_str(&content)
+            .with_context(|| format!("failed to parse compiler artifact {}", path.display()))?;
+        merger.merge(artifact);
+    }
+    if artifacts.is_empty() {
+        return Err(anyhow::anyhow!(
+            "embedded compiler backend produced no artifacts in {}",
+            emit_dir.display()
+        ));
+    }
+    let mut evidence = merger.finish();
+    // Units still unserved after the rebuilds are named in the report, so
+    // a run that lost their evidence says so instead of looking complete.
+    for unit in &unserved {
+        evidence.diagnostics.push(rusi_schema::Diagnostic {
+            kind: "compiler-cache".to_string(),
+            message: format!(
+                "the compiler backend could neither serve nor rebuild the evidence of {}; \
+                 run with --no-cache for a full rebuild",
+                unit.package_id
+            ),
+            package_path: None,
+            file_path: None,
+            position: None,
+        });
+    }
+    Ok(evidence)
+}
+
+/// Runs the embedded `cargo check` once, with a JSON message stream on
+/// stdout the driver reads the units' freshness from.
+#[allow(clippy::too_many_arguments)]
+fn run_embedded_cargo_check(
+    analysis_root: &Path,
+    options: &DriverOptions,
+    capabilities: &DriverCapabilities,
+    wrapper: &Path,
+    emit_dir: &Path,
+    build_target_dir: &Path,
+) -> Result<std::process::Output> {
     let mut command = Command::new("cargo");
     command.current_dir(analysis_root);
     if capabilities.rustup_available && !capabilities.resolved_toolchain.is_empty() {
         command.arg(format!("+{}", capabilities.resolved_toolchain));
     }
     command.arg("check");
+    command.arg("--message-format=json");
     command.args(cargo_check_target_args(options.include_tests));
-    command.env("RUSTC_WRAPPER", &wrapper);
-    command.env("RUSI_EMIT_DIR", &emit_dir);
+    command.env("RUSTC_WRAPPER", wrapper);
+    command.env("RUSI_EMIT_DIR", emit_dir);
     command.env("RUSI_ANALYSIS_ROOT", analysis_root);
     command.env("RUSI_DATA_FLOW_MODE", &options.data_flow_mode);
     command.env(
@@ -1106,7 +1316,7 @@ fn collect_embedded_compiler_evidence(
     if options.debug {
         command.env("RUSI_DEBUG", "1");
     }
-    command.env("CARGO_TARGET_DIR", &build_target_dir);
+    command.env("CARGO_TARGET_DIR", build_target_dir);
     command.env("CARGO_INCREMENTAL", "0");
     debug_log(
         options.debug,
@@ -1124,62 +1334,218 @@ fn collect_embedded_compiler_evidence(
             wrapper.display()
         ),
     );
+    // Cargo's progress and warnings reach the terminal only in debug runs;
+    // otherwise they are kept for the failure message. Stdout carries the
+    // JSON message stream either way.
     if options.debug {
-        let status = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .status()
-            .with_context(|| {
-                format!(
-                    "failed to run embedded compiler backend for {}",
-                    analysis_root.display()
-                )
-            })?;
-        if !status.success() {
-            return Err(anyhow::anyhow!(
+        command.stderr(Stdio::inherit());
+    }
+    let output = command.output().with_context(|| {
+        format!(
+            "failed to run embedded compiler backend for {}",
+            analysis_root.display()
+        )
+    })?;
+    if !output.status.success() {
+        return Err(if options.debug {
+            anyhow::anyhow!(
                 "embedded compiler backend failed for {}; see debug output above",
                 analysis_root.display()
-            ));
-        }
-    } else {
-        let output = command.output().with_context(|| {
-            format!(
-                "failed to run embedded compiler backend for {}",
-                analysis_root.display()
             )
-        })?;
-        if !output.status.success() {
-            return Err(anyhow::anyhow!(
+        } else {
+            anyhow::anyhow!(
                 "embedded compiler backend failed for {}: {}",
                 analysis_root.display(),
                 String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+            )
+        });
     }
+    Ok(output)
+}
 
-    let mut merger = CompilerEvidenceMerger::default();
-    let mut found = false;
-    for entry in
-        fs::read_dir(&emit_dir).with_context(|| format!("failed to read {}", emit_dir.display()))?
+/// One unit cargo reported: the package it belongs to, whether it was
+/// fresh, the identities its artifact paths allow, and the source path its
+/// target compiles.
+#[derive(Debug, Clone)]
+struct CargoUnit {
+    /// Cargo's package id, for the debug log and the report.
+    package_id: String,
+    /// What `cargo clean -p` is given to rebuild the unit: the package id
+    /// when it is a package id spec, the package name otherwise.
+    clean_spec: String,
+    fresh: bool,
+    /// The `rusi_schema::compiler_unit_id` values the unit's artifact paths
+    /// allow, most specific first. The wrapper names the unit by its output
+    /// directory and `-C extra-filename`; the paths show the directory, and
+    /// the suffix sits in the file name for a library (`libfoo-<hash>.rmeta`),
+    /// in the directory name for a build script under the older layout
+    /// (`build/foo-<hash>/build-script-build`), and nowhere when cargo gave
+    /// the unit a directory of its own and no suffix.
+    unit_candidates: Vec<String>,
+    src_path: Option<String>,
+}
+
+impl CargoUnit {
+    /// Whether the wrapper would have written an artifact for this unit:
+    /// the crate compiles from the analysis root, and under the default
+    /// mode external crates are skipped the way the wrapper skips them. A
+    /// build script's build.rs sits in the analyzed project, so its crate
+    /// counts as one of the project's.
+    fn produces_evidence(&self, analysis_root: &Path, data_flow_mode: &str) -> bool {
+        // Both sides are canonicalized: on macOS, /tmp is a symlink to
+        // /private/tmp, and cargo's source paths keep the spelling the
+        // caller used while the root may arrive the other way.
+        let canonical_root =
+            std::fs::canonicalize(analysis_root).unwrap_or_else(|_| analysis_root.to_path_buf());
+        let under_root = self.src_path.as_ref().is_some_and(|path| {
+            std::fs::canonicalize(path)
+                .map(|canonical| canonical.starts_with(&canonical_root))
+                .unwrap_or(false)
+        });
+        under_root || data_flow_mode == "security-deps"
+    }
+}
+
+/// Parses cargo's JSON message stream for the compiler-artifact units.
+fn parse_cargo_units(stdout: &[u8]) -> Vec<CargoUnit> {
+    let mut units = Vec::new();
+    for line in stdout.split(|byte| *byte == b'\n') {
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if message.get("reason").and_then(|reason| reason.as_str()) != Some("compiler-artifact") {
+            continue;
+        }
+        let package_id = message
+            .get("package_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let fresh = message
+            .get("fresh")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let first_file = message
+            .get("filenames")
+            .and_then(|value| value.as_array())
+            .and_then(|files| files.first())
+            .and_then(|value| value.as_str())
+            .map(Path::new);
+        let unit_candidates = first_file.map(unit_candidates).unwrap_or_default();
+        let src_path = message
+            .get("target")
+            .and_then(|target| target.get("src_path"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        units.push(CargoUnit {
+            clean_spec: clean_spec(&package_id),
+            package_id,
+            fresh,
+            unit_candidates,
+            src_path,
+        });
+    }
+    units
+}
+
+/// The `cargo clean -p` argument for a package id. Cargo reports package
+/// ids as package id specs (`registry+https://...#name@1.0.0`,
+/// `path+file:///dir#0.1.0`), which `-p` accepts and which name exactly
+/// one package; an id in the older `name version (source)` form gives its
+/// name.
+fn clean_spec(package_id: &str) -> String {
+    if package_id.contains('#') {
+        package_id.to_string()
+    } else {
+        package_id
+            .split_whitespace()
+            .next()
+            .unwrap_or(package_id)
+            .to_string()
+    }
+}
+
+/// The unit identities an artifact path allows, most specific first; see
+/// [`CargoUnit::unit_candidates`].
+fn unit_candidates(artifact: &Path) -> Vec<String> {
+    let Some(parent) = artifact.parent() else {
+        return Vec::new();
+    };
+    let out_dir = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let out_dir_text = out_dir.to_string_lossy();
+    let file_stem = artifact
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split('.').next());
+    let dir_name = parent.file_name().and_then(|name| name.to_str());
+    let mut suffixes: Vec<&str> = Vec::new();
+    for suffix in [
+        file_stem.and_then(hash_suffix),
+        dir_name.and_then(hash_suffix),
+        Some(""),
+    ]
+    .into_iter()
+    .flatten()
     {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json") {
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            let artifact: CompilerEvidence = serde_json::from_str(&content)
-                .with_context(|| format!("failed to parse compiler artifact {}", path.display()))?;
-            found = true;
-            merger.merge(artifact);
+        if !suffixes.contains(&suffix) {
+            suffixes.push(suffix);
         }
     }
-    if !found {
-        return Err(anyhow::anyhow!(
-            "embedded compiler backend produced no artifacts in {}",
-            emit_dir.display()
-        ));
+    suffixes
+        .into_iter()
+        .map(|suffix| rusi_schema::compiler_unit_id(&out_dir_text, suffix))
+        .collect()
+}
+
+/// The `-<hex>` suffix cargo appends as `-C extra-filename`, with its dash,
+/// when `name` ends with one.
+fn hash_suffix(name: &str) -> Option<&str> {
+    let dash = name.rfind('-')?;
+    let hash = &name[dash + 1..];
+    (hash.len() >= 8 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(&name[dash..])
+}
+
+/// Stores the payloads this run's wrapper wrote, one entry per unit, so a
+/// later run can serve them when cargo finds the unit fresh.
+fn store_emitted_payloads(
+    analysis_root: &Path,
+    options: &DriverOptions,
+    cache: Option<&compiler_cache::CompilerPayloadCache>,
+    emit_dir: &Path,
+    wrapper_hash: &str,
+    settings: &str,
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    let payloads = emit_dir.join("payloads");
+    let Ok(entries) = fs::read_dir(&payloads) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(content) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_slice::<compiler_cache::StoredPayload>(&content) else {
+            continue;
+        };
+        let key = compiler_cache::CompilerPayloadCache::key(
+            analysis_root,
+            &payload.unit,
+            wrapper_hash,
+            settings,
+        );
+        cache.put(&key, &payload);
+        debug_log(
+            options.debug,
+            format_args!(
+                "pass=embedded-payload unit={} fresh=false stored={}",
+                payload.unit,
+                content.len()
+            ),
+        );
     }
-    Ok(merger.finish())
 }
 
 /// Accumulates per-crate [`CompilerEvidence`] artifacts into a single merged
@@ -2842,9 +3208,10 @@ fn span_key(span: Span) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::compiler_cache;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -3113,6 +3480,7 @@ mod tests {
             include_tests: true,
             debug: false,
             no_cache: false,
+            all_platforms: false,
         };
         let driver_options = DriverOptions::from_analyze_options(&options);
         assert_eq!(driver_options.analysis_root, options.dir);
@@ -3133,6 +3501,7 @@ mod tests {
             rustc_toolchain: "nightly".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         assert_eq!(envelope.protocol_version, DRIVER_PROTOCOL_VERSION);
@@ -3157,6 +3526,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let capabilities = detect_capabilities(&options, &options.analysis_root);
         assert!(!capabilities.resolved_toolchain.is_empty());
@@ -3202,6 +3572,7 @@ mod tests {
             rustc_toolchain: "stable".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         assert_eq!(envelope.capabilities.requested_toolchain, "stable");
@@ -3239,6 +3610,425 @@ mod tests {
         }
     }
 
+    /// A copy of a fixture in a temporary directory, so the embedded build
+    /// directory the cache keeps between runs is never the source tree's.
+    fn fixture_copy(name: &str, label: &str) -> PathBuf {
+        let source = fixture_path(name);
+        let root = temp_dir(label);
+        let target = root.join(name);
+        fs::create_dir_all(&target).expect("create fixture copy");
+        // Copy everything but the build trees: the fixture's sources, its
+        // lockfile, and any other files the analysis reads.
+        for entry in fs::read_dir(&source).expect("fixture readable") {
+            let entry = entry.expect("entry readable");
+            let file_name = entry.file_name();
+            if file_name == "target" || file_name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            let destination = target.join(&file_name);
+            if path.is_dir() {
+                fs::create_dir_all(&destination).expect("create copied directory");
+                for nested in walk_source_files(&path, &destination) {
+                    let _ = nested;
+                }
+            } else {
+                fs::copy(&path, &destination).expect("copy file");
+            }
+        }
+        target
+    }
+
+    /// Recursively copies the files under `source` into `target`, the way
+    /// the fixture copy above walks everything but the build trees.
+    fn walk_source_files(source: &Path, target: &Path) -> Vec<PathBuf> {
+        let mut copied = Vec::new();
+        let entries = fs::read_dir(source).expect("directory readable");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let destination = target.join(entry.file_name());
+            if path.is_dir() {
+                fs::create_dir_all(&destination).expect("create nested directory");
+                copied.extend(walk_source_files(&path, &destination));
+            } else {
+                fs::copy(&path, &destination).expect("copy nested file");
+                copied.push(destination);
+            }
+        }
+        copied
+    }
+
+    /// Sets `RUSI_CACHE_DIR` for the duration of `work` and restores it.
+    fn with_cache_dir<T>(cache: &Path, work: impl FnOnce() -> T) -> T {
+        let previous = std::env::var("RUSI_CACHE_DIR").ok();
+        // Environment writes are process-global, which is why these tests
+        // hold the same lock the sibling compiler tests do.
+        unsafe {
+            std::env::set_var("RUSI_CACHE_DIR", cache);
+        }
+        let result = work();
+        match previous {
+            Some(previous) => unsafe { std::env::set_var("RUSI_CACHE_DIR", previous) },
+            None => unsafe { std::env::remove_var("RUSI_CACHE_DIR") },
+        }
+        result
+    }
+
+    fn driver_options(root: &Path, data_flow_mode: &str, no_cache: bool) -> DriverOptions {
+        DriverOptions {
+            analysis_root: root.to_path_buf(),
+            call_graph_mode: "static".to_string(),
+            data_flow_mode: data_flow_mode.to_string(),
+            include_tests: false,
+            rustc_toolchain: test_toolchain(),
+            debug: false,
+            max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache,
+        }
+    }
+
+    /// Runs the embedded backend for `root` and serializes the merged
+    /// evidence, so two runs compare byte for byte. Skips the assertions
+    /// when the backend fell back to the stub, the way the sibling tests
+    /// do, via the report's `compiler-source-evidence` diagnostic.
+    fn embedded_report(root: &Path, data_flow_mode: &str) -> Option<String> {
+        embedded_report_with(&driver_options(root, data_flow_mode, false))
+    }
+
+    /// [`embedded_report`] for options other than the defaults.
+    fn embedded_report_with(options: &DriverOptions) -> Option<String> {
+        let envelope = run_driver(options).expect("driver run succeeds");
+        if envelope.backend_kind != BACKEND_KIND_EMBEDDED {
+            return None;
+        }
+        let merged = envelope.payload;
+        let has_source_evidence = merged
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "compiler-source-evidence");
+        assert!(
+            has_source_evidence,
+            "an embedded run carries the compiler-source-evidence diagnostic"
+        );
+        Some(serde_json::to_string(&merged).expect("payload serializes"))
+    }
+
+    /// The names of the compiler payload entries in the cache: the entries
+    /// whose header names this module's payload format version.
+    fn compiler_payload_entries(cache: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let dir = cache.join("packages");
+        let entries = fs::read_dir(&dir).expect("packages dir exists");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(bytes) = fs::read(&path)
+                && bytes.len() > 16
+                && bytes[12..16] == compiler_cache::COMPILER_PAYLOAD_FORMAT_VERSION.to_le_bytes()
+            {
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn a_second_compiler_run_serves_payloads_and_matches_the_first() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-warm");
+        let cache = temp_dir("payload-warm-cache");
+        with_cache_dir(&cache, || {
+            let Some(first) = embedded_report(&root, "security") else {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            };
+            compiler_cache::reset_counters();
+            let (served, rebuilt, stored) = {
+                let second = embedded_report(&root, "security");
+                let counters = compiler_cache::counters();
+                assert_eq!(
+                    second.as_deref(),
+                    Some(first.as_str()),
+                    "the second run's evidence equals the first run's"
+                );
+                counters
+            };
+            assert!(
+                served > 0,
+                "the second run serves fresh crates from the store: {served} served, \
+                 {rebuilt} rebuilt, {stored} stored"
+            );
+            assert_eq!(
+                rebuilt, 0,
+                "the second run rebuilds nothing: {served} served, {stored} stored"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn changing_the_data_flow_mode_rebuilds_the_crates() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-mode");
+        let cache = temp_dir("payload-mode-cache");
+        with_cache_dir(&cache, || {
+            if embedded_report(&root, "security").is_none() {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            }
+            compiler_cache::reset_counters();
+            let (served, rebuilt, _stored) = {
+                let _ = embedded_report(&root, "security-deps");
+                compiler_cache::counters()
+            };
+            assert_eq!(
+                served, 0,
+                "a changed mode serves nothing: the build directory was cleared and every \
+                 crate recompiled, {rebuilt} rebuilt"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn changing_the_call_candidate_ceiling_rebuilds_the_crates() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-ceiling");
+        let cache = temp_dir("payload-ceiling-cache");
+        with_cache_dir(&cache, || {
+            let mut options = driver_options(&root, "security", false);
+            options.max_call_candidates = 2;
+            if embedded_report_with(&options).is_none() {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            }
+            options.max_call_candidates = 0;
+            compiler_cache::reset_counters();
+            let warm = embedded_report_with(&options);
+            let (served, _rebuilt, _stored) = compiler_cache::counters();
+            assert_eq!(
+                served, 0,
+                "the wrapper reads the ceiling, which cargo does not fingerprint"
+            );
+            // The same tree with the cache off, which clears the build
+            // directory and runs the wrapper on every crate.
+            let mut cold_options = options.clone();
+            cold_options.no_cache = true;
+            let cold = embedded_report_with(&cold_options);
+            assert_eq!(
+                warm, cold,
+                "the run after a ceiling change matches a cold run"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    /// A project whose crate has a build script and a path proc-macro
+    /// dependency, the two kinds of unit whose artifacts carry no hash in
+    /// the file name.
+    fn project_with_build_script_and_proc_macro(label: &str) -> PathBuf {
+        let root = temp_dir(label).join("app");
+        fs::create_dir_all(root.join("src")).expect("create src");
+        fs::create_dir_all(root.join("pm").join("src")).expect("create proc-macro src");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\npm = { path = \"pm\" }\n\n[workspace]\n",
+        )
+        .expect("write manifest");
+        fs::write(
+            root.join("build.rs"),
+            "fn main() {\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+        )
+        .expect("write build script");
+        fs::write(
+            root.join("src").join("lib.rs"),
+            "pub fn run(cmd: &str) {\n    let _ = std::process::Command::new(cmd).status();\n}\n",
+        )
+        .expect("write lib");
+        fs::write(
+            root.join("pm").join("Cargo.toml"),
+            "[package]\nname = \"pm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [lib]\nproc-macro = true\n",
+        )
+        .expect("write proc-macro manifest");
+        fs::write(
+            root.join("pm").join("src").join("lib.rs"),
+            "extern crate proc_macro;\nuse proc_macro::TokenStream;\n\
+             #[proc_macro]\npub fn same(input: TokenStream) -> TokenStream {\n    input\n}\n",
+        )
+        .expect("write proc-macro");
+        root
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn a_build_script_and_a_proc_macro_are_served_not_rebuilt() {
+        let _guard = test_guard();
+        let root = project_with_build_script_and_proc_macro("payload-build-script");
+        let cache = temp_dir("payload-build-script-cache");
+        with_cache_dir(&cache, || {
+            let Some(first) = embedded_report(&root, "security") else {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            };
+            compiler_cache::reset_counters();
+            let second = embedded_report(&root, "security");
+            let (served, rebuilt, stored) = compiler_cache::counters();
+            assert_eq!(second.as_deref(), Some(first.as_str()));
+            assert_eq!(
+                rebuilt, 0,
+                "every fresh unit is served: {served} served, {stored} stored"
+            );
+            assert!(
+                served >= 3,
+                "the lib, build script and proc-macro are served: {served}"
+            );
+        });
+        let _ = fs::remove_dir_all(root.parent().expect("temp root"));
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn turning_on_tests_after_a_run_without_them_matches_a_cold_run() {
+        let _guard = test_guard();
+        // A library with test-only code: with tests on, cargo checks the
+        // library and its test build, two units compiled from the same
+        // root, and the evidence of both is merged.
+        let root = temp_dir("payload-tests").join("lib");
+        fs::create_dir_all(root.join("src")).expect("create src");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[[test]]\nname = \"outside\"\npath = \"tests/outside.rs\"\n",
+        )
+        .expect("write manifest");
+        fs::write(
+            root.join("src").join("lib.rs"),
+            "pub fn shared() -> Option<String> {\n    std::env::var(\"SHARED\").ok()\n}\n\n\
+             #[cfg(test)]\nmod tests {\n    pub fn only_in_tests() -> Option<String> {\n        \
+             std::env::var(\"ONLY_IN_TESTS\").ok()\n    }\n\n    #[test]\n    \
+             fn reads() {\n        let _ = only_in_tests();\n        let _ = super::shared();\n    }\n}\n",
+        )
+        .expect("write lib");
+        fs::create_dir_all(root.join("tests")).expect("create tests");
+        fs::write(
+            root.join("tests").join("outside.rs"),
+            "#[test]\nfn outside() {\n    let _ = lib::shared();\n}\n",
+        )
+        .expect("write integration test");
+        let cache = temp_dir("payload-tests-cache");
+        with_cache_dir(&cache, || {
+            if embedded_report(&root, "security").is_none() {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            }
+            let mut options = driver_options(&root, "security", false);
+            options.include_tests = true;
+            let warm = embedded_report_with(&options).expect("embedded run");
+            assert!(
+                warm.contains("only_in_tests"),
+                "the test build's evidence is in the report"
+            );
+            let mut cold_options = options.clone();
+            cold_options.no_cache = true;
+            let cold = embedded_report_with(&cold_options).expect("embedded run");
+            assert_eq!(
+                warm, cold,
+                "a served library unit does not replace its test build's artifact"
+            );
+        });
+        let _ = fs::remove_dir_all(root.parent().expect("temp root"));
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn a_changed_wrapper_clears_the_build_directory() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-wrapper");
+        let cache = temp_dir("payload-wrapper-cache");
+        with_cache_dir(&cache, || {
+            let Some(first) = embedded_report(&root, "security") else {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            };
+            // A wrapper whose content hash the build directory has never
+            // seen: the same effect a changed wrapper binary has.
+            let marker = root
+                .join("target")
+                .join("rusi-embedded-build")
+                .join(".rusi-build-settings");
+            let recorded = fs::read_to_string(&marker).expect("settings recorded");
+            let (settings, _wrapper) = recorded
+                .split_once("wrapper=")
+                .expect("the wrapper hash is recorded");
+            fs::write(&marker, format!("{settings}wrapper={}\n", "0".repeat(64)))
+                .expect("replace wrapper hash");
+            compiler_cache::reset_counters();
+            let (served, rebuilt, _stored) = {
+                let second = embedded_report(&root, "security");
+                let counters = compiler_cache::counters();
+                assert_eq!(
+                    second.as_deref(),
+                    Some(first.as_str()),
+                    "the run after a wrapper change still matches"
+                );
+                counters
+            };
+            assert_eq!(
+                served, 0,
+                "a changed wrapper serves nothing: the directory was cleared and the \
+                 wrapper ran on every crate, {rebuilt} rebuilt"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn a_corrupted_payload_for_a_fresh_crate_rebuilds_it() {
+        let _guard = test_guard();
+        let root = fixture_copy("basic-app", "payload-corrupt");
+        let cache = temp_dir("payload-corrupt-cache");
+        with_cache_dir(&cache, || {
+            let Some(first) = embedded_report(&root, "security") else {
+                eprintln!("skipping: the backend fell back to the stub");
+                return;
+            };
+            let entries = compiler_payload_entries(&cache);
+            assert!(!entries.is_empty(), "the cold run stored payloads");
+            let mut bytes = fs::read(&entries[0]).expect("entry readable");
+            bytes.truncate(bytes.len() / 2);
+            fs::write(&entries[0], bytes).expect("corrupt entry");
+            compiler_cache::reset_counters();
+            let (served, rebuilt, _stored) = {
+                let second = embedded_report(&root, "security");
+                let counters = compiler_cache::counters();
+                assert_eq!(
+                    second.as_deref(),
+                    Some(first.as_str()),
+                    "the run after a corrupted payload still matches"
+                );
+                counters
+            };
+            assert!(
+                rebuilt > 0,
+                "the corrupted payload's crate was rebuilt: {rebuilt} rebuilt, {served} served"
+            );
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
     #[test]
     #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
     fn driver_collects_real_compiler_evidence_when_embedded_backend_is_available() {
@@ -3251,6 +4041,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
 
@@ -3311,6 +4102,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
 
@@ -3370,6 +4162,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         // The phantom `Store::persist` node and the hash-order bare-name guess
         // showed up in roughly a third of runs, so a handful catches a
@@ -3424,6 +4217,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         assert!(
@@ -3460,6 +4254,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         let signals = &envelope.payload.security_signals;
@@ -3507,6 +4302,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         if envelope.backend_kind != BACKEND_KIND_EMBEDDED {
@@ -3573,6 +4369,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         })
         .expect("driver run succeeds");
 
@@ -3619,6 +4416,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         })
         .expect("driver run succeeds");
 
@@ -3688,6 +4486,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         })
         .expect("driver run succeeds");
 
@@ -3817,6 +4616,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         if envelope.backend_kind != BACKEND_KIND_EMBEDDED {
@@ -3861,6 +4661,7 @@ mod tests {
             rustc_toolchain: test_toolchain(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         };
         let envelope = run_driver(&options).expect("driver run succeeds");
         if envelope.backend_kind != BACKEND_KIND_EMBEDDED {
@@ -4016,6 +4817,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         })
         .expect("driver run succeeds");
 
@@ -4173,6 +4975,7 @@ mod tests {
             rustc_toolchain: "auto".to_string(),
             debug: false,
             max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+            no_cache: false,
         })
         .expect("driver run succeeds");
 

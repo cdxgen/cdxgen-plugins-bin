@@ -82,6 +82,33 @@ suite and of the corpus evaluation. `--no-cache`, or a non-empty
 for when the directory's contents are in doubt; `rusi cache prune --all`
 empties it.
 
+### Compiler payload cache and the embedded build directory
+
+The embedded backend keeps two new things between runs. The first is the
+build directory, `target/rusi-embedded-build` under the analyzed project,
+which a second run reuses when its analysis settings and wrapper hash
+match what the directory records. The project's `target/` is writable by anything that
+can write the project, so **the freshness decisions cargo makes in that
+directory are trusted exactly as far as cargo itself trusts them**: a
+modified crate source whose fingerprint was forged looks fresh, the
+wrapper never runs for it, and the run reports that crate from the stored
+payload of the old source. The payload key covers the unit's identity,
+the wrapper hash, the analysis settings and the project path, not the
+crate's sources, because
+cargo's fingerprint is what stands in for source freshness there. A
+checkout you do not trust should be analyzed with `--no-cache` or from a
+clean tree, which clears the directory and rebuilds through the wrapper.
+
+The second is the payload store, in the same user cache directory and
+under the same rules as the dependency package cache: refused when the
+directory is a symlink or another account's, written by rename, checksummed
+per entry, and never executed. A served payload is written into the run's
+artifact directory under the file name it carries, which the driver accepts
+only as a plain `.json` file name with no directory part, and is then
+merged as analysis evidence. A planted payload can fabricate or suppress
+compiler-backed evidence for a project and unit it was keyed under, which
+is the same boundary the package cache documents above.
+
 ## Untrusted input assumptions
 
 Rusi assumes the analyzed repository may be malicious, malformed, or intentionally expensive to analyze.
@@ -95,7 +122,7 @@ Possible attacker goals include:
 - inducing false negatives through dynamic behavior, reflection-like macro expansion, or unsupported language patterns
 - a `macro_rules!` definition or invocation built to crash or stall the stable backend's macro expander
 
-The stable backend expands the workspace's `macro_rules!` macros itself, so each expansion is bounded: 128 levels of nesting (more where the crate sets `#![recursion_limit]`, up to 256), 50,000 transcribed tokens per hand-written invocation, 16,384 iterations of one repetition, and 250,000 matcher steps, with ceilings of 500,000 units of expansion work per file and 2,000,000 per analysis so that many copies of a hostile macro cannot add up. Reaching a bound, or an invocation rustc would reject as ambiguous, is reported as a `macro` diagnostic naming the macro, and the analysis goes on. The expander is written to avoid panicking constructs on input that comes from the analyzed source.
+The stable backend expands the workspace's `macro_rules!` macros itself, so each expansion is bounded: 128 levels of nesting (more where the crate sets `#![recursion_limit]`, up to 256), 50,000 transcribed tokens per hand-written invocation, 16,384 iterations of one repetition, and 250,000 matcher steps, with ceilings of 500,000 units of expansion work per file, 2,000,000 for the analyzed project's own files, 4,000,000 per dependency package and 256,000,000 over the dependency packages together, so that many copies of a hostile macro cannot add up. Reaching a bound, or an invocation rustc would reject as ambiguous, is reported as a `macro` diagnostic naming the macro, and the analysis goes on. The expander is written to avoid panicking constructs on input that comes from the analyzed source.
 
 ## Main risks
 

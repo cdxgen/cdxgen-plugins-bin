@@ -108,6 +108,7 @@ fn options(dir: &Path, deps: bool, no_cache: bool) -> AnalyzeOptionsInput {
         max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
         include_dependencies: deps,
         no_cache,
+        all_platforms: false,
     }
 }
 

@@ -10,7 +10,6 @@ extern crate rustc_span;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -175,15 +174,53 @@ fn block_terminator<'a, 'tcx>(
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let mut callbacks = WrapperCallbacks::from_env();
+    callbacks.unit_id = cargo_unit_id(&args);
     run_compiler(args.get(1..).unwrap_or(&[]), &mut callbacks);
 }
 
-#[derive(Debug, Clone)]
+/// The identity of the cargo unit this process compiles, which keys the
+/// payload the driver keeps between runs: the canonical `--out-dir` and the
+/// `-C extra-filename` suffix (see `rusi_schema::compiler_unit_id`). Cargo
+/// gives each unit its own output directory, or a shared one where the
+/// suffix tells the units apart, so the pair names one unit, a library's
+/// test build apart from the library and two versions of one crate apart
+/// from each other. `None` when cargo passed no output directory; the unit
+/// then stores no payload and is rebuilt whenever it is needed again.
+fn cargo_unit_id(args: &[String]) -> Option<String> {
+    let mut out_dir = None;
+    let mut extra_filename = String::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--out-dir" {
+            out_dir = args.next().cloned();
+        } else if let Some(dir) = arg.strip_prefix("--out-dir=") {
+            out_dir = Some(dir.to_string());
+        } else if arg == "-C" {
+            if let Some(suffix) = args
+                .next()
+                .and_then(|value| value.strip_prefix("extra-filename="))
+            {
+                extra_filename = suffix.to_string();
+            }
+        } else if let Some(suffix) = arg.strip_prefix("-Cextra-filename=") {
+            extra_filename = suffix.to_string();
+        }
+    }
+    let out_dir = fs::canonicalize(out_dir?).ok()?;
+    Some(rusi_schema::compiler_unit_id(
+        &out_dir.to_string_lossy(),
+        &extra_filename,
+    ))
+}
+
+#[derive(Debug, Clone, Default)]
 struct WrapperCallbacks {
     emit_dir: Option<PathBuf>,
     analysis_root: Option<PathBuf>,
     data_flow_mode: String,
     debug: bool,
+    /// The cargo unit this process compiles, as `cargo_unit_id` names it.
+    unit_id: Option<String>,
 }
 
 impl WrapperCallbacks {
@@ -194,11 +231,21 @@ impl WrapperCallbacks {
             data_flow_mode: std::env::var("RUSI_DATA_FLOW_MODE")
                 .unwrap_or_else(|_| "security".to_string()),
             debug: std::env::var_os("RUSI_DEBUG").is_some(),
+            unit_id: None,
         }
     }
 
+    /// Whether this compilation is one the analysis reports. Cargo sets
+    /// `CARGO_CRATE_NAME` for every unit it compiles; a build script that
+    /// runs `$RUSTC_WRAPPER $RUSTC` on a probe of its own (anyhow's
+    /// `build/probe.rs`, say) leaves it unset. Such a probe is not part of
+    /// any crate, cargo reports no unit for it, and it runs only when the
+    /// build script runs, so collecting it would make the report depend on
+    /// whether cargo found the build script fresh.
     fn should_collect(&self) -> bool {
-        self.emit_dir.is_some() && self.analysis_root.is_some()
+        self.emit_dir.is_some()
+            && self.analysis_root.is_some()
+            && std::env::var_os("CARGO_CRATE_NAME").is_some()
     }
 }
 
@@ -223,6 +270,7 @@ impl Callbacks for WrapperCallbacks {
             return Compilation::Continue;
         }
         let emit_dir = self.emit_dir.clone().expect("emit dir present");
+        let unit_id = self.unit_id.clone();
         let analysis_root = self.analysis_root.clone().expect("analysis root present");
         let crate_path = local_crate_source_path(tcx);
         if !data_flow_mode_collects_external_bodies(&self.data_flow_mode)
@@ -244,17 +292,34 @@ impl Callbacks for WrapperCallbacks {
             );
             return Compilation::Continue;
         }
-        if let Err(error) = collect_and_write_artifact(tcx, &analysis_root, &emit_dir, self.debug) {
+        if let Err(error) =
+            collect_and_write_artifact(tcx, &analysis_root, &emit_dir, unit_id, self.debug)
+        {
             eprintln!("rusi wrapper failed: {error:#}");
         }
         Compilation::Continue
     }
 }
 
+/// The payload the driver keeps between runs for one unit: the unit's
+/// identity, and the artifact the unit wrote, as its file name and its JSON
+/// text kept verbatim so a served artifact merges as the bytes the wrapper
+/// wrote. A unit whose analysis found nothing to report stores no artifact,
+/// so a later run serves the empty result instead of rebuilding the unit.
+/// The rest of the key, the wrapper's content hash and the analysis
+/// settings, is the driver's.
+#[derive(serde::Serialize)]
+struct StoredPayload<'a> {
+    unit: &'a str,
+    file: Option<&'a str>,
+    artifact_json: Option<&'a str>,
+}
+
 fn collect_and_write_artifact(
     tcx: TyCtxt<'_>,
     analysis_root: &Path,
     emit_dir: &Path,
+    unit_id: Option<String>,
     debug: bool,
 ) -> Result<()> {
     let (analysis_root, emit_dir) = prepare_emit_dir(analysis_root, emit_dir)?;
@@ -263,42 +328,69 @@ fn collect_and_write_artifact(
         format_args!("pass=rustc-wrapper crate={}", tcx.crate_name(LOCAL_CRATE)),
     );
     let artifact = EmbeddedCollector::collect(tcx, &analysis_root, debug)?;
-    if artifact.declarations.is_empty() && artifact.files.is_empty() {
-        return Ok(());
-    }
     fs::create_dir_all(&emit_dir)
         .with_context(|| format!("failed to create {}", emit_dir.display()))?;
     ensure_directory_within_root(&analysis_root, &emit_dir)?;
-    let crate_name = tcx.crate_name(LOCAL_CRATE).to_string();
-    let crate_root = tcx
-        .sess
-        .local_crate_source_file()
-        .and_then(|path| path.into_local_path())
-        .map(|path| relative_display_path(&analysis_root, &path))
-        .unwrap_or_default();
-    let output_path = emit_dir.join(format!(
-        "{}.json",
-        stable_id("artifact", &[&crate_name, &crate_root])
-    ));
-    debug_log(
-        debug,
-        format_args!(
-            "pass=rustc-wrapper-write artifact={}",
-            output_path.display()
-        ),
-    );
-    // Stream the artifact into a buffered writer rather than building the
-    // whole pretty-printed JSON as a `String` first: the artifact holds the
-    // per-crate evidence, and the extra copy of it peaked beside the
-    // collector's own structures.
-    let file = fs::File::create(&output_path)
-        .with_context(|| format!("failed to create {}", output_path.display()))?;
-    let mut writer = BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, &artifact)
-        .with_context(|| format!("failed to write {}", output_path.display()))?;
-    writer
-        .flush()
-        .with_context(|| format!("failed to flush {}", output_path.display()))?;
+    // The artifact's JSON text is produced once and used for both writes:
+    // the artifact file and the payload copy, so a served payload merges
+    // as the same bytes the wrapper wrote.
+    let written = if artifact.declarations.is_empty() && artifact.files.is_empty() {
+        None
+    } else {
+        let crate_name = tcx.crate_name(LOCAL_CRATE).to_string();
+        let crate_root = tcx
+            .sess
+            .local_crate_source_file()
+            .and_then(|path| path.into_local_path())
+            .map(|path| relative_display_path(&analysis_root, &path))
+            .unwrap_or_default();
+        // The unit takes part in the name: a library and its test build
+        // compile the same root, as do a crate built twice with different
+        // features, and each unit's artifact is merged.
+        let file_name = format!(
+            "{}.json",
+            stable_id(
+                "artifact",
+                &[&crate_name, &crate_root, unit_id.as_deref().unwrap_or("")]
+            )
+        );
+        let output_path = emit_dir.join(&file_name);
+        debug_log(
+            debug,
+            format_args!(
+                "pass=rustc-wrapper-write artifact={}",
+                output_path.display()
+            ),
+        );
+        let artifact_json = serde_json::to_string_pretty(&artifact)
+            .with_context(|| format!("failed to encode {}", output_path.display()))?;
+        fs::write(&output_path, &artifact_json)
+            .with_context(|| format!("failed to write {}", output_path.display()))?;
+        Some((file_name, artifact_json))
+    };
+    // The payload copy lives in a subdirectory, which the driver's merge
+    // does not enter: it reads the top-level artifacts only.
+    if let Some(unit_id) = unit_id {
+        let payloads = emit_dir.join("payloads");
+        fs::create_dir_all(&payloads)
+            .with_context(|| format!("failed to create {}", payloads.display()))?;
+        let payload_path = payloads.join(format!("{unit_id}.json"));
+        let payload = fs::File::create(&payload_path)
+            .with_context(|| format!("failed to create {}", payload_path.display()))?;
+        serde_json::to_writer(
+            &payload,
+            &StoredPayload {
+                unit: &unit_id,
+                file: written.as_ref().map(|(file, _)| file.as_str()),
+                artifact_json: written.as_ref().map(|(_, json)| json.as_str()),
+            },
+        )
+        .with_context(|| format!("failed to write {}", payload_path.display()))?;
+        debug_log(
+            debug,
+            format_args!("pass=rustc-wrapper-payload path={}", payload_path.display()),
+        );
+    }
     Ok(())
 }
 

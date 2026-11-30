@@ -42,6 +42,7 @@ fn analyze_source(name: &str, source: &str) -> BTreeMap<String, u64> {
         max_dep_call_candidates: 4,
         include_dependencies: false,
         no_cache: false,
+        all_platforms: false,
     })
     .expect("analysis succeeds");
     let after = counters();

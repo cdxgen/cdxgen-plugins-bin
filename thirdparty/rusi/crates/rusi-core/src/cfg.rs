@@ -509,6 +509,49 @@ impl CfgEvaluator {
         })
     }
 
+    /// The `path = "..."` targets of `#[cfg_attr(predicate, path = ...)]`
+    /// attributes whose predicate is definitively false on this host: files
+    /// the crate never compiles here, however the item around them is gated.
+    ///
+    /// Only direct `path` attributes under a rejected predicate are
+    /// reported; a `cfg_attr` nested under another rejected predicate is
+    /// unreachable and says nothing about this host, and a predicate that is
+    /// merely unknown may hold somewhere else.
+    pub(crate) fn rejected_cfg_attr_paths(&self, attrs: &[Attribute]) -> Vec<String> {
+        let mut rejected = Vec::new();
+        for attr in attrs {
+            let Meta::List(list) = &attr.meta else {
+                continue;
+            };
+            if !list.path.is_ident("cfg_attr") {
+                continue;
+            }
+            let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                continue;
+            };
+            let mut nested = nested.into_iter();
+            let Some(predicate) = nested.next() else {
+                continue;
+            };
+            if self.evaluate(&CfgPredicate::from_meta(&predicate), false) != CfgOutcome::False {
+                continue;
+            }
+            for applied in nested {
+                if let Meta::NameValue(name_value) = &applied
+                    && name_value.path.is_ident("path")
+                    && let syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(value),
+                        ..
+                    }) = &name_value.value
+                {
+                    rejected.push(value.value());
+                }
+            }
+        }
+        rejected
+    }
+
     /// Replaces a `cfg_attr(predicate, a, b)` by the attributes it applies
     /// when the predicate holds, recursively; any other attribute is kept.
     fn expand_cfg_attr(&self, meta: Meta, out: &mut Vec<Meta>) {
@@ -924,6 +967,39 @@ mod tests {
         assert_eq!(
             evaluator(false).path_attr(&nested.attrs).as_deref(),
             Some("tls.rs")
+        );
+    }
+
+    #[test]
+    fn rejected_cfg_attr_paths_name_only_the_definitively_rejected_targets() {
+        // `unix` holds, so its target is the active path; `windows` and the
+        // never-set custom cfg are definitively false, and an unknown
+        // predicate may hold somewhere else.
+        let module: syn::ItemMod = syn::parse_str(
+            r#"#[cfg_attr(unix, path = "unix.rs")]
+               #[cfg_attr(windows, path = "windows.rs")]
+               #[cfg_attr(loom, path = "loom.rs")]
+               #[cfg_attr(nightly = "yes", path = "nightly.rs")]
+               mod sys;"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluator(false).rejected_cfg_attr_paths(&module.attrs),
+            vec!["windows.rs".to_string(), "loom.rs".to_string()]
+        );
+        // A plain `#[path]` is not a cfg_attr, and an item without
+        // attributes rejects nothing.
+        let plain: syn::ItemMod = syn::parse_str(r#"#[path = "plain.rs"] mod sys;"#).unwrap();
+        assert!(
+            evaluator(false)
+                .rejected_cfg_attr_paths(&plain.attrs)
+                .is_empty()
+        );
+        let none: syn::ItemMod = syn::parse_str("mod sys;").unwrap();
+        assert!(
+            evaluator(false)
+                .rejected_cfg_attr_paths(&none.attrs)
+                .is_empty()
         );
     }
 

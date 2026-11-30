@@ -118,6 +118,14 @@ pub struct AnalyzeOptionsInput {
     /// Run without the dependency package cache: no reads, no writes, no
     /// sweep. Set by `--no-cache`, or by a non-empty `RUSI_NO_CACHE`.
     pub no_cache: bool,
+    /// Plan every platform's packages in a `--deps` run, not only the host's.
+    ///
+    /// Cargo resolves one dependency graph per platform, and a lockfile
+    /// usually carries packages the host build never compiles (windows-sys
+    /// on macOS, say), which the analysis would otherwise read and expand
+    /// for nothing. The default asks `cargo metadata` for the host's graph
+    /// with `--filter-platform`; this flag keeps every locked platform.
+    pub all_platforms: bool,
 }
 
 /// Default ceiling on edges emitted per ambiguous call site.
@@ -142,6 +150,7 @@ impl Default for AnalyzeOptionsInput {
             max_dep_call_candidates: crate::DEFAULT_MAX_DEP_CALL_CANDIDATES,
             include_dependencies: false,
             no_cache: false,
+            all_platforms: false,
         }
     }
 }
@@ -1332,7 +1341,41 @@ fn analyze_on_this_thread(
         options.debug,
         format_args!("pass=metadata root={}", analysis_root.display()),
     );
-    let metadata = load_metadata(&analysis_root)?;
+    // A --deps run plans the packages the host build uses: cargo resolves
+    // one dependency graph per platform, and a lockfile usually carries
+    // packages this host never compiles. Platform selection is cargo's own
+    // logic, so the run asks it, through --filter-platform, rather than
+    // re-walking the resolve graph against the cfg set. A cargo too old to
+    // read the flag falls back to the unfiltered graph, which is the
+    // --all-platforms behaviour, with a note in the debug log.
+    let platform_filter = (!options.all_platforms && options.include_dependencies)
+        .then(host_triple)
+        .flatten();
+    // What the report says it planned: `host` only when cargo really
+    // filtered the graph, so a run whose filter could not be applied (no
+    // rustc to ask, or a cargo that rejects the flag) says `all`. A run
+    // without --deps plans no dependency packages and follows the flag.
+    let mut platforms_planned =
+        if options.all_platforms || (platform_filter.is_none() && options.include_dependencies) {
+            "all"
+        } else {
+            "host"
+        };
+    let metadata = match load_metadata(&analysis_root, platform_filter.as_deref()) {
+        Ok(metadata) => metadata,
+        Err(error) if platform_filter.is_some() => {
+            platforms_planned = "all";
+            debug_log(
+                options.debug,
+                format_args!(
+                    "pass=metadata platforms=all reason={error}; the installed cargo may not \
+                     read --filter-platform"
+                ),
+            );
+            load_metadata(&analysis_root, None)?
+        }
+        Err(error) => return Err(error),
+    };
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref());
     let mut diagnostics = Vec::new();
@@ -1442,6 +1485,7 @@ fn analyze_on_this_thread(
             include_tests: options.include_tests,
             max_call_candidates: options.max_call_candidates,
             max_dep_call_candidates: on_demand_bodies.then_some(options.max_dep_call_candidates),
+            platforms: platforms_planned.to_string(),
         },
         modules: package_contexts
             .iter()
@@ -1454,7 +1498,7 @@ fn analyze_on_this_thread(
     // The text discovery read for each file, handed to the analysis pass so
     // no file is read from disk twice.
     let mut kept_texts: Vec<Option<String>> = Vec::new();
-    for plan in &mut package_plans {
+    for (package_slot, plan) in package_plans.iter_mut().enumerate() {
         let package_ctx = &plan.package_ctx;
         debug_log(
             options.debug,
@@ -1518,6 +1562,11 @@ fn analyze_on_this_thread(
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
                 record_id_components,
+                expansion_scope: if package_ctx.workspace_member {
+                    macro_expand::ExpansionScope::Workspace
+                } else {
+                    macro_expand::ExpansionScope::Dependency { package_slot }
+                },
             });
         }
     }
@@ -1550,14 +1599,15 @@ fn analyze_on_this_thread(
     } else {
         Vec::new()
     };
+    let package_count = package_plans.len();
     let (mut macro_scope_table, dependency_trees) = stats::time_phase("macro_prepass", || {
         build_macro_table(&metadata, options.debug, package_plans)
     });
-    macro_scope_table.replace_ledger(macro_expand::WorkLedger::unbounded());
+    macro_scope_table.make_measurement(package_count);
     let macro_table = std::sync::Arc::new(macro_scope_table);
     // The stored results of cache-loaded packages take their files' places
     // inside the pass, keyed the way the pass sorts: the file's report path.
-    // A file the analysis-wide ceiling cuts is analyzed again from source by
+    // A file a budget cuts is analyzed again from source by
     // the pass's repair, so the cut lands where a run without the cache puts
     // it whether a value was loaded or not.
     let mut precomputed: HashMap<String, AnalyzedFile> = HashMap::new();
@@ -1574,6 +1624,7 @@ fn analyze_on_this_thread(
     let (mut analyzed_files, expansion_decisions) = stats::time_phase("parse", || {
         analyze_files_in_path_order(
             &analysis_tasks,
+            package_count,
             &analysis_root,
             &file_texts,
             &macro_table,
@@ -1588,17 +1639,27 @@ fn analyze_on_this_thread(
     // before anything rewrites the values: import resolution is the first
     // pass that does.
     if let Some(cache) = cache_run.as_mut() {
-        // A value whose evidence was shaped by the analysis-wide expansion
-        // ceiling must not enter the store: the cut file's recorded work is
-        // the work left before the line, and the files after it record
-        // almost none, so loading them would put a wrong number into
-        // another run's cut. Files before the cut keep the expansions a run
-        // without the ceiling would give them, and a loading run re-derives
-        // its own cut from the recorded work, so those may be stored.
-        let cut_path = expansion_decisions
-            .cut
+        // A value whose evidence was shaped by an expansion budget must not
+        // enter the store: the cut file's recorded work is the work left
+        // before the line, and the files after it record almost none, so
+        // loading them would put a wrong number into another run's budget.
+        // A package under its own budget keeps the expansions a run without
+        // a budget would give it, and the result no longer depends on the
+        // other packages of the run, so such packages are stored even when
+        // other packages were cut. Two conditions refuse a package. Its own
+        // budget was exhausted, which is the cut whose evidence sits in its
+        // files. Or the run-wide guard crossed and its files sit at or after
+        // the guard's cut, where every dependency expands nothing.
+        let guard_cut_path = expansion_decisions
+            .guard_cut
             .as_ref()
             .map(|cut| cut.path.as_str());
+        let package_cut_paths: HashMap<&str, ()> = expansion_decisions
+            .package_cuts
+            .iter()
+            .flatten()
+            .map(|cut| (cut.path.as_str(), ()))
+            .collect();
         // Analyzed files by report path, which is unique per file; two
         // versions of one crate share a crate name, so the crate cannot be
         // what groups a package's files.
@@ -1616,16 +1677,26 @@ fn analyze_on_this_thread(
             let Some(key) = key else {
                 continue;
             };
-            let past_cut = cut_path.is_some_and(|cut| {
-                tree.files
-                    .iter()
-                    .any(|file| relative_display_path(&analysis_root, &file.path).as_str() >= cut)
-            });
-            if past_cut {
+            let report_paths: Vec<String> = tree
+                .files
+                .iter()
+                .map(|file| relative_display_path(&analysis_root, &file.path))
+                .collect();
+            let own_budget_exhausted = report_paths
+                .iter()
+                .any(|path| package_cut_paths.contains_key(path.as_str()));
+            let past_guard = guard_cut_path
+                .is_some_and(|cut| report_paths.iter().any(|path| path.as_str() >= cut));
+            if own_budget_exhausted || past_guard {
                 cache.skipped += 1;
+                let reason = if own_budget_exhausted {
+                    "package-budget-exhausted"
+                } else {
+                    "run-guard"
+                };
                 debug_log(
                     cache.debug,
-                    format_args!("{label} key={key} status=skipped reason=expansion-ceiling"),
+                    format_args!("{label} key={key} status=skipped reason={reason}"),
                 );
                 continue;
             }
@@ -2426,10 +2497,22 @@ fn merge_data_flow_evidence(
     }
 }
 
-fn load_metadata(dir: &Path) -> Result<Metadata> {
+fn load_metadata(dir: &Path, filter_platform: Option<&str>) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
+    if let Some(triple) = filter_platform {
+        command.other_options(vec!["--filter-platform".to_string(), triple.to_string()]);
+    }
     command.exec().context("cargo metadata failed")
+}
+
+/// The host target triple, as `rustc -vV` reports it, which
+/// `cargo metadata --filter-platform` reads. `None` when `rustc` cannot be
+/// asked, in which case the run plans every platform rather than guessing.
+fn host_triple() -> Option<String> {
+    capture_command_output("rustc", &["-vV"])
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::to_string))
 }
 
 /// Build a map of HTTP framework crate name → purl, looking up resolved
@@ -2629,6 +2712,9 @@ struct FileAnalysisTask {
     /// is when it keeps [`AnalyzedFile::id_components`]: a dependency file
     /// in a run with the cache on. Every other run skips the copies.
     record_id_components: bool,
+    /// Which expansion budget the file charges: the analyzed project's own,
+    /// or the one the dependency packages share.
+    expansion_scope: macro_expand::ExpansionScope,
 }
 
 /// The text of every file to analyze, in task order, read once by discovery
@@ -3494,29 +3580,35 @@ fn build_macro_table(
     )
 }
 
-/// Runs the per-file analysis pass and applies the analysis-wide expansion
-/// ceiling in path order.
+/// Runs the per-file analysis pass and applies the expansion budgets in path
+/// order: the analyzed project's own budget, one budget per dependency
+/// package, and a run-wide guard over the dependency packages together.
 ///
-/// The workers claim files in path order under an unbounded ledger, so a
-/// file's recorded expansion work is what its own file ceiling allows, and
-/// they stop claiming once the ledger, which every claimed file charges as it
-/// expands, passes [`macro_expand::MAX_ANALYSIS_EXPANSION_WORK`]. The claimed
-/// files always form a prefix in path order and their recorded work adds up
-/// to the ledger's total, so the file whose running total in path order
-/// crosses the ceiling is among them. Everything from that file on is analysed again
-/// in a repair pass: the cut file with whatever work is left before the line,
-/// its ledger reporting the crossing once at the invocation that crosses it,
-/// and the files after it without expansion. Which invocations keep their
-/// expansions is therefore a function of the input alone, not of the order
-/// the workers finish in.
+/// The workers claim files in path order under unbounded measurement
+/// ledgers, so a file's recorded expansion work is what its own file ceiling
+/// allows, and they stop claiming once every budget has passed its ceiling.
+/// A file whose budgets have already crossed is analyzed with a closed table
+/// right away, so it never expands, and its result needs no repair. The
+/// claimed files always form a prefix in path order and their recorded work
+/// adds up to the claim ledgers, so the file whose running total crosses a
+/// budget is among the measured files of that budget. Everything from that
+/// file on is analysed again in a repair pass: the cut file with whatever
+/// work is left before the line, its ledgers reporting the crossing once at
+/// the invocation that crosses it, and the files after it without expansion.
+/// Which invocations keep their expansions is therefore a function of the
+/// input alone, not of the order the workers finish in.
 ///
-/// A run that stays under the ceiling expands exactly what it would with no
-/// analysis-wide ceiling and analyses each file once. A run that crosses it
-/// re-analyses the cut file and the files claimed past it, and the work
+/// A budget that stays under its ceiling expands exactly what it would with
+/// no ceiling and analyses each of its files once. A budget that crosses it
+/// re-analyses the cut file and the measured files past it, and the work
 /// spent past the ceiling is at most one file ceiling per worker, the files
-/// in flight when the total crossed it.
+/// in flight when the total crossed it. A dependency package under its own
+/// budget keeps every expansion whatever the other packages spent, which is
+/// what makes the package's result independent of the run it was analysed
+/// in.
 fn analyze_files_in_path_order(
     analysis_tasks: &[FileAnalysisTask],
+    package_count: usize,
     analysis_root: &Path,
     file_texts: &FileTexts,
     macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
@@ -3528,9 +3620,37 @@ fn analyze_files_in_path_order(
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
         .collect();
     tasks.sort_by(|left, right| left.0.cmp(&right.0));
-    // `use_stored` is false on the repair pass: a file the analysis-wide
-    // ceiling cut must be analyzed again from source, whatever a loaded
-    // value said, exactly as a run without the cache would analyze it.
+    // The claim ledgers carry the real ceilings, so the claim test below and
+    // the cuts re-derived in path order afterwards read the same crossing.
+    // A file whose budgets have crossed is closed by the claim pass, which
+    // is the result its repair would produce anyway.
+    let claim_ledgers = macro_expand::ExpansionLedgers::with_package_count(package_count);
+    // The closed tables the claim pass analyzes past-cut files with, built
+    // once and shared: a table clone carries every crate's definitions.
+    let workspace_closed = {
+        let mut table = (**macro_table).clone();
+        table.replace_ledger(
+            macro_expand::ExpansionScope::Workspace,
+            macro_expand::WorkLedger::closed_with(macro_expand::MAX_WORKSPACE_EXPANSION_WORK),
+        );
+        std::sync::Arc::new(table)
+    };
+    let dep_closed = {
+        let mut table = (**macro_table).clone();
+        for slot in 0..package_count {
+            table.replace_ledger(
+                macro_expand::ExpansionScope::Dependency { package_slot: slot },
+                macro_expand::WorkLedger::closed_with(macro_expand::MAX_PACKAGE_EXPANSION_WORK),
+            );
+        }
+        table.replace_guard_ledger(macro_expand::WorkLedger::closed_with(
+            macro_expand::MAX_DEPENDENCY_RUN_EXPANSION_WORK,
+        ));
+        std::sync::Arc::new(table)
+    };
+    // `use_stored` is false on the repair pass: a file a budget cut must be
+    // analyzed again from source, whatever a loaded value said, exactly as a
+    // run without the cache would analyze it.
     let analyze = |path: &str,
                    task: &FileAnalysisTask,
                    table: &std::sync::Arc<macro_expand::MacroScopeTable>,
@@ -3541,7 +3661,6 @@ fn analyze_files_in_path_order(
             // would have charged, so the claim stopping and the cut
             // position below come out where a run without the cache puts
             // them.
-            table.ledger().charge(file.macro_expansion_work);
             return Ok(file.clone());
         }
         analyze_file(
@@ -3564,66 +3683,239 @@ fn analyze_files_in_path_order(
             })
         })
     };
+    // Analyzes one file of the measurement pass: a file whose budgets have
+    // room expands up to its own file ceiling and records the work it truly
+    // needs, which then charges the claim ledgers; a file whose budgets have
+    // crossed is past a cut and is analyzed without expansion right away.
+    let measure = |(path, task): &(String, &FileAnalysisTask)| {
+        let scope = task.expansion_scope;
+        if claim_ledgers.exhausted(scope) {
+            let closed = match scope {
+                macro_expand::ExpansionScope::Workspace => &workspace_closed,
+                macro_expand::ExpansionScope::Dependency { .. } => &dep_closed,
+            };
+            return (analyze(path, task, closed, false), true);
+        }
+        let result = analyze(path, task, macro_table, true);
+        if let Ok(file) = result.as_ref() {
+            claim_ledgers.charge(scope, file.macro_expansion_work);
+        }
+        (result, false)
+    };
     let work_of = |result: &Result<AnalyzedFile, Box<Diagnostic>>| {
         result
             .as_ref()
             .map(|file| file.macro_expansion_work)
             .unwrap_or(0)
     };
-    // The ledger counts the work of files still in flight, so claiming stops
-    // as soon as the files already claimed are known to cross the ceiling.
-    let mut slots = parallel_map_prefix_until(
-        &tasks,
-        |(path, task)| analyze(path, task, macro_table, true),
-        || macro_table.ledger().spent() > macro_expand::MAX_ANALYSIS_EXPANSION_WORK,
-    );
-    let mut cumulative = 0usize;
-    let mut cut = None;
-    for (index, slot) in slots.iter().enumerate() {
-        let Some(result) = slot else {
+    // Claiming stops once every budget has crossed, because no later file
+    // can keep an expansion whatever its own work turns out to be.
+    let mut slots = parallel_map_prefix_until(&tasks, measure, || {
+        claim_ledgers.exhausted(macro_expand::ExpansionScope::Workspace)
+            && (0..package_count).all(|package_slot| {
+                claim_ledgers.exhausted(macro_expand::ExpansionScope::Dependency { package_slot })
+            })
+    });
+    // The deterministic cut of every budget: the first file it covers, in
+    // path order, whose running total crosses its ceiling, with the work of
+    // its files before it. Files a claim found already past their cuts carry
+    // their final result and are not repaired. An unclaimed slot sits past
+    // every cut: claiming stopped only once every ledger had crossed, and a
+    // crossed ledger puts a measured crossing somewhere in its claimed
+    // files, because every claimed file finishes and charges before the pass
+    // ends.
+    let mut workspace_cut: Option<(usize, usize)> = None;
+    let mut guard_cut: Option<(usize, usize)> = None;
+    let mut package_cuts: Vec<Option<(usize, usize)>> = vec![None; package_count];
+    // The run-wide total the dependency files before each cut charged, so
+    // the cut file's repair table can carry the guard state measurement
+    // gave it.
+    let mut guard_cut_package_slot = 0usize;
+    let mut guard_cut_package_total = 0usize;
+    let mut package_cut_guard_totals = vec![0usize; package_count];
+    let mut workspace_total = 0usize;
+    let mut guard_total = 0usize;
+    let mut package_totals = vec![0usize; package_count];
+    for (index, (_, task)) in tasks.iter().enumerate() {
+        let Some((result, _)) = &slots[index] else {
             break;
         };
         let work = work_of(result);
-        if cumulative.saturating_add(work) > macro_expand::MAX_ANALYSIS_EXPANSION_WORK {
-            cut = Some((index, cumulative));
-            break;
+        match task.expansion_scope {
+            macro_expand::ExpansionScope::Workspace => {
+                if workspace_cut.is_none()
+                    && workspace_total.saturating_add(work)
+                        > macro_expand::MAX_WORKSPACE_EXPANSION_WORK
+                {
+                    workspace_cut = Some((index, workspace_total));
+                }
+                workspace_total += work;
+            }
+            macro_expand::ExpansionScope::Dependency { package_slot } => {
+                // The guard counts what the package's own budget keeps of
+                // the file's work, the same measure the claim ledgers
+                // charge: a file past its package's cut expands nothing,
+                // and whether a worker measured it before the claim saw
+                // the cut depends on timing.
+                let package_before = package_totals.get(package_slot).copied().unwrap_or(0);
+                let kept = work
+                    .min(macro_expand::MAX_PACKAGE_EXPANSION_WORK.saturating_sub(package_before));
+                if guard_cut.is_none()
+                    && guard_total.saturating_add(kept)
+                        > macro_expand::MAX_DEPENDENCY_RUN_EXPANSION_WORK
+                {
+                    guard_cut = Some((index, guard_total));
+                    guard_cut_package_slot = package_slot;
+                    guard_cut_package_total = package_before;
+                }
+                if let Some(slot_total) = package_totals.get_mut(package_slot) {
+                    if package_cuts[package_slot].is_none()
+                        && slot_total.saturating_add(work)
+                            > macro_expand::MAX_PACKAGE_EXPANSION_WORK
+                    {
+                        // The guard state the file starts from is the
+                        // run-wide work before it, not including its own.
+                        package_cuts[package_slot] = Some((index, *slot_total));
+                        package_cut_guard_totals[package_slot] = guard_total;
+                    }
+                    *slot_total += work;
+                }
+                guard_total += kept;
+            }
         }
-        cumulative += work;
     }
     let mut decisions = ExpansionDecisions {
         open: macro_table.clone(),
-        cut: None,
+        workspace_cut: None,
+        guard_cut: None,
+        package_cuts: (0..package_count).map(|_| None).collect::<Vec<_>>(),
+        repair_tables: HashMap::new(),
+        dep_closed,
+        workspace_closed,
     };
-    if let Some((cut_index, before_cut)) = cut {
-        let expansion_cut = ExpansionCut {
+    // The repair table of every cut file: a clone of the measurement table
+    // whose budgets are pre-charged to the work the files before the cut
+    // spent, so the file's expansions stop exactly where the deterministic
+    // cut lands, and the crossing is reported once at the invocation that
+    // crosses it.
+    if let Some((cut_index, before_cut)) = workspace_cut {
+        let mut table = (**macro_table).clone();
+        table.replace_ledger(
+            macro_expand::ExpansionScope::Workspace,
+            macro_expand::WorkLedger::pre_charged_with(
+                before_cut,
+                macro_expand::MAX_WORKSPACE_EXPANSION_WORK,
+            ),
+        );
+        decisions.workspace_cut = Some(ExpansionCut {
             path: tasks[cut_index].0.clone(),
-            before_cut,
-        };
-        let cut_table = std::sync::Arc::new(decisions.cut_table(&expansion_cut));
-        let closed_table = std::sync::Arc::new(decisions.closed_table());
-        decisions.cut = Some(expansion_cut);
-        // The texts discovery kept were taken by the first pass where it ran,
-        // so the repair re-reads the files it re-analyses.
-        let repaired = stats::time_phase("expansion_repair", || {
-            parallel_map_prefix_until(
-                &tasks[cut_index..],
-                |(path, task)| {
-                    let table = if std::ptr::eq(*task, tasks[cut_index].1) {
-                        &cut_table
-                    } else {
-                        &closed_table
-                    };
-                    analyze(path, task, table, false)
-                },
-                || false,
-            )
         });
-        for (offset, result) in repaired.into_iter().enumerate() {
-            slots[cut_index + offset] = result;
-        }
+        decisions
+            .repair_tables
+            .insert(tasks[cut_index].0.clone(), std::sync::Arc::new(table));
+    }
+    for (slot, cut) in package_cuts.iter().enumerate() {
+        let Some((cut_index, before_cut)) = cut else {
+            continue;
+        };
+        let mut table = (**macro_table).clone();
+        table.replace_ledger(
+            macro_expand::ExpansionScope::Dependency { package_slot: slot },
+            macro_expand::WorkLedger::pre_charged_with(
+                *before_cut,
+                macro_expand::MAX_PACKAGE_EXPANSION_WORK,
+            ),
+        );
+        // The file charges the guard too, whether or not it is the guard's
+        // own cut, with the run-wide work before it.
+        table.replace_guard_ledger(macro_expand::WorkLedger::pre_charged_with(
+            package_cut_guard_totals[slot],
+            macro_expand::MAX_DEPENDENCY_RUN_EXPANSION_WORK,
+        ));
+        decisions.package_cuts[slot] = Some(ExpansionCut {
+            path: tasks[*cut_index].0.clone(),
+        });
+        decisions
+            .repair_tables
+            .insert(tasks[*cut_index].0.clone(), std::sync::Arc::new(table));
+    }
+    if let Some((cut_index, before_cut)) = guard_cut {
+        let mut table = (**macro_table).clone();
+        table.replace_guard_ledger(macro_expand::WorkLedger::pre_charged_with(
+            before_cut,
+            macro_expand::MAX_DEPENDENCY_RUN_EXPANSION_WORK,
+        ));
+        // The guard's cut file is a dependency file, so it charges its own
+        // package's budget as measurement charged it. A package cut at the
+        // same file already built this configuration above; the entry is
+        // the same either way.
+        table.replace_ledger(
+            macro_expand::ExpansionScope::Dependency {
+                package_slot: guard_cut_package_slot,
+            },
+            macro_expand::WorkLedger::pre_charged_with(
+                guard_cut_package_total,
+                macro_expand::MAX_PACKAGE_EXPANSION_WORK,
+            ),
+        );
+        decisions.guard_cut = Some(ExpansionCut {
+            path: tasks[cut_index].0.clone(),
+        });
+        decisions
+            .repair_tables
+            .insert(tasks[cut_index].0.clone(), std::sync::Arc::new(table));
+    }
+    // Files past a cut are analysed again: the cut file under the table
+    // built above, the files after it without expansion, and the files the
+    // claim pass already analyzed closed keep the result they carry. The
+    // texts discovery kept were taken by the first pass, so the repair
+    // re-reads the files it re-analyses.
+    let repair_targets: Vec<usize> = tasks
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, task))| {
+            // The workspace's guard of a file the claim pass closed: it
+            // already carries the result its repair would produce.
+            if slots[*index]
+                .as_ref()
+                .is_some_and(|(_, was_closed)| *was_closed)
+            {
+                return false;
+            }
+            match task.expansion_scope {
+                macro_expand::ExpansionScope::Workspace => workspace_cut
+                    .as_ref()
+                    .is_some_and(|(cut_index, _)| index >= cut_index),
+                macro_expand::ExpansionScope::Dependency { package_slot } => {
+                    guard_cut
+                        .as_ref()
+                        .is_some_and(|(cut_index, _)| index >= cut_index)
+                        || package_cuts
+                            .get(package_slot)
+                            .and_then(|cut| cut.as_ref())
+                            .is_some_and(|(cut_index, _)| index >= cut_index)
+                }
+            }
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let repair_decisions = &decisions;
+    let repaired = stats::time_phase("expansion_repair", || {
+        parallel_map_collect(&repair_targets, |&index| {
+            let (path, task) = &tasks[index];
+            let closed = match task.expansion_scope {
+                macro_expand::ExpansionScope::Workspace => &repair_decisions.workspace_closed,
+                macro_expand::ExpansionScope::Dependency { .. } => &repair_decisions.dep_closed,
+            };
+            let table = repair_decisions.repair_tables.get(path).unwrap_or(closed);
+            (index, analyze(path, task, table, false))
+        })
+    });
+    for (index, result) in repaired {
+        slots[index] = Some((result, true));
     }
     let mut parsed = Vec::with_capacity(slots.len());
-    for result in slots.into_iter().flatten() {
+    for (result, _) in slots.into_iter().flatten() {
         match result {
             Ok(file) => parsed.push(file),
             Err(diagnostic) => diagnostics.push(*diagnostic),
@@ -3636,49 +3928,71 @@ fn analyze_files_in_path_order(
 /// The macro table state each file was analysed with, so a file read again
 /// later expands what it expanded the first time.
 ///
-/// The files before the file where the analysis-wide ceiling was crossed
-/// expanded under the table the pass was given, the file itself under a table
-/// charged with the work before it, and the files after it under a table that
-/// expands nothing. Paths compare as the pass sorted them. A table's ledger
-/// counts the work charged to it, so the table for the cut file is built
-/// again for each reading: one that an earlier reading had charged past the
-/// ceiling would expand nothing.
+/// The files of a budget before the file where that budget was crossed
+/// expanded under the table the pass was given, the file itself under a
+/// table charged with the work before it, and the files after it under a
+/// table that expands nothing. Paths compare as the pass sorted them. The
+/// repair tables are kept by path, so a reading of a cut file gets the state
+/// its repair ran with: a table rebuilt from the cut totals alone would
+/// forget the charges the repair already made.
 struct ExpansionDecisions {
     open: std::sync::Arc<macro_expand::MacroScopeTable>,
-    cut: Option<ExpansionCut>,
+    /// The analyzed project's own cut.
+    workspace_cut: Option<ExpansionCut>,
+    /// The run-wide guard's cut over the dependency files.
+    guard_cut: Option<ExpansionCut>,
+    /// One cut per dependency package, indexed by the package slot.
+    package_cuts: Vec<Option<ExpansionCut>>,
+    /// The table each cut file was analysed with, by the file's relative
+    /// path.
+    repair_tables: HashMap<String, std::sync::Arc<macro_expand::MacroScopeTable>>,
+    /// A table whose dependency budgets all expand nothing, for the files
+    /// past their cuts.
+    dep_closed: std::sync::Arc<macro_expand::MacroScopeTable>,
+    /// A table whose workspace budget expands nothing.
+    workspace_closed: std::sync::Arc<macro_expand::MacroScopeTable>,
 }
 
 struct ExpansionCut {
-    /// The relative path of the file where the ceiling was crossed.
+    /// The relative path of the file where the budget was crossed.
     path: String,
-    /// The expansion work of the files before it, in path order.
-    before_cut: usize,
 }
 
 impl ExpansionDecisions {
-    /// A table for the file at `cut`, charged with the work before it.
-    fn cut_table(&self, cut: &ExpansionCut) -> macro_expand::MacroScopeTable {
-        let mut table = (*self.open).clone();
-        table.replace_ledger(macro_expand::WorkLedger::pre_charged(cut.before_cut));
-        table
-    }
-
-    /// A table that expands nothing, for the files after the cut.
-    fn closed_table(&self) -> macro_expand::MacroScopeTable {
-        let mut table = (*self.open).clone();
-        table.replace_ledger(macro_expand::WorkLedger::closed());
-        table
-    }
-
-    /// The table the file at the relative path `path` was analysed with.
-    fn table_for(&self, path: &str) -> std::sync::Arc<macro_expand::MacroScopeTable> {
-        match &self.cut {
-            Some(cut) => match path.cmp(cut.path.as_str()) {
-                std::cmp::Ordering::Less => self.open.clone(),
-                std::cmp::Ordering::Equal => std::sync::Arc::new(self.cut_table(cut)),
-                std::cmp::Ordering::Greater => std::sync::Arc::new(self.closed_table()),
+    /// The table the file of `scope` at the relative path `path` was
+    /// analysed with.
+    fn table_for(
+        &self,
+        path: &str,
+        scope: macro_expand::ExpansionScope,
+    ) -> std::sync::Arc<macro_expand::MacroScopeTable> {
+        // A cut file reads the table its repair ran with.
+        if let Some(table) = self.repair_tables.get(path) {
+            return std::sync::Arc::clone(table);
+        }
+        match scope {
+            macro_expand::ExpansionScope::Workspace => match self.workspace_cut.as_ref() {
+                Some(cut) if path >= cut.path.as_str() => {
+                    std::sync::Arc::clone(&self.workspace_closed)
+                }
+                _ => std::sync::Arc::clone(&self.open),
             },
-            None => self.open.clone(),
+            macro_expand::ExpansionScope::Dependency { package_slot } => {
+                let past_guard = self
+                    .guard_cut
+                    .as_ref()
+                    .is_some_and(|cut| path >= cut.path.as_str());
+                let past_package = self
+                    .package_cuts
+                    .get(package_slot)
+                    .and_then(|cut| cut.as_ref())
+                    .is_some_and(|cut| path >= cut.path.as_str());
+                if past_guard || past_package {
+                    std::sync::Arc::clone(&self.dep_closed)
+                } else {
+                    std::sync::Arc::clone(&self.open)
+                }
+            }
         }
     }
 }
@@ -3701,6 +4015,7 @@ fn analyze_file(
         collect_bodies,
         source_slot,
         record_id_components,
+        expansion_scope,
         ..
     } = task;
     EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
@@ -3732,6 +4047,7 @@ fn analyze_file(
         evaluator.clone(),
         *collect_bodies,
         macro_table.clone(),
+        *expansion_scope,
     );
     collector.record_id_components = *record_id_components;
     // The task's cfg environment is shared across the package's files, so the
@@ -3866,6 +4182,9 @@ struct SourceCollector {
     /// Workspace macro definitions and their scoping, collected by the
     /// pre-pass before this collector runs.
     macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
+    /// Which expansion budget this file charges: the analyzed project's own,
+    /// or the one the dependency packages share.
+    expansion_scope: macro_expand::ExpansionScope,
     /// One frame per macro expansion being visited, innermost last.
     expansion_stack: Vec<ExpansionFrame>,
     /// Source of the per-invocation suffix that keeps transcriber-literal
@@ -4366,6 +4685,7 @@ impl SourceCollector {
         evaluator: std::sync::Arc<CfgEvaluator>,
         collect_bodies: bool,
         macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
+        expansion_scope: macro_expand::ExpansionScope,
     ) -> Self {
         Self {
             file_ctx,
@@ -4395,6 +4715,7 @@ impl SourceCollector {
             id_components: Vec::new(),
             record_id_components: false,
             macro_table,
+            expansion_scope,
             expansion_stack: Vec::new(),
             expansion_counter: 0,
             expansion_tokens: 0,
@@ -4810,11 +5131,11 @@ impl SourceCollector {
             );
             return false;
         }
-        // Work already spent in this file or in the analysis stops every
+        // Work already spent in this file or on the file's side stops every
         // later invocation before it costs anything; the diagnostic was
         // emitted when the ceiling was reached.
         if self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK
-            || self.macro_table.ledger().exhausted()
+            || self.macro_table.expansion_exhausted(self.expansion_scope)
         {
             return false;
         }
@@ -5076,14 +5397,16 @@ impl SourceCollector {
         true
     }
 
-    /// Adds expansion work to this file's total and to the analysis's, and
-    /// says so once when either ceiling is passed. Returns whether the
-    /// expansion may still be walked.
+    /// Adds expansion work to this file's total and to the budget of the
+    /// side the file belongs to, and says so once when either ceiling is
+    /// passed. Returns whether the expansion may still be walked.
     fn charge_expansion_work(&mut self, mac: &syn::Macro, work: usize) -> bool {
         let written_path = path_to_string(&mac.path);
         let was_within_file = self.file_work <= macro_expand::MAX_FILE_EXPANSION_WORK;
         self.file_work = self.file_work.saturating_add(work);
-        let within_analysis = self.macro_table.ledger().charge(work);
+        let charge = self
+            .macro_table
+            .charge_expansion(self.expansion_scope, work);
         if self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK {
             if was_within_file {
                 self.push_macro_diagnostic(
@@ -5097,16 +5420,29 @@ impl SourceCollector {
             }
             return false;
         }
-        if !within_analysis {
-            if self.macro_table.ledger().report_once() {
-                self.push_macro_diagnostic(
-                    mac,
-                    format!(
-                        "the macro expansions of the analysis passed the work budget {} at \
+        if let macro_expand::ExpansionCharge::Exhausted { budget, reported } = charge {
+            if reported {
+                let message = match budget {
+                    macro_expand::ExpansionBudget::Workspace => format!(
+                        "the macro expansions of the workspace passed the work budget {} at \
                          `{written_path}!`; later invocations in any file are not expanded",
-                        macro_expand::MAX_ANALYSIS_EXPANSION_WORK
+                        budget.ceiling()
                     ),
-                );
+                    macro_expand::ExpansionBudget::Package => format!(
+                        "the macro expansions of the package {} passed the work budget {} at \
+                         `{written_path}!`; later invocations in any file of this package are \
+                         not expanded",
+                        self.file_ctx.package_name,
+                        budget.ceiling()
+                    ),
+                    macro_expand::ExpansionBudget::Guard => format!(
+                        "the macro expansions of the dependency packages passed the work \
+                         budget {} at `{written_path}!`; later invocations in any file are \
+                         not expanded",
+                        budget.ceiling()
+                    ),
+                };
+                self.push_macro_diagnostic(mac, message);
             }
             return false;
         }
@@ -5153,7 +5489,7 @@ impl SourceCollector {
             || self.expansion_stack.len()
                 >= self.macro_table.recursion_limit(&self.file_ctx.crate_path)
             || self.file_work > macro_expand::MAX_FILE_EXPANSION_WORK
-            || self.macro_table.ledger().exhausted()
+            || self.macro_table.expansion_exhausted(self.expansion_scope)
         {
             return;
         }
@@ -20083,14 +20419,16 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
     }
 
     #[test]
-    #[ignore = "crosses the analysis-wide expansion ceiling on purpose; takes seconds"]
+    #[ignore = "crosses a dependency package's expansion budget on purpose; takes seconds"]
     fn the_body_stage_expands_exactly_what_a_single_pass_expands() {
         // The same sixteen munching modules, once as the workspace (one pass,
         // with bodies) and once as a dependency whose functions the workspace
-        // calls (item stage, then the body stage). The expansion ceiling is
-        // crossed inside the sequence in both, and the invocations that keep
-        // their expansion, seen as the call a macro's last rule writes, are the
-        // same modules: the ones before the cut keep it, the ones after lose it.
+        // calls (item stage, then the body stage). A budget is crossed inside
+        // both sequences, the workspace's own in the one-pass run and the
+        // dependency package's in the other, and what the dependency's body
+        // stage keeps is what the item stage kept: the modules before the
+        // package's cut keep every invocation, the cut module keeps the ones
+        // before the line, and the modules after it lose them all.
         fn module_source(module: &str) -> String {
             let invocation_tokens = "x ".repeat(200);
             let line = format!("    munch_{module}!({invocation_tokens});\n");
@@ -20138,11 +20476,29 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
         for module in &modules {
             calls.push_str(&format!("    dep_lib::{module}::warm_{module}();\n"));
         }
-        let mut dependency_files: Vec<(String, String)> =
-            vec![("lib.rs".to_string(), lib_source.clone())];
-        for module in &modules {
-            dependency_files.push((format!("{module}.rs"), module_source(module)));
-        }
+        // The dependency's modules run twice the invocations of the
+        // workspace's, so the package crosses its own 4,000,000 budget
+        // inside the sequence; each file stops at its own 500,000 ceiling.
+        let module_source_with = |module: &str, invocations: usize| {
+            let invocation_tokens = "x ".repeat(200);
+            let line = format!("    munch_{module}!({invocation_tokens});\n");
+            format!(
+                "macro_rules! munch_{module} {{\n    ($t:tt $($rest:tt)*) => {{ \
+                 munch_{module}!($($rest)*); }};\n    () => {{ helper_{module}() }};\n}}\n\
+                 pub fn helper_{module}() {{}}\n\
+                 pub fn warm_{module}() {{\n{}}}\n",
+                line.repeat(invocations)
+            )
+        };
+        let dependency_files: Vec<(String, String)> =
+            vec![("lib.rs".to_string(), lib_source.clone())]
+                .into_iter()
+                .chain(
+                    modules
+                        .iter()
+                        .map(|module| (format!("{module}.rs"), module_source_with(module, 9))),
+                )
+                .collect();
         let borrowed: Vec<(&str, &str)> = dependency_files
             .iter()
             .map(|(path, source)| (path.as_str(), source.as_str()))
@@ -20180,10 +20536,53 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
             before.iter().any(|count| *count > 0 && *count < 8),
             "and inside one module, whose invocations before the line keep it: {before:?}"
         );
-        assert_eq!(
-            before, after,
-            "the body stage keeps the expansions the single pass keeps"
-        );
+        // The dependency run cuts at the package's own budget. The cut
+        // module names itself in the diagnostic, and the body stage keeps
+        // exactly what the item stage kept there: every invocation before
+        // the cut, the cut module's share before the line, and nothing
+        // after.
+        let cut_module = on_demand
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind == "macro"
+                    && diagnostic
+                        .message
+                        .contains("of the package dep-lib passed the work budget")
+            })
+            .map(|diagnostic| {
+                diagnostic
+                    .file_path
+                    .clone()
+                    .expect("the package cut names its file")
+            })
+            .next()
+            .expect("the dependency package's budget is crossed");
+        let cut_index = modules
+            .iter()
+            .position(|module| cut_module.ends_with(&format!("{module}.rs")))
+            .expect("the cut lands on one of the modules");
+        let dependency_invocations = 9;
+        for (index, count) in after.iter().enumerate() {
+            if index < cut_index {
+                assert_eq!(
+                    *count, dependency_invocations,
+                    "module {} keeps every invocation",
+                    modules[index]
+                );
+            } else if index == cut_index {
+                // The remainder before the line can be less than one
+                // invocation, in which case the cut module keeps nothing
+                // too; what it may not do is keep a full share.
+                assert!(
+                    *count < dependency_invocations,
+                    "the cut module {} keeps the invocations before the line: {after:?}",
+                    modules[index]
+                );
+            } else {
+                assert_eq!(*count, 0, "module {} keeps nothing", modules[index]);
+            }
+        }
         let _ = fs::remove_dir_all(&workspace);
         let _ = fs::remove_dir_all(app.parent().expect("fixture root"));
     }
@@ -23487,7 +23886,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             elapsed < expansion_time_ceiling(15),
             "120 invocations across 40 files took {elapsed:?}"
         );
-        assert_eq!(work_budget_messages(&report, "of the analysis"), 1);
+        assert_eq!(work_budget_messages(&report, "of the workspace"), 1);
         assert_eq!(work_budget_messages(&report, "in this file"), 0);
         let _ = fs::remove_dir_all(&root);
     }
@@ -24161,6 +24560,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -24191,6 +24591,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             custom_data_flow_patterns: None,
             include_tests: false,
             debug: false,
+            all_platforms: false,
         }
     }
 
@@ -24343,6 +24744,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             custom_data_flow_patterns: None,
             include_tests: false,
             debug: false,
+            all_platforms: false,
         };
         let compiler_payload = CompilerBackendPayload {
             rustc_version: Some("rustc 1.101.0-nightly (2d20b42b8 2026-11-04)".to_string()),
@@ -24535,6 +24937,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -24906,6 +25309,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
                 custom_data_flow_patterns: None,
                 include_tests: false,
                 debug: false,
+                all_platforms: false,
             },
             Some(compiler_payload),
         )
@@ -26311,6 +26715,425 @@ pub fn channel_sender() {
             &[("network-request", "channel_sender")],
         );
     }
+    /// A workspace whose member and its path dependency carry the same
+    /// `cfg_attr`-selected backend layout: one backend selected on every
+    /// host, one behind a custom cfg nothing sets. The dependency's rejected
+    /// backend must not be swept up as orphan evidence, the member's must,
+    /// and the selected backends must both be analyzed.
+    fn fixture_with_cfg_attr_backends(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        let lib_rs = "#[cfg_attr(never_selected_backend, path = \"rejected/mod.rs\")]\n\
+                      #[cfg_attr(not(never_selected_backend), path = \"selected/mod.rs\")]\
+                      \nmod backend;\n";
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        fs::create_dir_all(dependency.join("src")).expect("create dependency src");
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\ndep-lib = { path = \"../dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(app.join("src").join("lib.rs"), lib_rs).expect("write app source");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write dependency manifest");
+        fs::write(dependency.join("src").join("lib.rs"), lib_rs).expect("write dependency source");
+        for (package, module, function) in [
+            (&app, "selected", "app_selected_backend"),
+            (&app, "rejected", "app_rejected_backend"),
+            (&dependency, "selected", "dep_selected_backend"),
+            (&dependency, "rejected", "dep_rejected_backend"),
+        ] {
+            let dir = package.join("src").join(module);
+            fs::create_dir_all(&dir).expect("create backend directory");
+            fs::write(dir.join("mod.rs"), format!("pub fn {function}() {{}}\n"))
+                .expect("write backend module");
+        }
+        app
+    }
+
+    #[test]
+    fn a_rejected_cfg_attr_backend_is_not_swept_in_a_dependency() {
+        let root = fixture_with_cfg_attr_backends("cfg-attr-orphan-dep");
+        let report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let analyzed: Vec<String> = report
+            .files
+            .iter()
+            .map(|file| file.path.replace('\\', "/"))
+            .collect();
+        let holds = |suffix: &str| analyzed.iter().any(|path| path.ends_with(suffix));
+        // The backend each host selects is analyzed in both packages. The
+        // member's files are relative to the analysis root, the
+        // dependency's are absolute.
+        assert!(holds("src/selected/mod.rs"), "{analyzed:?}");
+        assert!(holds("dep/src/selected/mod.rs"), "{analyzed:?}");
+        // The member's rejected backend is still swept, flagged as an
+        // orphan, because the analyzed project's platform-specific code
+        // stays visible.
+        assert!(holds("src/rejected/mod.rs"), "{analyzed:?}");
+        // The dependency's rejected backend is not part of what it
+        // compiles here, so the sweep leaves it out.
+        assert!(
+            !holds("dep/src/rejected/mod.rs"),
+            "the dependency's rejected backend was swept: {analyzed:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A workspace with one target-specific dependency per platform family.
+    fn fixture_with_target_dependencies(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        let app = root.join("app");
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        for (directory, package) in [("win-dep", "win-dep"), ("unix-dep", "unix-dep")] {
+            let dep = root.join(directory);
+            fs::create_dir_all(dep.join("src")).expect("create dependency src");
+            fs::write(
+                dep.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\
+                     \n\n[workspace]\n"
+                ),
+            )
+            .expect("write dependency manifest");
+            fs::write(dep.join("src").join("lib.rs"), "pub fn platform_dep() {}\n")
+                .expect("write dependency source");
+        }
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [target.'cfg(windows)'.dependencies]\nwin-dep = { path = \"../win-dep\" }\n\n\
+             [target.'cfg(unix)'.dependencies]\nunix-dep = { path = \"../unix-dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(app.join("src").join("lib.rs"), "pub fn app() {}\n").expect("write app source");
+        app
+    }
+
+    #[test]
+    fn a_target_specific_dependency_is_planned_for_the_host_or_on_all_platforms() {
+        let root = fixture_with_target_dependencies("target-specific-planning");
+        let planned = |report: &rusi_schema::Report, package: &str| {
+            report.packages.iter().any(|entry| entry.name == package)
+        };
+        let host_report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("host analysis succeeds");
+        assert_eq!(host_report.options.platforms, "host");
+        // The dependency of the host's platform family is planned, the other
+        // family's is not.
+        assert_eq!(planned(&host_report, "unix-dep"), cfg!(unix));
+        assert_eq!(planned(&host_report, "win-dep"), cfg!(windows));
+        let all_report = analyze(AnalyzeOptionsInput {
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            all_platforms: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("all-platforms analysis succeeds");
+        assert_eq!(all_report.options.platforms, "all");
+        assert!(
+            planned(&all_report, "unix-dep"),
+            "all platforms plans unix-dep"
+        );
+        assert!(
+            planned(&all_report, "win-dep"),
+            "all platforms plans win-dep"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A workspace pair over the same dependency directory: one app depends
+    /// on `a-lib` alone, the other on `a-lib` and `b-lib`. Returns the two
+    /// analysis roots and the dependency's source directory.
+    fn fixture_with_sibling_sets(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = temp_dir(name);
+        let dep_a = root.join("dep-a");
+        for (directory, package, function) in [
+            ("dep-a", "a-lib", "pub fn shared_helper() {}\n"),
+            ("dep-b", "b-lib", "pub fn other_helper() {}\n"),
+        ] {
+            let dep = root.join(directory);
+            fs::create_dir_all(dep.join("src")).expect("create dependency src");
+            fs::write(
+                dep.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\
+                     \n\n[workspace]\n"
+                ),
+            )
+            .expect("write dependency manifest");
+            fs::write(dep.join("src").join("lib.rs"), function).expect("write dependency source");
+        }
+        for (directory, extra) in [("app-a", false), ("app-ab", true)] {
+            let app = root.join(directory);
+            fs::create_dir_all(app.join("src")).expect("create app src");
+            let mut manifest = String::from("[package]\nname = \"");
+            manifest.push_str(if directory == "app-a" {
+                "app-a"
+            } else {
+                "app-ab"
+            });
+            manifest.push_str(
+                "\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n\
+                 a-lib = { path = \"../dep-a\" }\n",
+            );
+            if extra {
+                manifest.push_str("b-lib = { path = \"../dep-b\" }\n");
+            }
+            fs::write(app.join("Cargo.toml"), manifest).expect("write app manifest");
+            fs::write(
+                app.join("src").join("lib.rs"),
+                "pub fn app() { let _ = a_lib::shared_helper(); }\n",
+            )
+            .expect("write app source");
+        }
+        (root.join("app-a"), root.join("app-ab"), dep_a)
+    }
+
+    #[test]
+    fn a_package_reports_the_same_evidence_against_two_different_sibling_sets() {
+        let (app_a, app_ab, dep_a) = fixture_with_sibling_sets("per-package-independence");
+        let report_of = |dir: &std::path::Path| {
+            analyze(AnalyzeOptionsInput {
+                dir: dir.to_path_buf(),
+                call_graph_mode: "none".to_string(),
+                data_flow_mode: "none".to_string(),
+                include_dependencies: true,
+                ..AnalyzeOptionsInput::default()
+            })
+            .expect("analysis succeeds")
+        };
+        let alone = report_of(&app_a);
+        let with_sibling = report_of(&app_ab);
+        // The report spells dependency files with canonicalized paths, so
+        // the comparison prefix is canonicalized the same way.
+        let dep_prefix = dep_a
+            .canonicalize()
+            .expect("dependency directory exists")
+            .to_string_lossy()
+            .replace('\\', "/");
+        // Every per-file evidence collection of the shared dependency, as
+        // the two runs spell it. The dependency's files carry absolute
+        // paths, so the two runs' spellings agree.
+        let evidence_of = |report: &rusi_schema::Report| -> Vec<String> {
+            let in_dependency =
+                |path: &str| path.replace('\\', "/").starts_with(dep_prefix.as_str());
+            let mut rows: Vec<String> = report
+                .declarations
+                .iter()
+                .filter(|d| in_dependency(&d.file_path))
+                .map(|d| serde_json::to_string(d).expect("declaration serializes"))
+                .collect();
+            rows.extend(
+                report
+                    .usages
+                    .iter()
+                    .filter(|u| in_dependency(&u.position.filename))
+                    .map(|u| serde_json::to_string(u).expect("usage serializes")),
+            );
+            rows.extend(
+                report
+                    .security_signals
+                    .iter()
+                    .filter(|s| in_dependency(&s.file_path))
+                    .map(|s| serde_json::to_string(s).expect("signal serializes")),
+            );
+            rows.sort();
+            rows
+        };
+        assert!(
+            !evidence_of(&alone).is_empty(),
+            "the dependency is analyzed"
+        );
+        assert_eq!(
+            evidence_of(&alone),
+            evidence_of(&with_sibling),
+            "the shared dependency's evidence changed with its sibling set"
+        );
+        let _ = fs::remove_dir_all(app_a.parent().expect("fixture has a parent"));
+    }
+
+    /// The workspace's own budget, not a dependency's, is what a
+    /// workspace-only hostile input crosses; this is the deterministic cut
+    /// and the single report, at the workspace's ceiling.
+    #[test]
+    #[ignore = "a dependency past the old run-wide ceiling; takes seconds"]
+    fn a_dependency_past_the_old_run_ceiling_keeps_the_workspace_expansions() {
+        // The dependency's munchers need about 2.5 million units, past the
+        // run-wide ceiling issue #255 measured, but under the package's own
+        // 4,000,000 budget. On main the cut landed in the dependency's
+        // files and the workspace below it expanded nothing; here no
+        // budget moves and the workspace's own macro still expands in
+        // full.
+        let root = temp_dir("dep-past-old-ceiling");
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        fs::create_dir_all(dependency.join("src")).expect("create dependency src");
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\ndep-lib = { path = \"../dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(
+            app.join("src").join("lib.rs"),
+            "macro_rules! make_check { ($name:ident) => { pub fn $name() {} } }\n\
+             make_check!(workspace_expanded_fn);\n",
+        )
+        .expect("write app source");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write dependency manifest");
+        let mut dep_lib = String::from("#![recursion_limit = \"256\"]\n");
+        for index in 0..5 {
+            dep_lib.push_str(&format!("mod m{index:02};\n"));
+        }
+        fs::write(dependency.join("src").join("lib.rs"), dep_lib).expect("write dependency lib");
+        // Each module stays under its own file ceiling; the package's
+        // modules together cross the old run-wide ceiling of 2,000,000 while
+        // staying under the package's own 4,000,000 budget.
+        for index in 0..5 {
+            let invocation_tokens = "x ".repeat(200);
+            let line = format!("    munch!({invocation_tokens});\n");
+            let module = format!(
+                "macro_rules! munch {{\n    () => {{ pub fn settled() {{}} }};\n    \
+                 ($t:tt $($rest:tt)*) => {{ munch!($($rest)*); }};\n}}\n\
+                 pub fn warm_{index}() {{\n{}}}\n",
+                line.repeat(14)
+            );
+            fs::write(
+                dependency.join("src").join(format!("m{index:02}.rs")),
+                module,
+            )
+            .expect("write dependency module");
+        }
+        let report = analyze(AnalyzeOptionsInput {
+            dir: app.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let messages = macro_diagnostics(&report);
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("work budget")),
+            "no budget moves on this fixture: {messages:?}"
+        );
+        assert!(
+            report
+                .declarations
+                .iter()
+                .any(|declaration| declaration.qualified_name == "app::workspace_expanded_fn"),
+            "the workspace's own macro still expands in full"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A hostile dependency is cut at its own budget, once, and the
+    /// workspace above it never notices.
+    #[test]
+    #[ignore = "crosses a dependency package's expansion budget on purpose; takes seconds"]
+    fn a_hostile_dependency_is_cut_at_its_own_budget() {
+        // Thirteen modules whose munchers together need more than the
+        // package's 4,000,000 budget. The cut lands on one module in path
+        // order within the package; exactly one diagnostic names the
+        // package, and the workspace's own expansions are untouched.
+        let root = temp_dir("dep-own-budget-cut");
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        fs::create_dir_all(app.join("src")).expect("create app src");
+        fs::create_dir_all(dependency.join("src")).expect("create dependency src");
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+             [dependencies]\ndep-lib = { path = \"../dep\" }\n",
+        )
+        .expect("write app manifest");
+        fs::write(
+            app.join("src").join("lib.rs"),
+            "macro_rules! make_check { ($name:ident) => { pub fn $name() {} } }\n\
+             make_check!(workspace_expanded_fn);\n",
+        )
+        .expect("write app source");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write dependency manifest");
+        let mut dep_lib = String::from("#![recursion_limit = \"256\"]\n");
+        for index in 0..13 {
+            dep_lib.push_str(&format!("mod m{index:02};\n"));
+        }
+        fs::write(dependency.join("src").join("lib.rs"), dep_lib).expect("write dependency lib");
+        for index in 0..13 {
+            let invocation_tokens = "x ".repeat(200);
+            let line = format!("    munch!({invocation_tokens});\n");
+            let module = format!(
+                "macro_rules! munch {{\n    () => {{ pub fn settled() {{}} }};\n    \
+                 ($t:tt $($rest:tt)*) => {{ munch!($($rest)*); }};\n}}\n\
+                 pub fn warm_{index}() {{\n{}}}\n",
+                line.repeat(14)
+            );
+            fs::write(
+                dependency.join("src").join(format!("m{index:02}.rs")),
+                module,
+            )
+            .expect("write dependency module");
+        }
+        let report = analyze(AnalyzeOptionsInput {
+            dir: app.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            include_dependencies: true,
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let messages = macro_diagnostics(&report);
+        let package_cuts: Vec<&String> = messages
+            .iter()
+            .filter(|message| {
+                message.contains("work budget") && message.contains("of the package dep-lib")
+            })
+            .collect();
+        assert_eq!(
+            package_cuts.len(),
+            1,
+            "exactly one package-budget diagnostic is reported: {messages:?}"
+        );
+        assert!(
+            report
+                .declarations
+                .iter()
+                .any(|declaration| declaration.qualified_name == "app::workspace_expanded_fn"),
+            "the workspace's own macro still expands in full"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -26943,6 +27766,7 @@ mod fixpoint_tests {
             std::sync::Arc::new(CfgEvaluator::permissive()),
             true,
             std::sync::Arc::new(macro_expand::MacroScopeTable::default()),
+            macro_expand::ExpansionScope::Workspace,
         );
         collector.visit_file(&syntax);
         collector.functions
@@ -27792,7 +28616,7 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
     #[ignore = "crosses the analysis-wide expansion ceiling on purpose; takes seconds"]
     fn analysis_expansion_ceiling_cuts_in_path_order_and_reports_once() {
         // Sixteen modules whose counting munchers together need more than the
-        // analysis-wide ceiling. The cut lands on one module in path order;
+        // workspace budget. The cut lands on one module in path order;
         // exactly one diagnostic names it, and a second analysis in the same
         // process reports the same cut, where a ceiling enforced in worker
         // completion order moved with the scheduling.
@@ -27832,14 +28656,14 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
                 diagnostic.kind == "macro"
                     && diagnostic.message.contains(&format!(
                         "passed the work budget {}",
-                        super::macro_expand::MAX_ANALYSIS_EXPANSION_WORK
+                        super::macro_expand::MAX_WORKSPACE_EXPANSION_WORK
                     ))
             })
             .collect();
         assert_eq!(
             budget_diagnostics.len(),
             1,
-            "exactly one analysis-budget diagnostic is reported"
+            "exactly one workspace-budget diagnostic is reported"
         );
         let cut_file = budget_diagnostics[0]
             .file_path

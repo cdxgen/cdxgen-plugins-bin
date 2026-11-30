@@ -57,7 +57,6 @@ use anyhow::{Result, anyhow};
 use sha2::{Digest, Sha256};
 
 use crate::cache_dir::{create_owner_only_dir, owned_by_current_user, rusi_cache_base};
-use crate::package_cache::PAYLOAD_FORMAT_VERSION;
 
 /// Version of the entry layout this module writes and reads. A change to the
 /// header or to the sections around the payload bumps this, which turns every
@@ -418,6 +417,25 @@ impl PackageStore {
     /// trusted only after the checksum over the decompressed payload
     /// matches the header.
     pub fn get(&self, key: &str, max_entry_bytes: u64) -> Result<LoadedEntry, EntryMiss> {
+        self.get_of_version(
+            key,
+            max_entry_bytes,
+            crate::package_cache::PAYLOAD_FORMAT_VERSION,
+        )
+    }
+
+    /// The same read, for another kind of entry kept under the same
+    /// `packages/` directory, such as the compiler backend's payloads. The
+    /// store moves opaque payload bytes, so a kind is only the payload
+    /// format version the header must match. Each kind's keys hash a domain
+    /// tag of their own, so two kinds never share a key; the version check
+    /// makes a misplaced entry a miss rather than a misread.
+    pub fn get_of_version(
+        &self,
+        key: &str,
+        max_entry_bytes: u64,
+        payload_version: u32,
+    ) -> Result<LoadedEntry, EntryMiss> {
         let unreadable = |reason: String| EntryMiss::Unreadable(reason);
         if !is_key_name(key) {
             return Err(unreadable(
@@ -442,7 +460,7 @@ impl PackageStore {
         }
         let bytes =
             std::fs::read(&path).map_err(|error| unreadable(format!("failed to read: {error}")))?;
-        let entry = read_header(&bytes, max_entry_bytes).map_err(unreadable)?;
+        let entry = read_header(&bytes, max_entry_bytes, payload_version).map_err(unreadable)?;
         // A read counts as a use: the modification time is what the sweep's
         // idle limit reads, because access times are unreliable on the file
         // systems rusi runs on. A failed touch only costs retention accuracy.
@@ -461,16 +479,39 @@ impl PackageStore {
     /// name held open by a reader), the existing entry stays and the
     /// temporary file is removed: same key, same bytes.
     pub fn put(&self, key: &str, payload: &[u8], roots: &[u8]) -> Result<u64> {
+        self.put_of_version(
+            key,
+            payload,
+            roots,
+            crate::package_cache::PAYLOAD_FORMAT_VERSION,
+        )
+    }
+
+    /// The same write, for another entry kind; see
+    /// [`PackageStore::get_of_version`].
+    pub fn put_of_version(
+        &self,
+        key: &str,
+        payload: &[u8],
+        roots: &[u8],
+        payload_version: u32,
+    ) -> Result<u64> {
         if !is_key_name(key) {
             return Err(anyhow!("the key is not 64 lowercase hex characters"));
         }
         if self.unwritable.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(anyhow!("the store already proved unwritable this run"));
         }
-        self.put_inner(key, payload, roots)
+        self.put_inner(key, payload, roots, payload_version)
     }
 
-    fn put_inner(&self, key: &str, payload: &[u8], roots: &[u8]) -> Result<u64> {
+    fn put_inner(
+        &self,
+        key: &str,
+        payload: &[u8],
+        roots: &[u8],
+        payload_version: u32,
+    ) -> Result<u64> {
         let compressed = match zstd::bulk::compress(payload, ZSTD_LEVEL) {
             Ok(compressed) => compressed,
             Err(error) => return Err(anyhow!("failed to compress an entry: {error}")),
@@ -478,7 +519,7 @@ impl PackageStore {
         let mut entry = Vec::with_capacity(HEADER_SIZE + compressed.len() + roots.len());
         entry.extend_from_slice(MAGIC);
         entry.extend_from_slice(&ENTRY_FORMAT_VERSION.to_le_bytes());
-        entry.extend_from_slice(&PAYLOAD_FORMAT_VERSION.to_le_bytes());
+        entry.extend_from_slice(&payload_version.to_le_bytes());
         entry.push(COMPRESSION_ZSTD);
         entry.extend_from_slice(&[0u8; 3]);
         entry.extend_from_slice(&(payload.len() as u64).to_le_bytes());
@@ -672,7 +713,11 @@ struct HeaderEntry {
 
 /// Parses and checks an entry's bytes against its header, decompressing the
 /// payload with a hard cap on the allocation.
-fn read_header(bytes: &[u8], max_entry_bytes: u64) -> Result<HeaderEntry, String> {
+fn read_header(
+    bytes: &[u8],
+    max_entry_bytes: u64,
+    payload_version: u32,
+) -> Result<HeaderEntry, String> {
     if bytes.len() < HEADER_SIZE {
         return Err("the entry is shorter than its header".to_string());
     }
@@ -685,11 +730,11 @@ fn read_header(bytes: &[u8], max_entry_bytes: u64) -> Result<HeaderEntry, String
             "the entry has format version {entry_version}, expected {ENTRY_FORMAT_VERSION}"
         ));
     }
-    let payload_version = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-    if payload_version != PAYLOAD_FORMAT_VERSION {
+    let entry_payload_version = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+    if entry_payload_version != payload_version {
         return Err(format!(
-            "the entry holds payload format version {payload_version}, expected \
-             {PAYLOAD_FORMAT_VERSION}"
+            "the entry holds payload format version {entry_payload_version}, expected \
+             {payload_version}"
         ));
     }
     let compression = bytes[16];
@@ -832,6 +877,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
+    use crate::package_cache::PAYLOAD_FORMAT_VERSION;
 
     /// A store over a fresh temporary `packages/` directory.
     fn temp_store(name: &str) -> (PathBuf, PackageStore) {

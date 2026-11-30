@@ -78,7 +78,13 @@ use crate::PackageAnalysisPlan;
 /// Version 2 hashes the package's targets and an enumeration of its root
 /// directory instead of the files discovery chose, so the key exists before
 /// the module tree walk and a cache hit can skip the walk.
-pub(crate) const KEY_FORMAT_VERSION: u64 = 2;
+///
+/// Version 3 turns every entry stored before the expansion budgets (issue
+/// #255) and host-only planning into a miss: a stored value carries the
+/// per-file expansion work the budgets now derive their cuts from, and a
+/// package's analyzed files are no longer those of every platform, so an
+/// entry written by a build without these changes must not load.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 3;
 
 /// The domain the hashed bytes start with, so keys of other producers can
 /// never collide with these by accident.
@@ -614,7 +620,7 @@ edition = "2021"
 
     /// Plans the workspace and computes every key, mirroring the run.
     fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
-        let metadata = load_metadata(root).expect("cargo metadata succeeds");
+        let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
         let analysis_root = std::fs::canonicalize(root).unwrap();
         let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
             .expect("planning succeeds")
@@ -625,7 +631,7 @@ edition = "2021"
     /// The key of the metadata package whose name is exactly `name`; the
     /// ids carry absolute paths, so a substring match would lie.
     fn key_of(root: &Path, name: &str) -> String {
-        let metadata = load_metadata(root).expect("cargo metadata succeeds");
+        let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
         let keys = keys_for(root, env!("CARGO_PKG_VERSION"));
         let package = metadata
             .packages
@@ -764,7 +770,7 @@ resolver = "2"
     fn the_rusi_version_moves_every_key() {
         let _guard = serial();
         let ws = temp_workspace("version");
-        let metadata = load_metadata(&ws).unwrap();
+        let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
         let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
             .unwrap()
@@ -896,7 +902,7 @@ resolver = "2"
     fn the_input_order_and_the_thread_count_do_not_move_a_key() {
         let _guard = serial();
         let ws = temp_workspace("order");
-        let metadata = load_metadata(&ws).unwrap();
+        let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
         let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
             .unwrap()

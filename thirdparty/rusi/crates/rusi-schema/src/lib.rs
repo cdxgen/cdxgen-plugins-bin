@@ -7,6 +7,16 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// The identity of one cargo compilation unit as the compiler backend's
+/// payload cache names it: the unit's canonical output directory and the
+/// `-C extra-filename` suffix cargo gave it (empty when it gave none). The
+/// rustc wrapper reads both from its own command line, and the driver
+/// reads the same two from the artifact paths in cargo's message stream,
+/// so the two sides agree on the name without sharing any other state.
+pub fn compiler_unit_id(out_dir: &str, extra_filename: &str) -> String {
+    stable_id("compiler-unit", &[out_dir, extra_filename])
+}
+
 /// Build the deterministic identifier used for every entity in a report.
 ///
 /// The identifier is `<prefix>-<16 hex chars>`, where the hex is the first
@@ -332,6 +342,17 @@ pub struct AnalysisOptions {
     /// (`--deps --dataflow security-deps`), the one mode that has such sites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_dep_call_candidates: Option<usize>,
+    /// Which platform's packages a `--deps` run plans: `host` covers only
+    /// what the host build uses (the default), `all` covers every platform
+    /// the lockfile resolves (`--all-platforms`). Reports written before the
+    /// field existed planned every platform, so it defaults to `all` on
+    /// read.
+    #[serde(default = "default_platforms")]
+    pub platforms: String,
+}
+
+fn default_platforms() -> String {
+    "all".to_string()
 }
 
 fn default_max_call_candidates() -> usize {
