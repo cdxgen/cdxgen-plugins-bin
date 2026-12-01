@@ -91,8 +91,8 @@ func TestDarwinHostTrustMaterials(t *testing.T) {
 func TestHostStoresMergeAcrossStores(t *testing.T) {
 	pki := buildTestPKI(t)
 	accumulator := newMaterialAccumulator()
-	collectHostCertificates(accumulator, []*x509.Certificate{pki.rootA}, "windows:LocalMachine\\Root", "Cert:\\LocalMachine\\Root", "host-store")
-	collectHostCertificates(accumulator, []*x509.Certificate{pki.rootA}, "windows:LocalMachine\\AuthRoot", "Cert:\\LocalMachine\\AuthRoot", "host-store")
+	collectHostCertificates(accumulator, []certEntry{testEntry(pki.rootA)}, "windows:LocalMachine\\Root", "Cert:\\LocalMachine\\Root", "host-store")
+	collectHostCertificates(accumulator, []certEntry{testEntry(pki.rootA)}, "windows:LocalMachine\\AuthRoot", "Cert:\\LocalMachine\\AuthRoot", "host-store")
 	materials, _ := resolveHostMaterials(accumulator, nil)
 	if len(materials) != 1 || len(materials[0].HostStores) != 2 {
 		t.Fatalf("materials = %+v", materials)
@@ -152,11 +152,20 @@ func TestWindowsHostTrustMaterials(t *testing.T) {
 	if len(materials) == 0 {
 		t.Fatal("expected materials from the captured VM output")
 	}
-	// The captured VM output carries one certificate Go cannot parse (an RSA
-	// modulus bug in a legacy CA certificate); it must surface as a warning,
-	// not silently disappear.
-	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "; "), "could not be parsed") {
-		t.Fatalf("expected an unparseable-certificate warning, got %v", warnings)
+	// The captured VM output carries one certificate crypto/x509 cannot parse
+	// (an RSA modulus bug in a legacy CA certificate). It is read leniently
+	// and listed, with the reason as a parse issue, and it needs no warning.
+	var lenientSeen bool
+	for _, material := range materials {
+		if len(material.ParseIssues) > 0 && material.Readable == nil {
+			lenientSeen = true
+		}
+	}
+	if !lenientSeen {
+		t.Fatalf("expected the certificate Go cannot parse to be listed with parse issues, warnings %v", warnings)
+	}
+	if strings.Contains(strings.Join(warnings, "; "), "could not be parsed") {
+		t.Fatalf("no certificate is unreadable, got warnings %v", warnings)
 	}
 	var disallowedSeen, storeErrorWarned, sharedSeen bool
 	for _, material := range materials {
@@ -261,4 +270,10 @@ func TestHostStoreSorting(t *testing.T) {
 // base64Encode is the standard encoding used for PowerShell rawData.
 func base64Encode(data []byte) string {
 	return base64.StdEncoding.EncodeToString(data)
+}
+
+// testEntry wraps a parsed certificate as the entry the readers produce.
+func testEntry(cert *x509.Certificate) certEntry {
+	entry, _ := newCertEntry(cert.Raw, cert.Raw, false)
+	return entry
 }

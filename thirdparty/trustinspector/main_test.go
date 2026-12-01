@@ -213,7 +213,7 @@ func TestReadOpenPGPEntities(t *testing.T) {
 func TestParseFileMaterialsCertificate(t *testing.T) {
 	pki := buildTestPKI(t)
 	data := pemEncodeCerts(t, pki.rootA)
-	entries := parseFileMaterials(data, "/etc/ssl/certs/demo-root.crt", "ca-store")
+	entries := parseFileMaterials(data, "/etc/ssl/certs/demo-root.crt", "ca-store", nil)
 	if len(entries) != 1 {
 		t.Fatalf("expected one material, got %d", len(entries))
 	}

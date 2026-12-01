@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"sort"
@@ -52,10 +51,9 @@ func resolveHostMaterials(accumulator *materialAccumulator, warnings []string) (
 // collectHostCertificates turns parsed host certificates into accumulated
 // materials. The store label rides on the location so a certificate found in
 // several stores carries every hostStores label after the merge.
-func collectHostCertificates(accumulator *materialAccumulator, certs []*x509.Certificate, storeLabel, storePath, sourceType string) {
-	for _, cert := range certs {
-		material := buildCertificateFields(cert)
-		setCertificateName(material, cert, storePath)
+func collectHostCertificates(accumulator *materialAccumulator, entries []certEntry, storeLabel, storePath, sourceType string) {
+	for index, entry := range entries {
+		material := entry.material(storePath, index+1)
 		accumulator.add(material, certLocation{
 			path:       storePath,
 			sourceType: sourceType,
@@ -66,16 +64,12 @@ func collectHostCertificates(accumulator *materialAccumulator, certs []*x509.Cer
 
 // parseHostCertificatesPEM parses concatenated PEM certificates such as the
 // output of `security find-certificate -a -p`.
-func parseHostCertificatesPEM(pemText string) []*x509.Certificate {
-	sniffed, err := sniffTrustMaterial([]byte(pemText))
+func parseHostCertificatesPEM(pemText string) []certEntry {
+	sniffed, err := sniffTrustMaterial([]byte(pemText), "host store")
 	if err != nil {
 		return nil
 	}
-	certs := make([]*x509.Certificate, 0, len(sniffed.certificates))
-	for _, parsed := range sniffed.certificates {
-		certs = append(certs, parsed.cert)
-	}
-	return certs
+	return sniffed.certificates
 }
 
 // windowsCertStorePowerShellScript enumerates the four LocalMachine trust
@@ -140,8 +134,8 @@ func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 			unparseable++
 			continue
 		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
+		entry, _ := newCertEntry(der, der, false)
+		if entry.unreadable {
 			unparseable++
 			continue
 		}
@@ -149,7 +143,7 @@ func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 		if store == "Disallowed" {
 			sourceType = "ca-blocklist"
 		}
-		collectHostCertificates(accumulator, []*x509.Certificate{cert}, label, "Cert:\\LocalMachine\\"+store, sourceType)
+		collectHostCertificates(accumulator, []certEntry{entry}, label, "Cert:\\LocalMachine\\"+store, sourceType)
 	}
 	stores := make([]string, 0, len(storeErrors))
 	for store := range storeErrors {

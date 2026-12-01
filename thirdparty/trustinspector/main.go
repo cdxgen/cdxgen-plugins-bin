@@ -106,10 +106,21 @@ type trustMaterial struct {
 	CRLDistributionPoints  []string `json:"crlDistributionPoints,omitempty"`
 	PolicyOIDs             []string `json:"policyOids,omitempty"`
 	HasNameConstraints     bool     `json:"hasNameConstraints,omitempty"`
-	TrustAcceptedPurposes  []string `json:"trustAcceptedPurposes,omitempty"`
-	TrustRejectedPurposes  []string `json:"trustRejectedPurposes,omitempty"`
+	// ParseIssues lists why crypto/x509 refused a certificate that was still
+	// read (fixed codes, never parser text); Readable is false, and only then
+	// present, for an entry that could not be read at all.
+	ParseIssues []string `json:"parseIssues,omitempty"`
+	Readable    *bool    `json:"readable,omitempty"`
+	// RSAPublicExponent is the public exponent of an RSA or RSA-PSS key as a
+	// decimal string, or "oversized" past 4096 bits.
+	RSAPublicExponent string `json:"rsaPublicExponent,omitempty"`
+	// PrivateKeyEntries counts the private-key entries of a keystore; the
+	// entries themselves are never read.
+	PrivateKeyEntries     int      `json:"privateKeyEntries,omitempty"`
+	TrustAcceptedPurposes []string `json:"trustAcceptedPurposes,omitempty"`
+	TrustRejectedPurposes []string `json:"trustRejectedPurposes,omitempty"`
 
-	certificate *x509.Certificate `json:"-"`
+	node *certNode `json:"-"`
 	// dedupID overrides the dedup identity of materials that have no
 	// digest of their own (several private keys in one file).
 	dedupID string `json:"-"`
@@ -140,9 +151,12 @@ type output struct {
 	// Envelope: schema, tool and toolVersion identify the report shape and
 	// the binary that produced it. The payload keys below stay at the top
 	// level so existing consumers keep parsing unchanged.
-	Schema       string           `json:"schema"`
-	Tool         string           `json:"tool"`
-	ToolVersion  string           `json:"toolVersion"`
+	Schema      string `json:"schema"`
+	Tool        string `json:"tool"`
+	ToolVersion string `json:"toolVersion"`
+	// Features names additive capabilities of this binary, so a consumer can
+	// tell it from an older one that shares the schema.
+	Features     []string         `json:"features,omitempty"`
 	Options      *reportOptions   `json:"options,omitempty"`
 	Materials    []trustMaterial  `json:"materials,omitempty"`
 	Inspections  []pathInspection `json:"inspections,omitempty"`
@@ -152,6 +166,11 @@ type output struct {
 
 // trustInspectorSchemaVersion is bumped whenever the output shape changes.
 const trustInspectorSchemaVersion = "trustinspector/report-2"
+
+// reportFeatures is stamped on every report. certificate-parse-issues: every
+// certificate entry gives a material, with parseIssues for the ones crypto/x509
+// refuses and readable=false for the ones that cannot be read at all.
+var reportFeatures = []string{"certificate-parse-issues"}
 
 // version is injected at build time (-X main.version=...); "dev" marks a
 // binary built without the injection.
@@ -362,9 +381,12 @@ func runCerts(args []string) error {
 		displayPath := displayPathCerts(name, *root)
 		if *embedded && isExecutableBinaryMagic(data) {
 			sha1Value, sha256Value := digestBytes(data)
-			for _, cert := range embeddedCertificateBlocks(data) {
-				material := buildCertificateFields(cert)
-				setCertificateName(material, cert, displayPath)
+			embedded, limited := embeddedCertificateBlocks(data)
+			if limited {
+				warnings.add(fmt.Sprintf("PEM block limit (%d) reached in %s", pemScanLimit, displayPath))
+			}
+			for index, entry := range embedded {
+				material := entry.material(displayPath, index+1)
 				accumulator.add(material, certLocation{path: displayPath, sourceType: "generic", sha1Value: sha1Value, sha256Value: sha256Value})
 			}
 			continue
@@ -373,7 +395,7 @@ func runCerts(args []string) error {
 			warnings.add(fmt.Sprintf("file over %d MiB skipped: %s", maxMaterialFileBytes>>20, name))
 			continue
 		}
-		for _, entry := range parseFileMaterials(data, displayPath, "generic") {
+		for _, entry := range parseFileMaterials(data, displayPath, "generic", warnings) {
 			accumulator.add(entry.material, entry.location)
 		}
 	}
@@ -489,6 +511,7 @@ func writeJSONTo(w io.Writer, out output) error {
 	out.Schema = trustInspectorSchemaVersion
 	out.Tool = "trustinspector-cdxgen"
 	out.ToolVersion = version
+	out.Features = reportFeatures
 	return writeJSONStream(w, &out, false)
 }
 
