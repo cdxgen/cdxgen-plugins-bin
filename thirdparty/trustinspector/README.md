@@ -68,28 +68,41 @@ header only (`kind: "private-key"`, one per key, `RSA`/`EC`/`DSA`/`PKCS8`/
 decoded). Certificates with a negative serial number, which Go rejects by
 default but OpenSSL and Java accept, are parsed (`x509negativeserial=1`).
 
-PKCS#12 trust stores are decoded with
-[go-pkcs12](https://github.com/sslmate/go-pkcs12) `DecodeTrustStore`, which
-never returns private keys, trying the public JDK default password
-`changeit` and then the empty password. JDK `cacerts` shipped since Java 9
-carry no MAC and decode only with the empty password. A PKCS#12 file whose
-certificate entries are not marked trusted (as written by
-`openssl pkcs12 -export -nokeys`) is reported as `kind: "keystore"` with
-`cdx:crypto:keystoreReadable=false` rather than guessed at. So is one that
+**PKCS#12.** A PKCS#12 store is read by trustinspector's own reader, not by
+go-pkcs12's `DecodeTrustStore`, which failed the whole store when one
+certificate did not parse, when a certificate lacked the Java trust
+attribute, when the store held any key, or when it had more than one safe.
+The reader verifies the MAC with the public JDK default password
+`changeit` and then the empty password (a store written without a MAC, as JDK
+`cacerts` since Java 9 is, needs no password to list its certificates, but one
+that encrypts them is tried with both), walks every safe of the store
+(at most 64), decrypts `encryptedData` safes (PBES2 with PBKDF2 and AES-CBC or
+DES-EDE3-CBC, and the PKCS#12 PBE schemes with 3DES, RC2-128 and RC2-40), and
+reads every `x509Certificate` bag, whether or not it carries the Java trust
+attribute. A `keyBag` or `pkcs8ShroudedKeyBag` is **counted and never
+decrypted or decoded**; other bag types are ignored, and `safeContentsBag` is
+followed two levels deep. A store that no default password opens, or that
 declares more than 200,000 key-derivation iterations for its MAC or an
-encrypted safe (keytool writes 10,000; OpenSSL 2,048): go-pkcs12 would run
-the KDF that many times per password tried, so a 1 KiB file could stall a
-scan. One scan spends at most 20 million iterations on PKCS#12 decoding.
+encrypted safe (keytool writes 10,000; OpenSSL 2,048), is reported as
+`kind: "keystore"` with `cdx:crypto:keystoreReadable=false` and a warning; one
+scan spends at most 20 million iterations on PKCS#12 decoding. RC2 is not in
+Go's standard library, so `internal/rc2` carries go-pkcs12's copy under its
+BSD-3-Clause notice.
 
-JKS/JCEKS stores are read from the OpenJDK on-disk layout directly, listing
-trusted-certificate entries and skipping private-key entries without
-decoding them. The trailing integrity digest is **not** verified: a store
-with a corrupted digest still lists its certificates. A store that cannot be
-read to the end keeps the certificates read so far and is also reported as
-`kind: "keystore"` with `cdx:crypto:keystoreReadable=partial`: a truncated
-entry, a trusted entry Go cannot parse, or a JCEKS secret-key entry, which
-`JceKeyStore` writes as a Java-serialized `SealedObject` with no length to
-skip by.
+**JKS and JCEKS.** Stores are read from the OpenJDK on-disk layout directly,
+listing trusted-certificate entries and the certificate chain of every
+private-key entry. The key of a private-key entry is skipped by its length
+prefix and never read. The trailing integrity digest is **not** verified: a
+store with a corrupted digest still lists its certificates. A JCEKS
+secret-key entry, which `JceKeyStore` writes as a Java-serialized
+`SealedObject` with no length to skip by, ends the walk with a warning.
+
+**Keystore materials.** The store itself is a `kind: "keystore"` material when
+it was not read in full (`cdx:crypto:keystoreReadable` is `false` when nothing
+was read, `partial` when some certificates were) or when it holds private-key
+entries. `privateKeyEntries` counts those entries, and a store read in full
+that holds some has `keystoreReadable=true`. A store with only certificates,
+read in full, is not a material: its certificates are.
 
 **Bounds.** Files over 16 MiB are skipped (and reads are capped, so a file
 cannot grow past the check), a walk reads at most 20,000 files and visits
@@ -98,6 +111,98 @@ are not descended. Every bound hit adds an entry to the envelope's
 `warnings` array, as does skipping issuer linking past 5,000 certificates.
 `certs` mode holds the files it is given to the same size and regular-file
 rules.
+
+### Certificates Go refuses
+
+`crypto/x509` is strict, and it refuses certificates that OpenSSL, Java,
+browsers and most of the world's CA bundles accept: a curve Go does not
+implement (brainpool, secp256k1, SM2, P-192), an RSA key without the NULL
+parameters RFC 8017 requires or with an exponent wider than a machine
+integer, a name string with an `@` in a `PrintableString`, a duplicated or
+damaged extension, and more. Such a certificate used to vanish from the
+report without a trace. Now **every certificate entry in a file becomes one
+material**, whichever of three states it is in:
+
+- **parsed**: `crypto/x509` accepted it. This is the report as before.
+- **lenient**: `crypto/x509` refused it, but a structural walk of
+  `Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signature }`
+  (RFC 5280 section 4.1) succeeded. The material carries as many identity
+  fields as the walk could read, and `parseIssues` lists why Go refused it.
+- **unreadable**: not even the walk succeeds (invalid base64, truncated DER, a
+  SEQUENCE that is not shaped like a certificate). The material still exists,
+  with `readable: false`, `parseIssues: ["malformed-encoding"]`, the digest of
+  the entry as `certSha256`, and the name `<file>#<n>`, where `<n>` is the
+  entry's 1-based position among the certificate entries of that file. An
+  envelope warning (`certificate <n> of <path> could not be read`) names it.
+
+A certificate entry is a PEM block labelled `CERTIFICATE`, `X509 CERTIFICATE`
+or `TRUSTED CERTIFICATE`, a top-level element of a DER file (each walked on
+its own, so one bad element does not hide the others), an element of a PKCS#7
+`certificates` set, a JKS or JCEKS trusted-certificate entry or chain
+certificate, or a PKCS#12 `x509Certificate` bag. The walk accepts BER lengths
+(non-minimal and indefinite, which OpenSSL reads) and never accepts a private
+key, a CSR or any other SEQUENCE as a certificate. Binary files that merely
+contain `-----BEGIN CERTIFICATE-----` as text (`--embedded`) yield only the
+certificates that can be read.
+
+`certSha256` is the SHA-256 of the outer Certificate element exactly as
+stored, not re-encoded and not including bytes after it. For an unreadable PEM
+entry it is the SHA-256 of the block text from the first `-` of `-----BEGIN`
+through the last `-` of `-----END ...-----`, and for a binary container the
+SHA-256 of the entry's bytes.
+
+`parseIssues` holds fixed codes, never a parser message (Go's messages can
+carry certificate content, such as a SAN URI with credentials in it):
+
+| Code                                                | Meaning                                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `rsa-parameters-not-null`                           | rsaEncryption parameters absent or not NULL (RFC 8017 appendix A.1)                       |
+| `rsa-exponent-out-of-range`                         | a positive exponent Go cannot hold (wider than its `int`)                                 |
+| `rsa-exponent-not-positive`, `rsa-modulus-not-positive` | the exponent or the modulus is zero or negative                                       |
+| `invalid-public-key`                                | other SubjectPublicKeyInfo damage                                                         |
+| `ec-unsupported-curve`                              | a named curve Go does not implement                                                       |
+| `ec-explicit-parameters`                            | ECParameters instead of a named curve (forbidden in PKIX by RFC 5480 section 2.1.1)       |
+| `ec-compressed-point`, `ec-invalid-point`           | a compressed point, or a point not on the curve                                           |
+| `invalid-name-string`                               | a subject or issuer value that is not valid for its string type                           |
+| `duplicate-extension:<oid>`                         | the extension appears twice                                                               |
+| `invalid-extension:<oid>`                           | the extension with that OID does not parse                                                |
+| `malformed-serial`, `invalid-version`, `malformed-validity` | the serial, version or validity is damaged                                        |
+| `signature-algorithm-mismatch`                      | the inner and outer signature algorithms differ                                           |
+| `trailing-data`                                     | bytes after the Certificate inside one PEM block or keystore entry                        |
+| `non-der-encoding`                                  | BER lengths                                                                               |
+| `malformed-encoding`                                | unreadable (above)                                                                        |
+| `rejected`                                          | refused for a reason this table does not know                                             |
+
+Go's error text is mapped to a code in one place (`refusalCodes` in
+`entries.go`) and the fixture tests pin the code of every refusal, so a Go
+upgrade that rewords an error shows up as `rejected`. The extension that Go
+refuses is found without reading its message: the extensions are removed one
+at a time (at most 64) and the certificate is parsed again; the one whose
+removal makes it parse is the one.
+
+A lenient certificate links to its issuer like any other: it keeps its
+signature and raw TBS, and a parsed issuer verifies it. A lenient issuer whose
+key Go cannot use links by authority and subject key identifier only
+(`issuersUnverified`). A lenient self-issued certificate is `selfSigned` when
+its signature verifies with the key the walk read, and `selfSignedUnverified`
+under the existing key-identifier rule otherwise.
+
+**Key names.** Both readers (and cdxgen) name keys from the
+SubjectPublicKeyInfo: `RSA-<modulus bits>`, `RSA-PSS-<bits>`, `DSA-<p bits>`,
+`ECDSA-P192` to `ECDSA-P521` for the five NIST curves, `SM2`,
+`ECDSA-<registry name>` for any other curve in the CycloneDX cryptography
+registry (`ECDSA-brainpoolP256r1`, `ECDSA-secp256k1`, `ECDSA-prime239v1`),
+`ECDSA` for an explicit-parameters key or an unknown curve, `Ed25519`,
+`Ed448`, `X25519`, `X448`, the post-quantum names, and the dotted OID for
+anything else. The curve table is generated (`go generate`) from a snapshot of
+the registry's curves, `testdata/curves-registry.json`, which a test compares
+with cdxgen's `data/cryptography-defs.json` when `CDXGEN_CRYPTOGRAPHY_DEFS`
+names it. An RSA or RSA-PSS key whose exponent is a positive INTEGER also gets
+`rsaPublicExponent`, as a decimal string, or `oversized` past 4096 bits.
+
+`features` in the envelope lists `certificate-parse-issues` for a binary that
+behaves as described here, so a consumer can tell it from an older one that
+shares the `report-2` schema.
 
 ### --embedded
 
@@ -144,8 +249,9 @@ Inspect host trust posture such as Gatekeeper (macOS) or WDAC active policies (W
   `Disallowed` are OS-level distrust and get `sourceType: "ca-blocklist"`.
 - **Linux**: the rootfs scan runs on `/` (without `--embedded`).
 
-A store that cannot be read or a certificate Go cannot parse is reported as
-an envelope `warnings` entry, never silently dropped.
+A store that cannot be read or a certificate that cannot be read at all is
+reported as an envelope `warnings` entry, never silently dropped. A certificate
+that only Go's parser refuses is listed with `parseIssues` (see below).
 
 ### version
 
@@ -233,6 +339,7 @@ only the format is reported:
   "schema": "trustinspector/report-2",
   "tool": "trustinspector-cdxgen",
   "toolVersion": "dev",
+  "features": ["certificate-parse-issues"],
   "options": {
     "embedded": true
   },
@@ -287,7 +394,8 @@ only the format is reported:
       "signatureAlgorithm": "SHA256-RSA",
       "signatureAlgorithmOid": "1.2.840.113549.1.1.11",
       "issuingCertificateUrls": ["http://example.invalid/root.crt"],
-      "crlDistributionPoints": ["http://example.invalid/root.crl"]
+      "crlDistributionPoints": ["http://example.invalid/root.crl"],
+      "rsaPublicExponent": "65537"
     },
     {
       "kind": "private-key",
@@ -398,7 +506,7 @@ On macOS the `properties` array instead contains keys such as `cdx:darwin:codesi
 
 ## Stability Notes
 
-- The top-level object keys are stable: the envelope keys `schema` (report shape, currently `trustinspector/report-2`; every report-1 key keeps its meaning), `tool` and `toolVersion`, plus the payload keys `materials`, `inspections`, `hostFindings`, and the report-2 additions `options` and `warnings`
+- The top-level object keys are stable: the envelope keys `schema` (report shape, currently `trustinspector/report-2`; every report-1 key keeps its meaning), `tool`, `toolVersion` and `features`, plus the payload keys `materials`, `inspections`, `hostFindings`, and the report-2 additions `options` and `warnings`
 - `properties` is always an array of `{name, value}` objects when present
 - Unknown future properties may be added, so downstream consumers should ignore keys they do not recognize
 - Materials, `paths`, `sourceTypes`, `issuers`, `hostStores` and every other list are sorted; running the same scan twice produces byte-identical JSON
