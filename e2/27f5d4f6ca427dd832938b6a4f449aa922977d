@@ -1,0 +1,83 @@
+thirdparty/trustinspector/formats_test.go
+  s_9ad211f97b9495::t_1e8e4a53bb9e1a 65,152
+  s_9ad211f97b9495::t_ce58e245cfc15c 33,51,321,332,336
+  s_9ad211f97b9495::t_8e173a89e3344e 91-92,212,216-217,219,348-349,378-381
+  s_9ad211f97b9495::t_8e56c58ca75881 86,115,181,295,394
+thirdparty/trustinspector/tlv.go
+  s_9ad211f97b9495::t_e15d2e7511dc89 1-121,123-243
+  s_9ad211f97b9495::t_ecbd8421a3c7da 122
+thirdparty/trustinspector/host.go
+  s_9ad211f97b9495::t_e5dc78db171df1 54-56,67-68,72,137-138,146
+thirdparty/trustinspector/keystores_test.go
+  s_9ad211f97b9495::t_be3d0390dc57ad 9,294-295
+  s_9ad211f97b9495::t_8e56c58ca75881 238
+  s_9ad211f97b9495::t_2e50954354d61a 17-19,29,104-114,141,146,151,222-225,231-232,296
+  s_9ad211f97b9495::t_ce58e245cfc15c 158,168,213,290
+thirdparty/trustinspector/internal/rc2/rc2.go
+  s_9ad211f97b9495::t_0340b03696d721 5-11
+  s_9ad211f97b9495::t_856a4fb98e5849 1-4,12-277
+thirdparty/trustinspector/pkcs12.go
+  s_9ad211f97b9495::t_5881ad8824288e 1-588
+thirdparty/trustinspector/lenient.go
+  s_9ad211f97b9495::t_f1aff285460f29 1-40,42-122,124-634,638-639,641,643-644,646-648,650-669
+  s_9ad211f97b9495::t_48d7a551b9157a 41,123
+  s_9ad211f97b9495::t_ecbd8421a3c7da 635-637,640,642,645,649
+thirdparty/trustinspector/spki.go
+  s_9ad211f97b9495::t_f7c8323786dcf1 1-237,251
+  s_9ad211f97b9495::t_e5dc78db171df1 238-250
+thirdparty/trustinspector/gen_curves.go
+  s_9ad211f97b9495::t_0340b03696d721 1-65
+thirdparty/trustinspector/entries.go
+  s_9ad211f97b9495::t_3b02a2652ed2f3 1-393
+thirdparty/trustinspector/main_test.go
+  s_9ad211f97b9495::t_8e56c58ca75881 216
+thirdparty/trustinspector/certs.go
+  s_9ad211f97b9495::t_be3d0390dc57ad 523
+  s_9ad211f97b9495::t_48d7a551b9157a 95-97,104,119,121,200-203,251-255,258,282,328,344-347,495,507,513,518-520
+thirdparty/trustinspector/curves_gen.go
+  s_9ad211f97b9495::t_0340b03696d721 1-94
+thirdparty/trustinspector/keystores.go
+  s_9ad211f97b9495::t_83e4d50a33b151 130-154,158,160-173,182,184,192,194,196-198,202,205,208,230
+thirdparty/trustinspector/certs_test.go
+  s_9ad211f97b9495::t_8e56c58ca75881 26,122,225,400
+  s_9ad211f97b9495::t_9ddf791f741a9c 363,368
+thirdparty/trustinspector/formats.go
+  s_9ad211f97b9495::t_91ff9262a21fbd 22-24,27-28,40-43,56-57,60-65,69-77,80-82,85-87,90-93,100-117,121-138,140-156,158-164,166-168,170-194,209-211,218,243,247-254,259,261,263-265,276-286,314-316,334-337,339-341,343,450-458,460,462-463,465-483,485,487-497,500,506-511,515-516,519
+  s_9ad211f97b9495::t_be3d0390dc57ad 157
+thirdparty/trustinspector/host_test.go
+  s_9ad211f97b9495::t_3185e63cb68554 155-168
+  s_9ad211f97b9495::t_9658a2c4fb0fd6 94-95,274-278
+  s_9ad211f97b9495::t_ca005a364ee910 279
+thirdparty/trustinspector/internal/rc2/LICENSE
+  s_9ad211f97b9495::t_856a4fb98e5849 1-28
+thirdparty/trustinspector/curves.go
+  s_9ad211f97b9495::t_0340b03696d721 1-39
+thirdparty/trustinspector/jsonstream_test.go
+  s_9ad211f97b9495::t_3185e63cb68554 22,91
+thirdparty/trustinspector/testdata/curves-registry.json
+  s_9ad211f97b9495::t_0340b03696d721 1-505
+thirdparty/trustinspector/rootfs.go
+  s_9ad211f97b9495::t_e5dc78db171df1 341,354,375,379-383,403-410,412,416-419,424-429,619-624
+thirdparty/trustinspector/main.go
+  s_9ad211f97b9495::t_48d7a551b9157a 109-118,123,157-158,170-174,514
+  s_9ad211f97b9495::t_e5dc78db171df1 119-121,154-156,159,384-389,398
+  s_9ad211f97b9495::t_d289bf5adcc0d6 122
+thirdparty/trustinspector/Makefile
+  s_9ad211f97b9495::t_be3d0390dc57ad 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e227f5d4f6ca427dd832938b6a4f449aa922977d",
+  "prompts": {},
+  "sessions": {
+    "s_9ad211f97b9495": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3a42d9df-7e2c-494e-9a5a-b06ff905ecc5",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
