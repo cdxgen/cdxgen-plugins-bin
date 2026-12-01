@@ -1,0 +1,268 @@
+thirdparty/trustinspector/formats.go
+  s_45346033a0f191::t_02bee9b4a756cd 204-228,234-237,241-242,258-269,272-273,276,279
+thirdparty/trustinspector/README.md
+  s_45346033a0f191::t_3c295eaface6df 162,183-196,208-209
+thirdparty/trustinspector/testdata/nonconformant/gen.mjs
+  s_45346033a0f191::t_ea08a216e3a73b 141-164,190-202,227-232
+thirdparty/trustinspector/nonconformant_test.go
+  s_45346033a0f191::t_8b75c76a0d1906 740-793,795-799
+  s_45346033a0f191::t_d1fdbc29fc684e 794
+  s_45346033a0f191::t_d41889743d2006 813-814
+  s_45346033a0f191::t_c8458834dd106a 4,13,20,836-874
+  s_45346033a0f191::t_b661950e80c7ce 238,800-812,815-835,875-876
+  s_45346033a0f191::t_2f6a77356c2e96 67-77,109-126,144,193-194,231-237
+thirdparty/trustinspector/lenient.go
+  s_45346033a0f191::t_5685ae4c2f89e9 394-405,407,410,419-425,428,433
+thirdparty/trustinspector/testdata/nonconformant/manifest.json
+  s_45346033a0f191::t_ea08a216e3a73b 2-106
+thirdparty/trustinspector/curves_gen.go
+  s_45346033a0f191::t_ca95a99afcc580 39,69-88
+thirdparty/trustinspector/testdata/nonconformant/README.md
+  s_45346033a0f191::t_2d8c02bec1425d 3,44
+thirdparty/trustinspector/entries.go
+  s_45346033a0f191::t_fa3f174dbccada 76-77,82-90,110-114
+thirdparty/trustinspector/spki.go
+  s_45346033a0f191::t_fa3f174dbccada 47-50,102-103,147,149,153,157,159-168
+thirdparty/trustinspector/gen_curves.go
+  s_45346033a0f191::t_ca95a99afcc580 33-34,46,50-52
+thirdparty/trustinspector/testdata/nonconformant/containers/bundle-pem.p7b
+  s_45346033a0f191::t_fbe428351905cd 6-19,22-35
+thirdparty/trustinspector/testdata/nonconformant/containers/chain.pem
+  s_45346033a0f191::t_81d52c28f6d90c 5-18,23-37
+thirdparty/trustinspector/testdata/nonconformant/containers/corrupt-middle.pem
+  s_45346033a0f191::t_16c4aebee7996b 4-18,26-35
+thirdparty/trustinspector/testdata/nonconformant/containers/legacy-label-refused.pem
+  s_45346033a0f191::t_b47d3b9e61c074 4-18
+thirdparty/trustinspector/testdata/nonconformant/containers/mixed-bundle.pem
+  s_45346033a0f191::t_0908bd67df8dff 5-14,19-33,39-52,57-66,71-85
+thirdparty/trustinspector/testdata/nonconformant/containers/trusted-good.pem
+  s_45346033a0f191::t_966b423c6d7c22 6-20
+thirdparty/trustinspector/testdata/nonconformant/containers/trusted-refused.pem
+  s_45346033a0f191::t_347fb31f132c0b 7-20
+thirdparty/trustinspector/testdata/nonconformant/single/ber-in-extension.crt
+  s_45346033a0f191::t_7b2798410a054c 1-18
+thirdparty/trustinspector/testdata/nonconformant/single/ber-in-name.crt
+  s_45346033a0f191::t_5648b5046eaba3 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/ber-indefinite.crt
+  s_45346033a0f191::t_87dbcae055bcb6 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/ber-long-length.crt
+  s_45346033a0f191::t_ab6f066633616c 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/dsa-2048.crt
+  s_45346033a0f191::t_5d7866f4452fcc 2,4-29
+thirdparty/trustinspector/testdata/nonconformant/single/dsa-nonpositive-g.crt
+  s_45346033a0f191::t_5d19564e5a17d5 1-25
+thirdparty/trustinspector/testdata/nonconformant/single/dsa-params-absent.crt
+  s_45346033a0f191::t_f0285ee2227829 1-18
+thirdparty/trustinspector/testdata/nonconformant/single/ec-brainpoolP256r1.crt
+  s_45346033a0f191::t_ca2470890ee9ef 5-14
+thirdparty/trustinspector/testdata/nonconformant/single/ec-brainpoolP384r1.crt
+  s_45346033a0f191::t_18a66350f897e4 5-14
+thirdparty/trustinspector/testdata/nonconformant/single/ec-brainpoolP512r1.crt
+  s_45346033a0f191::t_d34748e75b631a 5-15
+thirdparty/trustinspector/testdata/nonconformant/single/ec-compressed-point.crt
+  s_45346033a0f191::t_c2887559047b2a 5-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-explicit-p256.crt
+  s_45346033a0f191::t_d0b51f3e9df97d 9-18
+thirdparty/trustinspector/testdata/nonconformant/single/ec-p192.crt
+  s_45346033a0f191::t_4f3df3a35a0170 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-p224.crt
+  s_45346033a0f191::t_f5d123885c671b 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-p256.crt
+  s_45346033a0f191::t_48fcd8150e4f2f 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-point-off-curve.crt
+  s_45346033a0f191::t_2ac17c886fdb09 6-14
+thirdparty/trustinspector/testdata/nonconformant/single/ec-secp256k1.crt
+  s_45346033a0f191::t_c69bde2c24c2c5 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-sm2.crt
+  s_45346033a0f191::t_5bd4b239361062 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ec-unknown-curve-oid.crt
+  s_45346033a0f191::t_cbec7820a5a80a 5-14
+thirdparty/trustinspector/testdata/nonconformant/single/ed25519-params.crt
+  s_45346033a0f191::t_3203026c7e0adf 1-13
+thirdparty/trustinspector/testdata/nonconformant/single/ed25519-short.crt
+  s_45346033a0f191::t_d50155d578fb01 1-13
+thirdparty/trustinspector/testdata/nonconformant/single/ed25519.crt
+  s_45346033a0f191::t_457fbcf23457c8 4-12
+thirdparty/trustinspector/testdata/nonconformant/single/ed448-params.crt
+  s_45346033a0f191::t_2dc14407491653 1-14
+thirdparty/trustinspector/testdata/nonconformant/single/ed448.crt
+  s_45346033a0f191::t_2c286e4e16d8d9 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/ext-aia-bad.crt
+  s_45346033a0f191::t_7c0956d506b9eb 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-basic-constraints-negative.crt
+  s_45346033a0f191::t_bc83447d691f13 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-critical-false-explicit.crt
+  s_45346033a0f191::t_ffb27717db2ce9 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-crldp-bad.crt
+  s_45346033a0f191::t_52db20570b3714 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-duplicate.crt
+  s_45346033a0f191::t_a09da7175a6154 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-eku-empty.crt
+  s_45346033a0f191::t_8adea256c62608 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-keyusage-bad-unused.crt
+  s_45346033a0f191::t_716c7cab0d4ede 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-keyusage-empty.crt
+  s_45346033a0f191::t_1246a05488aa74 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-name-constraints-bad.crt
+  s_45346033a0f191::t_c72c17294f7bb2 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-not-sequence.crt
+  s_45346033a0f191::t_478e04b1152588 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-policy-oid-huge-arc.crt
+  s_45346033a0f191::t_96dc1b55fc3a0b 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-san-email-nonascii.crt
+  s_45346033a0f191::t_ecc7f7603d5605 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-san-empty-seq.crt
+  s_45346033a0f191::t_7a9db40741d700 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-san-ip-5-bytes.crt
+  s_45346033a0f191::t_80a36c931fdaa0 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-san-uri-percent.crt
+  s_45346033a0f191::t_e92582bee254c1 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-san-uri-space.crt
+  s_45346033a0f191::t_79a522e18a4d27 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-ski-not-octet.crt
+  s_45346033a0f191::t_53e43daa7c42d3 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/ext-unknown-critical.crt
+  s_45346033a0f191::t_ce93d91afdc63c 5-17
+thirdparty/trustinspector/testdata/nonconformant/single/generalized-before-2050.crt
+  s_45346033a0f191::t_433792d138dcec 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/generalized-fraction.crt
+  s_45346033a0f191::t_8928b6fe4fc52d 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/good-rsa.crt
+  s_45346033a0f191::t_06446c05d06da0 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/gost2012-256.crt
+  s_45346033a0f191::t_dc4be58a154e23 6-14
+thirdparty/trustinspector/testdata/nonconformant/single/lab-ca.crt
+  s_45346033a0f191::t_8602c85190b478 4-17
+thirdparty/trustinspector/testdata/nonconformant/single/ml-dsa-65-short.crt
+  s_45346033a0f191::t_539a2fbd13a000 1-54
+thirdparty/trustinspector/testdata/nonconformant/single/ml-dsa-65.crt
+  s_45346033a0f191::t_230c4cb33ebb90 4-53
+thirdparty/trustinspector/testdata/nonconformant/single/ml-kem-768.crt
+  s_45346033a0f191::t_890c38942befbd 4-37
+thirdparty/trustinspector/testdata/nonconformant/single/name-bmp-noncharacter.crt
+  s_45346033a0f191::t_8e635d5de6b43e 1-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-bmp-odd.crt
+  s_45346033a0f191::t_777165a6692aec 4-17
+thirdparty/trustinspector/testdata/nonconformant/single/name-bmp-surrogate.crt
+  s_45346033a0f191::t_999fbf5fa16173 1-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-bmp-terminated.crt
+  s_45346033a0f191::t_b55bc855e179d0 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/name-dc-uid.crt
+  s_45346033a0f191::t_a32e62aabfa48e 1-20
+thirdparty/trustinspector/testdata/nonconformant/single/name-empty-subject.crt
+  s_45346033a0f191::t_33a73ef116c0f0 4-9,11-16
+thirdparty/trustinspector/testdata/nonconformant/single/name-ia5-high.crt
+  s_45346033a0f191::t_e96274c8102c1c 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-nonstring-values.crt
+  s_45346033a0f191::t_e9757bb377c487 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/name-printable-at.crt
+  s_45346033a0f191::t_facfaff595b4fa 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-printable-star-amp.crt
+  s_45346033a0f191::t_58b3fc004727df 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/name-printable-underscore.crt
+  s_45346033a0f191::t_3d48dcc78e6ce8 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-t61.crt
+  s_45346033a0f191::t_4a37896044ef87 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/name-utf8-invalid.crt
+  s_45346033a0f191::t_e5c76b1c783ea5 4-17
+thirdparty/trustinspector/testdata/nonconformant/single/name-utf8-nul.crt
+  s_45346033a0f191::t_600373c8e2e75b 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-16384.crt
+  s_45346033a0f191::t_1f72dcae7e20eb 48,50-55
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-512.crt
+  s_45346033a0f191::t_da906e94a9d773 6,8-13
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-bitstring-unused-bits.crt
+  s_45346033a0f191::t_071b646af3fb5e 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-1.crt
+  s_45346033a0f191::t_ebb21d2db8edee 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-2p255plus1.crt
+  s_45346033a0f191::t_82c36dcbe8d785 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-2p256plus1.crt
+  s_45346033a0f191::t_f9fa28bdc6f76b 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-2p31plus1.crt
+  s_45346033a0f191::t_eb4270d2fe5dae 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-2p64plus1.crt
+  s_45346033a0f191::t_7b601e3ae9be94 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-3.crt
+  s_45346033a0f191::t_78a827c9c31c60 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-even.crt
+  s_45346033a0f191::t_3753f94e733eb7 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exp-negative.crt
+  s_45346033a0f191::t_ec8b64e42398a6 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-exponent-nonminimal.crt
+  s_45346033a0f191::t_7db6939e085c86 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-modulus-negative.crt
+  s_45346033a0f191::t_2a029eb2baa707 10-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-modulus-nonminimal.crt
+  s_45346033a0f191::t_b856a18c118c28 1-19
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-no-null.crt
+  s_45346033a0f191::t_40f53ddf1a4a9f 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-params-oid.crt
+  s_45346033a0f191::t_0d22ce7b98bf15 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-pss-spki.crt
+  s_45346033a0f191::t_c8a79514cf3a2f 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/rsa-trailing-in-bitstring.crt
+  s_45346033a0f191::t_7ca9b83620bd51 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/serial-21-octets.crt
+  s_45346033a0f191::t_24b238c3302428 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/serial-40-octets.crt
+  s_45346033a0f191::t_9b8b487f6f45bc 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/serial-negative.crt
+  s_45346033a0f191::t_56cd1e0269bb1c 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/serial-nonminimal.crt
+  s_45346033a0f191::t_61beed5a7bb531 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/serial-zero.crt
+  s_45346033a0f191::t_a036c2fc4ff0fa 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/sigalg-mismatch.crt
+  s_45346033a0f191::t_77727b76c3945f 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/sigalg-no-null.crt
+  s_45346033a0f191::t_56251adaa794b2 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/sigalg-unknown.crt
+  s_45346033a0f191::t_6eae268218a0bf 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/slh-dsa-sha2-128s.crt
+  s_45346033a0f191::t_a6709ea55b2e94 4-13
+thirdparty/trustinspector/testdata/nonconformant/single/trailing-data-in-der.crt
+  s_45346033a0f191::t_baff58fffc9e21 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/unique-ids.crt
+  s_45346033a0f191::t_ad18ed18c621ec 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/unknown-key-oid.crt
+  s_45346033a0f191::t_db309be902dbc9 5-13
+thirdparty/trustinspector/testdata/nonconformant/single/utctime-no-seconds.crt
+  s_45346033a0f191::t_461bfaf3014726 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/utctime-no-z.crt
+  s_45346033a0f191::t_5e41520ddf0ba6 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/utctime-offset.crt
+  s_45346033a0f191::t_152f59ceff3ffd 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/version-1-no-extensions.crt
+  s_45346033a0f191::t_fa35a3a7247c62 5-16
+thirdparty/trustinspector/testdata/nonconformant/single/version-1-with-extensions.crt
+  s_45346033a0f191::t_874417903d2863 5-18
+thirdparty/trustinspector/testdata/nonconformant/single/version-2-explicit.crt
+  s_45346033a0f191::t_ebeef274c66b96 5-16
+thirdparty/trustinspector/testdata/nonconformant/single/version-4.crt
+  s_45346033a0f191::t_042d0d87fad9ff 4-18
+thirdparty/trustinspector/testdata/nonconformant/single/x25519-params.crt
+  s_45346033a0f191::t_a53fdc8f578472 1-13
+thirdparty/trustinspector/testdata/nonconformant/single/x25519-short.crt
+  s_45346033a0f191::t_e92e2e6be684d5 1-13
+thirdparty/trustinspector/testdata/nonconformant/single/x25519.crt
+  s_45346033a0f191::t_525c6c53146f5d 4-12
+thirdparty/trustinspector/testdata/nonconformant/single/x448.crt
+  s_45346033a0f191::t_9357ac9de51bd9 4-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6ada5fbea31a62c8d5f733f917571a76701baa2",
+  "prompts": {},
+  "sessions": {
+    "s_45346033a0f191": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dbee6ec4-b15e-4ca4-8563-f4870a1a65af",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
