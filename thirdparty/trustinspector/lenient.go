@@ -5,7 +5,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -392,18 +391,23 @@ func parseOIDString(dotted string) (asn1.ObjectIdentifier, bool) {
 	return oid, true
 }
 
-// nameValue decodes an attribute value by its string type, without refusing
-// invalid content: UTF8String, PrintableString, IA5String, NumericString and
-// VisibleString are read as UTF-8 with invalid bytes replaced by U+FFFD (as a
-// WHATWG TextDecoder does), TeletexString as Latin-1, BMPString as UTF-16BE
-// (a dangling odd byte becomes U+FFFD) and UniversalString as UTF-32BE. A
-// value of any other type is its content in lowercase hex.
-func nameValue(value tlv) string {
+// nameValue decodes an attribute value the way crypto/x509 does, without
+// refusing invalid content. The six string types Go turns into a string are
+// read leniently: UTF8String, PrintableString, IA5String and NumericString as
+// UTF-8 with invalid bytes replaced by U+FFFD (as a WHATWG TextDecoder does),
+// TeletexString as Latin-1 and BMPString as UTF-16BE (a trailing U+0000
+// terminator is dropped, as Go drops it; a dangling odd byte becomes U+FFFD).
+// A value of any other type, VisibleString and UniversalString included, is
+// kept raw, as readASN1Any keeps it: pkix prints it as "#" and the hex of its
+// DER element, and a named attribute (CN, O ...) with such a value is not
+// printed at all.
+func nameValue(value tlv) any {
+	raw := asn1.RawValue{FullBytes: value.full}
 	if value.class != classUniversal {
-		return hex.EncodeToString(value.content)
+		return raw
 	}
 	switch value.tag {
-	case tagUTF8String, tagPrintableString, tagIA5String, tagNumericString, tagVisibleString:
+	case tagUTF8String, tagPrintableString, tagIA5String, tagNumericString:
 		return decodeUTF8Lenient(value.content)
 	case tagTeletexString:
 		runes := make([]rune, len(value.content))
@@ -412,30 +416,21 @@ func nameValue(value tlv) string {
 		}
 		return string(runes)
 	case tagBMPString:
-		units := make([]uint16, 0, len(value.content)/2)
-		for index := 0; index+1 < len(value.content); index += 2 {
-			units = append(units, uint16(value.content[index])<<8|uint16(value.content[index+1]))
+		content := value.content
+		if len(content) >= 2 && len(content)%2 == 0 && content[len(content)-1] == 0 && content[len(content)-2] == 0 {
+			content = content[:len(content)-2]
+		}
+		units := make([]uint16, 0, len(content)/2)
+		for index := 0; index+1 < len(content); index += 2 {
+			units = append(units, uint16(content[index])<<8|uint16(content[index+1]))
 		}
 		text := string(utf16.Decode(units))
-		if len(value.content)%2 != 0 {
+		if len(content)%2 != 0 {
 			text += "�"
 		}
 		return text
-	case tagUniversalString:
-		var builder strings.Builder
-		for index := 0; index+3 < len(value.content); index += 4 {
-			point := rune(uint32(value.content[index])<<24 | uint32(value.content[index+1])<<16 | uint32(value.content[index+2])<<8 | uint32(value.content[index+3]))
-			if !utf8.ValidRune(point) {
-				point = utf8.RuneError
-			}
-			builder.WriteRune(point)
-		}
-		if len(value.content)%4 != 0 {
-			builder.WriteRune(utf8.RuneError)
-		}
-		return builder.String()
 	}
-	return hex.EncodeToString(value.content)
+	return raw
 }
 
 // decodeUTF8Lenient decodes UTF-8 the way the WHATWG Encoding standard does:

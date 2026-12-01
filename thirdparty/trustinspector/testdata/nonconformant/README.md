@@ -1,6 +1,6 @@
 # Nonconformant certificate fixtures (cdxgen issue 4929)
 
-These files are the lab for https://github.com/cdxgen/cdxgen/issues/4929: 86
+These files are the lab for https://github.com/cdxgen/cdxgen/issues/4929: 105
 generated certificates that each bend one field of an otherwise valid
 certificate, two files taken from the issue itself, and the containers built
 from them. `cdxgen/cdxgen` carries the same bytes in
@@ -41,8 +41,7 @@ node gen.mjs <out>          # writes <out>/single and <out>/manifest.json
 ```
 
 `containers.sh` needs OpenSSL 3.2 or later (for `-jdktrust`) and `keytool`.
-The committed run used Node 26.13.1, OpenSSL 3.5.9 and keytool from JDK
-26.0.2; the expectations in the tests were checked against OpenSSL 4.1.0, Go
+The committed run used Node 26.13.1, OpenSSL 4.1.0 and keytool from JDK 26; the expectations in the tests were checked against OpenSSL 4.1.0, Go
 1.27.4's `crypto/x509` and Node 26.13.1. After regenerating, copy the
 output over `single/`, `containers/` and `manifest.json`, add the two
 `issue-*` files back, and copy the same bytes to

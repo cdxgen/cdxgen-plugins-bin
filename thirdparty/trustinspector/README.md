@@ -159,7 +159,7 @@ carry certificate content, such as a SAN URI with credentials in it):
 | `rsa-parameters-not-null`                           | rsaEncryption parameters absent or not NULL (RFC 8017 appendix A.1)                       |
 | `rsa-exponent-out-of-range`                         | a positive exponent Go cannot hold (wider than its `int`)                                 |
 | `rsa-exponent-not-positive`, `rsa-modulus-not-positive` | the exponent or the modulus is zero or negative                                       |
-| `invalid-public-key`                                | other SubjectPublicKeyInfo damage                                                         |
+| `invalid-public-key`                                | other SubjectPublicKeyInfo damage: a BIT STRING with unused bits, a non-minimal RSA or DSA INTEGER, an Ed25519 or ML-DSA key with parameters or the wrong length, DSA parameters absent or not positive |
 | `ec-unsupported-curve`                              | a named curve Go does not implement                                                       |
 | `ec-explicit-parameters`                            | ECParameters instead of a named curve (forbidden in PKIX by RFC 5480 section 2.1.1)       |
 | `ec-compressed-point`, `ec-invalid-point`           | a compressed point, or a point not on the curve                                           |
@@ -180,6 +180,20 @@ refuses is found without reading its message: the extensions are removed one
 at a time (at most 64) and the certificate is parsed again; the one whose
 removal makes it parse is the one.
 
+Go does not look inside every key type: it checks RSA, EC, DSA, Ed25519 and
+ML-DSA keys and ignores the rest, so an X25519 or Ed448 key with parameters or
+the wrong length is parsed and is not an issue here. A non-minimal RSA
+exponent gets the same Go message as one wider than an `int`; the key says
+which it is, and the first is `invalid-public-key`.
+
+Names are printed as Go's `pkix.Name.String()` prints them, for lenient and
+parsed certificates alike: the nine attribute types Go has a short name for
+(`C`, `ST`, `L`, `STREET`, `POSTALCODE`, `O`, `OU`, `CN`, `SERIALNUMBER`), a
+dotted OID for every other type (`DC` and `UID` included), `#` and the hex of
+the DER element for a value that is not one of the six string types Go
+parses (a VisibleString, an INTEGER), no escape for a NUL, and no output for
+a named attribute with a non-string value.
+
 A lenient certificate links to its issuer like any other: it keeps its
 signature and raw TBS, and a parsed issuer verifies it. A lenient issuer whose
 key Go cannot use links by authority and subject key identifier only
@@ -191,7 +205,8 @@ under the existing key-identifier rule otherwise.
 SubjectPublicKeyInfo: `RSA-<modulus bits>`, `RSA-PSS-<bits>`, `DSA-<p bits>`,
 `ECDSA-P192` to `ECDSA-P521` for the five NIST curves, `SM2`,
 `ECDSA-<registry name>` for any other curve in the CycloneDX cryptography
-registry (`ECDSA-brainpoolP256r1`, `ECDSA-secp256k1`, `ECDSA-prime239v1`),
+registry (the size of an X9.62 binary curve such as `c2pnb163v1` is the number
+after `c2pnb`, `c2tnb` or `c2onb`) (`ECDSA-brainpoolP256r1`, `ECDSA-secp256k1`, `ECDSA-prime239v1`),
 `ECDSA` for an explicit-parameters key or an unknown curve, `Ed25519`,
 `Ed448`, `X25519`, `X448`, the post-quantum names, and the dotted OID for
 anything else. The curve table is generated (`go generate`) from a snapshot of

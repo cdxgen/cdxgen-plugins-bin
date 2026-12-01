@@ -73,10 +73,21 @@ var pointNotOnCurve = regexp.MustCompile(`^P\d+ point not on curve`)
 // that embed certificate content (a SAN URI) put it after a fixed prefix.
 var refusalCodes = []struct{ prefix, code string }{
 	{"x509: RSA key missing NULL parameters", issueRSAParametersNotNull},
+	{"x509: invalid RSA public key", issueInvalidPublicKey},
+	{"x509: invalid RSA modulus", issueInvalidPublicKey},
 	{"x509: invalid RSA public exponent", issueRSAExponentRange},
 	{"x509: RSA public exponent is not a positive number", issueRSAExponentSign},
 	{"x509: RSA modulus is not a positive number", issueRSAModulusSign},
 	{"x509: malformed subjectPublicKey", issueInvalidPublicKey},
+	{"x509: Ed25519 key encoded with illegal parameters", issueInvalidPublicKey},
+	{"x509: wrong Ed25519 public key size", issueInvalidPublicKey},
+	{"x509: X25519 key encoded with illegal parameters", issueInvalidPublicKey},
+	{"x509: ML-DSA key encoded with illegal parameters", issueInvalidPublicKey},
+	{"x509: unsupported ML-DSA parameters", issueInvalidPublicKey},
+	{"mldsa: invalid public key length", issueInvalidPublicKey},
+	{"x509: invalid DSA public key", issueInvalidPublicKey},
+	{"x509: invalid DSA parameters", issueInvalidPublicKey},
+	{"x509: zero or negative DSA parameter", issueInvalidPublicKey},
 	{"x509: unsupported elliptic curve", issueECUnsupportedCurve},
 	{"x509: invalid ECDSA parameters", issueECExplicit},
 	{"ecdsa: invalid uncompressed public key", issueECCompressed},
@@ -96,6 +107,11 @@ func classifyRefusal(l *lenientCert, refusal error) []string {
 		return []string{issueNonDER}
 	}
 	message := refusal.Error()
+	// The message for an exponent that is not a minimal INTEGER is the one
+	// for an exponent wider than an int; the key says which it is.
+	if strings.HasPrefix(message, "x509: invalid RSA public exponent") && l.key.exponentNonMinimal {
+		return []string{issueInvalidPublicKey}
+	}
 	for _, entry := range refusalCodes {
 		if strings.HasPrefix(message, entry.prefix) {
 			return []string{entry.code}

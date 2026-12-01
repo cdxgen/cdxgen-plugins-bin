@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,12 +10,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
 )
@@ -61,6 +64,17 @@ var refusedCertificates = map[string]singleExpectation{
 	"rsa-exp-negative":               {issues: "rsa-exponent-not-positive"},
 	"rsa-modulus-negative":           {issues: "rsa-modulus-not-positive", keyName: "RSA"},
 	"rsa-bitstring-unused-bits":      {issues: "invalid-public-key", keyName: "RSA"},
+	"rsa-modulus-nonminimal":         {issues: "invalid-public-key", keyName: "RSA-2048", keyBits: 2048},
+	"rsa-exponent-nonminimal":        {issues: "invalid-public-key", keyName: "RSA-2048", keyBits: 2048},
+	"ed25519-params":                 {issues: "invalid-public-key", keyName: "Ed25519", keyBits: 256},
+	"ed25519-short":                  {issues: "invalid-public-key", keyName: "Ed25519", keyBits: 256},
+	"ml-dsa-65-short":                {issues: "invalid-public-key", keyName: "ML-DSA-65"},
+	"dsa-params-absent":              {issues: "invalid-public-key", keyName: "DSA"},
+	"dsa-nonpositive-g":              {issues: "invalid-public-key", keyName: "DSA-2048", keyBits: 2048},
+	"ber-in-name":                    {issues: "non-der-encoding"},
+	"ber-in-extension":               {issues: "non-der-encoding"},
+	"name-bmp-surrogate":             {issues: "invalid-name-string", name: "x\ufffd"},
+	"name-bmp-noncharacter":          {issues: "invalid-name-string", name: "x\uffff"},
 	"name-printable-at":              {issues: "invalid-name-string", name: "bad@printable"},
 	"name-printable-underscore":      {issues: "invalid-name-string", name: "bad_printable"},
 	"name-ia5-high":                  {issues: "invalid-name-string", name: "a�@b"},
@@ -92,19 +106,24 @@ var keyExpectations = map[string]struct {
 	name string
 	bits int
 }{
-	"rsa-512":           {"RSA-512", 512},
-	"rsa-16384":         {"RSA-16384", 16384},
-	"dsa-2048":          {"DSA-2048", 2048},
-	"rsa-pss-spki":      {"RSA-PSS-2048", 2048},
-	"ec-p224":           {"ECDSA-P224", 224},
-	"ec-p256":           {"ECDSA-P256", 256},
-	"ed25519":           {"Ed25519", 256},
-	"ed448":             {"Ed448", 448},
-	"x25519":            {"X25519", 256},
-	"x448":              {"X448", 448},
-	"gost2012-256":      {"1.2.643.7.1.1.1.1", 0},
-	"unknown-key-oid":   {"1.3.6.1.4.1.99999.2", 0},
-	"ml-dsa-65":         {"ML-DSA-65", 0},
+	"rsa-512":         {"RSA-512", 512},
+	"rsa-16384":       {"RSA-16384", 16384},
+	"dsa-2048":        {"DSA-2048", 2048},
+	"rsa-pss-spki":    {"RSA-PSS-2048", 2048},
+	"ec-p224":         {"ECDSA-P224", 224},
+	"ec-p256":         {"ECDSA-P256", 256},
+	"ed25519":         {"Ed25519", 256},
+	"ed448":           {"Ed448", 448},
+	"x25519":          {"X25519", 256},
+	"x448":            {"X448", 448},
+	"gost2012-256":    {"1.2.643.7.1.1.1.1", 0},
+	"unknown-key-oid": {"1.3.6.1.4.1.99999.2", 0},
+	"ml-dsa-65":       {"ML-DSA-65", 0},
+	// Go does not look inside X25519 and Ed448 keys, so a key with parameters
+	// or the wrong length stays parsed.
+	"x25519-params":     {"X25519", 256},
+	"x25519-short":      {"X25519", 256},
+	"ed448-params":      {"Ed448", 448},
 	"ml-kem-768":        {"ML-KEM-768", 0},
 	"slh-dsa-sha2-128s": {"SLH-DSA-SHA2-128s", 0},
 }
@@ -122,6 +141,7 @@ var rsaExponents = map[string]string{
 	"rsa-exp-2p256plus1":        "115792089237316195423570985008687907853269984665640564039457584007913129639937",
 	"rsa-exp-negative":          "",
 	"rsa-bitstring-unused-bits": "",
+	"rsa-exponent-nonminimal":   "65537",
 }
 
 func readNonconformant(t *testing.T, parts ...string) []byte {
@@ -170,8 +190,8 @@ func stateOf(material *trustMaterial) string {
 func TestNonconformantCertificates(t *testing.T) {
 	manifest := manifestDigests(t)
 	files, err := filepath.Glob(filepath.Join(nonconformantDir, "single", "*.crt"))
-	if err != nil || len(files) != 88 {
-		t.Fatalf("expected 88 PEM fixtures, got %d (%v)", len(files), err)
+	if err != nil || len(files) != 107 {
+		t.Fatalf("expected 107 PEM fixtures, got %d (%v)", len(files), err)
 	}
 	refused := 0
 	for _, file := range files {
@@ -207,6 +227,14 @@ func TestNonconformantCertificates(t *testing.T) {
 			}
 			if name == "lab-ca" {
 				wantName = "lab-ca"
+			}
+			// Go accepts a NUL in a UTF8String, '*' and '&' in a
+			// PrintableString and a trailing U+0000 in a BMPString.
+			switch name {
+			case "name-utf8-nul":
+				wantName = "name-utf8-nul\x00end"
+			case "name-printable-star-amp":
+				wantName = "*.name-printable-star-amp&co"
 			}
 			wantIssues := expected.issues
 
@@ -707,5 +735,142 @@ func TestEmbeddedLenientAndUnreadable(t *testing.T) {
 	entries, limited := embeddedCertificateBlocks(binary)
 	if limited || len(entries) != 1 || entries[0].cert != nil || entries[0].lenient == nil || strings.Join(entries[0].issues, ",") != "rsa-parameters-not-null" {
 		t.Fatalf("embedded entries %+v (limited %v)", entries, limited)
+	}
+}
+
+// Every registry curve has a field size between 100 and 600 bits, except the
+// WAP WTLS curves, whose names carry no size. The 20 X9.62 binary curves
+// (c2pnb163v1 ...) once read the 2 of "c2" as their size.
+func TestRegistryCurveSizes(t *testing.T) {
+	binaryCurves := 0
+	for oid, curve := range registryCurves {
+		if strings.HasPrefix(curve.name, "wap-wsg-idm-ecid-wtls") {
+			if curve.bits != 0 {
+				t.Errorf("%s (%s) has size %d", curve.name, oid, curve.bits)
+			}
+			continue
+		}
+		if curve.bits < 100 || curve.bits > 600 {
+			t.Errorf("%s (%s) has size %d", curve.name, oid, curve.bits)
+		}
+		if strings.HasPrefix(curve.name, "c2") {
+			binaryCurves++
+		}
+	}
+	if binaryCurves != 20 {
+		t.Errorf("%d X9.62 binary curves, want 20", binaryCurves)
+	}
+	if name, bits, _ := ecCurve("1.2.840.10045.3.0.1"); name != "ECDSA-c2pnb163v1" || bits != 163 {
+		t.Errorf("c2pnb163v1: %s/%d", name, bits)
+	}
+	if registryCurves["1.2.156.10197.1.301"].bits != 256 {
+		t.Errorf("SM2 table size %d", registryCurves["1.2.156.10197.1.301"].bits)
+	}
+}
+
+// A certificate followed by a private key in one DER file is one certificate
+// entry: the key is neither listed nor hashed.
+func TestDERCertificateFollowedByPrivateKey(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec1, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := readNonconformant(t, "single", "good-rsa.der")
+	for name, privateKey := range map[string][]byte{"pkcs8": pkcs8, "sec1": sec1} {
+		entries := parseDERCertificates(append(append([]byte{}, good...), privateKey...))
+		if len(entries) != 1 {
+			t.Fatalf("%s: %d entries, want 1", name, len(entries))
+		}
+		keyDigest := sha256.Sum256(privateKey)
+		for _, entry := range entries {
+			if entry.unreadable || entry.sha256 == hex.EncodeToString(keyDigest[:]) {
+				t.Errorf("%s: entry is the key: %+v", name, entry)
+			}
+		}
+	}
+}
+
+// subjectRenderings are the subject strings Go's pkix.Name.String() gives
+// (read from a parsed certificate for the first five, from the lenient
+// reader for the last two, whose certificates Go refuses). cdxgen's Node
+// reader has the same table in lib/inventory/certificateFixtures.poku.js: a
+// subject printed differently by the two readers would give one certificate
+// two names and two bom-refs.
+var subjectRenderings = map[string]string{
+	"name-dc-uid":             "CN=name-dc-uid,0.9.2342.19200300.100.1.1=u1,0.9.2342.19200300.100.1.25=com,0.9.2342.19200300.100.1.25=example",
+	"name-utf8-nul":           "CN=name-utf8-nul\x00end",
+	"name-printable-star-amp": "CN=*.name-printable-star-amp&co",
+	"name-bmp-terminated":     "CN=name-bmp-terminated",
+	"name-nonstring-values":   "CN=name-nonstring-values,1.3.6.1.4.1.99999.5=#020105",
+	"name-bmp-surrogate":      "CN=x\ufffd",
+	"name-bmp-noncharacter":   "CN=x\uffff",
+}
+
+func TestSubjectRenderingMatchesGo(t *testing.T) {
+	for name, want := range subjectRenderings {
+		materials := certificateMaterials(parseFileMaterials(readNonconformant(t, "single", name+".crt"), "/"+name+".crt", "generic", nil))
+		if len(materials) != 1 {
+			t.Fatalf("%s: %d materials", name, len(materials))
+		}
+		if materials[0].Subject != want {
+			t.Errorf("%s: subject %q, want %q", name, materials[0].Subject, want)
+		}
+		// Go's own rendering agrees for the certificates it parses.
+		if len(materials[0].ParseIssues) == 0 {
+			parsed, err := x509.ParseCertificate(readNonconformant(t, "single", name+".der"))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if parsed.Subject.String() != want {
+				t.Errorf("%s: Go prints %q, the table says %q", name, parsed.Subject.String(), want)
+			}
+		}
+	}
+}
+
+// Many BEGIN lines that share one END at the end of a large file used to cost
+// one scan to the END per BEGIN. The END markers are indexed once now.
+func TestPEMScanIsLinear(t *testing.T) {
+	var text bytes.Buffer
+	for range 2000 {
+		text.WriteString("-----BEGIN CERTIFICATE-----\n")
+	}
+	text.Write(bytes.Repeat([]byte("A"), 16<<20))
+	text.WriteString("\n-----END CERTIFICATE-----\n")
+	started := time.Now()
+	var found []pemBlock
+	eachPEMBlock(text.Bytes(), func(block pemBlock) { found = append(found, block) })
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("scan took %s", elapsed)
+	}
+	// Only the last BEGIN has no other BEGIN before the END.
+	if len(found) != 1 || !bytes.HasSuffix(found[0].text, []byte("-----END CERTIFICATE-----")) {
+		t.Fatalf("%d blocks", len(found))
+	}
+
+	var distinct bytes.Buffer
+	for index := range 2000 {
+		fmt.Fprintf(&distinct, "-----BEGIN L%d-----\n", index)
+	}
+	distinct.Write(bytes.Repeat([]byte("A"), 16<<20))
+	started = time.Now()
+	eachPEMBlock(distinct.Bytes(), func(pemBlock) { t.Error("block without END") })
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("scan of distinct labels took %s", elapsed)
+	}
+
+	mixed := "-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n-----BEGIN PKCS7-----\nREVG\n-----END PKCS7-----\n-----BEGIN CERTIFICATE-----\nno end\n"
+	var types []string
+	eachPEMBlock([]byte(mixed), func(block pemBlock) { types = append(types, block.typ) })
+	if strings.Join(types, ",") != "CERTIFICATE,PKCS7" {
+		t.Errorf("blocks %v", types)
 	}
 }

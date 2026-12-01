@@ -201,16 +201,45 @@ type pemBlock struct {
 	text []byte
 }
 
+// endMarkerIndex finds every "-----END <label>-----" marker in data in one
+// pass and groups their positions by label. The label of a marker is what lies
+// between "-----END " and the next "-----", at most 64 bytes, so only a window
+// of that size is read after each marker.
+func endMarkerIndex(data []byte) map[string][]int {
+	marker := []byte("-----END ")
+	dashes := []byte("-----")
+	index := map[string][]int{}
+	position := 0
+	for {
+		found := bytes.Index(data[position:], marker)
+		if found < 0 {
+			return index
+		}
+		position += found
+		labelStart := position + len(marker)
+		window := data[labelStart:min(len(data), labelStart+70)]
+		if close := bytes.Index(window, dashes); close > 0 && close <= 64 && !bytes.ContainsAny(window[:close], "\r\n") {
+			label := string(window[:close])
+			index[label] = append(index[label], position)
+		}
+		position++
+	}
+}
+
 // eachPEMBlock finds PEM blocks anywhere in data (embedded in a binary, or
 // with no newline after the END marker, both of which Go's crypto/x509
 // accepts in AppendCertsFromPEM's input once isolated) and calls fn for each,
 // at most pemScanLimit. A BEGIN marker with no matching END is skipped and
 // the scan goes on after it, so a broken block cannot hide the ones after it.
-// Nothing is decoded here. It reports whether the scan stopped at
-// pemScanLimit with more BEGIN markers left.
+// The END markers are indexed once and read with one cursor per label, so the
+// scan is linear however many BEGIN markers the data holds. Nothing is
+// decoded here. It reports whether the scan stopped at pemScanLimit with more
+// BEGIN markers left.
 func eachPEMBlock(data []byte, fn func(pemBlock)) (limited bool) {
 	begin := []byte("-----BEGIN ")
 	dashes := []byte("-----")
+	var endIndex map[string][]int
+	cursors := map[string]int{}
 	offset := 0
 	for count := 0; count < pemScanLimit && offset < len(data); count++ {
 		index := bytes.Index(data[offset:], begin)
@@ -226,17 +255,28 @@ func eachPEMBlock(data []byte, fn func(pemBlock)) (limited bool) {
 		}
 		typ := string(data[typeStart : typeStart+typeLen])
 		bodyStart := typeStart + typeLen
-		endMarker := []byte("-----END " + typ + "-----")
-		endIndex := bytes.Index(data[bodyStart:], endMarker)
-		if endIndex < 0 {
+		if endIndex == nil {
+			endIndex = endMarkerIndex(data)
+		}
+		positions := endIndex[typ]
+		// Positions of one label are sorted and bodyStart only grows, so the
+		// cursor only moves forward.
+		cursor := cursors[typ]
+		for cursor < len(positions) && positions[cursor] < bodyStart {
+			cursor++
+		}
+		cursors[typ] = cursor
+		if cursor >= len(positions) {
 			continue
 		}
+		endMarker := "-----END " + typ + "-----"
+		endPosition := positions[cursor]
 		// Another BEGIN before this block's END means this one is broken;
 		// the scan resumes at that BEGIN rather than swallowing its block.
-		if next := bytes.Index(data[bodyStart:bodyStart+endIndex], begin); next >= 0 {
+		if next := bytes.Index(data[bodyStart:endPosition], begin); next >= 0 {
 			continue
 		}
-		end := bodyStart + endIndex + len(endMarker)
+		end := endPosition + len(endMarker)
 		fn(pemBlock{typ: typ, text: data[start:end]})
 		offset = end
 	}

@@ -44,6 +44,10 @@ type spkiInfo struct {
 	// exponent is the public exponent of an RSA or RSA-PSS key when it is a
 	// positive INTEGER, else nil.
 	exponent *big.Int
+	// exponentNonMinimal is true when the RSA public exponent INTEGER is not
+	// minimally encoded, which crypto/x509 refuses (checkASN1Integer) with
+	// the same message it gives for an exponent that does not fit an int.
+	exponentNonMinimal bool
 	// pub is a key crypto/x509 can verify signatures with, when one can be
 	// built (otherwise nil).
 	pub crypto.PublicKey
@@ -95,7 +99,8 @@ func parseSPKI(spki []byte) spkiInfo {
 			prefix = "RSA-PSS"
 		}
 		info.name = prefix
-		modulus, exponent := rsaKeyFields(keyBytes, keyOK)
+		modulus, exponent, nonMinimal := rsaKeyFields(keyBytes, keyOK)
+		info.exponentNonMinimal = nonMinimal
 		if exponent != nil && exponent.Sign() > 0 {
 			info.exponent = exponent
 		}
@@ -139,19 +144,28 @@ func parseSPKI(spki []byte) spkiInfo {
 
 // rsaKeyFields reads RSAPublicKey ::= SEQUENCE { modulus, publicExponent }
 // out of the BIT STRING content. Data after the SEQUENCE is ignored.
-func rsaKeyFields(keyBytes []byte, keyOK bool) (modulus, exponent *big.Int) {
+func rsaKeyFields(keyBytes []byte, keyOK bool) (modulus, exponent *big.Int, exponentNonMinimal bool) {
 	if !keyOK {
-		return nil, nil
+		return nil, nil, false
 	}
 	sequence, _, err := readTLV(keyBytes)
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	fields, ok := sequenceChildren(sequence)
 	if !ok || len(fields) != 2 || !fields[0].universal(tagInteger) || !fields[1].universal(tagInteger) {
-		return nil, nil
+		return nil, nil, false
 	}
-	return bigIntFromContent(fields[0].content), bigIntFromContent(fields[1].content)
+	return bigIntFromContent(fields[0].content), bigIntFromContent(fields[1].content), nonMinimalInteger(fields[1].content)
+}
+
+// nonMinimalInteger reports whether INTEGER content has a redundant leading
+// octet (X.690 section 8.3.2), the test of cryptobyte's checkASN1Integer.
+func nonMinimalInteger(content []byte) bool {
+	if len(content) < 2 {
+		return false
+	}
+	return (content[0] == 0 && content[1]&0x80 == 0) || (content[0] == 0xff && content[1]&0x80 != 0)
 }
 
 var ecCurveByOID = map[string]elliptic.Curve{
