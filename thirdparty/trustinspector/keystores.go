@@ -208,7 +208,7 @@ func readJavaTrustStore(data []byte) javaStore {
 	return store
 }
 
-// PKCS#12 key-derivation bounds. go-pkcs12 runs the PBKDF for the MAC and for
+// PKCS#12 key-derivation bounds. a PKCS#12 reader runs the PBKDF for the MAC and for
 // every encrypted safe, once per password tried, with whatever iteration
 // count the file declares, so a 1 KiB file asking for 2^31 iterations would
 // stall a scan for many minutes. Files declaring more than
@@ -228,6 +228,9 @@ var (
 	oidPBMAC1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 14}
 	errPKCS12TooCostly = errors.New("pkcs12: key-derivation iteration count over the limit")
 	errPKCS12Password  = errors.New("pkcs12: no default password opens the store")
+	// errPKCS12Unreadable and errPKCS12TooManySafes are not about the password.
+	errPKCS12Unreadable   = errors.New("pkcs12: the file could not be read")
+	errPKCS12TooManySafes = errors.New("pkcs12: more safes than the reader opens")
 )
 
 type pfxContentInfo struct {
@@ -240,6 +243,9 @@ type pfxContentInfo struct {
 // one password attempt runs (the MAC plus each encrypted safe).
 type pkcs12Cost struct {
 	maxIterations, derivations int
+	// err is set when the PFX structure itself cannot be read or holds more
+	// safes than the reader opens, which is not a statement about cost.
+	err error
 }
 
 // pkcs12Iterations recognizes a PFX (RFC 7292 section 4: version 3 and a
@@ -284,13 +290,17 @@ func pkcs12Iterations(data []byte) (cost pkcs12Cost, ok bool) {
 			note(pbkdf2Iterations(pbmac1.KeyDerivationFunc))
 		}
 	}
+	unreadable := pkcs12Cost{derivations: 1, err: errPKCS12Unreadable}
 	var authSafe []byte
 	if _, err := asn1.Unmarshal(pfx.AuthSafe.Content.Bytes, &authSafe); err != nil {
-		return tooCostly, true
+		return unreadable, true
 	}
 	var safes []pfxContentInfo
-	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil || len(safes) > 64 {
-		return tooCostly, true
+	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil {
+		return unreadable, true
+	}
+	if len(safes) > maxPKCS12Safes {
+		return pkcs12Cost{derivations: 1, err: errPKCS12TooManySafes}, true
 	}
 	for _, safe := range safes {
 		if !safe.ContentType.Equal(oidPKCS7Encrypted) {

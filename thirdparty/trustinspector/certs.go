@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -111,10 +112,15 @@ func materialDedupKey(material *trustMaterial) string {
 
 func (a *materialAccumulator) add(material *trustMaterial, location certLocation) {
 	key := materialDedupKey(material)
-	if _, ok := a.materials[key]; !ok {
+	if existing, ok := a.materials[key]; !ok {
 		copied := *material
 		a.materials[key] = &copied
 		a.order = append(a.order, key)
+	} else if len(material.ParseIssues) > 0 {
+		// parseIssues are the sorted union over every occurrence: a code such
+		// as trailing-data belongs to the file's block, not to the
+		// certificate, and must not depend on which path sorts first.
+		existing.ParseIssues = unionSorted(existing.ParseIssues, material.ParseIssues)
 	}
 	if material.Kind == "certificate" && material.CertSHA256 != "" && material.node != nil {
 		if _, ok := a.certs[material.CertSHA256]; !ok {
@@ -557,4 +563,11 @@ func truncateStrings(values []string, limit int) []string {
 // baseName is the file-name fallback for material names.
 func baseName(path string) string {
 	return filepath.Base(path)
+}
+
+// unionSorted returns the sorted union of two string lists.
+func unionSorted(a, b []string) []string {
+	merged := append(append([]string{}, a...), b...)
+	sort.Strings(merged)
+	return slices.Compact(merged)
 }

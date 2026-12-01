@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,13 @@ func TestNonconformantCertificates(t *testing.T) {
 				wantName = "*.name-printable-star-amp&co"
 			}
 			wantIssues := expected.issues
+			wantLenient := isRefused
+			// Go reads the RSA exponent into an int. On a 32-bit build
+			// (GOARCH=386, arm) it refuses 2^31 and above, so this
+			// certificate is lenient there; see the README.
+			if name == "rsa-exp-2p31plus1" && strconv.IntSize == 32 {
+				wantLenient, wantIssues = true, "rsa-exponent-out-of-range"
+			}
 
 			entries := parseFileMaterials(pemData, "/single/"+name+".crt", "generic", nil)
 			materials := certificateMaterials(entries)
@@ -245,7 +253,7 @@ func TestNonconformantCertificates(t *testing.T) {
 			}
 			material := materials[0]
 			wantState := "parsed"
-			if isRefused {
+			if wantLenient {
 				wantState = "lenient"
 			}
 			if stateOf(material) != wantState {

@@ -113,19 +113,37 @@ func bmpPassword(text string) []byte {
 	return append(encoded, 0, 0)
 }
 
-// chargeIterations spends key-derivation work from the scan's budget.
-func chargeIterations(iterations int) error {
-	if iterations < 0 || iterations > maxPKCS12Iterations || pkcs12IterationBudget < int64(iterations) {
+// chargeIterations spends key-derivation work from the scan's budget. The
+// iteration count of one derivation is checked against the same limit for
+// every scheme; the budget is charged for every output block, because a
+// derivation that needs several blocks (PBKDF2 for a key longer than the hash,
+// the PKCS#12 KDF for a key plus an IV) runs the whole iteration count once per
+// block.
+func chargeIterations(iterations, blocks int) error {
+	if iterations < 0 || iterations > maxPKCS12Iterations {
 		return errPKCS12TooCostly
 	}
-	pkcs12IterationBudget -= int64(iterations)
+	cost := int64(iterations) * int64(max(blocks, 1))
+	if pkcs12IterationBudget < cost {
+		return errPKCS12TooCostly
+	}
+	pkcs12IterationBudget -= cost
 	return nil
+}
+
+// derivedBlocks is the number of hash-sized output blocks a derivation of
+// size bytes needs.
+func derivedBlocks(size, hashSize int) int {
+	return (size + hashSize - 1) / hashSize
 }
 
 // readPKCS12Store reads a PKCS#12 store with the public JDK default password,
 // then the empty password, unless its declared key-derivation work is over
 // the limit or the scan's budget is spent.
 func readPKCS12Store(data []byte, declared pkcs12Cost) pkcs12Store {
+	if declared.err != nil {
+		return pkcs12Store{err: declared.err}
+	}
 	if declared.maxIterations > maxPKCS12Iterations {
 		return pkcs12Store{err: errPKCS12TooCostly}
 	}
@@ -135,15 +153,18 @@ func readPKCS12Store(data []byte, declared pkcs12Cost) pkcs12Store {
 		MacData  asn1.RawValue `asn1:"optional"`
 	}
 	if _, err := asn1.Unmarshal(data, &pfx); err != nil {
-		return pkcs12Store{err: errPKCS12Password}
+		return pkcs12Store{err: errPKCS12Unreadable}
 	}
 	var authSafe []byte
 	if _, err := asn1.Unmarshal(pfx.AuthSafe.Content.Bytes, &authSafe); err != nil {
-		return pkcs12Store{err: errPKCS12Password}
+		return pkcs12Store{err: errPKCS12Unreadable}
 	}
 	var safes []pfxContentInfo
-	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil || len(safes) > maxPKCS12Safes {
-		return pkcs12Store{err: errPKCS12Password}
+	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil {
+		return pkcs12Store{err: errPKCS12Unreadable}
+	}
+	if len(safes) > maxPKCS12Safes {
+		return pkcs12Store{err: errPKCS12TooManySafes}
 	}
 	hasMAC := len(pfx.MacData.FullBytes) > 0
 	for _, password := range pkcs12Passwords() {
@@ -320,7 +341,7 @@ func verifyPKCS12MAC(macBytes, message []byte, password pkcs12Password) (bool, e
 	default:
 		return false, nil
 	}
-	if err := chargeIterations(mac.Iterations); err != nil {
+	if err := chargeIterations(mac.Iterations, 1); err != nil {
 		return false, err
 	}
 	key := pkcs12KDF(newHash, u, v, mac.MacSalt, password.bmp, mac.Iterations, 3, u)
@@ -354,7 +375,7 @@ func verifyPBMAC1(mac digestInfo, message []byte, password pkcs12Password) (bool
 	default:
 		return false, nil
 	}
-	if err := chargeIterations(derivation.iterations); err != nil {
+	if err := chargeIterations(derivation.iterations, derivedBlocks(derivation.keyLength, derivation.prf().Size())); err != nil {
 		return false, err
 	}
 	key, err := pbkdf2.Key(derivation.prf, password.text, derivation.salt, derivation.iterations, derivation.keyLength)
@@ -383,7 +404,9 @@ func readPBKDF2(kdf pkix.AlgorithmIdentifier) (pbkdf2Parameters, bool) {
 		Salt       asn1.RawValue
 		Iterations int
 		KeyLength  int `asn1:"optional"`
-		PRF        pkix.AlgorithmIdentifier
+		// RFC 8018 appendix A.2: prf DEFAULT algid-hmacWithSHA1, which DER
+		// leaves out (keytool writes PBEWithHmacSHA1AndAES_256 this way).
+		PRF pkix.AlgorithmIdentifier `asn1:"optional"`
 	}
 	if _, err := asn1.Unmarshal(kdf.Parameters.FullBytes, &params); err != nil || params.Salt.Tag != asn1.TagOctetString || params.Iterations < 1 {
 		return pbkdf2Parameters{}, false
@@ -488,7 +511,7 @@ func pbes2Cipher(algorithm pkix.AlgorithmIdentifier, password pkcs12Password) (c
 	if derivation.keyLength != 0 && derivation.keyLength != keyLength {
 		return nil, nil, errPKCS12Decrypt
 	}
-	if err := chargeIterations(derivation.iterations); err != nil {
+	if err := chargeIterations(derivation.iterations, derivedBlocks(keyLength, derivation.prf().Size())); err != nil {
 		return nil, nil, err
 	}
 	key, err := pbkdf2.Key(derivation.prf, password.text, derivation.salt, derivation.iterations, keyLength)
@@ -510,9 +533,6 @@ func pkcs12PBECipher(algorithm pkix.AlgorithmIdentifier, password pkcs12Password
 	if _, err := asn1.Unmarshal(algorithm.Parameters.FullBytes, &params); err != nil || params.Iterations < 1 {
 		return nil, nil, errPKCS12Decrypt
 	}
-	if err := chargeIterations(params.Iterations * 2); err != nil {
-		return nil, nil, err
-	}
 	keyLength := 24
 	switch {
 	case algorithm.Algorithm.Equal(oidPBE2KeyTripleDES):
@@ -521,6 +541,10 @@ func pkcs12PBECipher(algorithm pkix.AlgorithmIdentifier, password pkcs12Password
 		keyLength = 16
 	case algorithm.Algorithm.Equal(oidPBERC240):
 		keyLength = 5
+	}
+	// The key takes ceil(keyLength/20) blocks of the SHA-1 chain and the IV one.
+	if err := chargeIterations(params.Iterations, derivedBlocks(keyLength, 20)+derivedBlocks(8, 20)); err != nil {
+		return nil, nil, err
 	}
 	key := pkcs12KDF(sha1.New, 20, 64, params.Salt, password.bmp, params.Iterations, 1, keyLength)
 	iv := pkcs12KDF(sha1.New, 20, 64, params.Salt, password.bmp, params.Iterations, 2, 8)

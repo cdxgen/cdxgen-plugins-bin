@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -9,6 +12,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -62,7 +66,12 @@ type lenientCert struct {
 	extensionsIndex int
 	extensions      []extensionEntry
 	extensionsOK    bool
+	// sanRefused is set when crypto/x509 refused the SubjectAltName
+	// extension itself; its names are then not reported.
+	sanRefused bool
 }
+
+const sanOID = "2.5.29.17"
 
 type extensionEntry struct {
 	oid      string
@@ -84,14 +93,14 @@ func sequenceChildren(element tlv) ([]tlv, bool) {
 // algorithmOID reads an AlgorithmIdentifier's OID.
 func algorithmIdentifier(element tlv) (oid string, parameters *tlv, ok bool) {
 	children, ok := sequenceChildren(element)
-	if !ok || len(children) == 0 || len(children) > 2 || !children[0].universal(tagOID) {
+	if !ok || len(children) == 0 || !children[0].universal(tagOID) {
 		return "", nil, false
 	}
 	oid, ok = dottedOID(children[0].content)
 	if !ok {
 		return "", nil, false
 	}
-	if len(children) == 2 {
+	if len(children) >= 2 {
 		return oid, &children[1], true
 	}
 	return oid, nil, true
@@ -106,7 +115,7 @@ func walkCertificate(data []byte) (*lenientCert, []byte, error) {
 		return nil, nil, err
 	}
 	parts, ok := sequenceChildren(outer)
-	if !ok || len(parts) != 3 || !parts[1].universal(tagSequence) || !parts[2].universal(tagBitString) || len(parts[2].content) < 1 {
+	if !ok || len(parts) < 3 || !parts[1].universal(tagSequence) || !parts[2].universal(tagBitString) || len(parts[2].content) < 1 {
 		return nil, nil, errTLV
 	}
 	sigAlgOID, _, ok := algorithmIdentifier(parts[1])
@@ -163,23 +172,28 @@ func (c *lenientCert) walkTBS(tbs tlv) error {
 		return errTLV
 	}
 	times, ok := sequenceChildren(validity)
-	if !ok || len(times) != 2 {
+	if !ok || len(times) < 2 {
 		return errTLV
 	}
 	spkiParts, ok := sequenceChildren(spki)
-	if !ok || len(spkiParts) != 2 || !spkiParts[1].universal(tagBitString) {
+	if !ok || len(spkiParts) < 2 || !spkiParts[1].universal(tagBitString) {
 		return errTLV
 	}
 	if _, _, ok := algorithmIdentifier(spkiParts[0]); !ok {
 		return errTLV
 	}
-	for _, extra := range children[index+6:] {
+	// Go reads the optional issuerUniqueID [1], subjectUniqueID [2] and the
+	// first [3] extensions element, and ignores whatever follows. One pass,
+	// the first [3] wins, and the search stops there.
+search:
+	for offset, extra := range children[index+6:] {
 		switch {
 		case extra.is(classContext, 1) || extra.is(classContext, 2):
 		case extra.is(classContext, 3) && extra.constructed:
-			c.extensionsIndex = indexOfElement(children, extra)
+			c.extensionsIndex = index + 6 + offset
+			break search
 		default:
-			return errTLV
+			break search
 		}
 	}
 	c.serial = bigIntFromContent(serial.content)
@@ -192,15 +206,6 @@ func (c *lenientCert) walkTBS(tbs tlv) error {
 	c.key = parseSPKI(spki.full)
 	c.readExtensions()
 	return nil
-}
-
-func indexOfElement(elements []tlv, target tlv) int {
-	for index, element := range elements {
-		if len(element.full) > 0 && &element.full[0] == &target.full[0] {
-			return index
-		}
-	}
-	return -1
 }
 
 // readExtensions reads the [3] extensions list into entries. extensionsOK is
@@ -313,20 +318,76 @@ func (c *lenientCert) basicConstraints() (isCA bool, pathLen *int, ok bool) {
 	return isCA, pathLen, true
 }
 
-// dnsNames reads the dNSName entries of SubjectAltName.
+// sanParses reports whether crypto/x509 accepts the SubjectAltName extension
+// (RFC 5280 section 4.2.1.6). It asks the strict parser itself, with this
+// extension put alone into a certificate that is otherwise valid, so the
+// answer does not depend on which refusal the classifier reported first and
+// follows Go's rules for names, URIs and addresses as they change.
+func (c *lenientCert) sanParses() bool {
+	ext := c.extension(sanOID)
+	if ext == nil || c.sanRefused {
+		return false
+	}
+	return strictAcceptsExtension(ext.full)
+}
+
+var (
+	probeOnce  sync.Once
+	probeParts *lenientCert
+)
+
+// strictAcceptsExtension parses a throwaway valid certificate whose
+// extensions are exactly the given Extension element.
+func strictAcceptsExtension(extension []byte) bool {
+	probeOnce.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return
+		}
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			Subject:      pkix.Name{CommonName: "probe"},
+			NotBefore:    time.Unix(1700000000, 0),
+			NotAfter:     time.Unix(1900000000, 0),
+			DNSNames:     []string{"probe.example"},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			return
+		}
+		if walked, _, err := walkCertificate(der); err == nil && walked.extensionsIndex >= 0 {
+			probeParts = walked
+		}
+	})
+	if probeParts == nil {
+		return false
+	}
+	var children [][]byte
+	for index, child := range probeParts.tbsChildren {
+		if index == probeParts.extensionsIndex {
+			children = append(children, encodeDERElement(0xa3, encodeDERElement(0x30, extension)))
+			continue
+		}
+		children = append(children, child.full)
+	}
+	probe := encodeDERElement(0x30, encodeDERElement(0x30, children...), probeParts.sigAlg, probeParts.sigFull)
+	_, err := x509Parse(probe)
+	return err == nil
+}
+
+// dnsNames reads the dNSName entries of SubjectAltName. Nothing is reported
+// unless the strict parser accepts the extension (see sanParses), so the
+// names of a damaged extension never reach the report, and every name listed
+// is 7-bit IA5.
 func (c *lenientCert) dnsNames() []string {
-	ext := c.extension("2.5.29.17")
-	if ext == nil {
+	if !c.sanParses() {
 		return nil
 	}
-	sequence, rest, err := readTLV(ext.value)
-	if err != nil || len(rest) != 0 {
+	sequence, _, err := readTLV(c.extension(sanOID).value)
+	if err != nil {
 		return nil
 	}
-	children, ok := sequenceChildren(sequence)
-	if !ok {
-		return nil
-	}
+	children, _ := sequenceChildren(sequence)
 	var names []string
 	for _, child := range children {
 		if child.is(classContext, 2) && !child.constructed {
@@ -661,4 +722,13 @@ func strictPEMBody(text []byte) ([]byte, bool) {
 // content of the certificate (a SAN URI, for instance).
 func x509Parse(der []byte) (*x509.Certificate, error) {
 	return x509.ParseCertificate(der)
+}
+
+func isASCII(data []byte) bool {
+	for _, b := range data {
+		if b >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

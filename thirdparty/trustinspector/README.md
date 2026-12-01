@@ -81,11 +81,19 @@ DES-EDE3-CBC, and the PKCS#12 PBE schemes with 3DES, RC2-128 and RC2-40), and
 reads every `x509Certificate` bag, whether or not it carries the Java trust
 attribute. A `keyBag` or `pkcs8ShroudedKeyBag` is **counted and never
 decrypted or decoded**; other bag types are ignored, and `safeContentsBag` is
-followed two levels deep. A store that no default password opens, or that
+followed two levels deep. PBKDF2 parameters without a `prf` field mean
+hmacWithSHA1 (RFC 8018 appendix A.2), which is how keytool writes
+`PBEWithHmacSHA1AndAES_256`. A store that no default password opens, or that
 declares more than 200,000 key-derivation iterations for its MAC or an
-encrypted safe (keytool writes 10,000; OpenSSL 2,048), is reported as
-`kind: "keystore"` with `cdx:crypto:keystoreReadable=false` and a warning; one
-scan spends at most 20 million iterations on PKCS#12 decoding. RC2 is not in
+encrypted safe (the same limit for every scheme; keytool writes 10,000,
+OpenSSL 2,048), is reported as `kind: "keystore"` with
+`cdx:crypto:keystoreReadable=false` and a warning. A file that is not a
+readable PFX, or has more than 64 safes, gets a warning that says so rather
+than one about passwords. One scan spends at most 20 million iterations on
+PKCS#12 decoding, and the budget is charged per output block: a derivation
+that needs several hash blocks (a 32-byte key from PBKDF2-HMAC-SHA1, a 3DES
+key plus its IV from the PKCS#12 KDF) costs its iteration count once per
+block. RC2 is not in
 Go's standard library, so `internal/rc2` carries go-pkcs12's copy under its
 BSD-3-Clause notice.
 
@@ -157,7 +165,7 @@ carry certificate content, such as a SAN URI with credentials in it):
 | Code                                                | Meaning                                                                                   |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `rsa-parameters-not-null`                           | rsaEncryption parameters absent or not NULL (RFC 8017 appendix A.1)                       |
-| `rsa-exponent-out-of-range`                         | a positive exponent Go cannot hold (wider than its `int`)                                 |
+| `rsa-exponent-out-of-range`                         | a positive exponent Go cannot hold (wider than its `int`; see the note below the table)   |
 | `rsa-exponent-not-positive`, `rsa-modulus-not-positive` | the exponent or the modulus is zero or negative                                       |
 | `invalid-public-key`                                | other SubjectPublicKeyInfo damage: a BIT STRING with unused bits, a non-minimal RSA or DSA INTEGER, an Ed25519 or ML-DSA key with parameters or the wrong length, DSA parameters absent or not positive |
 | `ec-unsupported-curve`                              | a named curve Go does not implement                                                       |
@@ -172,6 +180,24 @@ carry certificate content, such as a SAN URI with credentials in it):
 | `non-der-encoding`                                  | BER lengths                                                                               |
 | `malformed-encoding`                                | unreadable (above)                                                                        |
 | `rejected`                                          | refused for a reason this table does not know                                             |
+
+When one certificate is found in several files, `parseIssues` is the sorted
+union over its occurrences, so a code that belongs to a file rather than to
+the certificate (`trailing-data` in one PEM block) is reported whichever
+path sorts first.
+
+`dnsNames` of a lenient certificate come from the SubjectAltName extension
+only when the strict parser accepted that extension (the certificate does not
+carry `invalid-extension:2.5.29.17` or `duplicate-extension:2.5.29.17`), and
+only values that are 7-bit ASCII (IA5String) are listed.
+
+**32-bit builds.** Go reads an RSA public exponent into an `int`. On
+`GOARCH=386` and `arm` (the `linux-arm` release binary) that is 32 bits, so Go
+refuses exponents of 2^31 and above and `rsa-exp-2p31plus1` is `lenient` with
+`rsa-exponent-out-of-range` there, where a 64-bit build lists it as parsed. The
+state and the code for exponents from 2^31 to 2^63 therefore depend on the
+build; the key name, bits, hashes and every other field agree. The fixture
+test expects the difference (`strconv.IntSize`).
 
 Go's error text is mapped to a code in one place (`refusalCodes` in
 `entries.go`) and the fixture tests pin the code of every refusal, so a Go
@@ -264,9 +290,13 @@ Inspect host trust posture such as Gatekeeper (macOS) or WDAC active policies (W
   `Disallowed` are OS-level distrust and get `sourceType: "ca-blocklist"`.
 - **Linux**: the rootfs scan runs on `/` (without `--embedded`).
 
-A store that cannot be read or a certificate that cannot be read at all is
-reported as an envelope `warnings` entry, never silently dropped. A certificate
-that only Go's parser refuses is listed with `parseIssues` (see below).
+Both host readers use the same entry point and give the same warnings as
+`certs` mode: a certificate that cannot be read at all is listed as an
+unreadable material and reported as an envelope `warnings` entry (`certificate
+<n> of <store> could not be read`), the PEM block limit is reported, and
+bytes after a Windows store certificate are the `trailing-data` issue. A
+certificate that only Go's parser refuses is listed with `parseIssues` (see
+below).
 
 ### version
 

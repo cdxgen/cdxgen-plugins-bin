@@ -103,6 +103,16 @@ var refusalCodes = []struct{ prefix, code string }{
 // classifyRefusal turns crypto/x509's refusal of a walkable certificate into
 // parse issue codes.
 func classifyRefusal(l *lenientCert, refusal error) []string {
+	issues := classifyRefusalCodes(l, refusal)
+	for _, issue := range issues {
+		if issue == issueInvalidExtension+sanOID || issue == issueDuplicateExtension+sanOID {
+			l.sanRefused = true
+		}
+	}
+	return issues
+}
+
+func classifyRefusalCodes(l *lenientCert, refusal error) []string {
 	if l.ber {
 		return []string{issueNonDER}
 	}
@@ -193,6 +203,18 @@ func (c *lenientCert) withoutExtension(skip int) []byte {
 func newCertEntry(blob, stored []byte, flagTrailing bool) (certEntry, []byte) {
 	lenient, rest, err := walkCertificate(blob)
 	if err != nil {
+		// The walk is stricter than crypto/x509 in a few places (an OID over
+		// the length bound, for one). A certificate crypto/x509 parses is
+		// never left unreadable.
+		if outer, outerRest, tlvErr := readTLV(blob); tlvErr == nil {
+			if cert, parseErr := x509Parse(outer.full); parseErr == nil {
+				entry := certEntry{cert: cert, sha256: sha256SumHex(outer.full)}
+				if flagTrailing && len(outerRest) > 0 {
+					entry.issues = append(entry.issues, issueTrailingData)
+				}
+				return entry, outerRest
+			}
+		}
 		return unreadableEntry(stored), nil
 	}
 	entry := certEntry{lenient: lenient, sha256: sha256SumHex(lenient.raw)}

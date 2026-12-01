@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -71,6 +72,10 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 		switch {
 		case errors.Is(store.err, errPKCS12TooCostly):
 			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s is over the iteration limit or budget and was not opened", label))
+		case errors.Is(store.err, errPKCS12Unreadable):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s could not be read", label))
+		case errors.Is(store.err, errPKCS12TooManySafes):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s has more than %d safes", label, maxPKCS12Safes))
 		case errors.Is(store.err, errPKCS12Password):
 			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s: no default password opens it", label))
 		}
@@ -431,24 +436,48 @@ func purposeNames(content []byte) []string {
 	return names
 }
 
+// maxOIDBytes bounds the content of an OBJECT IDENTIFIER the readers decode,
+// the same bound cdxgen's reader uses (MAX_OID_BYTES). Longer identifiers are
+// treated as having no OID, so decoding stays linear in the input.
+const maxOIDBytes = 64
+
 // dottedOID renders the content octets of an OBJECT IDENTIFIER (X.690
-// section 8.19) in dotted form, with arcs of any size.
+// section 8.19) in dotted form. ok is false for empty or over-long content,
+// and for a truncated final arc. Arcs are built in a uint64 and a big.Int is
+// used only for an arc that overflows it, which the length bound keeps small.
 func dottedOID(content []byte) (string, bool) {
-	if len(content) == 0 || content[len(content)-1]&0x80 != 0 {
+	if len(content) == 0 || len(content) > maxOIDBytes || content[len(content)-1]&0x80 != 0 {
 		return "", false
 	}
-	var arcs []*big.Int
-	arc := new(big.Int)
+	var arcs []string
+	var small uint64
+	var large *big.Int
 	for _, b := range content {
-		arc.Lsh(arc, 7)
-		arc.Or(arc, big.NewInt(int64(b&0x7f)))
-		if b&0x80 == 0 {
-			arcs = append(arcs, arc)
-			arc = new(big.Int)
+		if large == nil && small>>57 != 0 {
+			large = new(big.Int).SetUint64(small)
 		}
+		if large != nil {
+			large.Lsh(large, 7)
+			large.Or(large, big.NewInt(int64(b&0x7f)))
+		} else {
+			small = small<<7 | uint64(b&0x7f)
+		}
+		if b&0x80 != 0 {
+			continue
+		}
+		if large != nil {
+			arcs = append(arcs, large.String())
+			large = nil
+		} else {
+			arcs = append(arcs, strconv.FormatUint(small, 10))
+		}
+		small = 0
 	}
 	// The first subidentifier packs the first two arcs (X.690 8.19.4).
-	first := arcs[0]
+	first, ok := new(big.Int).SetString(arcs[0], 10)
+	if !ok {
+		return "", false
+	}
 	parts := make([]string, 0, len(arcs)+1)
 	switch {
 	case first.Cmp(big.NewInt(40)) < 0:
@@ -458,9 +487,7 @@ func dottedOID(content []byte) (string, bool) {
 	default:
 		parts = append(parts, "2", new(big.Int).Sub(first, big.NewInt(80)).String())
 	}
-	for _, a := range arcs[1:] {
-		parts = append(parts, a.String())
-	}
+	parts = append(parts, arcs[1:]...)
 	return strings.Join(parts, "."), true
 }
 

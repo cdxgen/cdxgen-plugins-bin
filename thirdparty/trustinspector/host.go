@@ -36,7 +36,9 @@ func inspectDarwinHostTrustMaterials() ([]trustMaterial, []string) {
 		if strings.TrimSpace(stdout) == "" {
 			continue
 		}
-		collectHostCertificates(accumulator, parseHostCertificatesPEM(stdout), keychain.label, keychain.path, "host-store")
+		entries, notes := parseHostCertificatesPEM(stdout, keychain.path)
+		warnings = append(warnings, notes...)
+		collectHostCertificates(accumulator, entries, keychain.label, keychain.path, "host-store")
 	}
 	return resolveHostMaterials(accumulator, warnings)
 }
@@ -63,13 +65,15 @@ func collectHostCertificates(accumulator *materialAccumulator, entries []certEnt
 }
 
 // parseHostCertificatesPEM parses concatenated PEM certificates such as the
-// output of `security find-certificate -a -p`.
-func parseHostCertificatesPEM(pemText string) []certEntry {
-	sniffed, err := sniffTrustMaterial([]byte(pemText), "host store")
+// output of `security find-certificate -a -p` through the same entry point as
+// certs mode, and returns its notes (an unreadable block, the PEM block
+// limit) with the entries. label names the keychain in the notes.
+func parseHostCertificatesPEM(pemText, label string) ([]certEntry, []string) {
+	sniffed, err := sniffTrustMaterial([]byte(pemText), label)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return sniffed.certificates
+	return sniffed.certificates, sniffed.notes
 }
 
 // windowsCertStorePowerShellScript enumerates the four LocalMachine trust
@@ -108,7 +112,7 @@ var windowsHostStoreLabels = map[string]string{
 // inspectWindowsHostTrustMaterials enumerates the LocalMachine certificate
 // stores through the windowsPowerShellJSONRunner seam. A certificate in
 // Disallowed is OS-level distrust and gets sourceType ca-blocklist. Per-store
-// PowerShell failures and certificates Go cannot parse are reported as
+// PowerShell failures and certificates that cannot be read are reported as
 // envelope warnings instead of being silently dropped.
 func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 	results, err := windowsPowerShellJSONRunner(windowsCertStorePowerShellScript(), nil)
@@ -118,6 +122,7 @@ func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 	accumulator := newMaterialAccumulator()
 	storeErrors := map[string]string{}
 	unparseable := 0
+	storeEntries := map[string][]certEntry{}
 	for _, item := range results {
 		store, _ := item["store"].(string)
 		if message, hasError := item["error"].(string); hasError {
@@ -125,7 +130,7 @@ func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 			continue
 		}
 		rawData, _ := item["rawData"].(string)
-		label, ok := windowsHostStoreLabels[store]
+		_, ok := windowsHostStoreLabels[store]
 		if !ok || rawData == "" {
 			continue
 		}
@@ -134,28 +139,38 @@ func inspectWindowsHostTrustMaterials() ([]trustMaterial, []string) {
 			unparseable++
 			continue
 		}
-		entry, _ := newCertEntry(der, der, false)
-		if entry.unreadable {
-			unparseable++
-			continue
-		}
+		// Bytes after the certificate are flagged as in any other container
+		// of one certificate; an unreadable certificate is listed too.
+		entry, _ := newCertEntry(der, der, true)
+		storeEntries[store] = append(storeEntries[store], entry)
+	}
+	var warnings []string
+	listed := make([]string, 0, len(storeEntries))
+	for store := range storeEntries {
+		listed = append(listed, store)
+	}
+	sort.Strings(listed)
+	for _, store := range listed {
 		sourceType := "host-store"
 		if store == "Disallowed" {
 			sourceType = "ca-blocklist"
 		}
-		collectHostCertificates(accumulator, []certEntry{entry}, label, "Cert:\\LocalMachine\\"+store, sourceType)
+		path := "Cert:\\LocalMachine\\" + store
+		collectHostCertificates(accumulator, storeEntries[store], windowsHostStoreLabels[store], path, sourceType)
+		notes := &sniffedMaterial{}
+		notes.noteUnreadable(path, storeEntries[store])
+		warnings = append(warnings, notes.notes...)
 	}
 	stores := make([]string, 0, len(storeErrors))
 	for store := range storeErrors {
 		stores = append(stores, store)
 	}
 	sort.Strings(stores)
-	var warnings []string
 	for _, store := range stores {
 		warnings = append(warnings, fmt.Sprintf("windows host store %s: %s", store, storeErrors[store]))
 	}
 	if unparseable > 0 {
-		warnings = append(warnings, fmt.Sprintf("windows host stores: %d certificate(s) could not be parsed", unparseable))
+		warnings = append(warnings, fmt.Sprintf("windows host stores: %d certificate(s) could not be decoded", unparseable))
 	}
 	return resolveHostMaterials(accumulator, warnings)
 }
