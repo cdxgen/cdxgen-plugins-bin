@@ -1,0 +1,19 @@
+.gitattributes
+  s_45346033a0f191::t_6b5b286855d726 10-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "00f3b1493ce733b9804d73a4ca0f4848761f8e68",
+  "prompts": {},
+  "sessions": {
+    "s_45346033a0f191": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dbee6ec4-b15e-4ca4-8563-f4870a1a65af",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
