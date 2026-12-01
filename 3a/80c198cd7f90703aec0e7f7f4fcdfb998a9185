@@ -1,0 +1,58 @@
+thirdparty/trustinspector/lenient.go
+  s_cf7d54722aacab::t_c35a15c82aa81d 96,103,118,175,179,185-189,193-194,196
+  s_cf7d54722aacab::t_760d01fae57ead 321-325,331-362,365-367,371
+  s_cf7d54722aacab::t_179b1dd1d9c0f6 326,329,363-364,370,376-383,386-387,390,734
+  s_cf7d54722aacab::t_893155df90dba4 4-6,15,368-369,373-375
+  s_cf7d54722aacab::t_a756b92c20288b 69-71,74-75,327-328,330,726-733
+thirdparty/trustinspector/certs.go
+  s_cf7d54722aacab::t_c49d70d22e867b 13,115,119-123,567-572
+  s_cf7d54722aacab::t_98de327263e111 573
+thirdparty/trustinspector/round2_test.go
+  s_cf7d54722aacab::t_4cc963e1f94003 5-7,9-13,27-70,72-76,78-87,90-130,175,194,217,236-237,242,247,253,259,418-429,431,434-435,449-483,485-556,558-603,615-617,621-640,651,654
+  s_cf7d54722aacab::t_bea42f2fe7e402 557,604-614
+  s_cf7d54722aacab::t_294ce073dcd2ad 196-198
+  s_cf7d54722aacab::t_f48943da3045a4 159-160
+  s_cf7d54722aacab::t_516ebc8a70c0de 1-4,8,14-26,71,77,88-89,131-158,161-174,176-193,195,199-216,218-235,238-241,243-246,248-252,254-258,260-417,430,432-433,436-448,484,618-620,732
+  s_cf7d54722aacab::t_75b8caa58509c3 641-650,652-653
+  s_cf7d54722aacab::t_e7daf178a19626 655-731
+thirdparty/trustinspector/keystores.go
+  s_cf7d54722aacab::t_619264953ce00e 246-248,293,296,299-303
+  s_cf7d54722aacab::t_d231eb84fd755c 211,231-233
+thirdparty/trustinspector/testdata/pkcs12-prf/README.md
+  s_cf7d54722aacab::t_516ebc8a70c0de 1-18
+thirdparty/trustinspector/nonconformant_test.go
+  s_cf7d54722aacab::t_93564f428a956a 18,241-247,256
+thirdparty/trustinspector/formats.go
+  s_cf7d54722aacab::t_d231eb84fd755c 75-78
+  s_cf7d54722aacab::t_35f72f5a14fe45 439-443,445-447,449,452-454,456-472,474,477-480,490
+  s_cf7d54722aacab::t_c35a15c82aa81d 9
+thirdparty/trustinspector/host.go
+  s_cf7d54722aacab::t_8b727373181a67 39-41,68-72,74,76,115,125,142-153,158-162,173
+  s_cf7d54722aacab::t_25e29b507264ea 133
+thirdparty/trustinspector/pkcs12.go
+  s_cf7d54722aacab::t_619264953ce00e 144-146,548
+  s_cf7d54722aacab::t_d231eb84fd755c 116-123,126-130,134-137,156,160,163-167,344,378,407-409,514,545-547
+  s_cf7d54722aacab::t_d99de80a813cf2 138-139
+thirdparty/trustinspector/README.md
+  s_cf7d54722aacab::t_93564f428a956a 168
+  s_cf7d54722aacab::t_aae990099559ee 84-86,88-96,184-201,293-299
+thirdparty/trustinspector/entries.go
+  s_cf7d54722aacab::t_a756b92c20288b 106-115
+  s_cf7d54722aacab::t_913feed1565feb 206-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a80c198cd7f90703aec0e7f7f4fcdfb998a9185",
+  "prompts": {},
+  "sessions": {
+    "s_cf7d54722aacab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "52369816-c1fe-4b1e-bbb7-9a61b0e0554a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
