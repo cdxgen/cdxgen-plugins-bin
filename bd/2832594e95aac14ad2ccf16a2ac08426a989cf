@@ -1,0 +1,20 @@
+thirdparty/trustinspector/README.md
+  s_9ad211f97b9495::t_58ad7a20327124 397-398
+  s_9ad211f97b9495::t_82211e979fd257 71-84,86-105,115-206,252-254,342,509
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bd2832594e95aac14ad2ccf16a2ac08426a989cf",
+  "prompts": {},
+  "sessions": {
+    "s_9ad211f97b9495": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3a42d9df-7e2c-494e-9a5a-b06ff905ecc5",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
