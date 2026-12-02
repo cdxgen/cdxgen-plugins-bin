@@ -7,7 +7,7 @@ package main
 // cdxgen test of the same name pins the source, so the two cannot drift.
 // Names, families, primitives, parameter sets and NIST categories: RFC 9881
 // (ML-DSA, FIPS 204), RFC 9909 (SLH-DSA, FIPS 205), RFC 9935 (ML-KEM,
-// FIPS 203), RFC 10082 (composite ML-DSA).
+// FIPS 203), RFC 10073 (composite ML-DSA).
 
 import (
 	_ "embed"

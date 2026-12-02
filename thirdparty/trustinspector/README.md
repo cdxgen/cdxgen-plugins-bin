@@ -366,7 +366,7 @@ guards the pair), so the Go side and the cdxgen side name a certificate
 key with one voice. Go 1.27 parses ML-DSA but neither SLH-DSA nor ML-KEM,
 so the names never come from `crypto/x509`. The table covers the pre-hash
 forms too (HashML-DSA, HashSLH-DSA, RFC 9881 and RFC 9909) and the
-composite ML-DSA registrations of RFC 10082. A key or signature algorithm
+composite ML-DSA registrations of RFC 10073. A key or signature algorithm
 with no known name is named by its dotted OID (pre-standard algorithms).
 
 A certificate whose SPKI carries a HashML-DSA key form is reported with

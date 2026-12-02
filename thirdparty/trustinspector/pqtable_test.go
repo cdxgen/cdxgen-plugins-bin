@@ -67,7 +67,7 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 			}
 		case "composite":
 			if !strings.HasPrefix(entry.Name, "MLDSA") {
-				t.Errorf("composite entry %s is named %q, want an RFC 10082 MLDSA name", oid, entry.Name)
+				t.Errorf("composite entry %s is named %q, want an RFC 10073 MLDSA name", oid, entry.Name)
 			}
 		default:
 			t.Errorf("entry %s has unknown kind %q", oid, entry.Kind)
