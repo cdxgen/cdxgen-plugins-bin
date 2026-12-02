@@ -29,43 +29,12 @@ const dnsNamesLimit = 20
 // tests can tighten it; production keeps 5000.
 var issuerLinkLimit = 5000
 
-// pqAlgorithm is a post-quantum algorithm as certificates identify it:
-// ML-DSA (FIPS 204, RFC 9881), SLH-DSA (FIPS 205, RFC 9909) and ML-KEM
-// (FIPS 203, RFC 9935). Keys and signatures are named from these OIDs, not
-// from crypto/x509, which (as of Go 1.27) knows ML-DSA but neither SLH-DSA
-// nor ML-KEM. PLAN section 2.5 is the contract; cdxgen and safer-exec use the
-// same names.
-type pqAlgorithm struct{ oid, name string }
-
-var pqAlgorithms = []pqAlgorithm{
-	{"2.16.840.1.101.3.4.3.17", "ML-DSA-44"},
-	{"2.16.840.1.101.3.4.3.18", "ML-DSA-65"},
-	{"2.16.840.1.101.3.4.3.19", "ML-DSA-87"},
-	{"2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s"},
-	{"2.16.840.1.101.3.4.3.21", "SLH-DSA-SHA2-128f"},
-	{"2.16.840.1.101.3.4.3.22", "SLH-DSA-SHA2-192s"},
-	{"2.16.840.1.101.3.4.3.23", "SLH-DSA-SHA2-192f"},
-	{"2.16.840.1.101.3.4.3.24", "SLH-DSA-SHA2-256s"},
-	{"2.16.840.1.101.3.4.3.25", "SLH-DSA-SHA2-256f"},
-	{"2.16.840.1.101.3.4.3.26", "SLH-DSA-SHAKE-128s"},
-	{"2.16.840.1.101.3.4.3.27", "SLH-DSA-SHAKE-128f"},
-	{"2.16.840.1.101.3.4.3.28", "SLH-DSA-SHAKE-192s"},
-	{"2.16.840.1.101.3.4.3.29", "SLH-DSA-SHAKE-192f"},
-	{"2.16.840.1.101.3.4.3.30", "SLH-DSA-SHAKE-256s"},
-	{"2.16.840.1.101.3.4.3.31", "SLH-DSA-SHAKE-256f"},
-	{"2.16.840.1.101.3.4.4.1", "ML-KEM-512"},
-	{"2.16.840.1.101.3.4.4.2", "ML-KEM-768"},
-	{"2.16.840.1.101.3.4.4.3", "ML-KEM-1024"},
-}
-
-func pqAlgorithmName(oid string) (string, bool) {
-	for _, a := range pqAlgorithms {
-		if a.oid == oid {
-			return a.name, true
-		}
-	}
-	return "", false
-}
+// Post-quantum algorithms are named from the shared table in pqtable.go,
+// vendored from cdxgen's data/crypto-pq-algorithms.json: ML-DSA (FIPS 204,
+// RFC 9881), SLH-DSA (FIPS 205, RFC 9909) and ML-KEM (FIPS 203, RFC 9935).
+// Keys and signatures are named from these OIDs, not from crypto/x509, which
+// (as of Go 1.27) knows ML-DSA but neither SLH-DSA nor ML-KEM. PLAN section
+// 2.5 is the contract; cdxgen and safer-exec use the same names.
 
 // nameConstraintsOID is the RFC 5280 section 4.2.1.10 extension. Go does not
 // expose a "hasNameConstraints" bit, so presence of the extension is checked
@@ -303,6 +272,12 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 	if cert.MaxPathLen > 0 || cert.MaxPathLenZero {
 		pathLen := cert.MaxPathLen
 		material.PathLen = &pathLen
+	}
+	// RFC 9881 section 8.3 forbids the HashML-DSA key forms in X.509
+	// certificates. The certificate is still reported: the issue code states
+	// the conformance fact and cdxgen carries it onto the component.
+	if pqAlgorithmForbiddenInCertificates(keyOID) {
+		material.ParseIssues = unionSorted(material.ParseIssues, []string{issueHashMLDSAKey})
 	}
 	return material
 }

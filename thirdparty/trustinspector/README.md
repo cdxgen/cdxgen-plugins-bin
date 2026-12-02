@@ -358,10 +358,21 @@ meaning of those fields holds.
 
 Post-quantum certificates (ML-DSA, RFC 9881; SLH-DSA, RFC 9909; ML-KEM,
 RFC 9935) are named from their OIDs: `ML-DSA-65`, `SLH-DSA-SHA2-128s`,
-`ML-KEM-768`. Go 1.27 parses ML-DSA but neither SLH-DSA nor ML-KEM, so the
-names never come from `crypto/x509`. A key or signature algorithm with no
-known name is named by its dotted OID (composite ML-DSA, pre-standard
-algorithms). When Go cannot check a signature (an unimplemented algorithm,
+`ML-KEM-768`. The names come from the shared table
+`pqtable/crypto-pq-algorithms.json`, a byte-identical vendored copy of
+cdxgen's `data/crypto-pq-algorithms.json` embedded with `//go:embed` and
+pinned by `pqtable/checksums.sha256` (the cdxgen test of the same digest
+guards the pair), so the Go side and the cdxgen side name a certificate
+key with one voice. Go 1.27 parses ML-DSA but neither SLH-DSA nor ML-KEM,
+so the names never come from `crypto/x509`. The table covers the pre-hash
+forms too (HashML-DSA, HashSLH-DSA, RFC 9881 and RFC 9909) and the
+composite ML-DSA registrations of RFC 10073. A key or signature algorithm
+with no known name is named by its dotted OID (pre-standard algorithms).
+
+A certificate whose SPKI carries a HashML-DSA key form is reported with
+`parseIssues: ["hash-ml-dsa-key-in-certificate"]`, the fact RFC 9881
+section 8.3 states about it; cdxgen carries the code onto the certificate
+component's `cdx:crypto:parseIssues` property. When Go cannot check a signature (an unimplemented algorithm,
 or MD5):
 
 - a certificate whose subject equals its issuer and whose authority key
