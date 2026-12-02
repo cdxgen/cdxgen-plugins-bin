@@ -62,6 +62,8 @@ const (
 	issueNonDER               = "non-der-encoding"
 	issueMalformedEncoding    = "malformed-encoding"
 	issueRejected             = "rejected"
+	// RFC 9881 section 8.3: a HashML-DSA key OID in a certificate.
+	issueHashMLDSAKey = "hash-ml-dsa-key-in-certificate"
 )
 
 var pointNotOnCurve = regexp.MustCompile(`^P\d+ point not on curve`)
