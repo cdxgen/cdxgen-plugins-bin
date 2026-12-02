@@ -1,0 +1,32 @@
+thirdparty/trustinspector/main.go
+  s_e01265992d6659::t_e2ddb2bd05d098 96-100
+thirdparty/trustinspector/pqtable_test.go
+  s_e01265992d6659::t_054511fc9fa7a1 1-11,13-134,136-149,151-157
+  s_e01265992d6659::t_f088830d2c197f 12
+  s_e01265992d6659::t_1dd31b5e95ad41 135,150
+thirdparty/trustinspector/certs.go
+  s_e01265992d6659::t_7394d10d0bf1d1 264-269
+  s_e01265992d6659::t_877fb665eab81c 34-39
+thirdparty/trustinspector/pqtable/checksums.sha256
+  s_e01265992d6659::t_2a7358754f5b17 1
+thirdparty/trustinspector/pqtable/crypto-pq-algorithms.json
+  s_e01265992d6659::t_2a7358754f5b17 1-567
+thirdparty/trustinspector/pqtable.go
+  s_e01265992d6659::t_844ac06b2b2c15 1-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b4399dca54f6a7ac7bb4e1d2e192c9191c309e47",
+  "prompts": {},
+  "sessions": {
+    "s_e01265992d6659": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_cd5e3b1a-309c-453f-954b-13c5946d3e04",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
