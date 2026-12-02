@@ -1,0 +1,19 @@
+thirdparty/trustinspector/README.md
+  s_e01265992d6659::t_c62dbf97b58072 210-224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6549a9c0b18f1c8bd2c24afbbb4dccc9bcdbc96b",
+  "prompts": {},
+  "sessions": {
+    "s_e01265992d6659": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_cd5e3b1a-309c-453f-954b-13c5946d3e04",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
