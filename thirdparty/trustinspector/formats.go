@@ -2,12 +2,11 @@ package main
 
 import (
 	"bytes"
-	"crypto/x509"
 	"encoding/asn1"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -21,18 +20,13 @@ const pemScanLimit = 2000
 // sniffedMaterial is the parsed content of one file, before locations and
 // deduplication are applied.
 type sniffedMaterial struct {
-	certificates []parsedCertificate
+	// certificates holds every certificate entry of the file in file order,
+	// parsed, lenient or unreadable (see certEntry).
+	certificates []certEntry
 	privateKeys  []privateKeyMaterial
 	keystores    []keystoreMaterial
-}
-
-type parsedCertificate struct {
-	cert *x509.Certificate
-	// trustAcceptedPurposes and trustRejectedPurposes come from the OpenSSL
-	// X509_CERT_AUX trust and reject lists of a "TRUSTED CERTIFICATE" PEM
-	// block; empty for ordinary certificates.
-	trustAcceptedPurposes []string
-	trustRejectedPurposes []string
+	// notes are warnings about the file, already naming it.
+	notes []string
 }
 
 type privateKeyMaterial struct {
@@ -44,7 +38,10 @@ type keystoreMaterial struct {
 	// complete is false when some or all of the store could not be read;
 	// certs holds what was read.
 	complete bool
-	certs    []*x509.Certificate
+	certs    []certEntry
+	// privateKeyEntries counts the private-key entries; the keys themselves
+	// are never read.
+	privateKeyEntries int
 }
 
 // errNotTrustMaterial marks input that is not parseable as any known format;
@@ -57,55 +54,149 @@ var errNotTrustMaterial = errors.New("not recognized trust material")
 // certificate extension) that must not shadow the real entries. PEM blocks
 // (CERTIFICATE, TRUSTED CERTIFICATE, PKCS7, private keys) are read only from
 // content that is none of those. OpenPGP armor is left to the OpenPGP reader.
-func sniffTrustMaterial(data []byte) (*sniffedMaterial, error) {
+// label names the file in the notes about it.
+func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 	result := &sniffedMaterial{}
 	if format, ok := javaKeystoreMagic(data); ok {
-		certs, complete := readJavaTrustStore(data)
-		result.keystores = append(result.keystores, keystoreMaterial{format: format, complete: complete, certs: certs})
+		store := readJavaTrustStore(data)
+		result.keystores = append(result.keystores, keystoreMaterial{format: format, complete: store.complete, certs: store.certs, privateKeyEntries: store.privateKeys})
+		if store.stoppedEarly {
+			result.notes = append(result.notes, fmt.Sprintf("%s keystore %s: the walk stopped early", format, label))
+		}
+		result.noteUnreadable(label, store.certs)
 		return result, nil
 	}
 	if cost, ok := pkcs12Iterations(data); ok {
-		certs, err := readPKCS12TrustStore(data, cost)
-		result.keystores = append(result.keystores, keystoreMaterial{format: "PKCS12", complete: err == nil, certs: certs})
-		return result, nil
-	}
-	if certs := parseDERCertificates(data); len(certs) > 0 {
-		for _, cert := range certs {
-			result.certificates = append(result.certificates, parsedCertificate{cert: cert})
+		store := readPKCS12Store(data, cost)
+		result.keystores = append(result.keystores, keystoreMaterial{format: "PKCS12", complete: store.complete, certs: store.certs, privateKeyEntries: store.privateKeys})
+		switch {
+		case errors.Is(store.err, errPKCS12TooCostly):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s is over the iteration limit or budget and was not opened", label))
+		case errors.Is(store.err, errPKCS12Unreadable):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s could not be read", label))
+		case errors.Is(store.err, errPKCS12TooManySafes):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s has more than %d safes", label, maxPKCS12Safes))
+		case errors.Is(store.err, errPKCS12Password):
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s: no default password opens it", label))
 		}
+		result.noteUnreadable(label, store.certs)
 		return result, nil
 	}
-	if certs, err := parsePKCS7(data); err == nil && len(certs) > 0 {
-		for _, cert := range certs {
-			result.certificates = append(result.certificates, parsedCertificate{cert: cert})
-		}
+	if entries := parseDERCertificates(data); len(entries) > 0 {
+		result.certificates = append(result.certificates, entries...)
+		result.noteUnreadable(label, entries)
 		return result, nil
 	}
-	parsePEMBlocks(data, result)
+	if entries, ok := parsePKCS7Entries(data); ok && len(entries) > 0 {
+		result.certificates = append(result.certificates, entries...)
+		result.noteUnreadable(label, entries)
+		return result, nil
+	}
+	if parsePEMBlocks(data, result) {
+		result.notes = append(result.notes, fmt.Sprintf("PEM block limit (%d) reached in %s", pemScanLimit, label))
+	}
+	result.noteUnreadable(label, result.certificates)
 	if len(result.certificates) == 0 && len(result.privateKeys) == 0 {
 		return nil, errNotTrustMaterial
 	}
 	return result, nil
 }
 
-// parseDERCertificates reads one or more concatenated DER certificates. A
-// single certificate followed by other bytes (a trailing newline, say) is
-// accepted too, as OpenSSL's DER reader does.
-func parseDERCertificates(data []byte) []*x509.Certificate {
+// noteUnreadable adds one note for each entry that could not be read at all,
+// naming the file and the entry's position. Lenient certificates get no note:
+// they are in the report as materials.
+func (s *sniffedMaterial) noteUnreadable(label string, entries []certEntry) {
+	for index, entry := range entries {
+		if entry.unreadable {
+			s.notes = append(s.notes, fmt.Sprintf("certificate %d of %s could not be read", index+1, label))
+		}
+	}
+}
+
+// parseDERCertificates reads the certificates of a DER file: every top-level
+// element is walked on its own, so one bad element does not hide the others.
+// The file has to start with something shaped like a certificate (a DER
+// private key, a CSR or a PKCS#7 is not claimed). Bytes after the last
+// element that do not start a SEQUENCE (a trailing newline, say) are
+// ignored, as OpenSSL's DER reader ignores them.
+func parseDERCertificates(data []byte) []certEntry {
 	if len(data) == 0 || data[0] != 0x30 {
 		return nil
 	}
-	if certs, err := x509.ParseCertificates(data); err == nil {
-		return certs
+	var entries []certEntry
+	remaining := data
+	for len(remaining) > 0 && remaining[0] == 0x30 && len(entries) < pemScanLimit {
+		element, rest, err := readTLV(remaining)
+		if err != nil {
+			// A truncated element: an entry only when it begins like a
+			// certificate.
+			if looksLikeCertificatePrefix(remaining) {
+				entries = append(entries, unreadableEntry(remaining))
+			}
+			break
+		}
+		entry, _ := newCertEntry(element.full, element.full, false)
+		if entry.unreadable && !looksLikeCertificatePrefix(element.full) {
+			break
+		}
+		entries = append(entries, entry)
+		remaining = rest
 	}
-	var element asn1.RawValue
-	if _, err := asn1.Unmarshal(data, &element); err != nil {
-		return nil
+	return entries
+}
+
+// looksLikeCertificatePrefix reports whether data begins like a Certificate:
+// SEQUENCE { SEQUENCE { [0] version or INTEGER serial, SEQUENCE { OID ...
+// That is enough to tell a damaged certificate from a private key, a CSR or
+// any other SEQUENCE, and it reads only element headers.
+func looksLikeCertificatePrefix(data []byte) bool {
+	content, ok := headerContent(data, 0x30)
+	if !ok {
+		return false
 	}
-	if cert, err := x509.ParseCertificate(element.FullBytes); err == nil {
-		return []*x509.Certificate{cert}
+	tbs, ok := headerContent(content, 0x30)
+	if !ok {
+		return false
 	}
-	return nil
+	if len(tbs) > 0 && tbs[0] == 0xa0 {
+		_, rest, err := readTLV(tbs)
+		if err != nil {
+			return false
+		}
+		tbs = rest
+	}
+	if len(tbs) < 2 || tbs[0] != 0x02 {
+		return false
+	}
+	serial, rest, err := readTLV(tbs)
+	if err != nil || len(serial.content) == 0 {
+		return false
+	}
+	algorithm, ok := headerContent(rest, 0x30)
+	return ok && len(algorithm) > 0 && algorithm[0] == 0x06
+}
+
+// headerContent returns the bytes after the header of the element at the
+// start of data when its identifier is id, without requiring the element to
+// be complete.
+func headerContent(data []byte, id byte) ([]byte, bool) {
+	if len(data) < 2 || data[0] != id {
+		return nil, false
+	}
+	first := data[1]
+	switch {
+	case first < 0x80:
+		return data[2:], true
+	case first == 0x80:
+		return data[2:], true
+	case first == 0xff:
+		return nil, false
+	}
+	count := int(first & 0x7f)
+	if count > 4 || 2+count > len(data) {
+		return nil, false
+	}
+	return data[2+count:], true
 }
 
 // pemBlock is one "-----BEGIN <type>-----" ... "-----END <type>-----" block:
@@ -115,20 +206,50 @@ type pemBlock struct {
 	text []byte
 }
 
+// endMarkerIndex finds every "-----END <label>-----" marker in data in one
+// pass and groups their positions by label. The label of a marker is what lies
+// between "-----END " and the next "-----", at most 64 bytes, so only a window
+// of that size is read after each marker.
+func endMarkerIndex(data []byte) map[string][]int {
+	marker := []byte("-----END ")
+	dashes := []byte("-----")
+	index := map[string][]int{}
+	position := 0
+	for {
+		found := bytes.Index(data[position:], marker)
+		if found < 0 {
+			return index
+		}
+		position += found
+		labelStart := position + len(marker)
+		window := data[labelStart:min(len(data), labelStart+70)]
+		if close := bytes.Index(window, dashes); close > 0 && close <= 64 && !bytes.ContainsAny(window[:close], "\r\n") {
+			label := string(window[:close])
+			index[label] = append(index[label], position)
+		}
+		position++
+	}
+}
+
 // eachPEMBlock finds PEM blocks anywhere in data (embedded in a binary, or
 // with no newline after the END marker, both of which Go's crypto/x509
 // accepts in AppendCertsFromPEM's input once isolated) and calls fn for each,
 // at most pemScanLimit. A BEGIN marker with no matching END is skipped and
 // the scan goes on after it, so a broken block cannot hide the ones after it.
-// Nothing is decoded here.
-func eachPEMBlock(data []byte, fn func(pemBlock)) {
+// The END markers are indexed once and read with one cursor per label, so the
+// scan is linear however many BEGIN markers the data holds. Nothing is
+// decoded here. It reports whether the scan stopped at pemScanLimit with more
+// BEGIN markers left.
+func eachPEMBlock(data []byte, fn func(pemBlock)) (limited bool) {
 	begin := []byte("-----BEGIN ")
 	dashes := []byte("-----")
+	var endIndex map[string][]int
+	cursors := map[string]int{}
 	offset := 0
 	for count := 0; count < pemScanLimit && offset < len(data); count++ {
 		index := bytes.Index(data[offset:], begin)
 		if index < 0 {
-			return
+			return false
 		}
 		start := offset + index
 		typeStart := start + len(begin)
@@ -139,53 +260,54 @@ func eachPEMBlock(data []byte, fn func(pemBlock)) {
 		}
 		typ := string(data[typeStart : typeStart+typeLen])
 		bodyStart := typeStart + typeLen
-		endMarker := []byte("-----END " + typ + "-----")
-		endIndex := bytes.Index(data[bodyStart:], endMarker)
-		if endIndex < 0 {
+		if endIndex == nil {
+			endIndex = endMarkerIndex(data)
+		}
+		positions := endIndex[typ]
+		// Positions of one label are sorted and bodyStart only grows, so the
+		// cursor only moves forward.
+		cursor := cursors[typ]
+		for cursor < len(positions) && positions[cursor] < bodyStart {
+			cursor++
+		}
+		cursors[typ] = cursor
+		if cursor >= len(positions) {
 			continue
 		}
+		endMarker := "-----END " + typ + "-----"
+		endPosition := positions[cursor]
 		// Another BEGIN before this block's END means this one is broken;
 		// the scan resumes at that BEGIN rather than swallowing its block.
-		if next := bytes.Index(data[bodyStart:bodyStart+endIndex], begin); next >= 0 {
+		if next := bytes.Index(data[bodyStart:endPosition], begin); next >= 0 {
 			continue
 		}
-		end := bodyStart + endIndex + len(endMarker)
+		end := endPosition + len(endMarker)
 		fn(pemBlock{typ: typ, text: data[start:end]})
 		offset = end
 	}
-}
-
-// decode base64-decodes a block that was isolated by eachPEMBlock.
-func (b pemBlock) decode() []byte {
-	text := make([]byte, 0, len(b.text)+1)
-	text = append(append(text, b.text...), '\n')
-	if block, _ := pem.Decode(text); block != nil {
-		return block.Bytes
-	}
-	return nil
+	return offset < len(data) && bytes.Contains(data[offset:], begin)
 }
 
 // parsePEMBlocks dispatches PEM blocks on their type. Unrecognized blocks are
-// skipped, matching report-1 behavior. Private keys are classified from the
-// BEGIN line and the RFC 1421 Proc-Type header only; their body is never
-// decoded (PLAN section 1, principle 7).
-func parsePEMBlocks(data []byte, result *sniffedMaterial) {
-	eachPEMBlock(data, func(block pemBlock) {
+// skipped, matching report-1 behavior. A certificate block whose base64 is
+// invalid, or whose bytes are not shaped like a certificate, is an entry that
+// cannot be read: it is counted, and identified by the text of the block.
+// Private keys are classified from the BEGIN line and the RFC 1421 Proc-Type
+// header only; their body is never decoded (PLAN section 1, principle 7).
+// It reports whether the block limit stopped the scan.
+func parsePEMBlocks(data []byte, result *sniffedMaterial) (limited bool) {
+	return eachPEMBlock(data, func(block pemBlock) {
 		switch block.typ {
 		// "X509 CERTIFICATE" is OpenSSL's legacy label (PEM_STRING_X509_OLD),
 		// which it still reads as a certificate.
 		case "CERTIFICATE", "X509 CERTIFICATE":
-			if cert, err := x509.ParseCertificate(block.decode()); err == nil {
-				result.certificates = append(result.certificates, parsedCertificate{cert: cert})
-			}
+			result.certificates = append(result.certificates, pemCertificateEntry(block))
 		case "TRUSTED CERTIFICATE":
-			if parsed, err := parseTrustedCertificate(block.decode()); err == nil {
-				result.certificates = append(result.certificates, parsed)
-			}
+			result.certificates = append(result.certificates, trustedCertificateEntry(block))
 		case "PKCS7", "CMS":
-			if certs, err := parsePKCS7(block.decode()); err == nil {
-				for _, cert := range certs {
-					result.certificates = append(result.certificates, parsedCertificate{cert: cert})
+			if body, ok := strictPEMBody(block.text); ok {
+				if entries, ok := parsePKCS7Entries(body); ok {
+					result.certificates = append(result.certificates, entries...)
 				}
 			}
 		default:
@@ -194,6 +316,17 @@ func parsePEMBlocks(data []byte, result *sniffedMaterial) {
 			}
 		}
 	})
+}
+
+// pemCertificateEntry reads a CERTIFICATE block. Bytes after the Certificate
+// inside the block are the issue "trailing-data".
+func pemCertificateEntry(block pemBlock) certEntry {
+	body, ok := strictPEMBody(block.text)
+	if !ok {
+		return unreadableEntry(block.text)
+	}
+	entry, _ := newCertEntry(body, block.text, true)
+	return entry
 }
 
 // privateKeyPEMFormat classifies a private key from its BEGIN line, and marks
@@ -223,9 +356,9 @@ func privateKeyPEMFormat(block pemBlock) (string, bool) {
 	return format, true
 }
 
-// parseTrustedCertificate splits an OpenSSL "TRUSTED CERTIFICATE" DER into the
-// certificate and the appended X509_CERT_AUX, and returns the certificate with
-// its trust and reject lists.
+// trustedCertificateEntry reads an OpenSSL "TRUSTED CERTIFICATE" block: the
+// certificate DER followed by the appended X509_CERT_AUX, whose trust and
+// reject lists are kept.
 //
 // The on-disk layout is the certificate DER followed by the aux DER: OpenSSL's
 // i2d_X509_AUX/d2i_X509_AUX append or consume the aux structure after the
@@ -243,20 +376,16 @@ func privateKeyPEMFormat(block pemBlock) (string, bool) {
 //
 // A non-empty trust list matters as much as the reject list: OpenSSL then
 // rejects every purpose not on it (obj_trust in crypto/x509/x509_trust.c).
-func parseTrustedCertificate(der []byte) (parsedCertificate, error) {
-	parsed := parsedCertificate{}
-	var certValue asn1.RawValue
-	rest, err := asn1.Unmarshal(der, &certValue)
-	if err != nil {
-		return parsed, err
+func trustedCertificateEntry(block pemBlock) certEntry {
+	body, ok := strictPEMBody(block.text)
+	if !ok {
+		return unreadableEntry(block.text)
 	}
-	cert, err := x509.ParseCertificate(certValue.FullBytes)
-	if err != nil {
-		return parsed, err
+	entry, aux := newCertEntry(body, block.text, false)
+	if !entry.unreadable {
+		entry.trustAcceptedPurposes, entry.trustRejectedPurposes = parseCertificateAux(aux)
 	}
-	parsed.cert = cert
-	parsed.trustAcceptedPurposes, parsed.trustRejectedPurposes = parseCertificateAux(rest)
-	return parsed, nil
+	return entry
 }
 
 // parseCertificateAux reads the trust and reject OID lists out of an
@@ -307,24 +436,48 @@ func purposeNames(content []byte) []string {
 	return names
 }
 
+// maxOIDBytes bounds the content of an OBJECT IDENTIFIER the readers decode,
+// the same bound cdxgen's reader uses (MAX_OID_BYTES). Longer identifiers are
+// treated as having no OID, so decoding stays linear in the input.
+const maxOIDBytes = 64
+
 // dottedOID renders the content octets of an OBJECT IDENTIFIER (X.690
-// section 8.19) in dotted form, with arcs of any size.
+// section 8.19) in dotted form. ok is false for empty or over-long content,
+// and for a truncated final arc. Arcs are built in a uint64 and a big.Int is
+// used only for an arc that overflows it, which the length bound keeps small.
 func dottedOID(content []byte) (string, bool) {
-	if len(content) == 0 || content[len(content)-1]&0x80 != 0 {
+	if len(content) == 0 || len(content) > maxOIDBytes || content[len(content)-1]&0x80 != 0 {
 		return "", false
 	}
-	var arcs []*big.Int
-	arc := new(big.Int)
+	var arcs []string
+	var small uint64
+	var large *big.Int
 	for _, b := range content {
-		arc.Lsh(arc, 7)
-		arc.Or(arc, big.NewInt(int64(b&0x7f)))
-		if b&0x80 == 0 {
-			arcs = append(arcs, arc)
-			arc = new(big.Int)
+		if large == nil && small>>57 != 0 {
+			large = new(big.Int).SetUint64(small)
 		}
+		if large != nil {
+			large.Lsh(large, 7)
+			large.Or(large, big.NewInt(int64(b&0x7f)))
+		} else {
+			small = small<<7 | uint64(b&0x7f)
+		}
+		if b&0x80 != 0 {
+			continue
+		}
+		if large != nil {
+			arcs = append(arcs, large.String())
+			large = nil
+		} else {
+			arcs = append(arcs, strconv.FormatUint(small, 10))
+		}
+		small = 0
 	}
 	// The first subidentifier packs the first two arcs (X.690 8.19.4).
-	first := arcs[0]
+	first, ok := new(big.Int).SetString(arcs[0], 10)
+	if !ok {
+		return "", false
+	}
 	parts := make([]string, 0, len(arcs)+1)
 	switch {
 	case first.Cmp(big.NewInt(40)) < 0:
@@ -334,9 +487,7 @@ func dottedOID(content []byte) (string, bool) {
 	default:
 		parts = append(parts, "2", new(big.Int).Sub(first, big.NewInt(80)).String())
 	}
-	for _, a := range arcs[1:] {
-		parts = append(parts, a.String())
-	}
+	parts = append(parts, arcs[1:]...)
 	return strings.Join(parts, "."), true
 }
 
@@ -363,74 +514,74 @@ func extKeyUsageOIDName(oid string) string {
 	return oid
 }
 
-// parsePKCS7 extracts the certificate set from a PKCS#7 SignedData content
-// (RFC 5652 section 5.1). Only the optional [0] certificates field is read;
-// signatures are not verified. Both PEM-decoded DER and raw DER arrive here.
-func parsePKCS7(der []byte) ([]*x509.Certificate, error) {
-	var contentInfo struct {
-		ContentType asn1.ObjectIdentifier
-		Content     asn1.RawValue `asn1:"explicit,tag:0,optional"`
+// parsePKCS7Entries reads the certificate set of a PKCS#7 SignedData content
+// (RFC 5652 section 5.1): only the optional [0] certificates field, with every
+// element on its own, so one that is not a certificate does not hide the
+// others. Signatures are not verified. The walk accepts BER lengths, which
+// real .p7b files commonly use. ok is false when the data is not a SignedData.
+func parsePKCS7Entries(der []byte) (entries []certEntry, ok bool) {
+	contentInfo, _, err := readTLV(der)
+	if err != nil {
+		return nil, false
 	}
-	if _, err := asn1.Unmarshal(der, &contentInfo); err != nil {
-		return nil, err
-	}
+	parts, isSequence := sequenceChildren(contentInfo)
 	// id-signedData (RFC 5652 section 5.1)
-	if !contentInfo.ContentType.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}) {
-		return nil, fmt.Errorf("pkcs7: content type %s is not signedData", contentInfo.ContentType)
+	if !isSequence || len(parts) < 2 || !parts[0].universal(tagOID) || !parts[1].is(classContext, 0) || !parts[1].constructed {
+		return nil, false
 	}
-	if len(contentInfo.Content.FullBytes) == 0 {
-		return nil, errors.New("pkcs7: signedData content missing")
+	if oid, _ := dottedOID(parts[0].content); oid != "1.2.840.113549.1.7.2" {
+		return nil, false
 	}
-	var signedData struct {
-		Version          int
-		DigestAlgorithms asn1.RawValue
-		EncapContentInfo asn1.RawValue
-		Certificates     asn1.RawValue `asn1:"implicit,tag:0,optional"`
-		CRLs             asn1.RawValue `asn1:"implicit,tag:1,optional"`
-		SignerInfos      asn1.RawValue
+	wrapper, err := parts[1].children()
+	if err != nil || len(wrapper) != 1 {
+		return nil, false
 	}
-	// For an explicitly tagged RawValue, Bytes holds the payload inside the
-	// [0] header: the DER SignedData SEQUENCE (RFC 5652 section 5.1).
-	if _, err := asn1.Unmarshal(contentInfo.Content.Bytes, &signedData); err != nil {
-		return nil, err
+	signedData, isSequence := sequenceChildren(wrapper[0])
+	if !isSequence || len(signedData) < 4 {
+		return nil, false
 	}
-	if len(signedData.Certificates.FullBytes) == 0 {
-		return nil, nil
-	}
-	// Certificates is [0] IMPLICIT SET OF Certificate, so after the implicit
-	// header the content is the concatenated certificate TLVs; encoding/asn1
-	// cannot unmarshal that context-tagged container as a slice, so the
-	// elements are walked directly from the content bytes.
-	var certs []*x509.Certificate
-	remaining := signedData.Certificates.Bytes
-	for count := 0; len(remaining) > 0 && count < pemScanLimit; count++ {
-		var element asn1.RawValue
-		var err error
-		remaining, err = asn1.Unmarshal(remaining, &element)
+	// SignedData ::= SEQUENCE { version, digestAlgorithms, encapContentInfo,
+	// certificates [0] IMPLICIT OPTIONAL, crls [1] IMPLICIT OPTIONAL,
+	// signerInfos }.
+	for _, field := range signedData[3:] {
+		if !field.is(classContext, 0) || !field.constructed {
+			continue
+		}
+		elements, err := field.children()
 		if err != nil {
-			break
+			return nil, true
 		}
-		if cert, err := x509.ParseCertificate(element.FullBytes); err == nil {
-			certs = append(certs, cert)
+		for _, element := range elements {
+			if len(entries) >= pemScanLimit {
+				break
+			}
+			// A certificate choice is a SEQUENCE; the other choices
+			// (attribute certificates, other formats) carry context tags.
+			if !element.universal(tagSequence) {
+				continue
+			}
+			entry, _ := newCertEntry(element.full, element.full, true)
+			entries = append(entries, entry)
 		}
 	}
-	return certs, nil
+	return entries, true
 }
 
 // embeddedCertificateBlocks extracts PEM CERTIFICATE blocks from binary
 // content (go:embed pools, packaged resources). A Go string constant puts the
 // END marker straight against other bytes, which is why eachPEMBlock isolates
-// each block before decoding it. DER-embedded certificates are out of scope
-// (PLAN section 4.1).
-func embeddedCertificateBlocks(data []byte) []*x509.Certificate {
-	var certs []*x509.Certificate
-	eachPEMBlock(data, func(block pemBlock) {
+// each block before decoding it. Only certificates that can be read are
+// returned: a binary can hold the BEGIN line as plain text, which is not a
+// certificate entry. DER-embedded certificates are out of scope (PLAN section
+// 4.1). limited reports that the block limit stopped the scan.
+func embeddedCertificateBlocks(data []byte) (entries []certEntry, limited bool) {
+	limited = eachPEMBlock(data, func(block pemBlock) {
 		if block.typ != "CERTIFICATE" {
 			return
 		}
-		if cert, err := x509.ParseCertificate(block.decode()); err == nil {
-			certs = append(certs, cert)
+		if entry := pemCertificateEntry(block); !entry.unreadable {
+			entries = append(entries, entry)
 		}
 	})
-	return certs
+	return entries, limited
 }

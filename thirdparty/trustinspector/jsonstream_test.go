@@ -19,6 +19,7 @@ func fullyPopulatedOutput() output {
 		Schema:      "schema <&>",
 		Tool:        "tool <&>",
 		ToolVersion: "toolVersion <&>",
+		Features:    []string{"feature <&>"},
 		Options:     &reportOptions{Embedded: true, ExtraDirs: []string{"/etc/<&>"}},
 		Materials: []trustMaterial{
 			{Kind: "ca-bundle", Path: "/etc/ssl/<&>.pem", Paths: []string{"/a", "/b"}, Name: "Root <CA> & Co"},
@@ -87,6 +88,7 @@ func TestWriteJSONMatchesWholeDocumentEncoding(t *testing.T) {
 		stamped.Schema = trustInspectorSchemaVersion
 		stamped.Tool = "trustinspector-cdxgen"
 		stamped.ToolVersion = version
+		stamped.Features = reportFeatures
 		var whole bytes.Buffer
 		enc := json.NewEncoder(&whole)
 		enc.SetEscapeHTML(false)

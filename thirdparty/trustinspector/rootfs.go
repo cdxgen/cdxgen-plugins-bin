@@ -338,7 +338,7 @@ func (s *rootScan) collectFile(name, sourceType string) {
 		return
 	}
 	s.collected[name] = true
-	for _, entry := range parseFileMaterials(data, relPath, sourceType) {
+	for _, entry := range parseFileMaterials(data, relPath, sourceType, s.warnings) {
 		s.accumulator.add(entry.material, entry.location)
 	}
 }
@@ -351,7 +351,7 @@ type parsedEntry struct {
 
 // parseFileMaterials runs the format sniffers over one file's bytes and
 // returns one material per finding, each with its location record.
-func parseFileMaterials(data []byte, relPath, sourceType string) []parsedEntry {
+func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warningList) []parsedEntry {
 	sha1Value, sha256Value := digestBytes(data)
 	trustDomain := deriveTrustDomain(relPath)
 	fileExtension := strings.TrimPrefix(strings.ToLower(filepath.Ext(relPath)), ".")
@@ -372,15 +372,15 @@ func parseFileMaterials(data []byte, relPath, sourceType string) []parsedEntry {
 		entries = append(entries, parsedEntry{material: &openPGPMaterials[i], location: location})
 	}
 
-	sniffed, err := sniffTrustMaterial(data)
+	sniffed, err := sniffTrustMaterial(data, relPath)
 	if err != nil {
 		return entries
 	}
-	for _, parsed := range sniffed.certificates {
-		material := buildCertificateFields(parsed.cert)
-		setCertificateName(material, parsed.cert, relPath)
-		material.TrustAcceptedPurposes = parsed.trustAcceptedPurposes
-		material.TrustRejectedPurposes = parsed.trustRejectedPurposes
+	if warnings != nil {
+		warnings.add(sniffed.notes...)
+	}
+	for index, parsed := range sniffed.certificates {
+		material := parsed.material(relPath, index+1)
 		entries = append(entries, parsedEntry{material: material, location: location})
 	}
 	for index, privateKey := range sniffed.privateKeys {
@@ -400,28 +400,33 @@ func parseFileMaterials(data []byte, relPath, sourceType string) []parsedEntry {
 		})
 	}
 	for _, keystore := range sniffed.keystores {
-		// A trust store yields the certificates it could read; the container
-		// itself is a material only when it was not read in full, with
-		// keystoreReadable "false" (nothing read) or "partial".
-		for _, cert := range keystore.certs {
-			material := buildCertificateFields(cert)
-			setCertificateName(material, cert, relPath)
-			entries = append(entries, parsedEntry{material: material, location: location})
+		// A keystore gives the certificates it holds, every one of them
+		// (parsed, lenient or unreadable). The container itself is a
+		// material when it was not read in full, or when it holds private
+		// keys: keystoreReadable "false" (nothing read), "partial", or
+		// "true" (read in full, with private-key entries counted but never
+		// read).
+		for index, entry := range keystore.certs {
+			entries = append(entries, parsedEntry{material: entry.material(relPath, index+1), location: location})
 		}
-		if keystore.complete {
+		if keystore.complete && keystore.privateKeyEntries == 0 {
 			continue
 		}
 		readable := "false"
-		if len(keystore.certs) > 0 {
+		switch {
+		case keystore.complete:
+			readable = "true"
+		case len(keystore.certs) > 0:
 			readable = "partial"
 		}
 		entries = append(entries, parsedEntry{
 			material: &trustMaterial{
-				Kind:       "keystore",
-				Path:       relPath,
-				Name:       filepath.Base(relPath),
-				SourceType: sourceType,
-				Format:     keystore.format,
+				Kind:              "keystore",
+				Path:              relPath,
+				Name:              filepath.Base(relPath),
+				SourceType:        sourceType,
+				Format:            keystore.format,
+				PrivateKeyEntries: keystore.privateKeyEntries,
 				Properties: []property{
 					{Name: "cdx:crypto:sourceType", Value: sourceType},
 					{Name: "cdx:crypto:keystoreReadable", Value: readable},
@@ -611,9 +616,12 @@ func (s *rootScan) walkEmbeddedBinaries() {
 		}
 		relPath := "/" + name
 		sha1Value, sha256Value := digestBytes(data)
-		for _, cert := range embeddedCertificateBlocks(data) {
-			material := buildCertificateFields(cert)
-			setCertificateName(material, cert, relPath)
+		embedded, limited := embeddedCertificateBlocks(data)
+		if limited {
+			s.warnings.add(fmt.Sprintf("PEM block limit (%d) reached in %s", pemScanLimit, relPath))
+		}
+		for index, entry := range embedded {
+			material := entry.material(relPath, index+1)
 			s.accumulator.add(material, certLocation{
 				path:          relPath,
 				sourceType:    "embedded-binary",

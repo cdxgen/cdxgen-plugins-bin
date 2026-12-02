@@ -30,7 +30,7 @@ func fixture(t *testing.T, name string) []byte {
 
 func TestTrustedCertificateRejectParsing(t *testing.T) {
 	data := fixture(t, "demo-trusted-reject.pem")
-	sniffed, err := sniffTrustMaterial(data)
+	sniffed, err := sniffTrustMaterial(data, "test")
 	if err != nil {
 		t.Fatalf("sniff: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestTrustedCertificateRejectParsing(t *testing.T) {
 
 func TestTrustedCertificateAliasOnly(t *testing.T) {
 	data := fixture(t, "demo-trusted-alias.pem")
-	sniffed, err := sniffTrustMaterial(data)
+	sniffed, err := sniffTrustMaterial(data, "test")
 	if err != nil {
 		t.Fatalf("sniff: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestTrustedCertificateAliasOnly(t *testing.T) {
 
 func TestPKCS7PEMAndDER(t *testing.T) {
 	// PEM form.
-	entries := parseFileMaterials(fixture(t, "demo-bundle.p7b"), "/etc/ssl/certs/bundle.p7b", "ca-store")
+	entries := parseFileMaterials(fixture(t, "demo-bundle.p7b"), "/etc/ssl/certs/bundle.p7b", "ca-store", nil)
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 certificates from the p7b bundle, got %d", len(entries))
 	}
@@ -83,13 +83,13 @@ func TestPKCS7PEMAndDER(t *testing.T) {
 	if der == nil {
 		t.Fatal("no PKCS7 block in fixture")
 	}
-	entries = parseFileMaterials(der, "/etc/ssl/certs/bundle.p7b", "ca-store")
+	entries = parseFileMaterials(der, "/etc/ssl/certs/bundle.p7b", "ca-store", nil)
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 certificates from the DER p7b, got %d", len(entries))
 	}
 	// Truncated DER: error, no panic.
-	if _, err := parsePKCS7(der[:len(der)/2]); err == nil {
-		t.Fatal("expected truncated PKCS#7 to error")
+	if entries, ok := parsePKCS7Entries(der[:len(der)/2]); ok || len(entries) != 0 {
+		t.Fatal("expected truncated PKCS#7 to be refused")
 	}
 }
 
@@ -112,7 +112,7 @@ func TestPrivateKeysAreClassifiedFromHeaderOnly(t *testing.T) {
 		buffer.WriteString("-----BEGIN " + blockType + "-----\n")
 		buffer.WriteString(strings.ToUpper(strings.ReplaceAll(randomHex(t, body), "", " ")[1:]) + "\n")
 		buffer.WriteString("-----END " + blockType + "-----\n")
-		entries := parseFileMaterials(buffer.Bytes(), "/etc/nginx/ssl/privkey.pem", "server-config")
+		entries := parseFileMaterials(buffer.Bytes(), "/etc/nginx/ssl/privkey.pem", "server-config", nil)
 		if len(entries) != 1 {
 			t.Fatalf("%s: expected one private-key material, got %d", blockType, len(entries))
 		}
@@ -149,7 +149,7 @@ func randomHex(t *testing.T, data []byte) string {
 }
 
 func TestDERCertificateParsing(t *testing.T) {
-	entries := parseFileMaterials(fixture(t, "demo-leaf.der"), "/etc/ssl/certs/demo-leaf.der", "ca-store")
+	entries := parseFileMaterials(fixture(t, "demo-leaf.der"), "/etc/ssl/certs/demo-leaf.der", "ca-store", nil)
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 certificate from DER, got %d", len(entries))
 	}
@@ -178,7 +178,7 @@ func TestMalformedInputsDoNotPanic(t *testing.T) {
 					t.Errorf("%s: panicked: %v", name, r)
 				}
 			}()
-			entries := parseFileMaterials(data, "/etc/ssl/certs/broken."+guessExt(name), "ca-store")
+			entries := parseFileMaterials(data, "/etc/ssl/certs/broken."+guessExt(name), "ca-store", nil)
 			for _, entry := range entries {
 				if entry.material.Kind == "certificate" && entry.material.CertSHA256 == "" {
 					t.Errorf("%s: certificate material without identity", name)
@@ -209,14 +209,14 @@ func TestEmbeddedCertificateBlocks(t *testing.T) {
 	fake.Write(bytes.Repeat([]byte{0}, 512))
 	fake.Write(certPEM)
 	fake.Write(bytes.Repeat([]byte{0}, 128))
-	certs := embeddedCertificateBlocks(fake.Bytes())
+	certs, _ := embeddedCertificateBlocks(fake.Bytes())
 	if len(certs) != 1 {
 		t.Fatalf("expected 1 embedded certificate, got %d", len(certs))
 	}
-	if certs[0].Subject.CommonName != "leaf.inspector.test" {
-		t.Fatalf("unexpected embedded cert %q", certs[0].Subject.CommonName)
+	if certs[0].cert.Subject.CommonName != "leaf.inspector.test" {
+		t.Fatalf("unexpected embedded cert %q", certs[0].cert.Subject.CommonName)
 	}
-	if got := embeddedCertificateBlocks([]byte("not a binary")); len(got) != 0 {
+	if got, _ := embeddedCertificateBlocks([]byte("not a binary")); len(got) != 0 {
 		t.Fatalf("expected no certificates in text, got %d", len(got))
 	}
 }
@@ -292,7 +292,7 @@ func TestGeneratedFixtureIntegrity(t *testing.T) {
 // certificates (OpenSSL trusts the root regardless of the comment).
 func TestPGPTextDoesNotHideCertificates(t *testing.T) {
 	data := append([]byte("# -----BEGIN PGP note\n"), fixture(t, "demo-root.crt")...)
-	entries := parseFileMaterials(data, "/etc/ssl/certs/bundle.pem", "ca-store")
+	entries := parseFileMaterials(data, "/etc/ssl/certs/bundle.pem", "ca-store", nil)
 	if len(entries) != 1 || entries[0].material.Kind != "certificate" {
 		t.Fatalf("expected the root certificate, got %d entries", len(entries))
 	}
@@ -318,7 +318,7 @@ func TestDERCertificateWithPEMTextIsReadAsDER(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sniffed, err := sniffTrustMaterial(der)
+	sniffed, err := sniffTrustMaterial(der, "test")
 	if err != nil || len(sniffed.certificates) != 1 || sniffed.certificates[0].cert.Subject.CommonName != "carrier" {
 		t.Fatalf("expected only the carrier certificate, got %+v (%v)", sniffed, err)
 	}
@@ -329,11 +329,11 @@ func TestDERCertificateWithPEMTextIsReadAsDER(t *testing.T) {
 func TestLegacyLabelAndTrailingBytes(t *testing.T) {
 	block, _ := pem.Decode(fixture(t, "demo-root.crt"))
 	legacy := pem.EncodeToMemory(&pem.Block{Type: "X509 CERTIFICATE", Bytes: block.Bytes})
-	if sniffed, err := sniffTrustMaterial(legacy); err != nil || len(sniffed.certificates) != 1 {
+	if sniffed, err := sniffTrustMaterial(legacy, "test"); err != nil || len(sniffed.certificates) != 1 {
 		t.Fatalf("legacy label: %+v (%v)", sniffed, err)
 	}
 	der := append(fixture(t, "demo-leaf.der"), '\n')
-	if sniffed, err := sniffTrustMaterial(der); err != nil || len(sniffed.certificates) != 1 {
+	if sniffed, err := sniffTrustMaterial(der, "test"); err != nil || len(sniffed.certificates) != 1 {
 		t.Fatalf("DER with a trailing newline: %+v (%v)", sniffed, err)
 	}
 }
@@ -345,8 +345,8 @@ func TestEmbeddedPEMWithoutNewlineAndAfterBrokenBlock(t *testing.T) {
 	data := []byte("\x7fELF\x02\x01-----BEGIN CERTIFICATE-----\x00garbage\x00")
 	data = append(data, pemText...)
 	data = append(data, 0x01, 0x00, 0x02)
-	certs := embeddedCertificateBlocks(data)
-	if len(certs) != 1 || certs[0].Subject.CommonName != "Inspector Root A" {
+	certs, _ := embeddedCertificateBlocks(data)
+	if len(certs) != 1 || certs[0].cert.Subject.CommonName != "Inspector Root A" {
 		t.Fatalf("expected the root after the broken block, got %d", len(certs))
 	}
 }
@@ -375,9 +375,10 @@ func TestTrustedCertificateAuxTrustAndLenientParsing(t *testing.T) {
 		tlv(0xa0, oid(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 1})),         // reject
 		[]byte{0x0c, 0x02, 0xc3, 0x28},                                           // alias, invalid UTF-8
 	)
-	parsed, err := parseTrustedCertificate(append(append([]byte{}, block.Bytes...), aux...))
-	if err != nil {
-		t.Fatal(err)
+	trustedPEM := pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Bytes: append(append([]byte{}, block.Bytes...), aux...)})
+	parsed := trustedCertificateEntry(pemBlock{typ: "TRUSTED CERTIFICATE", text: bytes.TrimSpace(trustedPEM)})
+	if parsed.cert == nil {
+		t.Fatal("trusted certificate not parsed")
 	}
 	if !slices.Equal(parsed.trustAcceptedPurposes, []string{"2.25.72057594037927937", "emailProtection"}) ||
 		!slices.Equal(parsed.trustRejectedPurposes, []string{"serverAuth"}) {
@@ -390,7 +391,7 @@ func TestTrustedCertificateAuxTrustAndLenientParsing(t *testing.T) {
 func TestPrivateKeyHeadersAndCount(t *testing.T) {
 	keys := []byte("-----BEGIN DSA PRIVATE KEY-----\nAAAA\n-----END DSA PRIVATE KEY-----\n" +
 		"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n")
-	entries := parseFileMaterials(keys, "/etc/nginx/ssl/keys.pem", "server-config")
+	entries := parseFileMaterials(keys, "/etc/nginx/ssl/keys.pem", "server-config", nil)
 	accumulator := newMaterialAccumulator()
 	for _, entry := range entries {
 		accumulator.add(entry.material, entry.location)

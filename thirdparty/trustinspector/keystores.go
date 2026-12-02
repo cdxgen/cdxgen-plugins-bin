@@ -1,14 +1,11 @@
 package main
 
 import (
-	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
 	"errors"
 	"fmt"
-
-	"software.sslmate.com/src/go-pkcs12"
 )
 
 // Java keystore readers (JKS and JCEKS) and the PKCS#12 trust store reader.
@@ -130,22 +127,51 @@ func (r *jksReader) readCertificateBytes(version uint32) []byte {
 	return r.take(uint64(length))
 }
 
-// readJavaTrustStore lists the trusted-certificate entries of a JKS or JCEKS
-// store. Private-key entries (tag 1) are skipped via their length prefixes
-// without decoding the key or its chain. complete is false when the store
-// could not be read to the end: a truncated or malformed entry stops the
-// walk, and a JCEKS secret-key entry (tag 3) does too, because JceKeyStore
-// writes it as a Java-serialized SealedObject with no length prefix to skip
-// by. A trusted certificate Go cannot parse is skipped and also makes the
-// store incomplete. The trailing integrity digest is not read or verified.
-func readJavaTrustStore(data []byte) (certs []*x509.Certificate, complete bool) {
+// javaStore is what readJavaTrustStore found.
+type javaStore struct {
+	// certs holds the certificate entries in file order: trusted
+	// certificates, and the certificate chain of each private-key entry.
+	certs []certEntry
+	// privateKeys counts the private-key entries.
+	privateKeys int
+	// complete is false when the store could not be read to the end or an
+	// entry could not be read at all.
+	complete bool
+	// stoppedEarly is set when the walk could not go on (a truncated or
+	// malformed entry, an unknown tag, a JCEKS secret key).
+	stoppedEarly bool
+}
+
+// readJavaTrustStore lists the certificate entries of a JKS or JCEKS store:
+// trusted-certificate entries (tag 2) and the certificate chain of
+// private-key entries (tag 1). The key of a private-key entry is skipped via
+// its length prefix, never read. The walk stops at a truncated or malformed
+// entry, and at a JCEKS secret-key entry (tag 3), because JceKeyStore writes
+// that as a Java-serialized SealedObject with no length prefix to skip by.
+// An entry crypto/x509 refuses is still listed (parsed, lenient or
+// unreadable); an unreadable one makes the store incomplete. The trailing
+// integrity digest is not read or verified.
+func readJavaTrustStore(data []byte) javaStore {
 	reader := &jksReader{data: data, offset: 4}
 	version := reader.readUint32()
 	count := reader.readUint32()
+	store := javaStore{}
 	if reader.err != nil || (version != 1 && version != 2) || count > maxJKSEntries {
-		return nil, false
+		store.stoppedEarly = true
+		return store
 	}
-	complete = true
+	store.complete = true
+	addCertificate := func(der []byte) {
+		entry, _ := newCertEntry(der, der, true)
+		if entry.unreadable {
+			store.complete = false
+		}
+		store.certs = append(store.certs, entry)
+	}
+	stop := func() javaStore {
+		store.complete, store.stoppedEarly = false, true
+		return store
+	}
 	for i := uint32(0); i < count; i++ {
 		switch tag := reader.readUint32(); tag {
 		case jksTagTrustedCertificate:
@@ -153,13 +179,9 @@ func readJavaTrustStore(data []byte) (certs []*x509.Certificate, complete bool) 
 			reader.take(8)   // creation date
 			der := reader.readCertificateBytes(version)
 			if reader.err != nil {
-				return certs, false
+				return stop()
 			}
-			if cert, err := x509.ParseCertificate(der); err == nil {
-				certs = append(certs, cert)
-			} else {
-				complete = false
-			}
+			addCertificate(der)
 		case jksTagPrivateKey:
 			// alias, date, protected key bytes, then the certificate chain.
 			reader.skipUTF()
@@ -167,23 +189,26 @@ func readJavaTrustStore(data []byte) (certs []*x509.Certificate, complete bool) 
 			reader.skipBytes()
 			chainLength := reader.readUint32()
 			if reader.err == nil && chainLength > maxJKSEntries {
-				return certs, false
+				return stop()
 			}
+			store.privateKeys++
 			for j := uint32(0); j < chainLength && reader.err == nil; j++ {
-				reader.readCertificateBytes(version)
+				if der := reader.readCertificateBytes(version); reader.err == nil {
+					addCertificate(der)
+				}
 			}
 		default:
 			// jksTagSecretKey, or an unknown tag: the rest cannot be framed.
-			return certs, false
+			return stop()
 		}
 		if reader.err != nil {
-			return certs, false
+			return stop()
 		}
 	}
-	return certs, complete
+	return store
 }
 
-// PKCS#12 key-derivation bounds. go-pkcs12 runs the PBKDF for the MAC and for
+// PKCS#12 key-derivation bounds. a PKCS#12 reader runs the PBKDF for the MAC and for
 // every encrypted safe, once per password tried, with whatever iteration
 // count the file declares, so a 1 KiB file asking for 2^31 iterations would
 // stall a scan for many minutes. Files declaring more than
@@ -202,6 +227,10 @@ var (
 	oidPBKDF2          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
 	oidPBMAC1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 14}
 	errPKCS12TooCostly = errors.New("pkcs12: key-derivation iteration count over the limit")
+	errPKCS12Password  = errors.New("pkcs12: no default password opens the store")
+	// errPKCS12Unreadable and errPKCS12TooManySafes are not about the password.
+	errPKCS12Unreadable   = errors.New("pkcs12: the file could not be read")
+	errPKCS12TooManySafes = errors.New("pkcs12: more safes than the reader opens")
 )
 
 type pfxContentInfo struct {
@@ -214,6 +243,9 @@ type pfxContentInfo struct {
 // one password attempt runs (the MAC plus each encrypted safe).
 type pkcs12Cost struct {
 	maxIterations, derivations int
+	// err is set when the PFX structure itself cannot be read or holds more
+	// safes than the reader opens, which is not a statement about cost.
+	err error
 }
 
 // pkcs12Iterations recognizes a PFX (RFC 7292 section 4: version 3 and a
@@ -258,13 +290,17 @@ func pkcs12Iterations(data []byte) (cost pkcs12Cost, ok bool) {
 			note(pbkdf2Iterations(pbmac1.KeyDerivationFunc))
 		}
 	}
+	unreadable := pkcs12Cost{derivations: 1, err: errPKCS12Unreadable}
 	var authSafe []byte
 	if _, err := asn1.Unmarshal(pfx.AuthSafe.Content.Bytes, &authSafe); err != nil {
-		return tooCostly, true
+		return unreadable, true
 	}
 	var safes []pfxContentInfo
-	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil || len(safes) > 64 {
-		return tooCostly, true
+	if _, err := asn1.Unmarshal(authSafe, &safes); err != nil {
+		return unreadable, true
+	}
+	if len(safes) > maxPKCS12Safes {
+		return pkcs12Cost{derivations: 1, err: errPKCS12TooManySafes}, true
 	}
 	for _, safe := range safes {
 		if !safe.ContentType.Equal(oidPKCS7Encrypted) {
@@ -325,35 +361,4 @@ func pbkdf2Iterations(kdf pkix.AlgorithmIdentifier) int {
 		return maxPKCS12Iterations + 1
 	}
 	return params.Iterations
-}
-
-// readPKCS12TrustStore decodes a PKCS#12 trust store with the public JDK
-// default password first, then the empty password (PLAN section 1, principle
-// 7), unless its declared key-derivation work is over the limit or the scan's
-// budget is spent. The retry runs on ANY error, not only a wrong-password
-// error: JDK cacerts shipped since Java 9 are written without a MAC, and
-// go-pkcs12 rejects a non-empty password on a MAC-less file with "no MAC in
-// data" rather than ErrIncorrectPassword (observed against the Temurin 26
-// cacerts; the check is in getSafeContents, pkcs12.go in
-// software.sslmate.com/src/go-pkcs12 v0.7.4). DecodeTrustStore is used
-// deliberately: it never returns private keys, and it refuses a key bag
-// before decrypting it.
-func readPKCS12TrustStore(data []byte, declared pkcs12Cost) ([]*x509.Certificate, error) {
-	if declared.maxIterations > maxPKCS12Iterations {
-		return nil, errPKCS12TooCostly
-	}
-	var err error
-	for _, password := range []string{"changeit", ""} {
-		// go-pkcs12 may derive once more internally for the empty password.
-		cost := int64(declared.maxIterations) * int64(declared.derivations) * 2
-		if pkcs12IterationBudget < cost {
-			return nil, errPKCS12TooCostly
-		}
-		pkcs12IterationBudget -= cost
-		var certs []*x509.Certificate
-		if certs, err = pkcs12.DecodeTrustStore(data, password); err == nil {
-			return certs, nil
-		}
-	}
-	return nil, err
 }

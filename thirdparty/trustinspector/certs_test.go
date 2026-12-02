@@ -23,7 +23,7 @@ import (
 func TestCertificateIdentityTwins(t *testing.T) {
 	pki := buildTestPKI(t)
 	bundle := pemEncodeCerts(t, pki.rootA, pki.intermediateA, pki.intermediateB, pki.leaf)
-	entries := parseFileMaterials(bundle, "/etc/ssl/certs/twins.pem", "ca-store")
+	entries := parseFileMaterials(bundle, "/etc/ssl/certs/twins.pem", "ca-store", nil)
 	if len(entries) != 4 {
 		t.Fatalf("expected 4 materials from the bundle, got %d", len(entries))
 	}
@@ -119,7 +119,7 @@ func TestCertificateIdentityTwins(t *testing.T) {
 // usage names, signature algorithm and OID on the generated PKI.
 func TestCertificateFields(t *testing.T) {
 	pki := buildTestPKI(t)
-	entries := parseFileMaterials(pemEncodeCerts(t, pki.intermediateA), "/etc/ssl/certs/int.crt", "ca-store")
+	entries := parseFileMaterials(pemEncodeCerts(t, pki.intermediateA), "/etc/ssl/certs/int.crt", "ca-store", nil)
 	if len(entries) != 1 {
 		t.Fatalf("expected one material, got %d", len(entries))
 	}
@@ -222,7 +222,7 @@ func TestNegativeSerialCertificateIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	entries := parseFileMaterials(data, "/etc/ssl/certs/neg.crt", "ca-store")
+	entries := parseFileMaterials(data, "/etc/ssl/certs/neg.crt", "ca-store", nil)
 	if len(entries) != 1 {
 		t.Fatalf("expected the negative-serial certificate, got %d entries", len(entries))
 	}
@@ -360,12 +360,12 @@ func scanForDeterminism(t *testing.T, root string, options scanOptions) []byte {
 func TestIssuerLinkLimitWarning(t *testing.T) {
 	pki := buildTestPKI(t)
 	materials := []trustMaterial{}
-	certs := map[string]*x509.Certificate{}
+	certs := map[string]*certNode{}
 	for _, cert := range []*x509.Certificate{pki.rootA, pki.intermediateA, pki.leaf} {
 		material := buildCertificateFields(cert)
 		setCertificateName(material, cert, "/x.pem")
 		materials = append(materials, *material)
-		certs[material.CertSHA256] = cert
+		certs[material.CertSHA256] = material.node
 	}
 	oldLimit := issuerLinkLimit
 	issuerLinkLimit = 2
@@ -397,7 +397,7 @@ func pqMaterials(t *testing.T) map[string]trustMaterial {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, entry := range parseFileMaterials(data, "/"+filepath.Base(path), "generic") {
+		for _, entry := range parseFileMaterials(data, "/"+filepath.Base(path), "generic", nil) {
 			accumulator.add(entry.material, entry.location)
 		}
 	}

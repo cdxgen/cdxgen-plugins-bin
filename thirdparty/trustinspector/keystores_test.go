@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 )
 
 func TestJavaTrustStoreJKS(t *testing.T) {
-	certs, complete := readJavaTrustStore(fixture(t, "demo-truststore.jks"))
-	if !complete {
+	store := readJavaTrustStore(fixture(t, "demo-truststore.jks"))
+	certs := store.certs
+	if !store.complete {
 		t.Fatal("read JKS: incomplete")
 	}
 	// keytool -list reports 2 trustedCertEntry entries (inspector-int,
@@ -24,7 +26,7 @@ func TestJavaTrustStoreJKS(t *testing.T) {
 	}
 	names := map[string]bool{}
 	for _, cert := range certs {
-		names[cert.Subject.CommonName] = true
+		names[cert.cert.Subject.CommonName] = true
 	}
 	if !names["Inspector Root A"] || !names["Inspector Issuing CA"] {
 		t.Fatalf("unexpected certificate subjects: %v", names)
@@ -99,7 +101,17 @@ func readPKCS12(data []byte) ([]*x509.Certificate, error) {
 	if !ok {
 		return nil, errNotTrustMaterial
 	}
-	return readPKCS12TrustStore(data, cost)
+	store := readPKCS12Store(data, cost)
+	if store.err != nil {
+		return nil, store.err
+	}
+	var certs []*x509.Certificate
+	for _, entry := range store.certs {
+		if entry.cert != nil {
+			certs = append(certs, entry.cert)
+		}
+	}
+	return certs, nil
 }
 
 // stripPKCS12MacData re-encodes a PFX DER with only its first two elements
@@ -126,24 +138,24 @@ func TestJavaTrustStoreWrongMagicAndTruncation(t *testing.T) {
 		t.Fatalf("expected JCEKS magic, got %q ok=%v", format, ok)
 	}
 	// Truncated after the version.
-	if _, complete := readJavaTrustStore([]byte{0xFE, 0xED, 0xFE, 0xED, 0x00, 0x00, 0x00, 0x02}); complete {
+	if readJavaTrustStore([]byte{0xFE, 0xED, 0xFE, 0xED, 0x00, 0x00, 0x00, 0x02}).complete {
 		t.Fatal("expected truncated keystore to error")
 	}
 	// Absurd entry count must be rejected, not looped on.
 	absurd := []byte{0xFE, 0xED, 0xFE, 0xED, 0x00, 0x00, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF}
-	if _, complete := readJavaTrustStore(absurd); complete {
+	if readJavaTrustStore(absurd).complete {
 		t.Fatal("expected absurd entry count to error")
 	}
 	// An entry claiming a huge private-key blob must error out, not allocate.
 	huge := []byte{0xFE, 0xED, 0xFE, 0xED, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xFF}
-	if _, complete := readJavaTrustStore(huge); complete {
+	if readJavaTrustStore(huge).complete {
 		t.Fatal("expected implausible length to error")
 	}
 }
 
 func TestSniffKeystoreByContent(t *testing.T) {
 	// The JKS is detected by magic, whatever the file is named.
-	sniffed, err := sniffTrustMaterial(fixture(t, "demo-truststore.jks"))
+	sniffed, err := sniffTrustMaterial(fixture(t, "demo-truststore.jks"), "test")
 	if err != nil {
 		t.Fatalf("sniff JKS: %v", err)
 	}
@@ -153,7 +165,7 @@ func TestSniffKeystoreByContent(t *testing.T) {
 	if len(sniffed.keystores[0].certs) != 2 {
 		t.Fatalf("expected 2 certs from the JKS, got %d", len(sniffed.keystores[0].certs))
 	}
-	sniffed, err = sniffTrustMaterial(fixture(t, "demo-truststore.p12"))
+	sniffed, err = sniffTrustMaterial(fixture(t, "demo-truststore.p12"), "test")
 	if err != nil {
 		t.Fatalf("sniff PKCS#12: %v", err)
 	}
@@ -198,7 +210,7 @@ func TestJKSAliasPEMDecoy(t *testing.T) {
 	store := jksStore(jksMagic,
 		jksEntry(jksTagTrustedCertificate, alias, jksCertBody(pki.intermediateA.Raw)),
 		jksEntry(jksTagTrustedCertificate, "rogue", jksCertBody(pki.rootA.Raw)))
-	sniffed, err := sniffTrustMaterial(store)
+	sniffed, err := sniffTrustMaterial(store, "test")
 	if err != nil || len(sniffed.certificates) != 0 || len(sniffed.keystores) != 1 {
 		t.Fatalf("sniff = %+v (%v)", sniffed, err)
 	}
@@ -207,22 +219,23 @@ func TestJKSAliasPEMDecoy(t *testing.T) {
 	}
 }
 
-// A trusted entry Go cannot parse is skipped without losing the others, and
-// a JCEKS secret-key entry (a serialized SealedObject that cannot be framed)
-// stops the walk but keeps what was read; both mark the store partial.
+// A trusted entry that is not a certificate at all is listed as an
+// unreadable entry without losing the others, and a JCEKS secret-key entry (a
+// serialized SealedObject that cannot be framed) stops the walk but keeps what
+// was read; both mark the store partial.
 func TestJavaTrustStorePartialReads(t *testing.T) {
 	pki := buildTestPKI(t)
 	bad := jksStore(jksMagic,
 		jksEntry(jksTagTrustedCertificate, "garbage", jksCertBody([]byte("not a certificate"))),
 		jksEntry(jksTagTrustedCertificate, "root", jksCertBody(pki.rootA.Raw)))
-	if certs, complete := readJavaTrustStore(bad); complete || len(certs) != 1 {
-		t.Fatalf("unparseable entry: %d certs, complete %v", len(certs), complete)
+	if store := readJavaTrustStore(bad); store.complete || len(store.certs) != 2 || !store.certs[0].unreadable || store.certs[1].unreadable {
+		t.Fatalf("unreadable entry: %d certs, complete %v", len(store.certs), store.complete)
 	}
 	sealed := jksStore(jceksMagic,
 		jksEntry(jksTagTrustedCertificate, "root", jksCertBody(pki.rootA.Raw)),
 		jksEntry(jksTagSecretKey, "secret", []byte{0xac, 0xed, 0x00, 0x05, 0x73, 0x72}))
 	accumulator := newMaterialAccumulator()
-	for _, entry := range parseFileMaterials(sealed, "/usr/lib/jvm/x/lib/security/store.jceks", "java-truststore") {
+	for _, entry := range parseFileMaterials(sealed, "/usr/lib/jvm/x/lib/security/store.jceks", "java-truststore", nil) {
 		accumulator.add(entry.material, entry.location)
 	}
 	var certs int
@@ -274,9 +287,12 @@ func TestPKCS12IterationCountIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	sniffed, err := sniffTrustMaterial(bomb)
+	sniffed, err := sniffTrustMaterial(bomb, "test")
 	if err != nil || len(sniffed.keystores) != 1 || sniffed.keystores[0].complete || len(sniffed.keystores[0].certs) != 0 {
 		t.Fatalf("sniff = %+v (%v)", sniffed, err)
+	}
+	if len(sniffed.notes) != 1 || !strings.Contains(sniffed.notes[0], "over the iteration limit") {
+		t.Fatalf("expected a note about the iteration limit, got %q", sniffed.notes)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("bounded check took %v", elapsed)

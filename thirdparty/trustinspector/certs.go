@@ -2,9 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -13,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,15 +93,16 @@ type materialAccumulator struct {
 	order     []string
 	materials map[string]*trustMaterial
 	locations map[string][]certLocation
-	// certs keeps the parsed certificate per certSha256 for issuer linking.
-	certs map[string]*x509.Certificate
+	// certs keeps what issuer linking needs of each certificate, per
+	// certSha256.
+	certs map[string]*certNode
 }
 
 func newMaterialAccumulator() *materialAccumulator {
 	return &materialAccumulator{
 		materials: map[string]*trustMaterial{},
 		locations: map[string][]certLocation{},
-		certs:     map[string]*x509.Certificate{},
+		certs:     map[string]*certNode{},
 	}
 }
 
@@ -113,14 +112,19 @@ func materialDedupKey(material *trustMaterial) string {
 
 func (a *materialAccumulator) add(material *trustMaterial, location certLocation) {
 	key := materialDedupKey(material)
-	if _, ok := a.materials[key]; !ok {
+	if existing, ok := a.materials[key]; !ok {
 		copied := *material
 		a.materials[key] = &copied
 		a.order = append(a.order, key)
+	} else if len(material.ParseIssues) > 0 {
+		// parseIssues are the sorted union over every occurrence: a code such
+		// as trailing-data belongs to the file's block, not to the
+		// certificate, and must not depend on which path sorts first.
+		existing.ParseIssues = unionSorted(existing.ParseIssues, material.ParseIssues)
 	}
-	if material.Kind == "certificate" && material.CertSHA256 != "" {
+	if material.Kind == "certificate" && material.CertSHA256 != "" && material.node != nil {
 		if _, ok := a.certs[material.CertSHA256]; !ok {
-			a.certs[material.CertSHA256] = material.certificate
+			a.certs[material.CertSHA256] = material.node
 		}
 	}
 	a.locations[key] = append(a.locations[key], location)
@@ -199,7 +203,10 @@ func buildMaterialProperties(material *trustMaterial, location certLocation) []p
 			{Name: "cdx:crypto:sourceType", Value: location.sourceType},
 			{Name: "cdx:crypto:trustDomain", Value: location.trustDomain},
 			{Name: "cdx:crypto:fileExtension", Value: firstNonEmpty(location.fileExtension, "crt")},
-			{Name: "cdx:crypto:isCA", Value: fmt.Sprintf("%t", material.IsCA != nil && *material.IsCA)},
+		}
+		// An entry that could not be read has no basic constraints to report.
+		if material.IsCA != nil {
+			values = append(values, property{Name: "cdx:crypto:isCA", Value: fmt.Sprintf("%t", *material.IsCA)})
 		}
 	case "public-key":
 		values = []property{
@@ -247,10 +254,14 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 	certSHA := sha256SumHex(cert.Raw)
 	spkiSHA := sha256SumHex(cert.RawSubjectPublicKeyInfo)
 	selfSigned, unverified := certificateSelfSigned(cert)
-	keyName, keyBits, keyOID := publicKeyID(cert)
+	key := parseSPKI(cert.RawSubjectPublicKeyInfo)
+	keyName, keyBits, keyOID := key.name, key.bits, key.oid
+	if keyName == "" {
+		keyName, keyBits, keyOID = publicKeyID(cert)
+	}
 	isCA := cert.IsCA
 	material := &trustMaterial{
-		certificate:            cert,
+		node:                   nodeOfCert(cert),
 		Kind:                   "certificate",
 		Name:                   cert.Subject.CommonName,
 		Algorithm:              publicKeyType(cert.PublicKeyAlgorithm),
@@ -274,6 +285,7 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 		KeyName:                keyName,
 		KeyBits:                keyBits,
 		KeyAlgorithmOid:        keyOID,
+		RSAPublicExponent:      key.rsaPublicExponent(),
 		SubjectKeyId:           hex.EncodeToString(cert.SubjectKeyId),
 		AuthorityKeyId:         hex.EncodeToString(cert.AuthorityKeyId),
 		KeyUsage:               keyUsageNames(cert.KeyUsage),
@@ -319,16 +331,7 @@ func setCertificateName(material *trustMaterial, cert *x509.Certificate, relPath
 // certificate (equal names, and an authority key identifier that is absent
 // or equals the subject key identifier) counts as self-signed, unverified.
 func certificateSelfSigned(cert *x509.Certificate) (selfSigned, unverified bool) {
-	if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
-		return false, false
-	}
-	switch err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); {
-	case err == nil:
-		return true, false
-	case signatureUncheckable(err) && keyIDsChain(cert, cert):
-		return true, true
-	}
-	return false, false
+	return nodeSelfSigned(nodeOfCert(cert))
 }
 
 // signatureUncheckable reports whether a signature check failed only because
@@ -344,10 +347,10 @@ func keyIDsChain(child, parent *x509.Certificate) bool {
 	return len(child.AuthorityKeyId) == 0 || bytes.Equal(child.AuthorityKeyId, parent.SubjectKeyId)
 }
 
-// publicKeyID names a certificate's public key ("RSA-2048", "ECDSA-P256",
-// "Ed25519", "ML-DSA-65"), with its size in bits (0 for post-quantum and
-// unknown keys) and the dotted OID of its SubjectPublicKeyInfo algorithm. A
-// key no name is known for is named by that OID (PLAN section 2.5).
+// publicKeyID names a certificate's public key from its SubjectPublicKeyInfo
+// (see spki.go for the naming rules), with its size in bits (0 for
+// post-quantum and unknown keys) and the dotted OID of the algorithm. A key no
+// name is known for is named by that OID (PLAN section 2.5).
 func publicKeyID(cert *x509.Certificate) (name string, bits int, oid string) {
 	var spki struct {
 		Algorithm pkix.AlgorithmIdentifier
@@ -355,18 +358,6 @@ func publicKeyID(cert *x509.Certificate) (name string, bits int, oid string) {
 	}
 	if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki); err == nil {
 		oid = spki.Algorithm.Algorithm.String()
-	}
-	if pq, ok := pqAlgorithmName(oid); ok {
-		return pq, 0, oid
-	}
-	switch key := cert.PublicKey.(type) {
-	case *rsa.PublicKey:
-		return fmt.Sprintf("RSA-%d", key.N.BitLen()), key.N.BitLen(), oid
-	case *ecdsa.PublicKey:
-		bits := key.Curve.Params().BitSize
-		return fmt.Sprintf("ECDSA-P%d", bits), bits, oid
-	case ed25519.PublicKey:
-		return "Ed25519", 256, oid
 	}
 	if cert.PublicKeyAlgorithm != x509.UnknownPublicKeyAlgorithm || oid == "" {
 		return cert.PublicKeyAlgorithm.String(), 0, oid
@@ -507,7 +498,7 @@ func certificateHasNameConstraints(cert *x509.Certificate) bool {
 // goes to issuersUnverified instead, when the key identifiers agree. Only
 // same-name pairs are verified; past issuerLinkLimit certificates the pass is
 // skipped with a warning.
-func linkIssuers(materials []trustMaterial, certs map[string]*x509.Certificate) []string {
+func linkIssuers(materials []trustMaterial, certs map[string]*certNode) []string {
 	var indexes []int
 	for index := range materials {
 		if materials[index].CertSHA256 != "" && certs[materials[index].CertSHA256] != nil {
@@ -519,21 +510,23 @@ func linkIssuers(materials []trustMaterial, certs map[string]*x509.Certificate) 
 	}
 	bySubject := map[string][]int{}
 	for _, index := range indexes {
-		subject := string(certs[materials[index].CertSHA256].RawSubject)
+		subject := string(certs[materials[index].CertSHA256].rawSubject)
 		bySubject[subject] = append(bySubject[subject], index)
 	}
 	for _, childIndex := range indexes {
 		child := certs[materials[childIndex].CertSHA256]
 		var verified, unverified []string
-		for _, parentIndex := range bySubject[string(child.RawIssuer)] {
+		for _, parentIndex := range bySubject[string(child.rawIssuer)] {
 			if parentIndex == childIndex {
 				continue
 			}
 			parent := certs[materials[parentIndex].CertSHA256]
-			switch err := parent.CheckSignature(child.SignatureAlgorithm, child.RawTBSCertificate, child.Signature); {
+			// A lenient parent whose key cannot be built, or a signature
+			// algorithm that cannot be checked, links by key identifier only.
+			switch err := parent.check(child.sigAlgo, child.tbs, child.signature); {
 			case err == nil:
 				verified = append(verified, materials[parentIndex].CertSHA256)
-			case signatureUncheckable(err) && keyIDsChain(child, parent):
+			case parent.uncheckable(err) && nodeKeyIDsChain(child, parent):
 				unverified = append(unverified, materials[parentIndex].CertSHA256)
 			}
 		}
@@ -570,4 +563,11 @@ func truncateStrings(values []string, limit int) []string {
 // baseName is the file-name fallback for material names.
 func baseName(path string) string {
 	return filepath.Base(path)
+}
+
+// unionSorted returns the sorted union of two string lists.
+func unionSorted(a, b []string) []string {
+	merged := append(append([]string{}, a...), b...)
+	sort.Strings(merged)
+	return slices.Compact(merged)
 }
