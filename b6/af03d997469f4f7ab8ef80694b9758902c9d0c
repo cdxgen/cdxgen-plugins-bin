@@ -1,0 +1,20 @@
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/Annotation.kt
+  h_0926447d100ad2 19-24,98-103,139,193-216,280-281,290-292
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/AnnotationParser.kt
+  h_0926447d100ad2 116-118,180-185,278-280
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/Evaluator.kt
+  h_0926447d100ad2 189,224,375-392
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/CorpusTest.kt
+  h_0926447d100ad2 100-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6af03d997469f4f7ab8ef80694b9758902c9d0c",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
