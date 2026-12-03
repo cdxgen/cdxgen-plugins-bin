@@ -152,6 +152,10 @@ object ResolvedAnalyzer {
         var callsResolved = 0
         // Every symbol operation below degrades to text-derived evidence when
         // it throws; each such degrade is counted so the report can say so.
+        // The catches are Throwable: the platform raises assertion Errors on
+        // symbols it cannot build (observed: an FIR cache inconsistency on a
+        // Java nested class of lwjgl3), and an Error that escaped the degrade
+        // boundary killed the whole run instead of the one symbol read.
         var symbolFailures = 0
         val unresolvedSample = mutableListOf<String>()
         val errorCodes = LinkedHashMap<String, Int>()
@@ -240,7 +244,7 @@ object ResolvedAnalyzer {
                 val resolved = walked.map { declaration ->
                     val symbol = try {
                         declaration.symbol
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         symbolFailures++
                         null
                     }
@@ -268,7 +272,7 @@ object ResolvedAnalyzer {
                         } else {
                             emptyList()
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         symbolFailures++
                         emptyList()
                     }
@@ -280,7 +284,7 @@ object ResolvedAnalyzer {
                         } else {
                             emptyList()
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         symbolFailures++
                         emptyList()
                     }
@@ -330,7 +334,7 @@ object ResolvedAnalyzer {
                                 position = positionAt(lines, relativePath, 0),
                             ) }
                             ?: emptyList()
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         symbolFailures++
                         emptyList()
                     }
@@ -378,7 +382,7 @@ object ResolvedAnalyzer {
                             }
                             owner to descriptor
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         symbolFailures++
                         null to null
                     }
@@ -471,12 +475,12 @@ object ResolvedAnalyzer {
                     callsTotal++
                     val call = try {
                         expression.resolveCall()
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         null
                     }
                     val resolved = try {
                         call?.symbols?.isNotEmpty() == true
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         false
                     }
                     if (resolved) {
@@ -497,7 +501,7 @@ object ResolvedAnalyzer {
                 val fileDiagnostics = try {
                     ktFile.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
                         .filter { it.severity == KaSeverity.ERROR }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     emptyList()
                 }
                 for (d in fileDiagnostics) {
@@ -547,7 +551,7 @@ object ResolvedAnalyzer {
             val classSymbols = javaClasses.associateWith { psiClass ->
                 try {
                     psiClass.namedClassSymbol
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     symbolFailures++
                     null
                 }
@@ -560,7 +564,7 @@ object ResolvedAnalyzer {
             for (member in javaMembers) {
                 memberSymbols[member] = try {
                     member.callableSymbol
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     symbolFailures++
                     null
                 }
@@ -599,7 +603,7 @@ object ResolvedAnalyzer {
                         }
                         owner to descriptor
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     symbolFailures++
                     null to null
                 }
@@ -633,7 +637,7 @@ object ResolvedAnalyzer {
                                     ?.filter { it != "kotlin.Any" }
                                     ?.distinct()
                             } ?: emptyList()
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             symbolFailures++
                             emptyList()
                         },
@@ -670,7 +674,7 @@ object ResolvedAnalyzer {
                                 } else {
                                     emptyList()
                                 }
-                            } catch (_: Exception) {
+                            } catch (_: Throwable) {
                                 symbolFailures++
                                 emptyList()
                             },
