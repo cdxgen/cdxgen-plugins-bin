@@ -969,6 +969,35 @@ fn forward_walk<'a>(
 /// confidence; PANIC-001 suppresses it at the same site because the
 /// deduplication keeps the first finding per site and the sort puts
 /// PANIC-001 first.
+/// The inventory entries whose broken invariant no drop path can observe.
+/// A slice handed out by `from_raw_parts` has no owner, a `ptr.add` result
+/// is pointer validity a raw pointer never reads, and `String`'s drop
+/// reads the length, not the UTF-8 content. Unwinding past one of these
+/// is not the hazard the unwind-path rules describe, so the rules pass
+/// over them.
+const BREAKS_WITHOUT_DROP_RELEVANCE: &[&str] = &[
+    "slice-from_raw_parts",
+    "slice-from_raw_parts_mut",
+    "slice-len-raw",
+    "get-unchecked",
+    "get-unchecked-mut",
+    "ptr-add",
+    "ptr-offset",
+    "ptr-wrapping-add",
+    "ptr-byte-add",
+    "string-as-mut-vec",
+    "str-from_utf8_unchecked",
+    "str-from_utf8_unchecked_mut",
+    "string-from_utf8_unchecked",
+];
+
+/// Whether the entry whose invariant the site broke is one a drop path
+/// can observe: init and length counts a `Drop` type reads, and the
+/// ownership dups a double drop would hit.
+fn breaks_are_drop_relevant(site: &BreaksOp) -> bool {
+    !BREAKS_WITHOUT_DROP_RELEVANCE.contains(&site.api.as_str())
+}
+
 fn rule_panic_001(
     facts: &FunctionFacts<'_>,
     registry: &MemorySafetyRuleRegistry,
@@ -983,7 +1012,7 @@ fn rule_panic_001(
         let Some(breaks) = site.breaks.clone() else {
             continue;
         };
-        if site.is_restore {
+        if site.is_restore || !breaks_are_drop_relevant(site) {
             continue;
         }
         let Some(site_place) = site.place.clone() else {
