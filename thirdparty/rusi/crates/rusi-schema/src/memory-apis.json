@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "comment": [
+    "The unsafe standard-library API inventory of the rusi memory-safety mode.",
+    "One entry per API, recording the role of each argument and what a call",
+    "breaks or restores, the way atom's memory-apis.json describes memcpy by",
+    "its argument roles. Roles are 1-based and the receiver is argument 1.",
+    "A `--memory-api-config` file adds or replaces entries by `name`.",
+    "Matching: a call matches an entry when its callee path ends with `path`",
+    "and, for an entry with `receiverContains`, the receiver type spelled by",
+    "the compiler contains that text. `path` is written without leading `::`.",
+    "Field meanings: `breaks` names the invariant a call breaks (`len`,",
+    "`init`, `ownership-dup`, `utf8`), `restores` marks the calls that",
+    "restore or disarm an invariant instead (mem::forget, ManuallyDrop::new,",
+    "and set_len(0) handled by the rule, not here), `requiresUtf8` and",
+    "`requiresInit` mark arguments that must already hold a property,",
+    "`writesGlobal` names the process-wide state a call writes,",
+    "`runsExitHandlers` marks the calls that run exit handlers, and",
+    "`releasesProcessResource` marks the calls that release a mapping or",
+    "signal stack other threads may still use."
+  ],
+  "apis": [
+    {
+      "name": "vec-set-len",
+      "path": "set_len",
+      "receiverContains": "Vec",
+      "roles": {
+        "len": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "ptr-read",
+      "path": "core::ptr::read",
+      "roles": {
+        "src": 1
+      },
+      "breaks": "ownership-dup"
+    },
+    {
+      "name": "ptr-read_unaligned",
+      "path": "core::ptr::read_unaligned",
+      "roles": {
+        "src": 1
+      },
+      "breaks": "ownership-dup"
+    },
+    {
+      "name": "ptr-write",
+      "path": "core::ptr::write",
+      "roles": {
+        "dst": 1,
+        "src": 2
+      },
+      "breaks": "init"
+    },
+    {
+      "name": "ptr-copy",
+      "path": "core::ptr::copy",
+      "roles": {
+        "dst": 1,
+        "src": 2,
+        "len": 3
+      },
+      "breaks": "init"
+    },
+    {
+      "name": "ptr-copy_nonoverlapping",
+      "path": "core::ptr::copy_nonoverlapping",
+      "roles": {
+        "dst": 1,
+        "src": 2,
+        "len": 3
+      },
+      "breaks": "init"
+    },
+    {
+      "name": "ptr-swap",
+      "path": "core::ptr::swap",
+      "roles": {
+        "dst": 1,
+        "src": 2
+      },
+      "breaks": "init"
+    },
+    {
+      "name": "ptr-replace",
+      "path": "core::ptr::replace",
+      "roles": {
+        "dst": 1,
+        "src": 2
+      },
+      "breaks": "init"
+    },
+    {
+      "name": "slice-from_raw_parts",
+      "path": "core::slice::raw::from_raw_parts",
+      "roles": {
+        "ptr": 1,
+        "len": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "slice-from_raw_parts_mut",
+      "path": "core::slice::raw::from_raw_parts_mut",
+      "roles": {
+        "ptr": 1,
+        "len": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "slice-len-raw",
+      "path": "core::slice::raw::from_mut_ptr",
+      "roles": {
+        "ptr": 1
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "get-unchecked",
+      "path": "get_unchecked",
+      "roles": {
+        "index": 2
+      }
+    },
+    {
+      "name": "get-unchecked-mut",
+      "path": "get_unchecked_mut",
+      "roles": {
+        "index": 2
+      }
+    },
+    {
+      "name": "ptr-add",
+      "path": "add",
+      "receiverContains": "*",
+      "roles": {
+        "index": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "ptr-offset",
+      "path": "offset",
+      "receiverContains": "*",
+      "roles": {
+        "index": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "ptr-wrapping-add",
+      "path": "wrapping_add",
+      "receiverContains": "*",
+      "roles": {
+        "index": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "ptr-byte-add",
+      "path": "byte_add",
+      "receiverContains": "*",
+      "roles": {
+        "index": 2
+      },
+      "breaks": "len"
+    },
+    {
+      "name": "str-from_utf8_unchecked",
+      "path": "core::str::from_utf8_unchecked",
+      "roles": {
+        "requiresUtf8": 1
+      }
+    },
+    {
+      "name": "str-from_utf8_unchecked_mut",
+      "path": "core::str::from_utf8_unchecked_mut",
+      "roles": {
+        "requiresUtf8": 1
+      }
+    },
+    {
+      "name": "string-from_utf8_unchecked",
+      "path": "String::from_utf8_unchecked",
+      "roles": {
+        "requiresUtf8": 1
+      }
+    },
+    {
+      "name": "maybe-uninit-assume_init",
+      "path": "assume_init",
+      "roles": {
+        "requiresInit": 1
+      },
+      "receiverContains": "MaybeUninit"
+    },
+    {
+      "name": "maybe-uninit-assume_init_read",
+      "path": "assume_init_read",
+      "roles": {
+        "requiresInit": 1
+      },
+      "receiverContains": "MaybeUninit"
+    },
+    {
+      "name": "maybe-uninit-assume_init_ref",
+      "path": "assume_init_ref",
+      "roles": {
+        "requiresInit": 1
+      },
+      "receiverContains": "MaybeUninit"
+    },
+    {
+      "name": "maybe-uninit-assume_init_mut",
+      "path": "assume_init_mut",
+      "roles": {
+        "requiresInit": 1
+      },
+      "receiverContains": "MaybeUninit"
+    },
+    {
+      "name": "string-as_mut_vec",
+      "path": "as_mut_vec",
+      "receiverContains": "String",
+      "roles": {},
+      "breaks": "utf8"
+    },
+    {
+      "name": "mem-forget",
+      "path": "core::mem::forget",
+      "roles": {
+        "dst": 1
+      },
+      "restores": "ownership"
+    },
+    {
+      "name": "manuallydrop-new",
+      "path": "ManuallyDrop::new",
+      "roles": {
+        "dst": 1
+      },
+      "restores": "ownership"
+    },
+    {
+      "name": "manuallydrop-drop",
+      "path": "ManuallyDrop::drop",
+      "roles": {
+        "dst": 1
+      },
+      "breaks": "ownership-dup"
+    },
+    {
+      "name": "libc-setenv",
+      "path": "setenv",
+      "roles": {},
+      "writesGlobal": "environ"
+    },
+    {
+      "name": "libc-putenv",
+      "path": "putenv",
+      "roles": {},
+      "writesGlobal": "environ"
+    },
+    {
+      "name": "libc-unsetenv",
+      "path": "unsetenv",
+      "roles": {},
+      "writesGlobal": "environ"
+    },
+    {
+      "name": "libc-execve",
+      "path": "execve",
+      "roles": {},
+      "writesGlobal": "environ"
+    },
+    {
+      "name": "libc-exit",
+      "path": "exit",
+      "roles": {},
+      "runsExitHandlers": true
+    },
+    {
+      "name": "process-exit",
+      "path": "std::process::exit",
+      "roles": {},
+      "runsExitHandlers": true
+    },
+    {
+      "name": "libc-munmap",
+      "path": "munmap",
+      "roles": {
+        "ptr": 1
+      },
+      "releasesProcessResource": "mapping"
+    },
+    {
+      "name": "libc-sigaltstack",
+      "path": "sigaltstack",
+      "roles": {
+        "ptr": 1
+      },
+      "releasesProcessResource": "signal-stack"
+    }
+  ]
+}
