@@ -547,8 +547,13 @@ object Analyzer {
             jdkHome = jdkHome?.takeIf { Files.isDirectory(it) },
         )
 
+        // The keys are matched against the platform VFS's path strings
+        // (PSI virtual files, lowered KIR functions), which always use
+        // forward slashes; java.nio yields backslashes on Windows, so the
+        // separators are canonicalized here or every resolved-tier lookup
+        // misses and the run silently analyses nothing.
         val fileRelPathByAbsolute = collected.associate {
-            it.absolutePath.toAbsolutePath().normalize().toString() to
+            it.absolutePath.toAbsolutePath().normalize().toString().replace('\\', '/') to
                 (it.relativePath to it.modulePath)
         }
 
