@@ -1,0 +1,14 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/memory_safety.rs
+  h_0926447d100ad2 988
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e6a7c3272efb56ccd8d463cb49f43825290f9520",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
