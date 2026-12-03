@@ -1,0 +1,24 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_ac19dcb21377e7::t_b0b473f19d0372 2805
+  s_ac19dcb21377e7::t_1f935c9b5664b8 2802-2804,2806
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  s_ac19dcb21377e7::t_f7c1e081e2b87d 744-768
+thirdparty/rusi/crates/rusi-rustc-wrapper/build.rs
+  s_ac19dcb21377e7::t_b0b473f19d0372 79-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e33b6dca0987d82ecaf147333486727960c6e877",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
