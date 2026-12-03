@@ -1,0 +1,53 @@
+.github/workflows/test.yml
+  s_ac19dcb21377e7::t_2a94d4df75e66c 425-475
+thirdparty/rusi/fixtures/memsafe-trust/Cargo.toml
+  s_ac19dcb21377e7::t_b7409e296afe27 1-6
+thirdparty/rusi/README.md
+  s_ac19dcb21377e7::t_285d0456addf81 383-427
+thirdparty/rusi/fixtures/memsafe-panic/Cargo.toml
+  s_ac19dcb21377e7::t_ea443ff95b3e32 1-6
+thirdparty/rusi/fixtures/memsafe-trust/src/lib.rs
+  s_ac19dcb21377e7::t_b7409e296afe27 1,10,14-16,19-21,23,25,35-37,41-43,47-48,50-51,54-55,58-62,64,66-67,69-70,73,76-80,85-87,91,106
+  s_ac19dcb21377e7::t_7619d2a2de4b96 46,49,53,56-57,65,68,72,74-75,100,102-103
+  s_ac19dcb21377e7::t_030de9e5afe3d4 2-9,11-13,17-18,22,24,26-34,38-40,44-45,52,63,71,81-84,88-90,92-99,101,104-105
+thirdparty/rusi/fixtures/memsafe-sys/src/lib.rs
+  s_ac19dcb21377e7::t_cfd210f4acae16 14-18,25-27,73
+  s_ac19dcb21377e7::t_ea443ff95b3e32 1-13,28-72,74,76-90
+  s_ac19dcb21377e7::t_555596add0857d 19-24,75
+thirdparty/rusi/fixtures/memsafe-send/Cargo.toml
+  s_ac19dcb21377e7::t_9c5bf436b2dd48 1-6
+thirdparty/rusi/fixtures/memsafe-send/src/lib.rs
+  s_ac19dcb21377e7::t_9c5bf436b2dd48 1-56
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ac19dcb21377e7::t_156ea7581cf573 669-704
+thirdparty/rusi/fixtures/memsafe-panic/src/lib.rs
+  s_ac19dcb21377e7::t_6c9180bc23b38d 72
+  s_ac19dcb21377e7::t_c2a49021fcc709 85,96-97
+  s_ac19dcb21377e7::t_ea443ff95b3e32 1-71,73-84,86-95,98-128
+thirdparty/rusi/fixtures/memsafe-sys/Cargo.toml
+  s_ac19dcb21377e7::t_ea443ff95b3e32 1-6
+thirdparty/rusi/fixtures/memsafe-panic/Cargo.lock
+  s_ac19dcb21377e7::t_a520041dff3971 1-7
+thirdparty/rusi/fixtures/memsafe-send/Cargo.lock
+  s_ac19dcb21377e7::t_9bc80574eb1ab8 1-7
+thirdparty/rusi/fixtures/memsafe-sys/Cargo.lock
+  s_ac19dcb21377e7::t_316f3f42307fba 1-7
+thirdparty/rusi/fixtures/memsafe-trust/Cargo.lock
+  s_ac19dcb21377e7::t_38b7bb732dbecd 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dfb929f23c2b702ce0843d0fd0b3fec7afbe2a43",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
