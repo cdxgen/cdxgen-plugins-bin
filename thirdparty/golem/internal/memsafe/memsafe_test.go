@@ -140,14 +140,9 @@ func goldenFinding(t *testing.T) model.MemorySafetyFinding {
 // TestSARIFMatchesTheSharedGolden renders the shared golden finding and
 // compares the document with scripts/memsafe/golden-sarif.json, normalising
 // the tool identity the way the shared validator does. This is the parity
-// check the contract asks of every analyzer.
-//
-// The comparison pins the fingerprint VALUE aside: the golden files carry a
-// fingerprint the shared formula does not produce (the formula, and the rusi
-// schema's committed test, give 476f38d3ab67ca38 for this finding, while the
-// golden files say 069e7e4ddbba7deb). TestFingerprintMatchesTheSharedComputation
-// pins the formula, and the golden files need the epic's attention; until
-// then this test compares the layout with the golden's own value in place.
+// check the contract asks of every analyzer, and it holds the fingerprint
+// too: the document must carry the one the shared formula computes for the
+// golden finding.
 func TestSARIFMatchesTheSharedGolden(t *testing.T) {
 	registry, err := BuiltinRegistry()
 	if err != nil {
@@ -161,8 +156,8 @@ func TestSARIFMatchesTheSharedGolden(t *testing.T) {
 	if finding.Message != golden.Message || finding.Kind != golden.Kind || finding.Severity != golden.Severity {
 		t.Fatalf("rendered finding drifted from the golden: %+v", finding)
 	}
-	if finding.Fingerprint != "476f38d3ab67ca38" {
-		t.Fatalf("fingerprint = %s, want the formula result 476f38d3ab67ca38", finding.Fingerprint)
+	if finding.Fingerprint != golden.Fingerprint {
+		t.Fatalf("fingerprint = %s, want the golden's %s: the formula and the golden files must agree", finding.Fingerprint, golden.Fingerprint)
 	}
 	document := RenderSARIF([]model.MemorySafetyFinding{*finding}, registry, SARIFOptions{
 		ToolName:           "rusi",
@@ -174,15 +169,8 @@ func TestSARIFMatchesTheSharedGolden(t *testing.T) {
 	if err := json.Unmarshal(loadShared(t, "golden-sarif.json"), &want); err != nil {
 		t.Fatal(err)
 	}
-	// The golden's fingerprint replaces the computed one on both sides, so
-	// the diff names layout drift and not the golden file's stale value, and
-	// both documents go through the same identity normalisation.
-	gotFingerprint := document["runs"].([]map[string]any)[0]["results"].([]map[string]any)[0]["partialFingerprints"].(map[string]any)
-	gotFingerprint["memorySafetyFinding/v1"] = golden.Fingerprint
-	wantFingerprint := want["runs"].([]any)[0].(map[string]any)["results"].([]any)[0].(map[string]any)["partialFingerprints"].(map[string]any)
-	if _, stale := wantFingerprint["memorySafetyFinding/v1"]; !stale {
-		t.Fatal("the golden result carries no fingerprint to compare against")
-	}
+	// Both documents go through the same identity normalisation, so the
+	// comparison names any drift from the golden layout.
 	if got, wantNormalized := normalizeGolden(document), normalizeGolden(want); !reflect.DeepEqual(got, wantNormalized) {
 		t.Fatalf("the SARIF for the golden finding differs from scripts/memsafe/golden-sarif.json")
 	}
