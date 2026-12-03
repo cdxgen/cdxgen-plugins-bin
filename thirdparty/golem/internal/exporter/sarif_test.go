@@ -184,3 +184,127 @@ func TestWriteSARIFMatchesWholeDocumentEncoding(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteMemorySafetySARIFLayout pins the findings document's shape: one
+// run, the fired rule listed with its level from the severity, the finding's
+// location under %SRCROOT%, the fingerprint in partialFingerprints, and the
+// flow as a code flow.
+func TestWriteMemorySafetySARIFLayout(t *testing.T) {
+	report := &model.Report{
+		Tool:    model.ToolInfo{Version: "1"},
+		Options: model.AnalysisOptions{Directory: "/repo"},
+		MemorySafetyFindings: []model.MemorySafetyFinding{{
+			RuleID:     "GOLEM-MS-CGO-002",
+			CWE:        415,
+			Kind:       "cgo-double-free",
+			Severity:   "high",
+			Confidence: "high",
+			Message:    "double frees the memory C.CString returned",
+			File:       "main.go",
+			Line:       9,
+			Column:     2,
+			Function:   "double",
+			Flow: []model.MemorySafetyFlowStep{
+				{File: "main.go", Line: 7, Column: 2, Role: "alloc", Note: "C.CString"},
+				{File: "main.go", Line: 9, Column: 2, Role: "double-free", Note: "C.free"},
+			},
+			Fingerprint: "0123456789abcdef",
+		}},
+	}
+	var out bytes.Buffer
+	if err := WriteMemorySafetySARIF(&out, report, SARIFOptions{BaseURI: "/repo", ToolName: "golem", ToolVersion: "1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Version string `json:"version"`
+		Runs    []struct {
+			Tool struct {
+				Driver struct {
+					Name  string `json:"name"`
+					Rules []struct {
+						ID               string `json:"id"`
+						ShortDescription struct {
+							Text string `json:"text"`
+						} `json:"shortDescription"`
+						DefaultConfiguration struct {
+							Level string `json:"level"`
+						} `json:"defaultConfiguration"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			OriginalUriBaseIds map[string]struct {
+				URI string `json:"uri"`
+			} `json:"originalUriBaseIds"`
+			Results []struct {
+				RuleId    string `json:"ruleId"`
+				RuleIndex int    `json:"ruleIndex"`
+				Level     string `json:"level"`
+				Message   struct {
+					Text string `json:"text"`
+				} `json:"message"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI       string `json:"uri"`
+							URIBaseId string `json:"uriBaseId"`
+						} `json:"artifactLocation"`
+						Region struct {
+							StartLine   int `json:"startLine"`
+							StartColumn int `json:"startColumn"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+				CodeFlows           []struct {
+					ThreadFlows []struct {
+						Locations []struct {
+							Location struct {
+								Message struct {
+									Text string `json:"text"`
+								} `json:"message"`
+							} `json:"location"`
+						} `json:"locations"`
+					} `json:"threadFlows"`
+				} `json:"codeFlows"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Version != "2.1.0" || len(document.Runs) != 1 {
+		t.Fatalf("document = %s", out.String())
+	}
+	run := document.Runs[0]
+	if run.Tool.Driver.Name != "golem" || len(run.Tool.Driver.Rules) != 1 {
+		t.Fatalf("driver = %+v", run.Tool.Driver)
+	}
+	rule := run.Tool.Driver.Rules[0]
+	if rule.ID != "GOLEM-MS-CGO-002" || rule.ShortDescription.Text != "CWE-415 cgo-double-free" || rule.DefaultConfiguration.Level != "error" {
+		t.Fatalf("rule entry = %+v", rule)
+	}
+	if run.OriginalUriBaseIds["%SRCROOT%"].URI != "file:///repo/" {
+		t.Fatalf("source root = %+v", run.OriginalUriBaseIds)
+	}
+	if len(run.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(run.Results))
+	}
+	result := run.Results[0]
+	if result.RuleId != "GOLEM-MS-CGO-002" || result.RuleIndex != 0 || result.Level != "error" {
+		t.Fatalf("result header = %+v", result)
+	}
+	if result.Message.Text != report.MemorySafetyFindings[0].Message {
+		t.Fatalf("message = %+v", result.Message)
+	}
+	location := result.Locations[0].PhysicalLocation
+	if location.ArtifactLocation.URI != "main.go" || location.ArtifactLocation.URIBaseId != "%SRCROOT%" || location.Region.StartLine != 9 || location.Region.StartColumn != 2 {
+		t.Fatalf("location = %+v", location)
+	}
+	if result.PartialFingerprints["memorySafetyFinding/v1"] != "0123456789abcdef" {
+		t.Fatalf("partialFingerprints = %+v", result.PartialFingerprints)
+	}
+	steps := result.CodeFlows[0].ThreadFlows[0].Locations
+	if len(steps) != 2 || steps[0].Location.Message.Text != "alloc: C.CString" {
+		t.Fatalf("code flow = %+v", result.CodeFlows)
+	}
+}

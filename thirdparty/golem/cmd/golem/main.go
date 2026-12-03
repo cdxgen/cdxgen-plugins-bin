@@ -99,10 +99,12 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 	dir := flags.String("dir", ".", "Go module/workspace directory to analyze")
 	noRecurse := flags.Bool("no-recurse", false, "disable recursive child go.mod discovery when --dir has no go.mod/go.work")
 	patterns := flags.String("patterns", "./...", "comma-separated go/packages patterns")
-	formatValue := flags.String("format", "json", "output format: json, graphml, or gexf")
+	formatValue := flags.String("format", "json", "output format: json, graphml, gexf, or sarif")
 	outFile := flags.String("out", "", "output file path; defaults to stdout")
 	// --output is the suite alias for --out; whichever appears last wins.
 	flags.StringVar(outFile, "output", "", "output file path (alias for --out); defaults to stdout")
+	memorySafety := flags.Bool("memory-safety", false, "run the memory-safety inventory and report findings in the report's memorySafetyFindings section")
+	sarifOut := flags.String("sarif-out", "", "write the memory-safety findings as SARIF 2.1.0 to this file; implies --memory-safety")
 	pretty := flags.Bool("pretty", false, "indent JSON output; default is compact")
 	callgraph := flags.String("callgraph", "none", "call graph mode: none, static, cha, rta, vta, or auto")
 	callgraphTimeout := flags.Duration("callgraph-timeout", 0, "call-graph construction timeout; 0 disables")
@@ -167,7 +169,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 	if dfCallgraphMode != "none" && dfCallgraphMode != "static" && dfCallgraphMode != "cha" && dfCallgraphMode != "rta" && dfCallgraphMode != "vta" {
 		return usagef("unsupported dataflow-callgraph mode %q: expected none, static, cha, rta, or vta", *dataflowCallgraph)
 	}
-	if format != exporter.FormatJSON && mode == "none" {
+	if format != exporter.FormatJSON && format != exporter.FormatSARIF && mode == "none" {
 		return usagef("graphml and gexf exports require --callgraph static, cha, rta, or vta")
 	}
 	memoryLimitBytes, err := analyzer.ParseByteSize(*memoryLimit)
@@ -201,9 +203,14 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 	if v := strings.TrimSpace(*goexperiment); v != "" {
 		envOverrides = append(envOverrides, "GOEXPERIMENT="+v)
 	}
-	report, err := analyzer.Analyze(analyzer.Options{Dir: *dir, Env: envOverrides, NoRecurse: *noRecurse, IncludeAllFlows: *includeAllFlows, Patterns: splitCSV(*patterns), BuildTags: splitCSV(*tags), Tests: *tests, IncludeStdlib: *includeStdlib, IncludeLocal: *includeLocal, CallGraphMode: mode, Roots: splitCSV(*rootsFlag), CallGraphTimeout: *callgraphTimeout, ReachableSymbols: *reachableSymbols, MaxPathsPerSymbol: *maxPathsPerSymbol, DataFlowMode: dfMode, DataFlowPacks: splitCSV(*dataflowPacks), DataFlowConfig: *dataflowPatterns, DataFlowMax: *dataflowMax, DataFlowCallGraphMode: dfCallgraphMode, DataFlowWorkers: *dataflowWorkers, DataFlowLargeRepoFunctions: *dataflowLargeRepoFunctions, DataFlowMaxFunctionInstructions: *dataflowMaxFunctionInstructions, DataFlowMaxTraceNodes: *dataflowMaxTraceNodes, DataFlowMaxTraceEdges: *dataflowMaxTraceEdges, DataFlowSkipGenerated: *dataflowSkipGenerated, DataFlowSkipTests: *dataflowSkipTests, DependencyDetail: detail, TaintEngine: te, MaxProcs: *maxProcs, MemoryLimit: memoryLimitBytes, Progress: *progress, ProgressInterval: *progressInterval, ProgressWriter: stderr, ToolVersion: version})
+	report, err := analyzer.Analyze(analyzer.Options{Dir: *dir, Env: envOverrides, NoRecurse: *noRecurse, IncludeAllFlows: *includeAllFlows, Patterns: splitCSV(*patterns), BuildTags: splitCSV(*tags), Tests: *tests, IncludeStdlib: *includeStdlib, IncludeLocal: *includeLocal, CallGraphMode: mode, Roots: splitCSV(*rootsFlag), CallGraphTimeout: *callgraphTimeout, ReachableSymbols: *reachableSymbols, MaxPathsPerSymbol: *maxPathsPerSymbol, DataFlowMode: dfMode, DataFlowPacks: splitCSV(*dataflowPacks), DataFlowConfig: *dataflowPatterns, DataFlowMax: *dataflowMax, DataFlowCallGraphMode: dfCallgraphMode, DataFlowWorkers: *dataflowWorkers, DataFlowLargeRepoFunctions: *dataflowLargeRepoFunctions, DataFlowMaxFunctionInstructions: *dataflowMaxFunctionInstructions, DataFlowMaxTraceNodes: *dataflowMaxTraceNodes, DataFlowMaxTraceEdges: *dataflowMaxTraceEdges, DataFlowSkipGenerated: *dataflowSkipGenerated, DataFlowSkipTests: *dataflowSkipTests, DependencyDetail: detail, TaintEngine: te, MaxProcs: *maxProcs, MemoryLimit: memoryLimitBytes, Progress: *progress, ProgressInterval: *progressInterval, ProgressWriter: stderr, MemorySafety: *memorySafety || *sarifOut != "" || format == exporter.FormatSARIF, ToolVersion: version})
 	if err != nil {
 		return err
+	}
+	if *sarifOut != "" {
+		if err := writeSARIFOut(*sarifOut, report); err != nil {
+			return err
+		}
 	}
 	if *dataflowGraphOut != "" {
 		if report.DataFlow == nil {
@@ -242,6 +249,17 @@ func writeDataFlowGraphFile(path string, df *model.DataFlowEvidence, format expo
 	return exporter.DataFlowGraph(file, df, format)
 }
 
+// writeSARIFOut writes the findings SARIF document next to the report, the
+// way --dataflow-graph-out writes the graph sidecar.
+func writeSARIFOut(path string, report *model.Report) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return exporter.WriteMemorySafetySARIF(file, report, exporter.SARIFOptions{BaseURI: report.Options.Directory, ToolName: "golem", ToolVersion: report.Tool.Version}, false)
+}
+
 func splitCSV(value string) []string {
 	var out []string
 	for _, part := range strings.Split(value, ",") {
@@ -272,10 +290,14 @@ analyze Options:
   --dir <path>             Go module/workspace directory to analyze (default: .)
   --no-recurse             Disable recursive child go.mod discovery when root has no go.mod/go.work
   --patterns <patterns>    Comma-separated go/packages patterns (default: ./...)
-  --format <format>        json, graphml, or gexf (default: json)
+  --format <format>        json, graphml, gexf, or sarif (default: json)
   --out <file>             Output file path (default: stdout)
   --output <file>          Alias for --out
   --pretty                 Indent JSON output (default: compact)
+  --memory-safety          Run the memory-safety inventory; findings join the
+                           report's memorySafetyFindings section
+  --sarif-out <file>       Write the memory-safety findings as SARIF 2.1.0 to
+                           this file; implies --memory-safety
   --callgraph <mode>       none, static, cha, rta, or vta (default: none)
   --dataflow <mode>        none, security, crypto, or all (default: none)
   --include-all-flows      Keep external-only flows/call stacks rooted in module cache paths

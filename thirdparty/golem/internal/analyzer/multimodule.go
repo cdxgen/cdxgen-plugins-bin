@@ -137,6 +137,7 @@ func mergeReports(dst *model.Report, src *model.Report) {
 	dst.ExternalURLs = dedupeExternalURLs(append(dst.ExternalURLs, src.ExternalURLs...))
 	dst.Services = append(dst.Services, src.Services...)
 	dst.SecuritySignals = dedupeSignals(append(dst.SecuritySignals, src.SecuritySignals...))
+	dst.MemorySafetyFindings = dedupeMemorySafetyFindings(append(dst.MemorySafetyFindings, src.MemorySafetyFindings...))
 	dst.Crypto = mergeCryptoEvidence(dst.Crypto, src.Crypto)
 	dst.SupplyChain = mergeSupplyChainEvidence(dst.SupplyChain, src.SupplyChain)
 	dst.Cgo = mergeCgoEvidence(dst.Cgo, src.Cgo)

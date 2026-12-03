@@ -298,6 +298,13 @@ func Analyze(options Options) (*model.Report, error) {
 	// not the view, and the view may prune the reachability entries it joins
 	// against.
 	a.annotateDataFlowReachability(report, ssaCtx)
+	if options.MemorySafety {
+		findings, diagnostic := a.memorySafetyFindings(pkgs, absDir)
+		report.MemorySafetyFindings = findings
+		if diagnostic != "" {
+			report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "memsafe", Message: diagnostic})
+		}
+	}
 	applyReportView(report, options)
 	a.populateStats(report)
 	sortReport(report)
@@ -393,6 +400,7 @@ func (a *Analyzer) populateStats(report *model.Report) {
 		report.Stats.CgoRiskyFlagCount = report.Cgo.RiskyFlagCount
 		report.Stats.CgoUnloadedPackageCount = report.Cgo.UnloadedPackageCount
 	}
+	report.Stats.MemorySafetyFindingCount = len(report.MemorySafetyFindings)
 	report.Stats.DiagnosticCount = len(report.Diagnostics)
 	if report.CallGraph != nil {
 		report.Stats.DiagnosticCount += len(report.CallGraph.Diagnostics)
@@ -420,6 +428,44 @@ func sortReport(report *model.Report) {
 	sort.Slice(report.ExternalURLs, func(i, j int) bool { return report.ExternalURLs[i].ID < report.ExternalURLs[j].ID })
 	sort.Slice(report.Services, func(i, j int) bool { return report.Services[i].ID < report.Services[j].ID })
 	sort.Slice(report.SecuritySignals, func(i, j int) bool { return report.SecuritySignals[i].ID < report.SecuritySignals[j].ID })
+	sortMemorySafetyFindings(report.MemorySafetyFindings)
 	sortCryptoEvidence(report.Crypto)
 	sortDataFlowEvidence(report.DataFlow)
+}
+
+// sortMemorySafetyFindings orders the findings by file, line, column, rule id
+// and fingerprint, the order the shared SARIF layout renders them in.
+func sortMemorySafetyFindings(findings []model.MemorySafetyFinding) {
+	sort.SliceStable(findings, func(i, j int) bool {
+		left, right := findings[i], findings[j]
+		if left.File != right.File {
+			return left.File < right.File
+		}
+		if left.Line != right.Line {
+			return left.Line < right.Line
+		}
+		if left.Column != right.Column {
+			return left.Column < right.Column
+		}
+		if left.RuleID != right.RuleID {
+			return left.RuleID < right.RuleID
+		}
+		return left.Fingerprint < right.Fingerprint
+	})
+}
+
+// dedupeMemorySafetyFindings collapses findings that name the same rule, site
+// and fingerprint, which the branch merges of the inventory can produce.
+func dedupeMemorySafetyFindings(findings []model.MemorySafetyFinding) []model.MemorySafetyFinding {
+	seen := map[string]bool{}
+	out := make([]model.MemorySafetyFinding, 0, len(findings))
+	for _, finding := range findings {
+		key := finding.DedupKey()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, finding)
+	}
+	return out
 }
