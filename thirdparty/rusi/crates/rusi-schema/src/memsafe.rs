@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn vendored_rules_match_the_shared_registry() {
         let shared = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../scripts/memsafe/rules.json");
+            .join("../../../../scripts/memsafe/rules.json");
         let Ok(text) = std::fs::read_to_string(&shared) else {
             return;
         };
