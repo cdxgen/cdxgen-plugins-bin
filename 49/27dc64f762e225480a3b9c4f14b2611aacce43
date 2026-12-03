@@ -1,0 +1,21 @@
+thirdparty/kosi/modules/kosi-cli/src/main/kotlin/io/cdxgen/kosi/cli/Main.kt
+  s_ac19dcb21377e7::t_7db80707fabede 202-208,210-217,227-228
+thirdparty/kosi/modules/kosi-export/src/main/kotlin/io/cdxgen/kosi/export/Sarif.kt
+  s_ac19dcb21377e7::t_f3625ac15dbbe7 6-9,13-19,30,34-36,39,46-48,52,56-58,68-82,95-97,99,174-176,183-190,192-223,237-242,244-248,250,252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4927dc64f762e225480a3b9c4f14b2611aacce43",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
