@@ -1,0 +1,19 @@
+thirdparty/kosi/modules/kosi-evidence/src/main/kotlin/io/cdxgen/kosi/evidence/NativeBoundary.kt
+  s_ac19dcb21377e7::t_89e626e6021f63 403-405,460-462,533-536,598-609,751-757,762,764,773-790,1064-1112,1114-1118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc9a13832c407f1764b6ca4247bf13842dec8858",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

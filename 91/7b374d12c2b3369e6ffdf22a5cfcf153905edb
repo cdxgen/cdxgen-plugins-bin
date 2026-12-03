@@ -1,0 +1,50 @@
+scripts/memsafe/validate.js
+  s_ac19dcb21377e7::t_93a71c56f020c1 1-50,54-205,208-211,215-377
+  s_ac19dcb21377e7::t_9918138642cc3e 51-53
+  s_ac19dcb21377e7::t_343067072012d8 206-207,212-214
+scripts/memsafe/README.md
+  s_ac19dcb21377e7::t_4929c5466effdc 1-165
+scripts/memsafe/rules.json
+  s_ac19dcb21377e7::t_5c562ee1de3768 1-367
+scripts/memsafe/scan-markers.js
+  s_ac19dcb21377e7::t_6abdf8083a171d 33
+  s_ac19dcb21377e7::t_247088d9aff69d 1-22,24-32,34-217
+  s_ac19dcb21377e7::t_2e579e3d345036 23
+scripts/memsafe/score.js
+  s_ac19dcb21377e7::t_5f09ec476fde73 1-305
+scripts/memsafe/finding.schema.json
+  s_ac19dcb21377e7::t_a75f6ed35aadbb 1-112
+.github/workflows/test.yml
+  s_ac19dcb21377e7::t_665f6b123d76c7 473
+scripts/memsafe/memsafe.test.js
+  s_ac19dcb21377e7::t_b6483716522a97 70
+  s_ac19dcb21377e7::t_416a3abe7d36f2 323-324
+  s_ac19dcb21377e7::t_8edc2285f4c05b 319
+  s_ac19dcb21377e7::t_8615ee406f3aa6 1-6,11-19,23-35,43-59,65,68-69,71-75,81,84-85,88-100,105,110,123-125,132-158,165-168,183-184,190,196-318,320-322,325-327,331-374,378-404
+  s_ac19dcb21377e7::t_9a2c95765cb77a 7-10,20-22,36-42,60-64,66-67,76-80,82-83,86-87,101-104,106-109,111-122,126-131,159-164,169-182,185-189,191-195,329-330,375-377
+  s_ac19dcb21377e7::t_2cc0623f3f0eec 328
+scripts/memsafe/golden-sarif.json
+  s_ac19dcb21377e7::t_02e8ec1e6dbbee 1-60,62-111
+scripts/memsafe/golden-finding.json
+  s_ac19dcb21377e7::t_87af1544b6b211 1-27,29
+scripts/memsafe/sarif-2.1.0-schema.json
+  s_ac19dcb21377e7::t_07d5f85def2d8d 1-3389
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/ResolvedAnalyzer.kt
+  s_ac19dcb21377e7::t_881f197b548ec4 938-943
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "917b374d12c2b3369e6ffdf22a5cfcf153905edb",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
