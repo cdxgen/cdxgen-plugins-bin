@@ -441,11 +441,19 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
-        rustup toolchain install nightly --profile minimal
+        # The memory-safety command resolves the `auto` toolchain to nightly
+        # when it is installed, and the embedded wrapper build needs the
+        # rustc-dev and rust-src components on that toolchain. Without them
+        # the backend reports itself unsupported, the command degrades to zero
+        # findings and the gate fails for the wrong reason.
+        rustup toolchain install nightly --profile minimal --component rustc-dev --component rust-src
     - name: Build the rusi CLI
       run: |
         cd thirdparty/rusi
         cargo build -p rusi-cli
+    - name: Build the manifest from the fixture markers
+      run: |
+        node scripts/memsafe/scan-markers.js --root thirdparty/rusi/fixtures --lang rust --out /tmp/memsafe-manifest.json
     - name: Scan the hand-written fixtures
       run: |
         cd thirdparty/rusi
@@ -453,7 +461,7 @@ jobs:
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format json --out "/tmp/findings-$fixture.json"
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format sarif --out "/tmp/findings-$fixture.sarif"
         done
-    - name: Score the findings against the fixture markers
+    - name: Score the findings against the manifest
       run: |
         node - <<'NODE'
         const { readFileSync, writeFileSync } = require("node:fs");
@@ -467,7 +475,6 @@ jobs:
         }
         writeFileSync("/tmp/findings-all.json", JSON.stringify(merged, null, 1));
         NODE
-        node scripts/memsafe/scan-markers.js --root thirdparty/rusi/fixtures --lang rust --out /tmp/memsafe-manifest.json
         node scripts/memsafe/score.js /tmp/findings-all.json --manifest /tmp/memsafe-manifest.json --min-recall 1.0 --min-precision 1.0
     - name: Validate the emitted findings and SARIF
       run: |
