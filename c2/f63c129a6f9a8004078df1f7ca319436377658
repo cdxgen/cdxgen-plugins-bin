@@ -1,0 +1,69 @@
+scripts/memsafe/validate.js
+  s_ac19dcb21377e7::t_93a71c56f020c1 1-50,54-205,208-211,215-377
+  s_ac19dcb21377e7::t_9918138642cc3e 51-53
+  s_ac19dcb21377e7::t_343067072012d8 206-207,212-214
+scripts/memsafe/README.md
+  s_ac19dcb21377e7::t_4929c5466effdc 1-165
+scripts/memsafe/rules.json
+  s_ac19dcb21377e7::t_5c562ee1de3768 1-367
+scripts/memsafe/scan-markers.js
+  s_ac19dcb21377e7::t_6abdf8083a171d 33
+  s_ac19dcb21377e7::t_247088d9aff69d 1-22,24-32,34-217
+  s_ac19dcb21377e7::t_2e579e3d345036 23
+scripts/memsafe/score.js
+  s_ac19dcb21377e7::t_5f09ec476fde73 1-305
+scripts/memsafe/finding.schema.json
+  s_ac19dcb21377e7::t_a75f6ed35aadbb 1-112
+.github/workflows/test.yml
+  s_ac19dcb21377e7::t_665f6b123d76c7 473
+scripts/memsafe/memsafe.test.js
+  s_ac19dcb21377e7::t_b6483716522a97 70
+  s_ac19dcb21377e7::t_416a3abe7d36f2 323-324
+  s_ac19dcb21377e7::t_8edc2285f4c05b 319
+  s_ac19dcb21377e7::t_8615ee406f3aa6 1-6,11-19,23-35,43-59,65,68-69,71-75,81,84-85,88-100,105,110,123-125,132-158,165-168,183-184,190,196-318,320-322,325-327,331-374,378-404
+  s_ac19dcb21377e7::t_9a2c95765cb77a 7-10,20-22,36-42,60-64,66-67,76-80,82-83,86-87,101-104,106-109,111-122,126-131,159-164,169-182,185-189,191-195,329-330,375-377
+  s_ac19dcb21377e7::t_2cc0623f3f0eec 328
+scripts/memsafe/golden-sarif.json
+  s_ac19dcb21377e7::t_02e8ec1e6dbbee 1-60,62-111
+  s_ac19dcb21377e7::t_c580114b715e4c 61
+scripts/memsafe/golden-finding.json
+  s_ac19dcb21377e7::t_87af1544b6b211 1-27,29
+  s_ac19dcb21377e7::t_c580114b715e4c 28
+scripts/memsafe/sarif-2.1.0-schema.json
+  s_ac19dcb21377e7::t_07d5f85def2d8d 1-3389
+thirdparty/rusi/crates/rusi-schema/src/memory-apis.json
+  s_ac19dcb21377e7::t_915c9fde2bc3c3 27-29,35-37,43-45,51-54,60-64,70-74,80-83,89-92,98-101,107-110,116-118,124-126,131-133,174-176,181-183,188-190,195-197,203-205,211-213,219-221,234-236,242-244,250-252,294-296,302-304
+  s_ac19dcb21377e7::t_8797aac2625042 1-26,30-34,38-42,46-50,55-59,65-69,75-79,84-88,93-97,102-106,111-115,119-123,127-130,134-135,172-173,177-180,184-187,191-194,198-202,206-210,214-218,222-233,237-241,245-249,253-293,297-301,305-308
+  s_ac19dcb21377e7::t_98415626ec99c0 136-171
+thirdparty/rusi/crates/rusi-schema/src/memsafe-rules.json
+  s_ac19dcb21377e7::t_27b0ed4a4a9a10 1-169
+thirdparty/rusi/crates/rusi-schema/src/memsafe.rs
+  s_ac19dcb21377e7::t_abc11de3ca2666 1-18,20-32,35,37-104,106-194,196-275,277-278,294-466,469,479-518,520-521,563-595,597-608,610-620,622-631
+  s_ac19dcb21377e7::t_915c9fde2bc3c3 19,33-34,36,105,195,276,279-293
+  s_ac19dcb21377e7::t_f0b5ad6d8c6b5e 596,621
+  s_ac19dcb21377e7::t_d2e86e6bc915aa 522-562
+  s_ac19dcb21377e7::t_5a5b11595259c6 467-468,470-478,519,609
+thirdparty/rusi/crates/rusi-schema/Cargo.toml
+  s_ac19dcb21377e7::t_085da6142f0342 13
+thirdparty/rusi/crates/rusi-schema/src/lib.rs
+  s_ac19dcb21377e7::t_e1e49d0e656832 947-951
+  s_ac19dcb21377e7::t_9d73895d7292bf 977-981
+  s_ac19dcb21377e7::t_64d00af84a951a 2
+  s_ac19dcb21377e7::t_680e2b538ab122 908-913
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2f63c129a6f9a8004078df1f7ca319436377658",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
