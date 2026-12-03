@@ -1,0 +1,40 @@
+scripts/memsafe/golden-sarif.json
+  s_ac19dcb21377e7::t_c580114b715e4c 61
+thirdparty/rusi/crates/rusi-schema/src/memory-apis.json
+  s_ac19dcb21377e7::t_915c9fde2bc3c3 27-29,35-37,43-45,51-54,60-64,70-74,80-83,89-92,98-101,107-110,116-118,124-126,131-133,174-176,181-183,188-190,195-197,203-205,211-213,219-221,234-236,242-244,250-252,294-296,302-304
+  s_ac19dcb21377e7::t_8797aac2625042 1-26,30-34,38-42,46-50,55-59,65-69,75-79,84-88,93-97,102-106,111-115,119-123,127-130,134-135,172-173,177-180,184-187,191-194,198-202,206-210,214-218,222-233,237-241,245-249,253-293,297-301,305-308
+  s_ac19dcb21377e7::t_98415626ec99c0 136-171
+thirdparty/rusi/crates/rusi-schema/src/memsafe-rules.json
+  s_ac19dcb21377e7::t_27b0ed4a4a9a10 1-169
+scripts/memsafe/golden-finding.json
+  s_ac19dcb21377e7::t_c580114b715e4c 28
+thirdparty/rusi/crates/rusi-schema/src/memsafe.rs
+  s_ac19dcb21377e7::t_abc11de3ca2666 1-18,20-32,35,37-104,106-194,196-275,277-278,294-466,469,479-518,520-521,563-595,597-608,610-620,622-631
+  s_ac19dcb21377e7::t_915c9fde2bc3c3 19,33-34,36,105,195,276,279-293
+  s_ac19dcb21377e7::t_f0b5ad6d8c6b5e 596,621
+  s_ac19dcb21377e7::t_d2e86e6bc915aa 522-562
+  s_ac19dcb21377e7::t_5a5b11595259c6 467-468,470-478,519,609
+thirdparty/rusi/crates/rusi-schema/Cargo.toml
+  s_ac19dcb21377e7::t_085da6142f0342 13
+thirdparty/rusi/crates/rusi-schema/src/lib.rs
+  s_ac19dcb21377e7::t_e1e49d0e656832 947-951
+  s_ac19dcb21377e7::t_9d73895d7292bf 977-981
+  s_ac19dcb21377e7::t_64d00af84a951a 2
+  s_ac19dcb21377e7::t_680e2b538ab122 908-913
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "699f7510d3d9d3bcf376498ddf7ad938f1fb9d7b",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
