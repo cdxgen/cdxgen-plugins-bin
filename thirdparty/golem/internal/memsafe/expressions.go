@@ -175,6 +175,9 @@ func (w *funcWalker) walkCall(call *ast.CallExpr, through string) *valueFact {
 					if base != nil && base.aliasBase != nil {
 						return &valueFact{kind: kindStringAlias, api: "unsafe.StringData", aliasBase: base.aliasBase}
 					}
+					if key, ok := w.sliceBaseKey(call.Args[0]); ok {
+						return &valueFact{kind: kindStringAlias, api: "unsafe.StringData", aliasBase: key}
+					}
 				}
 				return nil
 			}

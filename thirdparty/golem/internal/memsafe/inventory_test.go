@@ -383,3 +383,18 @@ func bad(p *byte, n int) {
 		t.Fatalf("usageScopes = %v, want test", findings[0].UsageScopes)
 	}
 }
+
+func TestStringDataAliasMutated(t *testing.T) {
+	findings := runSource(t, `package main
+
+import "unsafe"
+
+func bad(b []byte) string {
+	p := unsafe.StringData(b)
+	s := unsafe.String(p, len(b))
+	b[0] = 'x'
+	return s
+}
+`)
+	has(t, findings, "GOLEM-MS-STR-001", 8)
+}
