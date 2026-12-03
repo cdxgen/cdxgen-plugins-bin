@@ -666,6 +666,42 @@ would call.
 | `data_flow_edge_count`   | `number` | Data-flow edge count.                       |
 | `data_flow_slice_count`  | `number` | Data-flow slice count.                      |
 | `api_endpoint_count`     | `number` | Number of `ApiEndpoint` records emitted.    |
+| `memory_safety_finding_count` | `number` | Memory-safety findings when the pass ran; absent otherwise. |
+
+## Memory-safety findings
+
+When the analysis runs with the compiler backend and memory safety enabled,
+or when the `memory-safety` command runs, findings appear as
+`memory_safety_findings`. The field is omitted when empty, so consumers
+written before the field keep reading older reports unchanged. The
+`memory_safety_finding_count` stat carries the same number for the summary
+tables.
+
+Each finding follows the shared memory-safety contract of the plugins
+repository. The keys are camelCase:
+
+| Field        | Type     | Meaning                                                            |
+| ------------ | -------- | ------------------------------------------------------------------ |
+| `ruleId`     | `string` | Shared registry id (`RUSI-MS-*`).                                  |
+| `cwe`        | `number` | CWE id the rule reports.                                            |
+| `kind`       | `string` | Rule kind, for example `unwind-through-broken-invariant`.           |
+| `severity`   | `string` | `critical`, `high`, `medium` or `low`.                              |
+| `confidence` | `string` | `high`, `medium` or `low`; the rule's default unless evidence adjusts it. |
+| `message`    | `string` | The rule's template with the function and API filled in.            |
+| `file`       | `string` | Path relative to the analysis root.                                 |
+| `line`       | `number` | 1-based line of the risky use.                                      |
+| `column`     | `number` | 1-based column.                                                     |
+| `function`   | `string` | Qualified name of the enclosing function.                           |
+| `purl`       | `string` | Package URL when the crate has one; may be empty.                   |
+| `flow`       | `array`  | Steps from the untrusted source to the risky use, each with `file`, `line`, `column`, `role` and `note`. |
+| `fingerprint`| `string` | 16 hex chars derived from the rule, function, file and flow notes; stable across runs. |
+
+Findings sort by file, line, column and rule id, and the fingerprint
+deduplicates repeated reports of one site. The `memory-safety` command with
+`--format sarif` wraps the same findings in a SARIF 2.1.0 document: one
+`tool.driver.rules` entry per fired rule, the flow as `codeFlows`, the
+fingerprint as `partialFingerprints["memorySafetyFinding/v1"]`, and the
+severity mapped to `error`, `warning` or `note` levels.
 
 ## Notes
 
