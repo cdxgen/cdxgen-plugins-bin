@@ -935,7 +935,12 @@ object ResolvedAnalyzer {
 
     private fun javaModifiers(member: PsiModifierListOwner): List<String> {
         val out = mutableListOf<String>()
-        for (modifier in listOf("abstract", "final", "static")) {
+        // `native` joins the kept set because it IS the JNI seam: a method
+        // whose body lives outside the JVM, the Java twin of a Kotlin
+        // `external fun`, and the boundary the memory-safety inventory
+        // reports on. A method merely named like a native one never carries
+        // the modifier, so the fact stays a compiler-resolved one.
+        for (modifier in listOf("abstract", "final", "native", "static")) {
             if (member.hasModifierProperty(modifier)) out.add(modifier)
         }
         return out
