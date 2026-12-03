@@ -199,14 +199,22 @@ object Main {
                 io.cdxgen.kosi.graph.WitnessPaths.write(writer, graph, options.maxPathsPerSymbol)
             }
         }
-        // SARIF export of the data-flow slices, the trace as related
-        // locations. A sidecar beside the report, the shape evinse and
-        // SARIF consumers read; a run with no dataFlow writes no file.
+        // SARIF export of the data-flow slices (the trace as related
+        // locations) and of the native-boundary memory-safety findings. A
+        // sidecar beside the report, the shape evinse and SARIF consumers
+        // read. A run with findings but no data flow writes the findings
+        // alone: the inventory produces them with no taint engine, and
+        // refusing the export would hide computed evidence. Only a run
+        // with neither is refused — a file of nothing.
         parsed.value("sarif-out")?.let { sarifOut ->
-            val dataFlow = report.dataFlow ?: throw UsageException(
-                "--sarif-out needs data-flow evidence: run with --dataflow security or all " +
-                    "(the none mode produces no slices to export)",
-            )
+            val dataFlow = report.dataFlow
+            if (dataFlow == null && report.memorySafetyFindings.isEmpty()) {
+                throw UsageException(
+                    "--sarif-out needs data-flow evidence or memory-safety findings: run with " +
+                        "--dataflow security or all for slices (the none mode produces none), or " +
+                        "the resolved backend for findings (the syntax tier lowers no KIR)",
+                )
+            }
             val target = Path.of(sarifOut)
             target.toAbsolutePath().parent?.let { Files.createDirectories(it) }
             Files.newBufferedWriter(target).use { writer ->
@@ -216,6 +224,8 @@ object Main {
                     report.tool.name,
                     report.tool.version,
                     report.apiEndpoints,
+                    report.memorySafetyFindings,
+                    sourceRootUri = dir.toAbsolutePath().normalize().toUri().toString(),
                 )
             }
         }

@@ -1,0 +1,887 @@
+{
+  "version": 1,
+  "comment": [
+    "The native-boundary API inventory of the kosi memory-safety collector.",
+    "One entry per unsafe API the kosi plan names, with what each argument",
+    "means (roles, 1-based over the (receiver,) arguments sequence) and what",
+    "kind of fact a call is: alloc, free, read, write, reinterpret, extent,",
+    "boundary and the Kotlin/Native markers. Kotlin/Native calls reach the",
+    "resolved tier UNRESOLVED (the platform is the JVM), so their entries",
+    "match through a call's imported callees and its name; everything else",
+    "matches resolved FQNs by suffix-segment match. This file is data so an",
+    "API entry changes without a code change, the way the plan's shared",
+    "design describes."
+  ],
+  "apis": [
+    {
+      "name": "System.loadLibrary",
+      "path": "java.lang.System.loadLibrary",
+      "kind": "boundary",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "System.load",
+      "path": "java.lang.System.load",
+      "kind": "boundary",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "Runtime.loadLibrary",
+      "path": "java.lang.Runtime.loadLibrary",
+      "kind": "boundary",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "Runtime.load",
+      "path": "java.lang.Runtime.load",
+      "kind": "boundary",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "ByteBuffer.allocateDirect",
+      "path": "java.nio.ByteBuffer.allocateDirect",
+      "kind": "buffer-alloc",
+      "family": "jni",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "ByteBuffer.allocate",
+      "path": "java.nio.ByteBuffer.allocate",
+      "kind": "buffer-alloc",
+      "family": "jni",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "ByteBuffer.wrap",
+      "path": "java.nio.ByteBuffer.wrap",
+      "kind": "buffer-alloc",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "ByteBuffer.capacity",
+      "path": "java.nio.ByteBuffer.capacity",
+      "kind": "extent",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "ByteBuffer.remaining",
+      "path": "java.nio.ByteBuffer.remaining",
+      "kind": "extent",
+      "family": "jni",
+      "roles": {}
+    },
+    {
+      "name": "Unsafe.allocateMemory",
+      "path": "sun.misc.Unsafe.allocateMemory",
+      "kind": "alloc",
+      "family": "unsafe",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "Unsafe.reallocateMemory",
+      "path": "sun.misc.Unsafe.reallocateMemory",
+      "kind": "alloc",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "len": 2
+      }
+    },
+    {
+      "name": "Unsafe.freeMemory",
+      "path": "sun.misc.Unsafe.freeMemory",
+      "kind": "free",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1
+      }
+    },
+    {
+      "name": "Unsafe.getByte",
+      "path": "sun.misc.Unsafe.getByte",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getShort",
+      "path": "sun.misc.Unsafe.getShort",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getChar",
+      "path": "sun.misc.Unsafe.getChar",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getInt",
+      "path": "sun.misc.Unsafe.getInt",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getLong",
+      "path": "sun.misc.Unsafe.getLong",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getFloat",
+      "path": "sun.misc.Unsafe.getFloat",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getDouble",
+      "path": "sun.misc.Unsafe.getDouble",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.getAddress",
+      "path": "sun.misc.Unsafe.getAddress",
+      "kind": "read",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putByte",
+      "path": "sun.misc.Unsafe.putByte",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putShort",
+      "path": "sun.misc.Unsafe.putShort",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putChar",
+      "path": "sun.misc.Unsafe.putChar",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putInt",
+      "path": "sun.misc.Unsafe.putInt",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putLong",
+      "path": "sun.misc.Unsafe.putLong",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putFloat",
+      "path": "sun.misc.Unsafe.putFloat",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putDouble",
+      "path": "sun.misc.Unsafe.putDouble",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.putAddress",
+      "path": "sun.misc.Unsafe.putAddress",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "addr": 1,
+        "off": 2
+      }
+    },
+    {
+      "name": "Unsafe.copyMemory",
+      "path": "sun.misc.Unsafe.copyMemory",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "srcOff": 2,
+        "dstOff": 4,
+        "len": 5
+      }
+    },
+    {
+      "name": "Unsafe.setMemory",
+      "path": "sun.misc.Unsafe.setMemory",
+      "kind": "write",
+      "family": "unsafe",
+      "roles": {
+        "off": 2,
+        "len": 3
+      }
+    },
+    {
+      "name": "Unsafe.objectFieldOffset",
+      "path": "sun.misc.Unsafe.objectFieldOffset",
+      "kind": "field-offset",
+      "family": "unsafe",
+      "roles": {
+        "field": 1
+      }
+    },
+    {
+      "name": "Arena.global",
+      "path": "java.lang.foreign.Arena.global",
+      "kind": "arena-global",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Arena.ofAuto",
+      "path": "java.lang.foreign.Arena.ofAuto",
+      "kind": "arena-global",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Arena.ofConfined",
+      "path": "java.lang.foreign.Arena.ofConfined",
+      "kind": "arena-scoped",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Arena.ofShared",
+      "path": "java.lang.foreign.Arena.ofShared",
+      "kind": "arena-scoped",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Arena.allocate",
+      "path": "java.lang.foreign.Arena.allocate",
+      "kind": "alloc",
+      "family": "ffm",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "MemorySegment.reinterpret",
+      "path": "java.lang.foreign.MemorySegment.reinterpret",
+      "kind": "reinterpret",
+      "family": "ffm",
+      "roles": {
+        "size": 1,
+        "arena": 2
+      }
+    },
+    {
+      "name": "MemorySegment.ofAddress",
+      "path": "java.lang.foreign.MemorySegment.ofAddress",
+      "kind": "address-family",
+      "family": "ffm",
+      "roles": {
+        "addr": 1
+      }
+    },
+    {
+      "name": "SymbolLookup.libraryLookup",
+      "path": "java.lang.foreign.SymbolLookup.libraryLookup",
+      "kind": "address-family",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "SymbolLookup.find",
+      "path": "java.lang.foreign.SymbolLookup.find",
+      "kind": "address-family",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Linker.downcallHandle",
+      "path": "java.lang.foreign.Linker.downcallHandle",
+      "kind": "address-family",
+      "family": "ffm",
+      "roles": {}
+    },
+    {
+      "name": "Native.load",
+      "path": "com.sun.jna.Native.load",
+      "kind": "boundary",
+      "family": "jna",
+      "roles": {}
+    },
+    {
+      "name": "Native.malloc",
+      "path": "com.sun.jna.Native.malloc",
+      "kind": "alloc",
+      "family": "jna",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "Native.free",
+      "path": "com.sun.jna.Native.free",
+      "kind": "free",
+      "family": "jna",
+      "roles": {
+        "addr": 1
+      }
+    },
+    {
+      "name": "Pointer.getByte",
+      "path": "com.sun.jna.Pointer.getByte",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getShort",
+      "path": "com.sun.jna.Pointer.getShort",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getChar",
+      "path": "com.sun.jna.Pointer.getChar",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getInt",
+      "path": "com.sun.jna.Pointer.getInt",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getLong",
+      "path": "com.sun.jna.Pointer.getLong",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getFloat",
+      "path": "com.sun.jna.Pointer.getFloat",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getDouble",
+      "path": "com.sun.jna.Pointer.getDouble",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getPointer",
+      "path": "com.sun.jna.Pointer.getPointer",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getString",
+      "path": "com.sun.jna.Pointer.getString",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getWideString",
+      "path": "com.sun.jna.Pointer.getWideString",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.getByteArray",
+      "path": "com.sun.jna.Pointer.getByteArray",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1,
+        "len": 2
+      }
+    },
+    {
+      "name": "Pointer.setByte",
+      "path": "com.sun.jna.Pointer.setByte",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setShort",
+      "path": "com.sun.jna.Pointer.setShort",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setChar",
+      "path": "com.sun.jna.Pointer.setChar",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setInt",
+      "path": "com.sun.jna.Pointer.setInt",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setLong",
+      "path": "com.sun.jna.Pointer.setLong",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setFloat",
+      "path": "com.sun.jna.Pointer.setFloat",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setDouble",
+      "path": "com.sun.jna.Pointer.setDouble",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setPointer",
+      "path": "com.sun.jna.Pointer.setPointer",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.setString",
+      "path": "com.sun.jna.Pointer.setString",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Pointer.share",
+      "path": "com.sun.jna.Pointer.share",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Class.getDeclaredField",
+      "path": "java.lang.Class.getDeclaredField",
+      "kind": "field-declare",
+      "family": "jni",
+      "roles": {
+        "name": 1
+      }
+    },
+    {
+      "name": "Field.getLong",
+      "path": "java.lang.reflect.Field.getLong",
+      "kind": "field-read",
+      "family": "jni",
+      "roles": {
+        "obj": 1
+      }
+    },
+    {
+      "name": "Field.getInt",
+      "path": "java.lang.reflect.Field.getInt",
+      "kind": "field-read",
+      "family": "jni",
+      "roles": {
+        "obj": 1
+      }
+    },
+    {
+      "name": "Field.getShort",
+      "path": "java.lang.reflect.Field.getShort",
+      "kind": "field-read",
+      "family": "jni",
+      "roles": {
+        "obj": 1
+      }
+    },
+    {
+      "name": "Field.getObject",
+      "path": "java.lang.reflect.Field.getObject",
+      "kind": "field-read",
+      "family": "jni",
+      "roles": {
+        "obj": 1
+      }
+    },
+    {
+      "name": "kotlinx.cinterop.memScoped",
+      "path": "kotlinx.cinterop.memScoped",
+      "kind": "boundary",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.usePinned",
+      "path": "kotlinx.cinterop.usePinned",
+      "kind": "boundary",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.alloc",
+      "path": "kotlinx.cinterop.alloc",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.allocArray",
+      "path": "kotlinx.cinterop.allocArray",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "kotlinx.cinterop.allocArrayOf",
+      "path": "kotlinx.cinterop.allocArrayOf",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.allocPointerTo",
+      "path": "kotlinx.cinterop.allocPointerTo",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.allocInt8",
+      "path": "kotlinx.cinterop.allocInt8",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.allocInt32",
+      "path": "kotlinx.cinterop.allocInt32",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.allocInt64",
+      "path": "kotlinx.cinterop.allocInt64",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.pin",
+      "path": "kotlinx.cinterop.pin",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.nativeHeap.alloc",
+      "path": "kotlinx.cinterop.nativeHeap.alloc",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "kotlinx.cinterop.nativeHeap.allocArray",
+      "path": "kotlinx.cinterop.nativeHeap.allocArray",
+      "kind": "kn-alloc",
+      "family": "kn",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "kotlinx.cinterop.nativeHeap.free",
+      "path": "kotlinx.cinterop.nativeHeap.free",
+      "kind": "free",
+      "family": "kn",
+      "roles": {
+        "addr": 1
+      }
+    },
+    {
+      "name": "kotlinx.cinterop.StableRef.create",
+      "path": "kotlinx.cinterop.StableRef.create",
+      "kind": "kn-stable-create",
+      "family": "kn",
+      "roles": {}
+    },
+    {
+      "name": "Memory.new",
+      "path": "com.sun.jna.Memory",
+      "kind": "alloc",
+      "family": "jna",
+      "roles": {
+        "len": 1
+      }
+    },
+    {
+      "name": "Pointer.new",
+      "path": "com.sun.jna.Pointer",
+      "kind": "pointer-ctor",
+      "family": "jna",
+      "roles": {
+        "addr": 1
+      }
+    },
+    {
+      "name": "Memory.getInt",
+      "path": "com.sun.jna.Memory.getInt",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setInt",
+      "path": "com.sun.jna.Memory.setInt",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getLong",
+      "path": "com.sun.jna.Memory.getLong",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setLong",
+      "path": "com.sun.jna.Memory.setLong",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getByte",
+      "path": "com.sun.jna.Memory.getByte",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setByte",
+      "path": "com.sun.jna.Memory.setByte",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getShort",
+      "path": "com.sun.jna.Memory.getShort",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setShort",
+      "path": "com.sun.jna.Memory.setShort",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getFloat",
+      "path": "com.sun.jna.Memory.getFloat",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setFloat",
+      "path": "com.sun.jna.Memory.setFloat",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getDouble",
+      "path": "com.sun.jna.Memory.getDouble",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setDouble",
+      "path": "com.sun.jna.Memory.setDouble",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.getPointer",
+      "path": "com.sun.jna.Memory.getPointer",
+      "kind": "pointer-read",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    },
+    {
+      "name": "Memory.setPointer",
+      "path": "com.sun.jna.Memory.setPointer",
+      "kind": "pointer-write",
+      "family": "jna",
+      "roles": {
+        "off": 1
+      }
+    }
+  ]
+}
