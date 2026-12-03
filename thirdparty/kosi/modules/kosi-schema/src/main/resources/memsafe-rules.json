@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "comment": [
+    "The kosi memory-safety rule registry. A filtered copy of",
+    "scripts/memsafe/rules.json, the registry the three analyzers share;",
+    "kosi-schema carries a test that holds the two in sync, and every rule",
+    "here exists because the kosi plan names it. The finding contract,",
+    "message templates and capabilities are documented in",
+    "scripts/memsafe/README.md. KOSI-MS-UNSAFE-002 picks its confidence per",
+    "CWE through confidenceByCwe; the other rules carry one default."
+  ],
+  "rules": [
+    {
+      "id": "KOSI-MS-JNI-001",
+      "tool": "kosi",
+      "class": "JNI",
+      "cwes": [130],
+      "kind": "native-call-length-mismatch",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} passes a buffer to the native method {api} with a length that is not its size"
+    },
+    {
+      "id": "KOSI-MS-JNI-002",
+      "tool": "kosi",
+      "class": "JNI",
+      "cwes": [20],
+      "kind": "untrusted-native-argument",
+      "severity": "medium",
+      "confidence": "low",
+      "capabilities": ["ffi", "interprocedural"],
+      "message": "{function} passes untrusted data into the {api} argument of a native method"
+    },
+    {
+      "id": "KOSI-MS-UNSAFE-001",
+      "tool": "kosi",
+      "class": "UNSAFE",
+      "cwes": [787, 125],
+      "kind": "unsafe-offset-unbounded",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} reads or writes {api} at an offset no guard bounds by an extent"
+    },
+    {
+      "id": "KOSI-MS-UNSAFE-002",
+      "tool": "kosi",
+      "class": "UNSAFE",
+      "cwes": [415, 416, 401],
+      "kind": "native-memory-lifecycle",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "confidenceByCwe": { "415": "high", "416": "high", "401": "low" },
+      "message": "{function} frees, reuses or loses the native memory {api} allocated twice"
+    },
+    {
+      "id": "KOSI-MS-FFM-001",
+      "tool": "kosi",
+      "class": "FFM",
+      "cwes": [125, 787],
+      "kind": "reinterpret-unbounded-size",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} reinterprets the segment of {api} with a size that is untrusted or unbounded"
+    },
+    {
+      "id": "KOSI-MS-FFM-002",
+      "tool": "kosi",
+      "class": "FFM",
+      "cwes": [416],
+      "kind": "segment-outlives-owner",
+      "severity": "low",
+      "confidence": "low",
+      "capabilities": ["ffi"],
+      "message": "{function} reinterprets the segment from {api} into an arena that outlives its owner"
+    },
+    {
+      "id": "KOSI-MS-JNA-001",
+      "tool": "kosi",
+      "class": "JNA",
+      "cwes": [125, 787],
+      "kind": "pointer-offset-unbounded",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} uses {api} at an offset no guard bounds by the known extent"
+    },
+    {
+      "id": "KOSI-MS-KN-001",
+      "tool": "kosi",
+      "class": "KN",
+      "cwes": [562, 416],
+      "kind": "scoped-allocation-escape",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} lets the memScoped or pinned allocation {api} outlive its scope"
+    },
+    {
+      "id": "KOSI-MS-KN-002",
+      "tool": "kosi",
+      "class": "KN",
+      "cwes": [416, 401],
+      "kind": "stable-ref-after-dispose",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": ["ffi"],
+      "message": "{function} uses or leaks the StableRef {api} after dispose or never disposes it"
+    },
+    {
+      "id": "KOSI-MS-BUF-001",
+      "tool": "kosi",
+      "class": "BUF",
+      "cwes": [119],
+      "kind": "buffer-address-raw-use",
+      "severity": "low",
+      "confidence": "low",
+      "capabilities": ["ffi"],
+      "message": "{function} takes the raw address {api} gives on a direct ByteBuffer and passes it on"
+    }
+  ]
+}
