@@ -31,6 +31,13 @@ struct Cli {
 enum Command {
     Analyze(AnalysisArgs),
     Cryptos(AnalysisArgs),
+    /// Analyze the code that opts out of memory safety: unsafe blocks and
+    /// functions, unsafe impl Send/Sync, calls into the unsafe API
+    /// inventory, and the three misplaced-trust bug classes the plan
+    /// describes. Requires the compiler backend, whose MIR the fact passes
+    /// read. Findings follow the shared contract in
+    /// scripts/memsafe/README.md of the plugins repository.
+    MemorySafety(MemorySafetyArgs),
     #[command(subcommand)]
     Cache(CacheCommand),
 }
@@ -200,6 +207,7 @@ fn run() -> Result<()> {
     match cli.command {
         Command::Analyze(args) => run_analysis_command(args, AnalysisScope::Default),
         Command::Cryptos(args) => run_analysis_command(args, AnalysisScope::Cryptos),
+        Command::MemorySafety(args) => run_memory_safety_command(args),
         Command::Cache(command) => run_cache_command(command),
     }
 }
@@ -407,6 +415,190 @@ fn run_analysis_command(args: AnalysisArgs, scope: AnalysisScope) -> Result<()> 
     Ok(())
 }
 
+/// Arguments of the `memory-safety` command.
+#[derive(Debug, Args)]
+struct MemorySafetyArgs {
+    #[arg(
+        long,
+        default_value = ".",
+        help = "Crate or workspace directory to analyze"
+    )]
+    dir: PathBuf,
+    #[arg(long, default_value = "auto")]
+    toolchain: String,
+    #[arg(
+        long,
+        default_value = "json",
+        value_parser = ["json", "sarif"],
+        help = "Findings as a JSON array, or as a SARIF 2.1.0 document"
+    )]
+    format: String,
+    #[arg(long, short = 'o', visible_alias = "output")]
+    out: Option<PathBuf>,
+    #[arg(
+        long,
+        value_parser = ["high", "medium", "low"],
+        help = "Drop findings below this confidence"
+    )]
+    min_confidence: Option<String>,
+    #[arg(
+        long,
+        help = "JSON file whose entries add or replace unsafe API inventory entries by name"
+    )]
+    memory_api_config: Option<PathBuf>,
+    #[arg(long, default_value_t = false, help = "Include test sources/targets")]
+    tests: bool,
+    #[arg(long, default_value_t = false, help = "Print analysis progress to stderr")]
+    debug: bool,
+    #[arg(long, default_value_t = false, help = "Indent the JSON output")]
+    pretty: bool,
+}
+
+fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
+    if !args.min_confidence.is_none() {
+        // clap's value_parser already rejected anything outside the three
+        // levels; the check documents the contract for callers that build
+        // the args programmatically.
+        let level = args.min_confidence.as_deref().unwrap_or_default();
+        if !matches!(level, "high" | "medium" | "low") {
+            anyhow::bail!("unknown --min-confidence {level}; expected high, medium or low");
+        }
+    }
+    // The inventory the command ships with, plus whatever the config file
+    // adds or replaces by name. A file that does not parse is a usage
+    // error, not a silent fallback: a run scored against a different
+    // inventory would not mean what it claims.
+    // Parse the config file here so a bad file is a usage error before the
+    // analysis runs; the wrapper re-reads it and merges the same way.
+    if let Some(path) = args.memory_api_config.as_ref() {
+        rusi_schema::memsafe::MemoryApiInventory::with_config_file(path)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    }
+    let dir = fs::canonicalize(&args.dir)
+        .with_context(|| format!("failed to resolve {}", args.dir.display()))?;
+    let options = AnalyzeOptionsInput {
+        dir: dir.clone(),
+        backend: BACKEND_COMPILER.to_string(),
+        analysis_scope: AnalysisScope::Default,
+        call_graph_mode: "static".to_string(),
+        data_flow_mode: "security".to_string(),
+        custom_data_flow_patterns: None,
+        include_tests: args.tests,
+        debug: args.debug,
+        max_call_candidates: rusi_core::DEFAULT_MAX_CALL_CANDIDATES,
+        max_dep_call_candidates: rusi_core::DEFAULT_MAX_DEP_CALL_CANDIDATES,
+        include_dependencies: false,
+        no_cache: false,
+        all_platforms: false,
+        memory_safety: true,
+        memory_api_config: args.memory_api_config.clone(),
+    };
+    let mut driver_options = DriverOptions::from_analyze_options(&options);
+    driver_options.rustc_toolchain = args.toolchain.clone();
+    let envelope = run_driver(&driver_options)?;
+    if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
+        eprintln!(
+            "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
+        );
+    }
+    // The findings the command prints come from the report the analysis
+    // built, so a run over several crates merges them the way analyze does.
+    let report = analyze_with_optional_compiler(options, Some(envelope.into_compiler_payload()))?;
+    let findings = &report.memory_safety_findings;
+    match args.format.as_str() {
+        "json" => write_findings_json(findings, args.out.as_deref(), args.pretty)?,
+        "sarif" => {
+            let source_root_uri = directory_uri(&dir);
+            let document = rusi_schema::memsafe::sarif_document(
+                findings,
+                &rusi_schema::memsafe::MemorySafetyRuleRegistry::builtin(),
+                "rusi",
+                &report.tool.version,
+                "https://github.com/cdxgen/cdxgen-plugins-bin",
+                &source_root_uri,
+                args.min_confidence.as_deref(),
+            );
+            write_document_json(&document, args.out.as_deref(), args.pretty)?;
+        }
+        other => anyhow::bail!("unsupported format {other}; expected json or sarif"),
+    }
+    eprintln!(
+        "memory-safety analysis complete. {} finding(s) written{}",
+        findings.len(),
+        match args.out.as_ref() {
+            Some(path) => format!(" to {}", path.display()),
+            None => String::new(),
+        }
+    );
+    Ok(())
+}
+
+/// A directory as the `%SRCROOT%` URI base SARIF names artifact locations
+/// with, percent-encoding what a URI cannot carry raw.
+fn directory_uri(dir: &Path) -> String {
+    let mut uri = String::from("file://");
+    for component in String::from(dir.display().to_string().trim_start_matches('/'))
+        .split('/')
+    {
+        uri.push('/');
+        for byte in component.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@'
+                | b'+' => uri.push(byte as char),
+                other => uri.push_str(&format!("%{other:02X}")),
+            }
+        }
+    }
+    uri.push('/');
+    uri
+}
+
+/// Write the findings as a JSON array. The findings serialize in the shared
+/// contract's camelCase, so the scorer and the schema read the file without
+/// translation.
+fn write_findings_json(
+    findings: &[rusi_schema::memsafe::MemorySafetyFinding],
+    out: Option<&Path>,
+    pretty: bool,
+) -> Result<()> {
+    write_document_json(&findings, out, pretty)
+}
+
+fn write_document_json<T: serde::Serialize>(
+    document: &T,
+    out: Option<&Path>,
+    pretty: bool,
+) -> Result<()> {
+    match out {
+        Some(path) => {
+            let file = fs::File::create(path)
+                .with_context(|| format!("failed to create {}", path.display()))?;
+            let mut writer = BufWriter::new(file);
+            if pretty {
+                serde_json::to_writer_pretty(&mut writer, document)
+            } else {
+                serde_json::to_writer(&mut writer, document)
+            }
+            .with_context(|| format!("failed to write {}", path.display()))?;
+            writer.flush()?;
+            Ok(())
+        }
+        None => {
+            let stdout = std::io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            if pretty {
+                serde_json::to_writer_pretty(&mut writer, document)?;
+            } else {
+                serde_json::to_writer(&mut writer, document)?;
+            }
+            writer.write_all(b"
+")?;
+            writer.flush()?;
+            Ok(())
+        }
+    }
+}
+
 /// Analyze one crate or workspace directory.
 fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) -> Result<Report> {
     let mut options = AnalyzeOptionsInput {
@@ -423,6 +615,8 @@ fn analyze_directory(args: &AnalysisArgs, dir: PathBuf, scope: AnalysisScope) ->
         include_dependencies: args.deps,
         no_cache: args.no_cache,
         all_platforms: args.all_platforms,
+        memory_safety: false,
+        memory_api_config: None,
     };
     apply_modeling(&mut options, scope, &args.modeling)?;
     if options.backend == BACKEND_COMPILER {
