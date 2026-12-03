@@ -1,0 +1,20 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/memory_safety.rs
+  s_ac19dcb21377e7::t_8e429160706669 972-980,982-991,995-996,998
+  s_ac19dcb21377e7::t_25f6ec8c1dceb8 981,992-994,997,999-1000,1015
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd15fb540c838170584586f0476c844356b9238e",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
