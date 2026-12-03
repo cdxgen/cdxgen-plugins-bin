@@ -985,7 +985,7 @@ const BREAKS_WITHOUT_DROP_RELEVANCE: &[&str] = &[
     "ptr-offset",
     "ptr-wrapping-add",
     "ptr-byte-add",
-    "string-as-mut-vec",
+    "string-as_mut_vec",
     "str-from_utf8_unchecked",
     "str-from_utf8_unchecked_mut",
     "string-from_utf8_unchecked",
