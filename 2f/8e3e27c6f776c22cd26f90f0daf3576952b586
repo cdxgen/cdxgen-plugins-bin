@@ -1,0 +1,20 @@
+thirdparty/golem/internal/memsafe/walk.go
+  h_0926447d100ad2 1-785
+thirdparty/golem/internal/memsafe/expressions.go
+  h_0926447d100ad2 1-1177
+thirdparty/golem/internal/memsafe/inventory_test.go
+  h_0926447d100ad2 1-385
+thirdparty/golem/internal/memsafe/inventory.go
+  h_0926447d100ad2 1-243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2f8e3e27c6f776c22cd26f90f0daf3576952b586",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
