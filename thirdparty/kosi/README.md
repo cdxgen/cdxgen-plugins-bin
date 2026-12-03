@@ -229,6 +229,20 @@ Exit codes: `0` success, `1` expectations failed (ratchet/golden/bench),
   `kotlin-version`. Reports carry `runtime.kotlinVersion` and
   `runtime.languageVersionRange`.
 
+### Memory-safety findings (resolved tier)
+
+The native-boundary inventory reports the places where the JVM hands an
+address or a length to code that trusts it: Java `native` and Kotlin
+`external` methods, `sun.misc.Unsafe`, the FFM restricted methods, JNA's
+`Pointer`, Kotlin/Native's `kotlinx.cinterop` markers, and a direct
+ByteBuffer's reflected address. The ten `KOSI-MS-*` rules in
+`scripts/memsafe/rules.json` read the lowered KIR's facts and stay silent
+where a fact is unknown; findings land in `memorySafetyFindings` in the
+shape the three analyzers share, `--sarif-out` renders them beside the
+slices, and boundary sites no rule flagged stay visible as `unsafe-interop`
+security signals. The corpus annotations take
+`kosi:want finding rule=<id> [cwe=<n>] [confidence=<level>] [fn=<function>]`.
+
 ## What kosi does not do yet
 
 Stated because a silent gap is worse than a named one, and each of these is a
@@ -256,6 +270,15 @@ tracked defect with a fixture or a measurement behind it:
 - **`urls[]` and `securitySignals[]` are published but not consumed by
   cdxgen's evinse mode** — the outbound occurrence evidence and the
   native-interop seams are in the report and do not reach the BOM.
+- **The memory-safety rules see one function's definition chains.** A
+  length or offset is untrusted when a security-pack source call sits in the
+  same function's chain; a value that travels through a caller's parameter
+  before the boundary is invisible to JNI-002 and to the untrusted arms,
+  which stay low-confidence until those sinks join the taint engine's pack.
+- **The Kotlin/Native rules match `kotlinx.cinterop` names through the
+  file's imports**, because the resolved tier analyses against the JVM
+  platform. A name that reaches the call through a star import resolves,
+  one through a type alias or no import does not.
 
 ## Development
 

@@ -106,7 +106,12 @@ object Sarif {
             for (nodeId in slice.nodeIds) {
                 byId[nodeId]?.let {
                     w.beginObject()
+                    // A threadFlowLocation WRAPS a location: the walk's node
+                    // sits one level down, the same shape the memory-safety
+                    // findings' code flows carry.
+                    w.beginObject("location")
                     location(w, it)
+                    w.endObject()
                     w.endObject()
                 }
             }

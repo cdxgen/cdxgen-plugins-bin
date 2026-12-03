@@ -400,6 +400,9 @@ object NativeBoundary {
     /** The families whose allocators the lifecycle state tracks by hand. */
     private val LIFECYCLE_FAMILIES = setOf("unsafe", "jna")
 
+    /** The cinterop prefix whose allocators no scope frees for the caller. */
+    private const val NATIVE_HEAP = "kotlinx.cinterop.nativeHeap"
+
     // ---- collection -----------------------------------------------------------------
 
     fun collect(
@@ -454,6 +457,9 @@ object NativeBoundary {
             // instruction ran.
             fun usePass(ins: KirIns, siteKey: String) {
                 if (isFreeSite(ins)) return
+                // A return is the escape state, not a use: the address
+                // leaves the function and the caller owns it from there.
+                if (ins is KirReturn) return
                 for (reg in ins.uses) {
                     val free = freedAt[reg] ?: continue
                     if (reg in useAfterFree) continue
@@ -524,8 +530,10 @@ object NativeBoundary {
                         val api = inventory.matchDynamic(ins)
                         when (api?.kind) {
                             "kn-alloc" -> {
-                                ins.result?.let {
-                                    allocations.add(Alloc(it, api.name, ins.line.coerceAtLeast(1), index))
+                                if (api.path.startsWith(NATIVE_HEAP)) {
+                                    ins.result?.let {
+                                        allocations.add(Alloc(it, api.name, ins.line.coerceAtLeast(1), index))
+                                    }
                                 }
                                 knEscapeRule(registry, facts, function, ins, api, filePath, purl, siteKey, emit)
                             }
@@ -585,6 +593,18 @@ object NativeBoundary {
                                     purl,
                                 )?.let { flagFinding(it, siteKey) }
                             }
+                        }
+
+                        // A JNA Pointer access the JVM tier left
+                        // unresolved (a classpathless run reading com.sun.jna
+                        // through imports) carries the same offset rule.
+                        if (api?.kind == "pointer-read" || api?.kind == "pointer-write") {
+                            jnaOffsetRule(
+                                registry, facts, function, api,
+                                ins.receiver,
+                                ins.args.getOrNull(api.roles["off"]?.minus(1) ?: 0),
+                                ins.line.coerceAtLeast(1), filePath, purl, siteKey, emit,
+                            )
                         }
 
                         if (ins.name == "reinterpret" && (ins.receiver?.let { receiver ->
@@ -728,23 +748,44 @@ object NativeBoundary {
     }
 
     /**
-     * True when the register's value reaches a field write or the return:
-     * the escape the scoped-allocation rule reports. The field-write and
-     * return instructions carry no line of their own, so the finding's
-     * escape step points at the enclosing function.
+     * True when the register ITSELF reaches a field write or the return:
+     * the escape the scoped-allocation rules report. The walk follows store
+     * and assignment chains only, never through a call result, so
+     * returning `holder.size` (a copy of an int) is not an escape while
+     * returning `holder` is. The field-write and return instructions carry
+     * no line of their own, so the finding's escape step points at the
+     * enclosing function.
      */
     private fun escapes(facts: FunctionFacts, register: String): Boolean {
         for ((_, ins) in facts.instructions) {
             when (ins) {
-                is KirFieldSet -> if (trace(facts, ins.value).registers.contains(register)) return true
+                is KirFieldSet -> if (shallowRegisters(facts, ins.value).contains(register)) return true
                 is KirReturn -> ins.value?.let { value ->
-                    if (trace(facts, value).registers.contains(register)) return true
+                    if (shallowRegisters(facts, value).contains(register)) return true
                 }
 
                 else -> {}
             }
         }
         return false
+    }
+
+    /** The register and whatever reaches it through stores and assignments alone. */
+    private fun shallowRegisters(facts: FunctionFacts, register: String): Set<String> {
+        val out = mutableSetOf(register)
+        val queue = ArrayDeque<String>()
+        queue.add(register)
+        while (queue.isNotEmpty()) {
+            for ((_, ins) in facts.defs[queue.removeFirst()].orEmpty()) {
+                val source = when (ins) {
+                    is io.cdxgen.kosi.kir.KirAssign -> ins.source
+                    is io.cdxgen.kosi.kir.KirStore -> ins.value
+                    else -> null
+                } ?: continue
+                if (out.add(source)) queue.add(source)
+            }
+        }
+        return out
     }
 
     // ---- the JNI rules ------------------------------------------------------------
@@ -1020,45 +1061,66 @@ object NativeBoundary {
                 line, filePath, purl, siteKey, emit,
             )
 
-            "pointer-read", "pointer-write" -> {
-                val offIndex = api.roles["off"]?.minus(1) ?: 0
-                val reg = call.args.getOrNull(offIndex) ?: return
-                val prov = trace(facts, reg)
-                val cwe = offsetCwe(api.kind)
-                val sourceApi = prov.sources.entries.minByOrNull { it.value }
-                when {
-                    sourceApi != null -> emitRule(
-                        "KOSI-MS-JNA-001",
-                        cwe,
-                        listOf(
-                            MemorySafetyFlowStep(filePath, sourceApi.value.coerceAtLeast(1), 1, "untrusted-call", sourceApi.key),
-                            MemorySafetyFlowStep(filePath, line, 1, "offset", api.name),
-                        ),
-                    )
+            "pointer-read", "pointer-write" -> jnaOffsetRule(
+                registry, facts, function, api,
+                call.receiver,
+                call.args.getOrNull(api.roles["off"]?.minus(1) ?: 0),
+                line, filePath, purl, siteKey, emit,
+            )
+        }
+    }
 
-                    prov.arithmetic -> emitRule(
-                        "KOSI-MS-JNA-001",
-                        cwe,
+    /**
+     * JNA-001 on one Pointer access, resolved or left unresolved by the
+     * JVM tier: an offset from a taint-pack source, arithmetic over an
+     * extent, or a constant that carries the accessor's width past the
+     * extent the Memory itself fixed.
+     */
+    private fun jnaOffsetRule(
+        registry: MemorySafetyRuleRegistry,
+        facts: FunctionFacts,
+        function: KirFunction,
+        api: Api,
+        receiverReg: String?,
+        offReg: String?,
+        line: Int,
+        filePath: String,
+        purl: String?,
+        siteKey: String,
+        emit: (MemorySafetyFinding?, String) -> Unit,
+    ) {
+        val reg = offReg ?: return
+        val prov = trace(facts, reg)
+        val cwe = if (api.kind == "pointer-write") 787 else 125
+        fun emitRule(steps: List<MemorySafetyFlowStep>) {
+            emit(registry.buildFinding("KOSI-MS-JNA-001", cwe, api.name, function.canonicalName, filePath, line, 1, steps, purl), siteKey)
+        }
+        val sourceApi = prov.sources.entries.minByOrNull { it.value }
+        when {
+            sourceApi != null -> emitRule(
+                listOf(
+                    MemorySafetyFlowStep(filePath, sourceApi.value.coerceAtLeast(1), 1, "untrusted-call", sourceApi.key),
+                    MemorySafetyFlowStep(filePath, line, 1, "offset", api.name),
+                ),
+            )
+
+            prov.arithmetic -> emitRule(
+                listOf(
+                    MemorySafetyFlowStep(filePath, line, 1, "offset", api.name),
+                    MemorySafetyFlowStep(filePath, line, 1, "guard-missing", "extent"),
+                ),
+            )
+
+            else -> {
+                val offset = prov.constants.singleOrNull() ?: return
+                val extent = receiverReg?.let { trace(facts, it).constants.singleOrNull() } ?: return
+                if (offset + pointerWidth(api) > extent) {
+                    emitRule(
                         listOf(
                             MemorySafetyFlowStep(filePath, line, 1, "offset", api.name),
                             MemorySafetyFlowStep(filePath, line, 1, "guard-missing", "extent"),
                         ),
                     )
-
-                    else -> {
-                        val offset = prov.constants.singleOrNull() ?: return
-                        val extent = call.receiver?.let { trace(facts, it).constants.singleOrNull() } ?: return
-                        if (offset + pointerWidth(api) > extent) {
-                            emitRule(
-                                "KOSI-MS-JNA-001",
-                                cwe,
-                                listOf(
-                                    MemorySafetyFlowStep(filePath, line, 1, "offset", api.name),
-                                    MemorySafetyFlowStep(filePath, line, 1, "guard-missing", "extent"),
-                                ),
-                            )
-                        }
-                    }
                 }
             }
         }
