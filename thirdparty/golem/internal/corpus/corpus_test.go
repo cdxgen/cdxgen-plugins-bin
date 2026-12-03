@@ -64,10 +64,139 @@ func TestParseRejectsMalformedAnnotations(t *testing.T) {
 		"// golem:want-not flow source=cli sink=logging count=2",
 		"// golem:want edge",
 		"// golem:want reachable from=main.main",
+		"// golem:want finding cwe=119",
+		"// golem:want finding rule=GOLEM-MS-NOPE-001 cwe=119",
+		"// golem:want finding rule=RUSI-MS-TRUST-001 cwe=125",
+		"// golem:want finding rule=GOLEM-MS-PTR-001 cwe=416",
 	} {
 		if _, err := Parse(writeCase(t, body)); err == nil {
 			t.Errorf("%q parsed without error", body)
 		}
+	}
+}
+
+func TestParseFindingAnnotation(t *testing.T) {
+	dir := writeCase(t, "// golem:want finding rule=GOLEM-MS-PTR-001 cwe=119 confidence=high function=load line=6 count=2")
+	annotations, err := Parse(dir)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(annotations) != 1 {
+		t.Fatalf("got %d annotations, want 1", len(annotations))
+	}
+	got := annotations[0]
+	if !got.Want || got.Kind != KindFinding || got.Rule != "GOLEM-MS-PTR-001" || got.CWE != 119 {
+		t.Errorf("unexpected annotation: %+v", got)
+	}
+	if got.Confidence != "high" || got.Function != "load" || got.WantLine != 6 || got.Count != 2 {
+		t.Errorf("unexpected modifiers: %+v", got)
+	}
+	if got.FindingLine() != 6 {
+		t.Errorf("FindingLine = %d, want the explicit line", got.FindingLine())
+	}
+	if got.String() != "want finding rule=GOLEM-MS-PTR-001 cwe=119 confidence=high function=load line=6 count=2 (main.go:3)" {
+		t.Errorf("String = %q", got.String())
+	}
+}
+
+func TestFindingLineDefaultsToTheAnnotationLine(t *testing.T) {
+	dir := writeCase(t, "func F() {}\n\n// golem:want finding rule=GOLEM-MS-PTR-001")
+	annotations, err := Parse(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := annotations[0].FindingLine(); got != 5 {
+		t.Errorf("FindingLine = %d, want the annotation's own line 5", got)
+	}
+}
+
+func TestHasKind(t *testing.T) {
+	annotations, err := Parse(writeCase(t, "// golem:want finding rule=GOLEM-MS-PTR-001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !HasKind(annotations, KindFinding) || HasKind(annotations, KindFlow) {
+		t.Error("HasKind is wrong for the parsed set")
+	}
+	if HasKind(nil, KindFinding) {
+		t.Error("HasKind found a kind in an empty set")
+	}
+}
+
+func TestEvaluateFinding(t *testing.T) {
+	findings := func(list ...model.MemorySafetyFinding) *model.Report {
+		return &model.Report{MemorySafetyFindings: list}
+	}
+	fire := model.MemorySafetyFinding{RuleID: "GOLEM-MS-PTR-001", CWE: 119, Line: 9, Function: "load", Confidence: "high"}
+	other := model.MemorySafetyFinding{RuleID: "GOLEM-MS-CGO-001", CWE: 401, Line: 4, Function: "leak", Confidence: "low"}
+
+	// A want on the firing line is satisfied; moving the line breaks it.
+	want := Annotation{Want: true, Kind: KindFinding, Rule: "GOLEM-MS-PTR-001", Line: 9}
+	if outcome := evaluateFinding(findings(fire), want); !outcome.Satisfied {
+		t.Errorf("want on the firing line: %s", outcome.Detail)
+	}
+	moved := want
+	moved.Line = 10
+	if outcome := evaluateFinding(findings(fire), moved); outcome.Satisfied {
+		t.Error("want satisfied despite the line mismatch")
+	}
+	// An explicit line= wins over the annotation's own line.
+	pinned := want
+	pinned.WantLine = 4
+	pinned.Line = 99
+	if outcome := evaluateFinding(findings(fire, other), pinned); outcome.Satisfied {
+		t.Error("an explicit line= was ignored")
+	}
+	// CWE, confidence and function narrow the match.
+	narrowed := want
+	narrowed.CWE = 401
+	if outcome := evaluateFinding(findings(fire), narrowed); outcome.Satisfied {
+		t.Error("want matched a finding with the wrong CWE")
+	}
+	byConfidence := want
+	byConfidence.Confidence = "low"
+	if outcome := evaluateFinding(findings(fire), byConfidence); outcome.Satisfied {
+		t.Error("want matched a finding with the wrong confidence")
+	}
+	byFunction := want
+	byFunction.Function = "leak"
+	if outcome := evaluateFinding(findings(fire), byFunction); outcome.Satisfied {
+		t.Error("want matched a finding with the wrong function")
+	}
+	// A want-not is violated when a finding of the rule fires on its line.
+	wantNot := Annotation{Kind: KindFinding, Rule: "GOLEM-MS-PTR-001", Line: 9}
+	if outcome := evaluateFinding(findings(fire), wantNot); outcome.Satisfied {
+		t.Error("want-not satisfied despite the finding on its line")
+	}
+	if outcome := evaluateFinding(findings(fire), Annotation{Kind: KindFinding, Rule: "GOLEM-MS-PTR-001", Line: 5}); !outcome.Satisfied {
+		t.Error("want-not violated by a finding on another line")
+	}
+}
+
+func TestEvaluateCountsUnsanctionedFindingsAsFalsePositives(t *testing.T) {
+	report := &model.Report{MemorySafetyFindings: []model.MemorySafetyFinding{
+		{RuleID: "GOLEM-MS-PTR-001", CWE: 119, Line: 9},
+		{RuleID: "GOLEM-MS-CGO-001", CWE: 401, Line: 4},
+	}}
+	annotations := []Annotation{{Want: true, Kind: KindFinding, Rule: "GOLEM-MS-PTR-001", Line: 9}}
+
+	evaluation := EvaluateWithGroundTruth(report, annotations, "all", true)
+	if evaluation.TruePositives != 1 {
+		t.Errorf("TruePositives = %d, want 1", evaluation.TruePositives)
+	}
+	// The unsanctioned CGO finding is a false positive, and the case's
+	// precision reflects it.
+	if evaluation.FalsePositives != 1 {
+		t.Errorf("FalsePositives = %d, want 1", evaluation.FalsePositives)
+	}
+	if got := evaluation.Precision(); got > 0.51 || got < 0.49 {
+		t.Errorf("Precision = %v, want 0.5", got)
+	}
+
+	// Without finding annotations, findings never affect the score.
+	empty := EvaluateWithGroundTruth(report, nil, "all", true)
+	if empty.FalsePositives != 0 || empty.TruePositives != 0 {
+		t.Errorf("a case without finding annotations scored findings: %+v", empty)
 	}
 }
 
