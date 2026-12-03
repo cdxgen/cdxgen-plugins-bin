@@ -1,0 +1,26 @@
+thirdparty/golem/internal/memsafe/finding.go
+  h_0926447d100ad2 1-64
+thirdparty/golem/internal/memsafe/memsafe_test.go
+  h_0926447d100ad2 1-320
+thirdparty/golem/internal/memsafe/rules.go
+  h_0926447d100ad2 1-146
+thirdparty/golem/internal/memsafe/rules.json
+  h_0926447d100ad2 1-367
+thirdparty/golem/internal/memsafe/sarif.go
+  h_0926447d100ad2 1-193
+thirdparty/golem/internal/model/memsafe.go
+  h_0926447d100ad2 1-56
+thirdparty/golem/internal/model/model.go
+  h_0926447d100ad2 772-776,885-914
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2662b10d6e76f1adcdcbeb45e36357206754a093",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
