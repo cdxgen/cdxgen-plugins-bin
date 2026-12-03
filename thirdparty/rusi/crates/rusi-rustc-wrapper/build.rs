@@ -76,6 +76,14 @@ const PROBES: &[Probe] = &[
                      matches!(elem, rustc_middle::mir::ProjectionElem::PhantomDeref)
                  }",
     },
+    // Newer nightlies carry the wrap projection for wrapped references.
+    // The place match covers the variant only when the toolchain has it.
+    Probe {
+        cfg: "rusi_rustc_projection_wrap",
+        source: "pub fn probe(elem: rustc_middle::mir::PlaceElem<'_>) -> bool {
+                     matches!(elem, rustc_middle::mir::ProjectionElem::Wrap(_))
+                 }",
+    },
     // The predicates query renamed: `predicates_of` became
     // `explicit_clauses_of` returning `GenericClauses` (1.100). The
     // memory-safety impl-bound pass reads the clauses either way.

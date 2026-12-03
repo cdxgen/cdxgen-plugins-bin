@@ -741,6 +741,31 @@ fn capture_command_output(binary: &str, args: &[&str]) -> String {
     Command::new(binary)
         .args(args)
         .output()
+        .or_else(|error| {
+            // Portable installs put rustup and cargo in the user's cargo
+            // home without adding it to PATH, which non-interactive
+            // sessions do not read. A bare lookup that fails for one of
+            // the two tool binaries falls back to that home.
+            let looks_like_tool = binary == "rustup" || binary == "cargo";
+            let not_found = error.kind() == std::io::ErrorKind::NotFound;
+            if !(looks_like_tool && not_found) {
+                return Err(error);
+            }
+            let home = std::env::var_os("CARGO_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|home| {
+                            std::path::PathBuf::from(home).join(".cargo")
+                        })
+                });
+            match home {
+                Some(dir) => Command::new(dir.join("bin").join(binary))
+                    .args(args)
+                    .output(),
+                None => Err(error),
+            }
+        })
         .ok()
         .and_then(|output| {
             if output.status.success() {

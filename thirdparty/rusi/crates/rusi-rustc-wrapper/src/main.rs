@@ -2799,6 +2799,11 @@ fn place_to_path(debug_names: &HashMap<Local, String>, place: Place<'_>) -> Plac
             // keeping the flow through it is the conservative choice.
             #[cfg(rusi_rustc_mir_phantom_deref)]
             ProjectionElem::PhantomDeref => current.projections.push(PlaceProjection::Deref),
+            // A newer nightly added the wrap projection for wrapped
+            // references; nothing the passes read depends on it, so the
+            // path keeps the base place and drops the projection.
+            #[cfg(rusi_rustc_projection_wrap)]
+            ProjectionElem::Wrap(_) => {}
         }
     }
     current
