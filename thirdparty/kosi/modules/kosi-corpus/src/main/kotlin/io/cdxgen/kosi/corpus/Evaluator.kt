@@ -186,6 +186,7 @@ object Evaluator {
             Annotation.Kind.CRYPTO -> cryptoSatisfied(report, ann)
             Annotation.Kind.SERVICE -> serviceSatisfied(report, ann)
             Annotation.Kind.SIGNAL -> signalSatisfied(report, ann)
+            Annotation.Kind.FINDING -> findingSatisfied(report, ann)
         }
         // Negative expectations (want-not) never get known-fail protection:
         // a violated negative is a false positive of the engine, and hiding
@@ -220,6 +221,7 @@ object Evaluator {
         Annotation.Kind.CRYPTO -> "crypto ${ann.name}"
         Annotation.Kind.SERVICE -> "service ${ann.protocol} ${ann.name ?: ""}"
         Annotation.Kind.SIGNAL -> "signal ${ann.code} ${ann.fn ?: ""}"
+        Annotation.Kind.FINDING -> "finding ${ann.rule} cwe=${ann.cwe ?: ""} ${ann.fn ?: ""}"
     }
 
     // ---- per-kind satisfaction -------------------------------------------
@@ -365,6 +367,24 @@ object Evaluator {
     private fun signalSatisfied(report: KosiReport, ann: Annotation): Boolean {
         val matched = report.securitySignals.filter { signal ->
             matches(ann.code, signal.code) && matches(ann.fn, signal.symbol)
+        }
+        val expected = ann.count ?: 1
+        return matched.size >= expected
+    }
+
+    /**
+     * Finding expectations against `memorySafetyFindings[]` (the shared
+     * rusi/golem/kosi contract): the rule id, the CWE the finding carries,
+     * an optional confidence level, and `fn=` scoped to the finding's
+     * canonical function name — the defect and its clean twin hold each
+     * other in place the way a flow's source and its clean sibling do.
+     */
+    private fun findingSatisfied(report: KosiReport, ann: Annotation): Boolean {
+        val matched = report.memorySafetyFindings.filter { finding ->
+            matches(ann.rule, finding.ruleId) &&
+                (ann.cwe == null || finding.cwe == ann.cwe) &&
+                (ann.confidence == null || finding.confidence == ann.confidence) &&
+                matches(ann.fn, finding.function)
         }
         val expected = ann.count ?: 1
         return matched.size >= expected

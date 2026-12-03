@@ -97,6 +97,48 @@ class AnnotationParserTest {
 
     @Test
     fun fnIsInvalidOutsideFlow() = expectFailure("kosi:want usage name=x fn=y", "fn=")
+
+    // ---- finding expectations (the shared memory-safety contract) ----------
+
+    @Test
+    fun findingAnnotationParses() {
+        val a = parseOne("kosi:want finding rule=KOSI-MS-JNI-001 cwe=130 mode=resolved fn=~badConst")
+        assertEquals(Annotation.Kind.FINDING, a.kind)
+        assertEquals("KOSI-MS-JNI-001", a.rule)
+        assertEquals(130, a.cwe)
+        assertEquals("~badConst", a.fn)
+        assertEquals("resolved", a.mode)
+    }
+
+    @Test
+    fun findingWithoutRuleFails() = expectFailure("kosi:want finding cwe=130", "finding requires rule=")
+
+    @Test
+    fun unknownRuleFails() = expectFailure("kosi:want finding rule=KOSI-MS-NOPE-999", "unknown memory-safety rule")
+
+    @Test
+    fun cweTheRuleDoesNotReportFails() =
+        expectFailure("kosi:want finding rule=KOSI-MS-JNI-001 cwe=416", "not cwe=416")
+
+    @Test
+    fun badConfidenceFails() =
+        expectFailure("kosi:want finding rule=KOSI-MS-JNI-001 confidence=very-high", "confidence must be one of")
+
+    @Test
+    fun perCweConfidenceRuleAcceptsItsCwes() {
+        // UNSAFE-002 picks its confidence per CWE (415/416 high, 401 low);
+        // the expectation may pin any CWE the rule reports.
+        val a = parseOne("kosi:want finding rule=KOSI-MS-UNSAFE-002 cwe=401 confidence=low mode=resolved")
+        assertEquals(401, a.cwe)
+        assertEquals("low", a.confidence)
+    }
+
+    @Test
+    fun wantNotFindingParses() {
+        val a = parseOne("kosi:want-not finding rule=KOSI-MS-JNI-001 mode=resolved fn=~good")
+        assertTrue(a.isNegative)
+        assertEquals("~good", a.fn)
+    }
 }
 
 class CorpusManifestTest {

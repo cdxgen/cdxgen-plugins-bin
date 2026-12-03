@@ -16,6 +16,12 @@ import io.cdxgen.kosi.schema.DiagnosticCodes
  *               [sourceparam=#N] [sourcetransport=T] (which handler
  *               parameter a flow entered through, and its transport)
  *   signal      code=<signal-code> [fn=<symbol>]   securitySignals[] evidence
+ *   finding     rule=<rule-id> [cwe=<n>] [confidence=<level>] [fn=<function>]
+ *               memorySafetyFindings[] evidence; the rule id validates
+ *               against the shared registry in scripts/memsafe/rules.json
+ *               (the KOSI filter the report ships), the CWE must be one the
+ *               rule reports, and `fn=` scopes the expectation to one
+ *               function so a defect and its clean twin cannot drift apart
  *   edge        from=<symbol> to=<symbol> [calltype=T]
  *   reachable   symbol=<symbol> [from=<symbol>] [maxdepth=N]
  *   usage       name=<name> [kind=call|operator|reference]
@@ -89,6 +95,12 @@ data class Annotation(
     val form: String?,
     val protocol: String?,
     val resolution: String?,
+    /** `rule=` pins the memory-safety rule id a finding expectation demands. */
+    val rule: String? = null,
+    /** `cwe=` narrows a finding expectation to one CWE the rule reports. */
+    val cwe: Int? = null,
+    /** `confidence=` narrows a finding expectation to one confidence level. */
+    val confidence: String? = null,
     /** The handler value-parameter a flow entered through (`#0` = first non-receiver). */
     val sourceParam: String?,
     /** The transport that parameter's annotation names (path/query/header/cookie/form/body). */
@@ -124,6 +136,7 @@ data class Annotation(
         CRYPTO("crypto"),
         SERVICE("service"),
         SIGNAL("signal"),
+        FINDING("finding"),
         ;
 
         companion object {
@@ -177,8 +190,30 @@ data class Annotation(
         if (kind == Kind.SIGNAL && code != null && !code.startsWith("~") && code !in SIGNAL_CODES) {
             errors.add("unknown signal code '$code'; known: ${SIGNAL_CODES.sorted()}")
         }
-        if (kind != Kind.FLOW && kind != Kind.ENDPOINT && kind != Kind.SIGNAL && fn != null) {
-            errors.add("fn= is only valid on flow, endpoint and signal expectations")
+        // The finding expectation validates against the shared rule
+        // registry: a rule id that would never fire makes the positive
+        // unsatisfiable, and a CWE the rule does not report would pass a
+        // scorer run the shared corpus never defined.
+        if (kind == Kind.FINDING) {
+            if (rule == null) {
+                errors.add("finding requires rule=")
+            } else {
+                val known = io.cdxgen.kosi.schema.MemorySafetyRuleRegistry.builtin.rule(rule)
+                if (known == null) {
+                    errors.add(
+                        "unknown memory-safety rule '$rule'; known: " +
+                            io.cdxgen.kosi.schema.MemorySafetyRuleRegistry.builtin.rules.map { it.id }.sorted(),
+                    )
+                } else if (cwe != null && cwe !in known.cwes) {
+                    errors.add("rule '$rule' reports ${known.cwes}, not cwe=$cwe")
+                }
+            }
+            if (confidence != null && confidence !in CONFIDENCES) {
+                errors.add("confidence must be one of $CONFIDENCES, got $confidence")
+            }
+        }
+        if (kind != Kind.FLOW && kind != Kind.ENDPOINT && kind != Kind.SIGNAL && kind != Kind.FINDING && fn != null) {
+            errors.add("fn= is only valid on flow, endpoint, signal and finding expectations")
         }
         if (form != null && form !in FORMS) {
             errors.add("form must be one of $FORMS, got $form")
@@ -242,7 +277,8 @@ data class Annotation(
 
         /**
          * The closed `securitySignals[].code` vocabulary
-         * (02-ARCHITECTURE.md §8); only `native-interop` emits today.
+         * (02-ARCHITECTURE.md §8); `native-interop` and `unsafe-interop`
+         * emit today.
          */
         val SIGNAL_CODES = setOf(
             "native-interop", "unsafe-interop", "webview-config", "permissive-cors",
@@ -250,6 +286,9 @@ data class Annotation(
             "dynamic-code-load", "external-process", "serialization-config",
             "hardcoded-material", "trusted-proxy-config",
         )
+
+        /** The confidence vocabulary a finding expectation may pin. */
+        val CONFIDENCES = setOf("high", "medium", "low")
 
         /** The endpoint `foundBy`/framework vocabulary comes from the shipped pack. */
         val FORMS = setOf("literal", "const", "template", "config", "unresolved")
