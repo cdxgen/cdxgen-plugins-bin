@@ -1,0 +1,31 @@
+thirdparty/golem/internal/analyzer/memsafe.go
+  s_d65a4a0499ee0e::t_60f3b380688293 1-131
+thirdparty/golem/internal/analyzer/multimodule.go
+  s_ac19dcb21377e7::t_fd38e1574bdd6e 140
+thirdparty/golem/internal/analyzer/report.go
+  s_ac19dcb21377e7::t_1a06c5f24066ef 301-307,403,431,435-471
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "43f7124bb0fc1cb72038ba0b7b918669d49e79a1",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    },
+    "s_d65a4a0499ee0e": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_da29efb5-796b-4505-9f10-2a0d94a802c1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

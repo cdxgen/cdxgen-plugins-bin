@@ -1,0 +1,21 @@
+thirdparty/golem/THREAT_MODEL.md
+  h_0926447d100ad2 37-38,49
+  h_0926447d100ad2 50
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  h_0926447d100ad2 41,739-776
+  h_0926447d100ad2 777
+thirdparty/golem/README.md
+  h_0926447d100ad2 55,169-202
+  h_0926447d100ad2 203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a902b0e373df4a61665721a42f8a752a1a235da",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
