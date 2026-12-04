@@ -117,6 +117,18 @@ object ResolvedAnalyzer {
         val annotationFqnsByShortName: Map<String, Set<String>> = emptyMap(),
     )
 
+    /**
+     * Whether a throwable must abort the run instead of degrading the one
+     * symbol read that surfaced it: the JVM's own failures (out of memory,
+     * an internal VM error) leave the machine unable to keep analysing, and
+     * counting one as another unreadable symbol would publish a report that
+     * looks like clean code. The platform's assertion Errors, which the
+     * Throwable catches exist for, degrade the single read; a stack overflow
+     * keeps the per-unit degrade the syntax tier already applies.
+     */
+    private fun isJvmFatal(t: Throwable): Boolean =
+        t is VirtualMachineError && t !is StackOverflowError
+
     fun run(
         env: AnalysisEnvironment,
         module: KaSourceModule,
@@ -244,7 +256,8 @@ object ResolvedAnalyzer {
                 val resolved = walked.map { declaration ->
                     val symbol = try {
                         declaration.symbol
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         symbolFailures++
                         null
                     }
@@ -272,7 +285,8 @@ object ResolvedAnalyzer {
                         } else {
                             emptyList()
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         symbolFailures++
                         emptyList()
                     }
@@ -284,7 +298,8 @@ object ResolvedAnalyzer {
                         } else {
                             emptyList()
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         symbolFailures++
                         emptyList()
                     }
@@ -334,7 +349,8 @@ object ResolvedAnalyzer {
                                 position = positionAt(lines, relativePath, 0),
                             ) }
                             ?: emptyList()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         symbolFailures++
                         emptyList()
                     }
@@ -382,7 +398,8 @@ object ResolvedAnalyzer {
                             }
                             owner to descriptor
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         symbolFailures++
                         null to null
                     }
@@ -475,12 +492,14 @@ object ResolvedAnalyzer {
                     callsTotal++
                     val call = try {
                         expression.resolveCall()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         null
                     }
                     val resolved = try {
                         call?.symbols?.isNotEmpty() == true
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        if (isJvmFatal(t)) throw t
                         false
                     }
                     if (resolved) {
@@ -501,7 +520,8 @@ object ResolvedAnalyzer {
                 val fileDiagnostics = try {
                     ktFile.collectDiagnostics(KaDiagnosticCheckerFilter.ONLY_COMMON_CHECKERS)
                         .filter { it.severity == KaSeverity.ERROR }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (isJvmFatal(t)) throw t
                     emptyList()
                 }
                 for (d in fileDiagnostics) {
@@ -551,7 +571,8 @@ object ResolvedAnalyzer {
             val classSymbols = javaClasses.associateWith { psiClass ->
                 try {
                     psiClass.namedClassSymbol
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (isJvmFatal(t)) throw t
                     symbolFailures++
                     null
                 }
@@ -564,7 +585,8 @@ object ResolvedAnalyzer {
             for (member in javaMembers) {
                 memberSymbols[member] = try {
                     member.callableSymbol
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (isJvmFatal(t)) throw t
                     symbolFailures++
                     null
                 }
@@ -603,7 +625,8 @@ object ResolvedAnalyzer {
                         }
                         owner to descriptor
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (isJvmFatal(t)) throw t
                     symbolFailures++
                     null to null
                 }
@@ -637,7 +660,8 @@ object ResolvedAnalyzer {
                                     ?.filter { it != "kotlin.Any" }
                                     ?.distinct()
                             } ?: emptyList()
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            if (isJvmFatal(t)) throw t
                             symbolFailures++
                             emptyList()
                         },
@@ -674,7 +698,8 @@ object ResolvedAnalyzer {
                                 } else {
                                     emptyList()
                                 }
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                if (isJvmFatal(t)) throw t
                                 symbolFailures++
                                 emptyList()
                             },
