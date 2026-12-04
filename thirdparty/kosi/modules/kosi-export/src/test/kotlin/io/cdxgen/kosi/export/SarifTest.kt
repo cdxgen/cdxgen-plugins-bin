@@ -163,4 +163,41 @@ class SarifTest {
         assertEquals(a, b, "the link does not depend on emission order")
         assertTrue(a.contains("/one") && !a.contains("/two"), "the lowest endpoint id wins")
     }
+
+    @Test
+    fun findingRuleIndexTracksMergedDriverRulesOrder() {
+        // A slice rule whose id sorts before KOSI-MS-* shifts every finding
+        // rule down in tool.driver.rules; result.ruleIndex must point at the
+        // matching rule in that merged array.
+        val base = dataFlow()
+        val shifted = base.copy(
+            slices = base.slices.map { it.copy(ruleId = "A-early-slice-rule") },
+        )
+        val finding = io.cdxgen.kosi.schema.MemorySafetyRuleRegistry.builtin.buildFinding(
+            ruleId = "KOSI-MS-JNI-001",
+            cwe = 130,
+            api = "copyInto",
+            function = "dev.kosi.copy",
+            file = "src/Main.kt",
+            line = 12,
+            column = 5,
+            flow = listOf(io.cdxgen.kosi.schema.MemorySafetyFlowStep("src/Main.kt", 12, 5, "length", "copyInto")),
+            purl = null,
+        )!!
+        val sarif = Sarif.write(
+            shifted,
+            "kosi",
+            "0.2.0",
+            memorySafetyFindings = listOf(finding),
+            sourceRootUri = "file:///project/",
+        )
+        val root = io.cdxgen.kosi.schema.JsonReader(sarif).read().asObject()
+        val run = root.arr("runs")!!.items.single().asObject()
+        val rules = run.obj("tool")!!.obj("driver")!!.arr("rules")!!.items.map { it.asObject().str("id") }
+        assertEquals(listOf("A-early-slice-rule", "KOSI-MS-JNI-001"), rules)
+        val findingResult = run.arr("results")!!.items
+            .map { it.asObject() }
+            .single { it.str("ruleId") == "KOSI-MS-JNI-001" }
+        assertEquals(1L, findingResult["ruleIndex"]?.asLong(), "ruleIndex must index the merged driver.rules list")
+    }
 }

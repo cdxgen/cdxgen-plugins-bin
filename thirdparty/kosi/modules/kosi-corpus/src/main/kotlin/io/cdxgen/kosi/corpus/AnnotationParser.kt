@@ -113,6 +113,9 @@ object AnnotationParser {
             var sourceParam: String? = null
             var sourceTransport: String? = null
             var frames: Int? = null
+            var rule: String? = null
+            var cwe: Int? = null
+            var confidence: String? = null
             var via = mutableListOf<String>()
             val knownFailByBackend = linkedMapOf<String, Int>()
 
@@ -174,6 +177,12 @@ object AnnotationParser {
                         results.add(Failure("frames must be an integer", lineText, fileName, index + 1))
                         return@forEachIndexed
                     }
+                    "rule" -> rule = rawValue
+                    "cwe" -> cwe = rawValue.toIntOrNull() ?: run {
+                        results.add(Failure("cwe must be an integer", lineText, fileName, index + 1))
+                        return@forEachIndexed
+                    }
+                    "confidence" -> confidence = rawValue
                     "via" -> {
                         // Comma-separated `fn:<name>` segments in one token;
                         // the annotation grammar is whitespace-delimited, so
@@ -266,6 +275,9 @@ object AnnotationParser {
                 sourceParam = sourceParam,
                 sourceTransport = sourceTransport,
                 frames = frames,
+                rule = rule,
+                cwe = cwe,
+                confidence = confidence,
                 via = via,
                 file = fileName,
                 line = index + 1,

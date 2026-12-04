@@ -1123,6 +1123,19 @@ object KirLowering {
                 out.add(constructor)
                 super.visitSecondaryConstructor(constructor)
             }
+
+            // An INIT block is executable code the JVM runs in the owner's
+            // static initializer (an object or a companion) or constructor
+            // (a class), and the KIR had no function for it: a
+            // `System.loadLibrary` bound in `object Native { init { .. } }`,
+            // the JNI seam's own idiom, was invisible to every engine (the
+            // native-interop fixture carries the named gap in a comment).
+            // Lowered like a property initializer: a body of its own, named
+            // after the owner, never visited twice.
+            override fun visitClassInitializer(initializer: org.jetbrains.kotlin.psi.KtClassInitializer) {
+                out.add(initializer)
+                super.visitClassInitializer(initializer)
+            }
         })
         return out
     }
@@ -1341,6 +1354,14 @@ object KirLowering {
             // named the duplicates and `kir dump` refused the module).
             is KtPropertyAccessor -> psi.name ?: accessorName(psi)
             is KtSecondaryConstructor -> "<init>"
+            // An INIT block takes the slot the JVM runs it in: `<clinit>`
+            // on an object or a companion (the static initializer), `<init>`
+            // on a class (constructor code). A class whose primary
+            // constructor is synthesized here too would collide with it on
+            // the validator's name-plus-descriptor key (both carry no
+            // descriptor), so that one case falls back to `<clinit>` as the
+            // canonical handle.
+            is org.jetbrains.kotlin.psi.KtClassInitializer -> initBlockName(psi)
             else -> return null
         }
         val pkg = (psi.containingFile as? org.jetbrains.kotlin.psi.KtFile)?.packageFqName?.asString() ?: ""
@@ -1354,6 +1375,7 @@ object KirLowering {
             is KtProperty -> psi.initializer
             is KtPropertyAccessor -> psi.bodyExpression
             is KtSecondaryConstructor -> psi.bodyExpression
+            is org.jetbrains.kotlin.psi.KtClassInitializer -> psi.body
             else -> null
         }
         val body: KirBody? = when {
@@ -1450,6 +1472,37 @@ object KirLowering {
             .toList()
             .reversed()
             .joinToString(".") { classSegment(it) }
+
+    /**
+     * The slot name for a lowered INIT block; the <init>/<clinit> choice is
+     * explained at the name `when` in [lowerFunction]. A second and later
+     * init block of one owner takes an ordinal suffix, so the function table
+     * never carries two entries under one canonical name (the validator's
+     * duplicate rule).
+     */
+    private fun initBlockName(initializer: org.jetbrains.kotlin.psi.KtClassInitializer): String {
+        val owner = com.intellij.psi.util.PsiTreeUtil.getParentOfType(
+            initializer,
+            org.jetbrains.kotlin.psi.KtClassOrObject::class.java,
+        )
+        val body = initializer.parent as? org.jetbrains.kotlin.psi.KtClassBody
+        val base = when {
+            owner == null -> "<clinit>"
+            // A class's init block runs inside every constructor: `<init>`
+            // is the JVM's name for it, taken only when the class has no
+            // synthesized primary constructor to collide with (one with
+            // `val`/`var` constructor parameters). Objects and companions
+            // run their init blocks in the static initializer.
+            owner is org.jetbrains.kotlin.psi.KtClass &&
+                owner.primaryConstructor?.valueParameters?.any { it.hasValOrVar() } != true ->
+                "<init>"
+
+            else -> "<clinit>"
+        }
+        val index = body?.children?.filterIsInstance<org.jetbrains.kotlin.psi.KtClassInitializer>()
+            ?.indexOf(initializer) ?: -1
+        return if (index > 0) "$base${index + 1}" else base
+    }
 
     /**
      * The name a class contributes to a canonical name. An object EXPRESSION

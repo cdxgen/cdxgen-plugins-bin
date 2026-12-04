@@ -72,6 +72,12 @@ data class KosiReport(
     val declarations: List<Declaration>,
     val usages: List<LibraryUsage>,
     val securitySignals: List<SecuritySignal>,
+    /**
+     * The native-boundary memory-safety findings (the shared rusi/golem/kosi
+     * contract in scripts/memsafe/README.md). Empty on the syntax tier, which
+     * lowers no KIR for the boundary collector to read.
+     */
+    val memorySafetyFindings: List<MemorySafetyFinding> = emptyList(),
     val crypto: CryptoEvidence,
     val callGraph: CallGraph?,
     val dataFlow: DataFlowEvidence?,
@@ -102,6 +108,9 @@ data class KosiReport(
         w.endArray()
         w.beginArray("imports")
         for (i in imports.sortedWith(ImportUsage.COMPARATOR)) i.writeJson(w)
+        w.endArray()
+        w.beginArray("memorySafetyFindings")
+        for (m in memorySafetyFindings.sortedWith(MemorySafetyFinding.COMPARATOR)) m.writeJson(w)
         w.endArray()
         w.beginArray("modules")
         for (m in modules.sortedWith(ModuleRef.COMPARATOR)) m.writeJson(w)

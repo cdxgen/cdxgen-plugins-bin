@@ -30,7 +30,8 @@ any behaviour it describes. Conventions (03-SCHEMA.md):
 | `imports` | ImportUsage[] | canonical imports | library usage |
 | `declarations` | Declaration[] | canonical declarations | symbol indexes |
 | `usages` | LibraryUsage[] | calls/references by name | cdxgen-critical |
-| `securitySignals` | SecuritySignal[] | non-flow findings; `native-interop` populates today | findings UIs |
+| `securitySignals` | SecuritySignal[] | non-flow findings; `native-interop` and `unsafe-interop` populate today | findings UIs |
+| `memorySafetyFindings` | MemorySafetyFinding[] | native-boundary memory-safety findings, the shared rusi/golem/kosi contract | memory-safety audit |
 | `crypto` | CryptoEvidence | CBOM evidence | CBOM |
 | `callGraph` | CallGraph? | null until a call-graph mode runs | reachability |
 | `dataFlow` | DataFlowEvidence? | null until taint runs | slices |
@@ -722,7 +723,7 @@ carries the same values with their enclosing symbol.
 
 | Attribute | Type | Purpose |
 | --- | --- | --- |
-| `code` | string | closed vocabulary (02-ARCHITECTURE.md §8); `native-interop` and `trusted-proxy-config` emit today |
+| `code` | string | closed vocabulary (02-ARCHITECTURE.md §8); `native-interop`, `unsafe-interop` and `trusted-proxy-config` emit today |
 | `message` | string | human explanation naming the seam |
 | `modulePath`, `purl` | string | attribution (empty for cinterop `.def` files, which are not module sources) |
 | `filePath` | string | relative path, or the `.def` file's repo-relative path |
@@ -734,6 +735,43 @@ lowered function (JNI seam), a RESOLVED `System/Runtime.loadLibrary|load`
 call (the binding site), and `.def` files under the conventional cinterop
 source-set directories (`nativeInterop/cinterop`, `cinterop`). A function
 merely NAMED like a native one is a corpus negative, not a finding.
+
+## memorySafetyFindings: MemorySafetyFinding
+
+The native-boundary memory-safety findings, in the shape the three analyzers
+share (`scripts/memsafe/README.md` in cdxgen-plugins-bin). The resolved tier
+lowers the workspace to the KIR the collector reads; the syntax tier lowers
+no IR, so its reports carry the empty array.
+
+| Attribute | Type | Purpose |
+| --- | --- | --- |
+| `ruleId` | string | one of the ten `KOSI-MS-*` rules in `scripts/memsafe/rules.json`; the registry is the only id-to-metadata map |
+| `cwe` | integer | the one CWE this finding reports (UNSAFE-002 picks 415, 416 or 401 per site) |
+| `kind`, `severity`, `confidence` | string | the rule's registry values; UNSAFE-002 picks its confidence per CWE through the registry's `confidenceByCwe` |
+| `message` | string | names the API and the function; never an argument or source-text value |
+| `file`, `line`, `column` | string/int | the call site, relative to the analysed root, 1-based |
+| `function` | string | the enclosing function's canonical name, the call graph's name |
+| `purl` | string? | the component a dependency-tier finding is evidence about; absent in the project's own code |
+| `flow[]` | step list | `{file, line, column, role, note}` steps: what contributed, with the API or fact named, never source text |
+| `fingerprint` | string | 16 lowercase hex characters, stable over edits that move the site, so a run baselines against another |
+
+The rules (the kosi plan registers ten): JNI-001, a native-method call whose
+length is not the buffer's extent; JNI-002, untrusted data reaching a native
+argument; UNSAFE-001, an Unsafe read or write beyond the extent the code
+allocated; UNSAFE-002, the allocator lifecycle (double free 415, use after
+free 416, leak 401); FFM-001 and FFM-002, the restricted `reinterpret`
+shapes; JNA-001, Pointer offsets beyond the known extent and a Pointer built
+from untrusted data; KN-001 and KN-002, the `kotlinx.cinterop` scope and
+StableRef lifetimes; BUF-001, a direct ByteBuffer's reflected address passed
+on. The rules stay silent where a fact is unknown, which is the difference
+between a review candidate and a false positive.
+
+The same collector emits the `unsafe-interop` security signal for every
+boundary site no rule flagged, so the inventory stays visible on reports
+where nothing is wrong. `--sarif-out` renders findings beside the data-flow
+slices (the shared SARIF layout, `scripts/memsafe/golden-sarif.json`), and a
+run with findings but no data flow writes the findings alone instead of
+refusing: the inventory needs no taint engine.
 
 ## trusted-proxy-config: the forwarded-header switch
 

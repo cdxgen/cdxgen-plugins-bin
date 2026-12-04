@@ -366,6 +366,56 @@ path = "fixtures/native-interop"
 capabilities = ["native-interop", "jni", "cinterop", "security-signals"]
 tolerated_resolution_errors = []
 
+# The native-boundary memory-safety rules (the shared rusi/golem/kosi
+# contract). One fixture per rule family, each defect paired with a clean
+# twin the same rule must stay silent on; the expectations ride
+# mode=resolved because the boundary is read from the lowered KIR.
+
+[[fixtures]]
+slug = "memsafe-jni"
+tier = "fixtures"
+path = "fixtures/memsafe-jni"
+capabilities = ["memory-safety", "jni", "security-signals", "java-interop"]
+tolerated_resolution_errors = []
+
+[[fixtures]]
+slug = "memsafe-unsafe"
+tier = "fixtures"
+path = "fixtures/memsafe-unsafe"
+capabilities = ["memory-safety", "unsafe-lifecycle", "security-signals"]
+tolerated_resolution_errors = []
+
+[[fixtures]]
+slug = "memsafe-ffm"
+tier = "fixtures"
+path = "fixtures/memsafe-ffm"
+capabilities = ["memory-safety", "ffm", "security-signals"]
+# The restricted methods misresolve against the JVM platform (the plan's
+# named limitation: reinterpret lands unresolved and the rules read it
+# through its receiver), which is the spelling this fixture pins.
+tolerated_resolution_errors = ["ARGUMENT_TYPE_MISMATCH", "FUNCTION_CALL_EXPECTED"]
+
+[[fixtures]]
+slug = "memsafe-jna"
+tier = "fixtures"
+path = "fixtures/memsafe-jna"
+capabilities = ["memory-safety", "jna", "import-resolved-call"]
+tolerated_resolution_errors = ["UNRESOLVED_IMPORT", "UNRESOLVED_REFERENCE"]
+
+[[fixtures]]
+slug = "memsafe-kn"
+tier = "fixtures"
+path = "fixtures/memsafe-kn"
+capabilities = ["memory-safety", "kotlin-native", "import-resolved-call"]
+tolerated_resolution_errors = ["UNRESOLVED_IMPORT", "UNRESOLVED_REFERENCE"]
+
+[[fixtures]]
+slug = "memsafe-buf"
+tier = "fixtures"
+path = "fixtures/memsafe-buf"
+capabilities = ["memory-safety", "direct-bytebuffer"]
+tolerated_resolution_errors = []
+
 [[fixtures]]
 slug = "forwarded-headers"
 tier = "fixtures"

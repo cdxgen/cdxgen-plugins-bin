@@ -547,8 +547,13 @@ object Analyzer {
             jdkHome = jdkHome?.takeIf { Files.isDirectory(it) },
         )
 
+        // The keys are matched against the platform VFS's path strings
+        // (PSI virtual files, lowered KIR functions), which always use
+        // forward slashes; java.nio yields backslashes on Windows, so the
+        // separators are canonicalized here or every resolved-tier lookup
+        // misses and the run silently analyses nothing.
         val fileRelPathByAbsolute = collected.associate {
-            it.absolutePath.toAbsolutePath().normalize().toString() to
+            it.absolutePath.toAbsolutePath().normalize().toString().replace('\\', '/') to
                 (it.relativePath to it.modulePath)
         }
 
@@ -1231,6 +1236,25 @@ object Analyzer {
                 null
             }
 
+            // The native-boundary inventory and the ten KOSI-MS rules read
+            // the same lowered module the engines do, plus the Java `native`
+            // methods the resolved declarations carry (Java sources lower no
+            // KIR bodies, so their methods arrive only through the drafts).
+            val javaNativeMethods = drafts
+                .filter { "native" in it.modifiers && it.kind == "method" }
+                .map { draft ->
+                    io.cdxgen.kosi.evidence.NativeBoundary.NativeMethod(
+                        draft.canonicalName,
+                        signatureParamTypes(draft.signature),
+                    )
+                }
+            val boundaryEvidence = io.cdxgen.kosi.evidence.NativeBoundary.collect(
+                root,
+                kirModule,
+                javaNativeMethods,
+                io.cdxgen.kosi.evidence.NativeInterop.Attribution(fileRelPathByAbsolute, purlByModulePath),
+            )
+
             return assemble(
                 root = root,
                 options = options,
@@ -1316,7 +1340,8 @@ object Analyzer {
                     root,
                     kirModule,
                     io.cdxgen.kosi.evidence.NativeInterop.Attribution(fileRelPathByAbsolute, purlByModulePath),
-                ),
+                ) + boundaryEvidence.signals,
+                memorySafetyFindings = boundaryEvidence.findings,
                 apiEndpoints = apiEndpoints,
                 services = endpoints.services,
                 urls = endpoints.urls,
@@ -1476,6 +1501,42 @@ object Analyzer {
     }
 
     private val TYPE_KINDS = setOf("class", "interface", "data-class", "sealed-class", "object")
+
+    /**
+     * The declared parameter TYPES of a resolved declaration's signature
+     * (`fun copyInto(data: byte[], len: int): int` -> `byte[]`, `int`), the
+     * argument roles the native-boundary rules read. Splitting is depth-aware
+     * over angle brackets and parentheses, so a `Map<String, Long>` parameter
+     * survives the comma split. Unparseable signatures yield an empty list,
+     * and a method with no roles carries none.
+     */
+    private fun signatureParamTypes(signature: String?): List<String> {
+        val text = signature ?: return emptyList()
+        val open = text.indexOf('(')
+        val close = text.lastIndexOf(')')
+        if (open < 0 || close <= open) return emptyList()
+        val params = text.substring(open + 1, close)
+        val out = mutableListOf<String>()
+        var depth = 0
+        var start = 0
+        for ((index, c) in params.withIndex()) {
+            when (c) {
+                '<', '(', '[' -> depth++
+                '>', ')', ']' -> depth--
+                ',' -> {
+                    if (depth == 0) {
+                        out.add(params.substring(start, index))
+                        start = index + 1
+                    }
+                }
+            }
+        }
+        out.add(params.substring(start))
+        return out.map { part ->
+            val type = part.substringAfter(':', "").trim()
+            type.ifEmpty { null }
+        }.filterNotNull()
+    }
 
     /** The types a run read, with supertypes: a member-less repository interface is visible only here. */
     private fun typeDeclarationsOf(
@@ -1692,6 +1753,7 @@ object Analyzer {
         callGraph: io.cdxgen.kosi.schema.CallGraph? = null,
         dataFlow: io.cdxgen.kosi.schema.DataFlowEvidence? = null,
         securitySignals: List<io.cdxgen.kosi.schema.SecuritySignal> = emptyList(),
+        memorySafetyFindings: List<io.cdxgen.kosi.schema.MemorySafetyFinding> = emptyList(),
         apiEndpoints: List<io.cdxgen.kosi.schema.ApiEndpoint> = emptyList(),
         services: List<io.cdxgen.kosi.schema.ServiceRef> = emptyList(),
         urls: List<io.cdxgen.kosi.schema.UrlEvidence> = emptyList(),
@@ -1838,6 +1900,7 @@ object Analyzer {
             declarations = declarationsOut,
             usages = usagesOut,
             securitySignals = securitySignals,
+            memorySafetyFindings = memorySafetyFindings,
             crypto = crypto,
             callGraph = callGraph,
             dataFlow = dataFlow,
