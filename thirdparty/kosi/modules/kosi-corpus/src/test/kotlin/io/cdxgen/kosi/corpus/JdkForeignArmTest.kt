@@ -194,11 +194,11 @@ class NegativeControlGateTest {
         )
         assertEquals(emptyList(), NegativeControlGate.violations(findings, 2), "under the ceiling the arm passes")
         val over = NegativeControlGate.violations(findings, 1)
-        assertEquals(1, over.size)
-        // The finding comparator sorts ascending by file before rule id, so
-        // drop(1) keeps the LATER file's finding: whichever way the ceiling
-        // is exceeded, the surviving line is deterministic across runs.
-        assertTrue("b.java:7" in over.single(), "the violation lines must be deterministic: $over")
+        // Past the ceiling every HIGH finding is named, in the finding
+        // comparator's order (file before rule id), so the lines are
+        // deterministic across runs and none of the candidates is hidden.
+        assertEquals(2, over.size, "$over")
+        assertTrue("a.java:3" in over[0] && "b.java:7" in over[1], "the violation lines must be deterministic: $over")
     }
 
     @Test
@@ -209,13 +209,27 @@ class NegativeControlGateTest {
     @Test
     fun aRunThatAnalysedNoBodiesMeasuredNothing() {
         assertTrue(
-            NegativeControlGate.measuredNothing(0),
-            "zero analysed functions means the ceiling passes vacuously",
+            NegativeControlGate.measuredNothing(0, 20),
+            "zero lowered functions means the ceiling passes vacuously",
+        )
+        assertTrue(
+            NegativeControlGate.measuredNothing(0, 0),
+            "an empty parse measured nothing either",
         )
         assertFalse(
-            NegativeControlGate.measuredNothing(1),
-            "a run with analysed bodies measured something",
+            NegativeControlGate.measuredNothing(5, 10),
+            "a run that lowered half the callables measured something",
         )
+    }
+
+    @Test
+    fun aFewLoweredFunctionsAmongManyUnreadCallablesMeasuredNothing() {
+        assertTrue(
+            NegativeControlGate.measuredNothing(1, 134),
+            "one lowered function among a Java-heavy tree must not redeem the arm",
+        )
+        assertFalse(NegativeControlGate.measuredNothing(25, 100), "exactly the floor counts as measured")
+        assertTrue(NegativeControlGate.measuredNothing(24, 100), "just under the floor measured nothing")
     }
 
     @Test
@@ -386,6 +400,33 @@ class JdkForeignFetchScriptTest {
     }
 
     @Test
+    fun aCacheWhoseSparseDirectoryWasDeletedIsFetchedAgain() = withTempDir("jdk-fetch-repair") { tempDir ->
+        val (sha, url) = fixtureRepo(tempDir)
+        val cacheRoot = tempDir.resolve("cache")
+        val manifest = manifestFor(tempDir, sha).toString()
+        assertEquals(0, run("--repo", url, "--tag", "jdk-test-ga", "--cache-root", cacheRoot.toString(), "--manifest", manifest).first)
+        val cache = cacheRoot.resolve("jdk-foreign")
+        cache.resolve("test/jdk/java/foreign").toFile().deleteRecursively()
+        val (code, stdout, stderr) = run("--repo", url, "--tag", "jdk-test-ga", "--cache-root", cacheRoot.toString(), "--manifest", manifest)
+        assertEquals(0, code, stderr)
+        assertTrue("already at" !in stdout, "a cache without the sparse directory is not already fetched: $stdout")
+        assertTrue(Files.isDirectory(cache.resolve("test/jdk/java/foreign")), "the sparse directory must be restored")
+    }
+
+    @Test
+    fun aManifestWithoutSpacesAroundTheEqualsSignStillYieldsThePin() = withTempDir("jdk-fetch-compact") { tempDir ->
+        val (sha, url) = fixtureRepo(tempDir)
+        val manifest = tempDir.resolve("corpus.toml")
+        Files.writeString(manifest, "[[fixtures]]\nslug=\"jdk-foreign\"\ntier=\"jdk\"\nsha=\"$sha\"\n")
+        val (code, _, stderr) = run(
+            "--repo", url, "--tag", "jdk-test-ga",
+            "--cache-root", tempDir.resolve("cache").toString(),
+            "--manifest", manifest.toString(),
+        )
+        assertEquals(0, code, stderr)
+    }
+
+    @Test
     fun aManifestPinThatDisagreesWithTheTagIsRefused() = withTempDir("jdk-fetch-mismatch") { tempDir ->
         val (_, url) = fixtureRepo(tempDir)
         val cacheRoot = tempDir.resolve("cache")
@@ -430,14 +471,30 @@ class JdkForeignAssertScriptTest {
     private val repoRoot = kosiRepoRoot()
     private val script = repoRoot.resolve("scripts/jdk-foreign-assert.sh").absolute().toString()
 
-    private fun run(vararg args: String): Triple<Int, String, String> {
-        val process = ProcessBuilder("bash", script, *args)
+    private fun run(vararg args: String): Triple<Int, String, String> = runScript(script, *args)
+
+    private fun runScript(scriptPath: String, vararg args: String): Triple<Int, String, String> {
+        val process = ProcessBuilder("bash", scriptPath, *args)
             .redirectErrorStream(false)
             .start()
         val stdout = process.inputStream.bufferedReader().readText()
         val stderr = process.errorStream.bufferedReader().readText()
         process.waitFor()
         return Triple(process.exitValue(), stdout, stderr)
+    }
+
+    /**
+     * A copy of the script inside a temporary repository root. The script
+     * reads the arm from `<repo root>/.corpus-cache`, so a copy under a
+     * scratch root is how a test controls the cache without touching the
+     * real one.
+     */
+    private fun scriptIn(scratchRoot: Path): String {
+        val scripts = scratchRoot.resolve("scripts")
+        Files.createDirectories(scripts)
+        val copy = scripts.resolve("jdk-foreign-assert.sh")
+        Files.copy(repoRoot.resolve("scripts/jdk-foreign-assert.sh"), copy)
+        return copy.absolute().toString()
     }
 
     @Test
@@ -455,20 +512,27 @@ class JdkForeignAssertScriptTest {
     }
 
     @Test
-    fun aMissingCacheIsRefusedWithoutReachingGradle() = withTempDir("jdk-assert-absent") { absent ->
-        val (code, _, stderr) = run("--no-fetch", "--cache-root", absent.toString())
+    fun aMissingCacheIsRefusedWithoutReachingGradle() = withTempDir("jdk-assert-absent") { scratch ->
+        val (code, _, stderr) = runScript(scriptIn(scratch), "--no-fetch")
         assertEquals(2, code, "a missing cache must be a refusal, not a gradle run")
         assertTrue("fetch-jdk-foreign.sh" in stderr, stderr)
         assertTrue("refusing" in stderr, stderr)
     }
 
     @Test
-    fun theSparseTreeIsWhatTheRunnerRequires() = withTempDir("jdk-assert-hollow") { cacheRoot ->
+    fun theSparseTreeIsWhatTheRunnerRequires() = withTempDir("jdk-assert-hollow") { scratch ->
         // A cache directory that exists but carries no foreign tree is the
         // shape a half-finished fetch leaves; the runner must not analyse it.
-        Files.createDirectories(cacheRoot.resolve("jdk-foreign"))
-        val (code, _, stderr) = run("--no-fetch", "--cache-root", cacheRoot.toString())
+        Files.createDirectories(scratch.resolve(".corpus-cache/jdk-foreign"))
+        val (code, _, stderr) = runScript(scriptIn(scratch), "--no-fetch")
         assertEquals(2, code)
         assertTrue("test/jdk/java/foreign" in stderr, stderr)
+    }
+
+    @Test
+    fun theCacheRootFlagIsGoneBecauseTheBenchIgnoredIt() {
+        val (code, _, stderr) = run("--cache-root", "/nonexistent")
+        assertEquals(2, code)
+        assertTrue("unknown argument '--cache-root'" in stderr, stderr)
     }
 }

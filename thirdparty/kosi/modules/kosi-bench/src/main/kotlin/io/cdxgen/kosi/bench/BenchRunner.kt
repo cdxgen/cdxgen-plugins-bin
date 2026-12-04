@@ -589,29 +589,7 @@ object BenchRunner {
                         // #9 — a degradation nobody can see is the one that
                         // ships). http4k's partial offline classpath trips
                         // an upstream Analysis API checker and lands here.
-                        val message = (t.message ?: t::class.simpleName ?: "error").take(200)
-                        FixtureResult(
-                            slug = entry.slug,
-                            tier = entry.tier,
-                            slot = slot.label,
-                            annotations = annotations.size,
-                            positives = annotations.count { !it.isNegative },
-                            negatives = annotations.count { it.isNegative },
-                            pass = 0,
-                            fail = annotations.count { !it.isNegative },
-                            xfail = 0,
-                            xpass = 0,
-                            positivesPassed = 0,
-                            positivesRecallDenominator = annotations.count { !it.isNegative },
-                            recall = 0.0,
-                            connectivity = 0.0,
-                            sliceCount = 0,
-                            integrityViolations = 0,
-                            wallMillis = 0,
-                            parseErrors = 0,
-                            digest = Digests.FixtureDigest(entry.slug, slot.label, emptyMap()),
-                            failures = listOf("analysis failed: $message"),
-                        )
+                        analysisFailureRow(entry, annotations, slot, t)
                     },
                 )
             }
@@ -626,6 +604,48 @@ object BenchRunner {
             peakRssBytes = PeakRss.bytes(),
         )
     }
+
+    /** Declaration kinds the parse reports for callables the lowering can reach. */
+    private val CALLABLE_KINDS = setOf("function", "method", "constructor")
+
+    /**
+     * The row a slot publishes when its analysis throws: a named failure,
+     * never a skipped slot. The row always counts as at least one failure,
+     * whatever the entry's annotations say, because an entry without
+     * annotations (the jdk-foreign arm) would otherwise report zero failed
+     * expectations for an analysis that never finished.
+     */
+    internal fun analysisFailureRow(
+        entry: CorpusEntry,
+        annotations: List<Annotation>,
+        slot: MatrixSlot,
+        t: Throwable,
+    ): FixtureResult {
+        val message = (t.message ?: t::class.simpleName ?: "error").take(200)
+        return FixtureResult(
+            slug = entry.slug,
+            tier = entry.tier,
+            slot = slot.label,
+            annotations = annotations.size,
+            positives = annotations.count { !it.isNegative },
+            negatives = annotations.count { it.isNegative },
+            pass = 0,
+            fail = annotations.count { !it.isNegative }.coerceAtLeast(1),
+            xfail = 0,
+            xpass = 0,
+            positivesPassed = 0,
+            positivesRecallDenominator = annotations.count { !it.isNegative },
+            recall = 0.0,
+            connectivity = 0.0,
+            sliceCount = 0,
+            integrityViolations = 0,
+            wallMillis = 0,
+            parseErrors = 0,
+            digest = Digests.FixtureDigest(entry.slug, slot.label, emptyMap()),
+            failures = listOf("analysis failed: $message"),
+        )
+    }
+
 
     private fun materialize(repoRoot: Path, entry: CorpusEntry, skipMissing: Boolean): Path? {
         if (entry.path != null) {
@@ -802,23 +822,32 @@ object BenchRunner {
         // jdk-foreign tier): an upstream tree that is clean by construction
         // carries no want-not annotations, so the gate reads the findings
         // directly and every HIGH-confidence one past the ceiling fails the
-        // row, named by rule id and file as a false-positive candidate.
-        val negativeControlFailures = entry.maxHighFindings
+        // row, named by rule id and file as a false-positive candidate. The
+        // ceiling belongs to the RESOLVED slot: only that backend lowers the
+        // KIR the memory-safety rules read, so a syntax slot of a multi-slot
+        // tier would fail on the lowering guard below every time.
+        val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
+        val negativeControlFailures = gateCeiling
             ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
-        // A gated entry whose run analysed no bodies passes its ceiling for
-        // no reason at all, so the row fails instead: the jdk-foreign arm
-        // must lower and analyse the tree before its zero can mean clean.
+        // A gated entry whose run lowered no bodies, or a small share of the
+        // callables the parse found, passes its ceiling for no reason, so the
+        // row fails instead. The memory-safety rules walk the lowered KIR
+        // functions (Java declarations never enter the KIR), so that is the
+        // count compared against the parsed callables.
+        val callablesParsed = report.declarations.count { it.kind in CALLABLE_KINDS }
         val vacuousNegativeControl =
             if (
-                entry.maxHighFindings != null &&
-                NegativeControlGate.measuredNothing(report.stats.functionsAnalysed)
+                gateCeiling != null &&
+                NegativeControlGate.measuredNothing(report.stats.functionsLowered, callablesParsed)
             ) {
                 failureDetails.add(
-                    "${entry.slug}/${slot.label}: the negative-control gate ran over zero analysed functions, " +
-                        "so the max_high_findings ceiling passes vacuously; configure the tier so the backend " +
-                        "lowers and analyses the tree's bodies before trusting its zero",
+                    "${entry.slug}/${slot.label}: the negative-control gate ran over " +
+                        "${report.stats.functionsLowered} lowered function(s) against $callablesParsed parsed " +
+                        "callable(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
+                        "rules read lowered KIR and Java declarations never enter it, so the tree needs " +
+                        "Java body lowering or Kotlin sources before its zero can mean clean",
                 )
                 1
             } else {
