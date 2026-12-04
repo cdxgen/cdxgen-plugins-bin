@@ -2230,15 +2230,28 @@ fn analyze_on_this_thread(
     // the payload has nothing on.
     if options.memory_safety {
         let registry = rusi_schema::memsafe::MemorySafetyRuleRegistry::builtin();
+        let before = report.memory_safety_findings.len();
         for finding in send_findings(&unsafe_impl_facts, &registry) {
-            let key = finding.dedup_key();
-            if !report
-                .memory_safety_findings
-                .iter()
-                .any(|existing| existing.dedup_key() == key)
-            {
+            // One impl is one site: a finding of the same rule on the same
+            // line, whatever its column, is the compiler's report of it.
+            let reported = report.memory_safety_findings.iter().any(|existing| {
+                existing.rule_id == finding.rule_id
+                    && existing.file == finding.file
+                    && existing.line == finding.line
+            });
+            if !reported {
                 report.memory_safety_findings.push(finding);
             }
+        }
+        if report.memory_safety_findings.len() != before {
+            report.memory_safety_findings.sort_by(|left, right| {
+                (&left.file, left.line, left.column, &left.rule_id).cmp(&(
+                    &right.file,
+                    right.line,
+                    right.column,
+                    &right.rule_id,
+                ))
+            });
         }
         extend_unique_security_signals(&mut report.security_signals, memory_api_signals);
     }
@@ -4651,18 +4664,14 @@ impl SourceCollector {
     /// The type text a receiver's root local carries, when the source wrote
     /// it: a parameter's type, or a `let` binding's type annotation. The
     /// stable backend has no inference beyond what the syntax spells out, so
-    /// a receiver whose type nothing wrote comes back `None`.
+    /// a receiver whose type nothing wrote comes back `None`. Only a bare
+    /// local (behind borrow, dereference or parentheses) and a chain of
+    /// pointer-preserving methods on one (`p.add(1).add(2)`) have the type of
+    /// that local; `self.buf` and `ptrs.len()` do not have the type of `self`
+    /// or `ptrs`.
     fn receiver_type_text(&self, receiver_text: Option<&str>) -> Option<String> {
-        let text = receiver_text?;
-        // The root is the first name the receiver expression names, with the
-        // borrow, dereference and `mut` wrappers off it: `&mut v`, `*ptr`
-        // and `self.buf` all read as their base.
-        let root = text
-            .trim_start_matches(['&', '*', '(', ' '])
-            .trim_start_matches("mut ")
-            .split(['.', ':', ')'])
-            .find(|segment| !segment.is_empty())
-            .map(|segment| segment.trim().to_string())?;
+        let expr = syn::parse_str::<Expr>(receiver_text?).ok()?;
+        let root = pointer_chain_root(&expr)?;
         let frame = self.current_function.as_ref()?;
         frame
             .param_type_texts
@@ -4676,7 +4685,15 @@ impl SourceCollector {
     /// matched. The compiler backend's memory-safety passes read the same
     /// call from MIR; the stable backend's record says only that a call
     /// spelled like an inventory API happened here.
-    fn record_memory_api_call(&mut self, call: &SimplifiedCall) {
+    /// `position` and `site_key` say where the call's own token is: a method
+    /// call chain shares one start across its calls, so the method name's
+    /// position is what tells `p.add(1).add(2)` apart.
+    fn record_memory_api_call(
+        &mut self,
+        call: &SimplifiedCall,
+        position: Position,
+        site_key: String,
+    ) {
         let receiver_type = self.receiver_type_text(call.receiver_text.as_deref());
         // The entry's data is copied out before the mutable borrows below:
         // the matcher's borrow of the inventory would otherwise hold across
@@ -4686,6 +4703,8 @@ impl SourceCollector {
                 &self.memory_apis,
                 &call.callee_text,
                 receiver_type.as_deref(),
+                call.method_name.is_some(),
+                &self.imports,
             ) else {
                 return;
             };
@@ -4696,8 +4715,7 @@ impl SourceCollector {
             )
         };
         let path = self.file_ctx.relative_file_path.clone();
-        let site = format!("{}:{}", call.position.line, call.position.column);
-        let id = self.path_dependent_id("signal", &[&path, "unsafe-api-call", &site]);
+        let id = self.path_dependent_id("signal", &[&path, "unsafe-api-call", &site_key]);
         let description = format!("unsafe standard-library API {} called", api_name);
         let mut properties = IndexMap::new();
         properties.insert("api".to_string(), api_name);
@@ -4716,7 +4734,7 @@ impl SourceCollector {
             package_path: self.file_ctx.package_path.clone(),
             purl: String::new(),
             file_path: path,
-            position: call.position.clone(),
+            position,
             cfg_gate: self.current_cfg_gate(),
             properties,
             expanded_from: call.expanded_from.clone(),
@@ -6126,7 +6144,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
         // An `unsafe impl` is the inventory the memory-safety SEND rule
         // reads; the stable backend records it as a signal so the analysis
         // sees it without the compiler backend's MIR.
-        if node.unsafety.is_some() {
+        if let Some(unsafety) = node.unsafety.as_ref() {
             let scope = format!(
                 "impl {}for {}",
                 trait_name
@@ -6158,6 +6176,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             if let Some(fact) = memsafe_stable::UnsafeImplFact::from_item_impl(
                 &self.file_ctx.relative_file_path,
                 node,
+                self.evidence_position(unsafety.span),
             ) {
                 self.unsafe_impl_facts.push(fact);
             }
@@ -6548,7 +6567,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
             qualified_trait_call: qualified_trait_call.clone(),
             expanded_from: expanded_from.clone(),
         };
-        self.record_memory_api_call(&call);
+        let (position, site_key) = (
+            call.position.clone(),
+            self.evidence_span_key(node.func.span()),
+        );
+        self.record_memory_api_call(&call, position, site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let args = node.args.iter().map(simple_expr).collect::<Vec<_>>();
             let expr = SimpleExpr::Call {
@@ -6629,7 +6652,8 @@ impl<'ast> Visit<'ast> for SourceCollector {
             qualified_trait_call: None,
             expanded_from: expanded_from.clone(),
         };
-        self.record_memory_api_call(&simplified);
+        let site_key = self.evidence_span_key(node.method.span());
+        self.record_memory_api_call(&simplified, method_position.clone(), site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let call = SimpleExpr::Call {
                 callee: callee_name.clone(),
@@ -8504,6 +8528,42 @@ pub(crate) fn position_from_span(file_path: &str, span: Span) -> Position {
         filename: file_path.to_string(),
         line: start.line,
         column: start.column + 1,
+    }
+}
+
+/// The local a chain of pointer-preserving calls starts from, looking through
+/// borrows, dereferences and parentheses: `p`, `&mut p`, `(*p).add(1)` and
+/// `p.add(1).add(2)` read as `p`. Any other expression has no single local
+/// whose type it shares.
+fn pointer_chain_root(expr: &Expr) -> Option<String> {
+    const POINTER_PRESERVING: &[&str] = &[
+        "add",
+        "sub",
+        "offset",
+        "wrapping_add",
+        "wrapping_sub",
+        "wrapping_offset",
+        "byte_add",
+        "byte_sub",
+        "byte_offset",
+        "cast_mut",
+        "cast_const",
+    ];
+    match expr {
+        Expr::Path(ExprPath {
+            qself: None, path, ..
+        }) => path.get_ident().map(ToString::to_string),
+        Expr::Reference(inner) => pointer_chain_root(&inner.expr),
+        Expr::Paren(inner) => pointer_chain_root(&inner.expr),
+        Expr::Unary(inner) if matches!(inner.op, syn::UnOp::Deref(_)) => {
+            pointer_chain_root(&inner.expr)
+        }
+        Expr::MethodCall(call)
+            if POINTER_PRESERVING.contains(&call.method.to_string().as_str()) =>
+        {
+            pointer_chain_root(&call.receiver)
+        }
+        _ => None,
     }
 }
 
