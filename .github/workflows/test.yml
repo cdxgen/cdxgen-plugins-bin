@@ -422,6 +422,64 @@ jobs:
           thirdparty/kosi/build/kosi-darwin-arm64*
         if-no-files-found: error
         retention-days: 1
+  rusi_memsafe_gate:
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Use Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      with:
+        node-version: 26.13.0
+    - name: Install Rust toolchains
+      run: |
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi
+        # The memory-safety command resolves the `auto` toolchain to nightly
+        # when it is installed, and the embedded wrapper build needs the
+        # rustc-dev and rust-src components on that toolchain. Without them
+        # the backend reports itself unsupported, the command degrades to zero
+        # findings and the gate fails for the wrong reason.
+        rustup toolchain install nightly --profile minimal --component rustc-dev --component rust-src
+    - name: Build the rusi CLI
+      run: |
+        cd thirdparty/rusi
+        cargo build -p rusi-cli
+    - name: Build the manifest from the fixture markers
+      run: |
+        node scripts/memsafe/scan-markers.js --root thirdparty/rusi/fixtures --lang rust --out /tmp/memsafe-manifest.json
+    - name: Scan the hand-written fixtures
+      run: |
+        cd thirdparty/rusi
+        for fixture in memsafe-send memsafe-trust memsafe-panic memsafe-sys; do
+          ./target/debug/rusi memory-safety --dir fixtures/$fixture --format json --out "/tmp/findings-$fixture.json"
+          ./target/debug/rusi memory-safety --dir fixtures/$fixture --format sarif --out "/tmp/findings-$fixture.sarif"
+        done
+    - name: Score the findings against the manifest
+      run: |
+        node - <<'NODE'
+        const { readFileSync, writeFileSync } = require("node:fs");
+        const fixtures = ["memsafe-send", "memsafe-trust", "memsafe-panic", "memsafe-sys"];
+        const merged = [];
+        for (const fixture of fixtures) {
+          for (const finding of JSON.parse(readFileSync(`/tmp/findings-${fixture}.json`, "utf8"))) {
+            finding.file = `${fixture}/${finding.file}`;
+            merged.push(finding);
+          }
+        }
+        writeFileSync("/tmp/findings-all.json", JSON.stringify(merged, null, 1));
+        NODE
+        node scripts/memsafe/score.js /tmp/findings-all.json --manifest /tmp/memsafe-manifest.json --min-recall 1.0 --min-precision 1.0
+    - name: Validate the emitted findings and SARIF
+      run: |
+        node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json
+        node scripts/memsafe/validate.js sarif /tmp/findings-memsafe-trust.sarif
   pkg:
     needs:
     - rusi_linux_prebuild

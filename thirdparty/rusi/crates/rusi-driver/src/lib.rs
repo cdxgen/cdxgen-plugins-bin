@@ -47,6 +47,13 @@ pub struct DriverOptions {
     /// cleared and rebuilt, and no payloads are read or stored. Set by
     /// `--no-cache`, or by a non-empty `RUSI_NO_CACHE`.
     pub no_cache: bool,
+    /// Run the compiler backend's memory-safety fact passes and rules. The
+    /// findings land on the report's `memory_safety_findings`. Set by the
+    /// `memory-safety` command.
+    pub memory_safety: bool,
+    /// The `--memory-api-config` file: adds or replaces unsafe API
+    /// inventory entries by name.
+    pub memory_api_config: Option<String>,
 }
 
 impl DriverOptions {
@@ -60,6 +67,11 @@ impl DriverOptions {
             debug: options.debug,
             max_call_candidates: options.max_call_candidates,
             no_cache: options.no_cache,
+            memory_safety: options.memory_safety,
+            memory_api_config: options
+                .memory_api_config
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
         }
     }
 }
@@ -115,6 +127,10 @@ pub struct DriverProtocolPayload {
     pub crypto: Option<CryptoEvidence>,
     pub call_graph: Option<CallGraph>,
     pub data_flow: Option<DataFlowEvidence>,
+    /// The memory-safety findings of the run. Absent on envelopes written
+    /// before the field existed.
+    #[serde(default)]
+    pub memory_safety_findings: Vec<rusi_schema::memsafe::MemorySafetyFinding>,
     /// Work counters the wrapper's data-flow passes measured, summed over the
     /// crate artifacts. `None` when the wrapper predates the counters.
     #[serde(default)]
@@ -150,6 +166,7 @@ impl DriverProtocolEnvelope {
             crypto: self.payload.crypto,
             call_graph: self.payload.call_graph,
             data_flow: self.payload.data_flow,
+            memory_safety_findings: self.payload.memory_safety_findings,
             work_counts: self.payload.work_counts,
         }
     }
@@ -272,6 +289,7 @@ fn run_driver_on_this_thread(options: &DriverOptions) -> Result<DriverProtocolEn
                 merge_crypto_evidence(&mut payload.crypto, evidence.crypto);
                 payload.call_graph = evidence.call_graph;
                 payload.data_flow = evidence.data_flow;
+                payload.memory_safety_findings = evidence.memory_safety_findings;
                 payload.work_counts = evidence.work_counts;
                 payload.diagnostics.extend(evidence.diagnostics);
                 payload.diagnostics.push(Diagnostic {
@@ -723,6 +741,31 @@ fn capture_command_output(binary: &str, args: &[&str]) -> String {
     Command::new(binary)
         .args(args)
         .output()
+        .or_else(|error| {
+            // Portable installs put rustup and cargo in the user's cargo
+            // home without adding it to PATH, which non-interactive
+            // sessions do not read. A bare lookup that fails for one of
+            // the two tool binaries falls back to that home.
+            let looks_like_tool = binary == "rustup" || binary == "cargo";
+            let not_found = error.kind() == std::io::ErrorKind::NotFound;
+            if !(looks_like_tool && not_found) {
+                return Err(error);
+            }
+            let home = std::env::var_os("CARGO_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|home| {
+                            std::path::PathBuf::from(home).join(".cargo")
+                        })
+                });
+            match home {
+                Some(dir) => Command::new(dir.join("bin").join(binary))
+                    .args(args)
+                    .output(),
+                None => Err(error),
+            }
+        })
         .ok()
         .and_then(|output| {
             if output.status.success() {
@@ -772,6 +815,13 @@ const EMBEDDED_WRAPPER_FILES: &[(&str, &str)] = &[
         "crates/rusi-rustc-wrapper/src/macro_origin.rs",
         include_str!("../../rusi-rustc-wrapper/src/macro_origin.rs"),
     ),
+    // The memory-safety fact passes and rules; declared as a module by the
+    // wrapper's main.rs, so leaving it out makes a wrapper built from the
+    // embedded sources fail with a missing module.
+    (
+        "crates/rusi-rustc-wrapper/src/memory_safety.rs",
+        include_str!("../../rusi-rustc-wrapper/src/memory_safety.rs"),
+    ),
     (
         "crates/rusi-schema/Cargo.toml",
         include_str!("../../rusi-schema/Cargo.toml"),
@@ -783,6 +833,20 @@ const EMBEDDED_WRAPPER_FILES: &[(&str, &str)] = &[
     (
         "crates/rusi-schema/src/fixpoint.rs",
         include_str!("../../rusi-schema/src/fixpoint.rs"),
+    ),
+    // The memory-safety finding model, which the schema's lib.rs declares
+    // as a module, and the two data files it compiles in.
+    (
+        "crates/rusi-schema/src/memsafe.rs",
+        include_str!("../../rusi-schema/src/memsafe.rs"),
+    ),
+    (
+        "crates/rusi-schema/src/memory-apis.json",
+        include_str!("../../rusi-schema/src/memory-apis.json"),
+    ),
+    (
+        "crates/rusi-schema/src/memsafe-rules.json",
+        include_str!("../../rusi-schema/src/memsafe-rules.json"),
     ),
 ];
 
@@ -1094,8 +1158,8 @@ fn collect_embedded_compiler_evidence(
     // wrapper's own artifacts, not stored payloads, so the directory is
     // cleared for a full rebuild either way.
     let settings = format!(
-        "mode={}\nmax_call_candidates={}\n",
-        options.data_flow_mode, options.max_call_candidates
+        "mode={}\nmax_call_candidates={}\nmemory_safety={}\n",
+        options.data_flow_mode, options.max_call_candidates, options.memory_safety
     );
     let settings_marker = build_target_dir.join(".rusi-build-settings");
     let recorded = format!("{settings}wrapper={wrapper_hash}\n");
@@ -1309,6 +1373,14 @@ fn run_embedded_cargo_check(
     command.env("RUSI_EMIT_DIR", emit_dir);
     command.env("RUSI_ANALYSIS_ROOT", analysis_root);
     command.env("RUSI_DATA_FLOW_MODE", &options.data_flow_mode);
+    // The memory-safety fact passes run only when the command asked for
+    // them; the config path adds or replaces inventory entries by name.
+    if options.memory_safety {
+        command.env("RUSI_MEMORY_SAFETY", "1");
+        if let Some(config) = &options.memory_api_config {
+            command.env("RUSI_MEMORY_API_CONFIG", config);
+        }
+    }
     command.env(
         "RUSI_MAX_CALL_CANDIDATES",
         options.max_call_candidates.to_string(),
@@ -1564,6 +1636,10 @@ struct CompilerEvidenceMerger {
     declaration_ids: HashSet<String>,
     usage_ids: HashSet<String>,
     signal_ids: HashSet<String>,
+    /// The dedup keys of the merged memory-safety findings: site and rule,
+    /// the plan's dedup key, so the same site found in two units reports
+    /// once.
+    memory_safety_keys: HashSet<String>,
     crypto: CryptoDedup,
     file_index: HashMap<String, usize>,
     file_dedup: Vec<FileDedup>,
@@ -1610,6 +1686,7 @@ impl CompilerEvidenceMerger {
             crypto,
             call_graph,
             data_flow,
+            memory_safety_findings,
             work_counts,
         } = artifact;
 
@@ -1644,6 +1721,12 @@ impl CompilerEvidenceMerger {
             |item| item.id.clone(),
         );
         merge_crypto_indexed(&mut self.evidence.crypto, crypto, &mut self.crypto);
+        insert_unique_by(
+            &mut self.evidence.memory_safety_findings,
+            &mut self.memory_safety_keys,
+            memory_safety_findings,
+            |finding| finding.dedup_key(),
+        );
         self.merge_call_graph(call_graph);
         self.merge_data_flow(data_flow);
         if let Some(counts) = work_counts {
@@ -3481,6 +3564,8 @@ mod tests {
             debug: false,
             no_cache: false,
             all_platforms: false,
+            memory_safety: true,
+            memory_api_config: None,
         };
         let driver_options = DriverOptions::from_analyze_options(&options);
         assert_eq!(driver_options.analysis_root, options.dir);
@@ -3488,12 +3573,16 @@ mod tests {
         assert_eq!(driver_options.data_flow_mode, "security");
         assert!(driver_options.include_tests);
         assert_eq!(driver_options.rustc_toolchain, "auto");
+        assert!(driver_options.memory_safety);
+        assert!(driver_options.memory_api_config.is_none());
     }
 
     #[test]
     fn driver_protocol_round_trips_via_json() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -3519,6 +3608,8 @@ mod tests {
     fn capability_detection_produces_consistent_invariants() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("expanded-packs-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -3565,6 +3656,8 @@ mod tests {
     fn stable_toolchain_is_gated_on_components_not_on_the_channel_name() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -3676,6 +3769,8 @@ mod tests {
 
     fn driver_options(root: &Path, data_flow_mode: &str, no_cache: bool) -> DriverOptions {
         DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: root.to_path_buf(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: data_flow_mode.to_string(),
@@ -4034,6 +4129,8 @@ mod tests {
     fn driver_collects_real_compiler_evidence_when_embedded_backend_is_available() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4095,6 +4192,8 @@ mod tests {
     fn driver_survives_const_contexts_in_compiler_backend() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("const-context-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4155,6 +4254,8 @@ mod tests {
     fn compiler_backend_call_graph_is_deterministic_for_dyn_dispatch() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("dyn-dispatch-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4210,6 +4311,8 @@ mod tests {
     fn driver_collects_native_interop_evidence() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("ffi-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4247,6 +4350,8 @@ mod tests {
         // syn-level scan still flags them.
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("runtime-symbol-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4295,6 +4400,8 @@ mod tests {
         // the leaves' own positions, and never the braces themselves.
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("use-tree-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4362,6 +4469,8 @@ mod tests {
     fn driver_resolves_dyn_dispatch_candidate_sets() {
         let _guard = test_guard();
         let envelope = run_driver(&DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("dyn-dispatch-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4409,6 +4518,8 @@ mod tests {
     fn driver_collects_async_closure_and_crypto_evidence() {
         let _guard = test_guard();
         let envelope = run_driver(&DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("async-crypto-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4479,6 +4590,8 @@ mod tests {
     fn driver_tracks_generic_specialization_and_edge_precision_metadata() {
         let _guard = test_guard();
         let envelope = run_driver(&DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("generic-specialization-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4609,6 +4722,8 @@ mod tests {
     fn compiler_backend_takes_deeply_nested_expressions() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("deep-nesting-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4654,6 +4769,8 @@ mod tests {
     fn compiler_backend_follows_every_flow_in_fixpoint_flow_app() {
         let _guard = test_guard();
         let options = DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("fixpoint-flow-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4810,6 +4927,8 @@ mod tests {
     fn driver_materializes_projection_and_field_write_summaries() {
         let _guard = test_guard();
         let envelope = run_driver(&DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("projection-flow-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -4968,6 +5087,8 @@ mod tests {
     fn driver_reconstructs_async_logical_edges_and_semantic_models() {
         let _guard = test_guard();
         let envelope = run_driver(&DriverOptions {
+            memory_safety: false,
+            memory_api_config: None,
             analysis_root: fixture_path("async-semantic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -6363,5 +6484,33 @@ mod native_lint_signal_tests {
         .collect();
         let unique: std::collections::HashSet<&String> = ids.iter().collect();
         assert_eq!(ids.len(), unique.len(), "duplicate signal ids: {ids:?}");
+    }
+}
+
+/// Every source file the wrapper compiles must be on the embedded list,
+/// or the driver materializes and builds a stale tree on the analysing
+/// machine. The wrapper sources only exist in the plugins repository
+/// checkout; elsewhere the test steps aside.
+#[test]
+fn embedded_wrapper_files_cover_every_wrapper_source() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rusi-rustc-wrapper/src");
+    let Ok(entries) = std::fs::read_dir(&src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("file name");
+        assert!(
+            EMBEDDED_WRAPPER_FILES
+                .iter()
+                .any(|(embedded, _)| embedded.ends_with(name)),
+            "{name} is missing from EMBEDDED_WRAPPER_FILES, so the driver would build the wrapper without it"
+        );
     }
 }

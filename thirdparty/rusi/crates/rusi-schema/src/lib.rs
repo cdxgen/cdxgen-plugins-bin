@@ -1,4 +1,5 @@
 pub mod fixpoint;
+pub mod memsafe;
 
 use std::ops::Range;
 use std::path::Path;
@@ -904,6 +905,12 @@ pub struct CompilerEvidence {
     pub crypto: Option<CryptoEvidence>,
     pub call_graph: Option<CallGraph>,
     pub data_flow: Option<DataFlowEvidence>,
+    /// The memory-safety findings this crate's analysis produced, in the
+    /// shared contract (`rusi_schema::memsafe`). Skipped when empty so
+    /// artifacts written before the field existed stay compatible in both
+    /// directions, and so a run with no findings writes none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_safety_findings: Vec<memsafe::MemorySafetyFinding>,
     /// Work counters the wrapper measured while collecting this crate, which
     /// the driver merges into the `--stats-json` document. Optional so an
     /// artifact written before the counters existed still parses.
@@ -937,6 +944,11 @@ pub struct Stats {
     pub crypto_component_count: usize,
     pub crypto_material_count: usize,
     pub crypto_finding_count: usize,
+    /// How many memory-safety findings the run produced. Present on every
+    /// report written since the field existed; reports written before it
+    /// default to zero on read.
+    #[serde(default)]
+    pub memory_safety_finding_count: usize,
     pub call_graph_node_count: usize,
     pub call_graph_edge_count: usize,
     pub data_flow_node_count: usize,
@@ -962,6 +974,11 @@ pub struct Report {
     pub crypto: Option<CryptoEvidence>,
     pub call_graph: Option<CallGraph>,
     pub data_flow: Option<DataFlowEvidence>,
+    /// The memory-safety findings of the run, in the shared contract. A run
+    /// with no findings writes none, so consumers of older reports keep
+    /// working.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_safety_findings: Vec<memsafe::MemorySafetyFinding>,
     #[serde(default)]
     pub api_endpoints: Vec<ApiEndpoint>,
     pub diagnostics: Vec<Diagnostic>,

@@ -21,6 +21,7 @@ use rusi_schema::fixpoint::{
     Dependents, MinRankWorklist, TrackedIndexReads, callee_first_order, join_map, join_set,
     weak_topological_order,
 };
+use rusi_schema::memsafe::{MemoryApiInventory, MemorySafetyRuleRegistry};
 use rusi_schema::{
     CallGraph, CallGraphEdge, CallGraphNode, CompilerEvidence, CryptoComponent, CryptoEvidence,
     CryptoFinding, CryptoLibrary, CryptoMaterial, DataFlowEdge, DataFlowEvidence,
@@ -57,6 +58,7 @@ use rustc_middle::ty::{self, AssocContainer, Ty, TyCtxt};
 use rustc_span::{FileName, Span};
 
 mod macro_origin;
+mod memory_safety;
 
 // rustc_private shims. The wrapper builds against a window of compiler
 // versions (the pinned stable through current nightly), so these paper over
@@ -417,6 +419,9 @@ struct EmbeddedCollector {
     callsites: HashMap<CallsiteKey, ResolvedCall>,
     hir_calls: Vec<HirCallRecord>,
     functions: Vec<MirFunction>,
+    /// The `unsafe impl` and unsafe trait facts the item pass collected,
+    /// which the memory-safety SEND rule reads.
+    unsafe_impls: Vec<memory_safety::UnsafeImplFact>,
 }
 
 impl EmbeddedCollector {
@@ -508,6 +513,48 @@ impl EmbeddedCollector {
         );
         self.diagnostics.extend(call_graph_diagnostics);
         self.diagnostics.extend(flow_diagnostics);
+        // The memory-safety mode runs only when the driver asked for it: the
+        // fact passes walk every MIR body, and a run that wants none of
+        // their findings should pay none of that.
+        let mut memory_safety_findings = Vec::new();
+        if std::env::var("RUSI_MEMORY_SAFETY").ok().as_deref() == Some("1") {
+            let inventory = match std::env::var("RUSI_MEMORY_API_CONFIG") {
+                Ok(path) if !path.is_empty() => {
+                    MemoryApiInventory::with_config_file(Path::new(&path)).unwrap_or_else(|error| {
+                        debug_log(
+                            self.debug,
+                            format_args!("pass=memory-safety-config-error error={error}"),
+                        );
+                        MemoryApiInventory::builtin()
+                    })
+                }
+                _ => MemoryApiInventory::builtin(),
+            };
+            let registry = MemorySafetyRuleRegistry::builtin();
+            let has_spawn_calls = self.functions.iter().any(|function| {
+                function.blocks.iter().any(|block| {
+                    block.ops.iter().any(|op| {
+                        matches!(op, MirOp::Call(call) if call.callee_display.contains("::spawn"))
+                    })
+                })
+            });
+            let run = memory_safety::run(
+                &self.functions,
+                &self.unsafe_impls,
+                &inventory,
+                &registry,
+                has_spawn_calls,
+            );
+            memory_safety_findings = run.findings;
+            debug_log(
+                self.debug,
+                format_args!(
+                    "pass=memory-safety crate={} findings={}",
+                    self.crate_name,
+                    memory_safety_findings.len()
+                ),
+            );
+        }
         self.diagnostics.sort_by(|l, r| l.message.cmp(&r.message));
 
         CompilerEvidence {
@@ -528,6 +575,7 @@ impl EmbeddedCollector {
             },
             call_graph: Some(call_graph),
             data_flow: Some(data_flow),
+            memory_safety_findings,
             work_counts: Some(wrapper_work_counts()),
         }
     }
@@ -557,8 +605,11 @@ impl EmbeddedCollector {
                 ItemKind::Union(..) => {
                     self.push_decl(tcx, item.owner_id.def_id, "union", None)?;
                 }
-                ItemKind::Trait { .. } => {
+                ItemKind::Trait { safety, .. } => {
                     self.push_decl(tcx, item.owner_id.def_id, "trait", None)?;
+                    if safety == rustc_hir::Safety::Unsafe {
+                        self.push_unsafe_trait_definition(tcx, item.span, item.owner_id.def_id);
+                    }
                 }
                 ItemKind::Mod(..) => {
                     self.push_decl(tcx, item.owner_id.def_id, "module", None)?;
@@ -581,6 +632,28 @@ impl EmbeddedCollector {
                         .insert(item.owner_id.def_id, declaration.id.clone());
                 }
                 ItemKind::ForeignMod { .. } => {}
+                // `unsafe impl` and unsafe trait definitions are the
+                // inventory the memory-safety SEND rule reads, and the
+                // `unsafe-code` signals that keep them visible next to the
+                // unsafe functions and blocks the other arms record.
+                ItemKind::Impl(impl_data) => {
+                    // Only a trait impl can be unsafe; the header carries
+                    // the safety the syntax wrote and the trait path.
+                    let (is_unsafe, trait_def_id) = match impl_data.of_trait {
+                        Some(header) => (
+                            header.safety == rustc_hir::Safety::Unsafe,
+                            header.trait_ref.trait_def_id(),
+                        ),
+                        None => (false, None),
+                    };
+                    self.push_unsafe_impl_fact(
+                        tcx,
+                        item.span,
+                        item.owner_id.def_id,
+                        is_unsafe,
+                        trait_def_id,
+                    );
+                }
                 _ => {}
             }
         }
@@ -726,14 +799,16 @@ impl EmbeddedCollector {
                 closures: &closure_candidates,
                 function_ids: &self.function_ids,
             };
-            self.functions.push(MirFunction::from_mir(
+            let mut function = MirFunction::from_mir(
                 tcx,
                 &self.package,
                 declaration,
                 body,
                 &resolutions,
                 &self.analysis_root,
-            ));
+            );
+            function.type_params = type_param_names(tcx, owner);
+            self.functions.push(function);
         }
         Ok(())
     }
@@ -1112,6 +1187,135 @@ impl EmbeddedCollector {
         }) {
             file.imports.push(import);
         }
+    }
+
+    /// The clauses one item declares. The predicates query renamed twice
+    /// inside the supported window, so each shape hangs off its own cfg
+    /// (`build.rs` probes which one the toolchain has).
+    #[cfg(rusi_rustc_clauses_query)]
+    fn item_trait_clause_pairs(&self, tcx: TyCtxt<'_>, owner: DefId) -> Vec<(String, String)> {
+        let clauses = tcx.explicit_clauses_of(owner);
+        clauses
+            .clauses
+            .iter()
+            .filter_map(|(clause, _)| {
+                let ty::ClauseKind::Trait(predicate) = clause.kind().skip_binder() else {
+                    return None;
+                };
+                Some((predicate.self_ty().to_string(), def_path(tcx, predicate.def_id())))
+            })
+            .collect()
+    }
+
+    #[cfg(not(rusi_rustc_clauses_query))]
+    fn item_trait_clause_pairs(&self, tcx: TyCtxt<'_>, owner: DefId) -> Vec<(String, String)> {
+        let predicates = tcx.predicates_of(owner);
+        predicates
+            .predicates
+            .iter()
+            .filter_map(|(clause, _)| {
+                let ty::ClauseKind::Trait(predicate) = clause.kind().skip_binder() else {
+                    return None;
+                };
+                Some((predicate.self_ty().to_string(), def_path(tcx, predicate.def_id())))
+            })
+            .collect()
+    }
+
+    /// Record one `unsafe impl` and, when it implements `Send` or `Sync`,
+    /// name the type parameters nothing bounds. A safe impl of `Send` or
+    /// `Sync` is recorded too: it is a promise a reviewer reads, but only
+    /// the unsafe ones become `unsafe-code` signals.
+    fn push_unsafe_impl_fact(
+        &mut self,
+        tcx: TyCtxt<'_>,
+        span: Span,
+        def_id: LocalDefId,
+        is_unsafe: bool,
+        trait_def_id: Option<DefId>,
+    ) {
+        let owner = def_id.to_def_id();
+        let trait_path = trait_def_id.map(|trait_id| def_path(tcx, trait_id));
+        let site = span_site(tcx, &self.analysis_root, span);
+        let self_type = type_of_identity_string(tcx, owner);
+        let type_params: Vec<String> = tcx
+            .generics_of(owner)
+            .own_params
+            .iter()
+            .filter(|param| matches!(param.kind, ty::GenericParamDefKind::Type { .. }))
+            .map(|param| param.name.to_string())
+            .collect();
+        // The trait clauses of the impl: one whose trait is `Send` or
+        // `Sync` and whose self type spells a parameter bounds that
+        // parameter. A clause naming no parameter of this impl (a bound on
+        // an associated type, say) bounds nothing here.
+        let mut unbounded = type_params.clone();
+        for (self_ty, clause_trait) in self.item_trait_clause_pairs(tcx, owner) {
+            if !clause_trait.ends_with("Send") && !clause_trait.ends_with("Sync") {
+                continue;
+            }
+            unbounded.retain(|param| !self_ty.contains(param));
+        }
+        if is_unsafe {
+            let symbol = def_path(tcx, owner);
+            self.security_signals.push(SecuritySignal {
+                cfg_gate: None,
+                properties: IndexMap::new(),
+                id: stable_id("signal", &[&symbol, "unsafe-impl"]),
+                category: "unsafe-code".to_string(),
+                severity: "medium".to_string(),
+                confidence: "high".to_string(),
+                description: match &trait_path {
+                    Some(path) => format!("unsafe impl of {path} detected"),
+                    None => "unsafe inherent impl detected".to_string(),
+                },
+                package_path: self.package.clone(),
+                purl: String::new(),
+                file_path: site.file_path.clone(),
+                position: site.position.clone(),
+                expanded_from: site.expanded_from.clone(),
+            });
+        }
+        self.unsafe_impls.push(memory_safety::UnsafeImplFact {
+            file: site.file_path,
+            line: site.position.line,
+            column: site.position.column,
+            self_type,
+            trait_path,
+            type_params,
+            unbounded_params: unbounded,
+            is_trait_definition: false,
+        });
+    }
+
+    /// Record one unsafe trait definition as inventory.
+    fn push_unsafe_trait_definition(&mut self, tcx: TyCtxt<'_>, span: Span, def_id: LocalDefId) {
+        let site = span_site(tcx, &self.analysis_root, span);
+        let symbol = def_path(tcx, def_id.to_def_id());
+        self.security_signals.push(SecuritySignal {
+            cfg_gate: None,
+            properties: IndexMap::new(),
+            id: stable_id("signal", &[&symbol, "unsafe-trait"]),
+            category: "unsafe-code".to_string(),
+            severity: "medium".to_string(),
+            confidence: "high".to_string(),
+            description: format!("unsafe trait {symbol} detected"),
+            package_path: self.package.clone(),
+            purl: String::new(),
+            file_path: site.file_path.clone(),
+            position: site.position.clone(),
+            expanded_from: site.expanded_from.clone(),
+        });
+        self.unsafe_impls.push(memory_safety::UnsafeImplFact {
+            file: site.file_path,
+            line: site.position.line,
+            column: site.position.column,
+            self_type: symbol,
+            trait_path: None,
+            type_params: Vec::new(),
+            unbounded_params: Vec::new(),
+            is_trait_definition: true,
+        });
     }
 
     fn push_decl(
@@ -1854,6 +2058,34 @@ struct MirFunction {
     param_types: Vec<String>,
     return_type: String,
     blocks: Vec<MirBlock>,
+    /// The enclosing function's own type parameters, which the
+    /// memory-safety untrusted-call pass reads: a trait method on one of
+    /// these is a call the implementor of the parameter controls.
+    type_params: Vec<String>,
+}
+
+/// The self type of an impl or type, printed with its parameters named.
+/// `EarlyBinder::instantiate_identity` began returning `Unnormalized`, so
+/// the newer shape unwraps it first.
+#[cfg(rusi_rustc_unnormalized_binder)]
+fn type_of_identity_string(tcx: TyCtxt<'_>, owner: DefId) -> String {
+    tcx.type_of(owner).instantiate_identity().skip_normalization().to_string()
+}
+
+#[cfg(not(rusi_rustc_unnormalized_binder))]
+fn type_of_identity_string(tcx: TyCtxt<'_>, owner: DefId) -> String {
+    tcx.type_of(owner).instantiate_identity().to_string()
+}
+
+/// The names of the type parameters one owner's generics declare.
+fn type_param_names(tcx: TyCtxt<'_>, owner: LocalDefId) -> Vec<String> {
+    let generics = tcx.generics_of(owner.to_def_id());
+    generics
+        .own_params
+        .iter()
+        .filter(|param| matches!(param.kind, ty::GenericParamDefKind::Type { .. }))
+        .map(|param| param.name.to_string())
+        .collect()
 }
 
 /// What MIR lowering resolves one body's calls against.
@@ -1918,6 +2150,7 @@ impl MirFunction {
             param_types,
             return_type: body.local_decls[mir::RETURN_PLACE].ty.to_string(),
             blocks,
+            type_params: Vec::new(),
         }
     }
 }
@@ -1928,6 +2161,25 @@ struct MirBlock {
     ops: Vec<MirOp>,
     successors: Vec<String>,
     returns: bool,
+    /// The cleanup blocks this block's terminator unwinds into, when it
+    /// has unwind edges at all. The memory-safety passes read them as the
+    /// drop path of a panic at this block.
+    unwind_targets: Vec<String>,
+    /// The `Drop` terminators of this block: the dropped place and whether
+    /// its type needs drop.
+    drops: Vec<DropRecord>,
+    /// The place a `SwitchInt` switches on, when it switches on a place at
+    /// all: the guard pass reads the comparison that produced it.
+    switch_value: Option<PlacePath>,
+    /// The terminator is an `Assert` whose unwind edge leads to a cleanup
+    /// block: a bounds check or overflow check that can panic.
+    assert_with_cleanup: bool,
+}
+
+/// One `Drop` terminator. MIR emits it only for types that need drop.
+#[derive(Debug, Clone)]
+struct DropRecord {
+    place: PlacePath,
 }
 
 impl MirBlock {
@@ -1941,12 +2193,16 @@ impl MirBlock {
         analysis_root: &Path,
     ) -> Self {
         let mut ops = Vec::new();
+        let mut drops = Vec::new();
+        let mut unwind_targets = Vec::new();
+        let mut switch_value = None;
+        let mut assert_with_cleanup = false;
         for statement in &data.statements {
             match &statement.kind {
                 StatementKind::Assign(assign) => {
                     let (place, rvalue) = &**assign;
                     if let Some(action) =
-                        AssignAction::from_rvalue(body, debug_names, place, rvalue)
+                        AssignAction::from_rvalue(tcx, body, debug_names, place, rvalue)
                     {
                         ops.push(MirOp::Assign(action));
                     }
@@ -1958,6 +2214,7 @@ impl MirBlock {
                     place,
                     variant_index,
                 } => {
+                    let dest_ty = body.local_decls[place.local].ty;
                     ops.push(MirOp::Assign(AssignAction {
                         dest: place_to_path(debug_names, **place),
                         sources: Vec::new(),
@@ -1968,6 +2225,9 @@ impl MirBlock {
                             )),
                             Vec::new(),
                         )],
+                        binop: None,
+                        dest_type: Some(dest_ty.to_string()),
+                        dest_needs_drop: dest_ty.needs_drop(tcx, ty::TypingEnv::fully_monomorphized()),
                     }));
                 }
                 _ => {}
@@ -1976,16 +2236,51 @@ impl MirBlock {
         let mut successors = Vec::new();
         let mut returns = false;
         if let Some(terminator) = block_terminator(data) {
+            if std::env::var_os("RUSI_DEBUG").is_some() {
+                let kind_name = match &terminator.kind {
+                    TerminatorKind::Assert { unwind, .. } => format!("Assert(unwind={:?})", unwind),
+                    TerminatorKind::Call { unwind, .. } => format!("Call(unwind={:?})", unwind),
+                    TerminatorKind::Drop { unwind, .. } => format!("Drop(unwind={:?})", unwind),
+                    TerminatorKind::SwitchInt { .. } => "SwitchInt".to_string(),
+                    TerminatorKind::Return => "Return".to_string(),
+                    TerminatorKind::Goto { .. } => "Goto".to_string(),
+                    _ => "other".to_string(),
+                };
+                eprintln!("rusi debug: pass=ms-term block={} {kind_name}", label_for(bb));
+            }
             match &terminator.kind {
                 TerminatorKind::Return => returns = true,
                 // Rust 1.101 added `loop_hint_attrs`; `..` keeps the pattern
                 // valid on both shapes.
                 TerminatorKind::Goto { target, .. } => successors.push(label_for(*target)),
-                TerminatorKind::SwitchInt { targets, .. } => {
+                TerminatorKind::SwitchInt { discr, targets, .. } => {
+                    if let Operand::Copy(place) | Operand::Move(place) = discr {
+                        switch_value = Some(place_to_path(debug_names, *place));
+                    }
                     successors.extend(targets.all_targets().iter().map(|bb| label_for(*bb)));
                 }
-                TerminatorKind::Drop { target, unwind, .. }
-                | TerminatorKind::Assert { target, unwind, .. } => {
+                TerminatorKind::Drop {
+                    place, target, unwind, ..
+                } => {
+                    drops.push(DropRecord {
+                        place: place_to_path(debug_names, *place),
+                    });
+                    successors.push(label_for(*target));
+                    push_unwind_successor(unwind, &mut successors);
+                }
+                TerminatorKind::Assert { target, unwind, .. } => {
+                    // A bounds or overflow check can panic. Recent rustc
+                    // leaves the panic edge implicit (`UnwindAction::
+                    // Continue`) unless unwinding must run drops, so both
+                    // shapes count. The same reads for a call whose unwind
+                    // edge is a cleanup block: the compiler only adds one
+                    // when the call can panic and locals need dropping.
+                    if matches!(
+                        unwind,
+                        UnwindAction::Cleanup(_) | UnwindAction::Continue
+                    ) {
+                        assert_with_cleanup = true;
+                    }
                     successors.push(label_for(*target));
                     push_unwind_successor(unwind, &mut successors);
                 }
@@ -2060,6 +2355,7 @@ impl MirBlock {
                     // dependency's expansion names it via `viaMacro`, and a
                     // call inside a workspace macro's expansion carries the
                     // macro as its origin.
+                    let site = span_site(tcx, analysis_root, *fn_span);
                     let origin = macro_origin::expansion_origin(tcx, analysis_root, *fn_span);
                     ops.push(MirOp::Call(Box::new(MirCall {
                         dest: place_to_path(debug_names, *destination),
@@ -2083,6 +2379,7 @@ impl MirBlock {
                         operand_display: unresolved_display,
                         expanded_from: origin.expanded_from,
                         via_macro: origin.via_macro,
+                        position: Some(site.position),
                         args: args
                             .iter()
                             .map(|arg| CallArg::from_operand(body, debug_names, arg.node.clone()))
@@ -2098,11 +2395,18 @@ impl MirBlock {
         }
         successors.sort();
         successors.dedup();
+        unwind_targets.extend(successors.iter().cloned());
+        unwind_targets.sort();
+        unwind_targets.dedup();
         Self {
             label: label_for(bb),
             ops,
             successors,
             returns,
+            unwind_targets,
+            drops,
+            switch_value,
+            assert_with_cleanup,
         }
     }
 }
@@ -2173,16 +2477,28 @@ struct AssignAction {
     sources: Vec<PlacePath>,
     alias: Option<PlacePath>,
     field_sources: Vec<(PlacePath, Vec<PlacePath>)>,
+    /// The MIR binary operator the rvalue computed (`Add`, `Lt`, ...), so
+    /// the memory-safety guard pass can tell a comparison from a move.
+    binop: Option<String>,
+    /// The type the destination holds, as the compiler prints it.
+    dest_type: Option<String>,
+    /// Whether the destination's type needs drop, which the memory-safety
+    /// drop-guard pass reads as "this local restores state on unwind".
+    dest_needs_drop: bool,
 }
 
 impl AssignAction {
-    fn from_rvalue(
-        body: &MirBody<'_>,
+    fn from_rvalue<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        body: &MirBody<'tcx>,
         debug_names: &HashMap<Local, String>,
-        dest: &Place<'_>,
-        rvalue: &Rvalue<'_>,
+        dest: &Place<'tcx>,
+        rvalue: &Rvalue<'tcx>,
     ) -> Option<Self> {
         let dest_path = place_to_path(debug_names, *dest);
+        let dest_ty = body.local_decls[dest.local].ty;
+        let dest_type = Some(dest_ty.to_string());
+        let dest_needs_drop = dest_ty.needs_drop(tcx, ty::TypingEnv::fully_monomorphized());
         match rvalue {
             Rvalue::Use(operand, _)
             | Rvalue::Cast(_, operand, _)
@@ -2192,6 +2508,9 @@ impl AssignAction {
                 sources: operand_places(body, debug_names, operand),
                 alias: None,
                 field_sources: Vec::new(),
+                binop: None,
+                dest_type,
+                dest_needs_drop,
             }),
             Rvalue::Ref(_, _, borrowed)
             | Rvalue::RawPtr(_, borrowed)
@@ -2200,8 +2519,11 @@ impl AssignAction {
                 sources: vec![place_to_path(debug_names, *borrowed)],
                 alias: Some(place_to_path(debug_names, *borrowed)),
                 field_sources: Vec::new(),
+                binop: None,
+                dest_type,
+                dest_needs_drop,
             }),
-            Rvalue::BinaryOp(_, operands) => {
+            Rvalue::BinaryOp(operator, operands) => {
                 let (left, right) = &**operands;
                 let mut sources = operand_places(body, debug_names, left);
                 sources.extend(operand_places(body, debug_names, right));
@@ -2210,6 +2532,9 @@ impl AssignAction {
                     sources,
                     alias: None,
                     field_sources: Vec::new(),
+                    binop: Some(format!("{operator:?}")),
+                    dest_type,
+                    dest_needs_drop,
                 })
             }
             Rvalue::Aggregate(_, operands) => {
@@ -2228,6 +2553,9 @@ impl AssignAction {
                     sources,
                     alias: None,
                     field_sources,
+                    binop: None,
+                    dest_type,
+                    dest_needs_drop,
                 })
             }
             Rvalue::Discriminant(place) => Some(Self {
@@ -2235,12 +2563,18 @@ impl AssignAction {
                 sources: Vec::new(),
                 alias: Some(place_to_path(debug_names, *place)),
                 field_sources: Vec::new(),
+                binop: None,
+                dest_type,
+                dest_needs_drop,
             }),
             Rvalue::ThreadLocalRef(_) => Some(Self {
                 dest: dest_path,
                 sources: Vec::new(),
                 alias: None,
                 field_sources: Vec::new(),
+                binop: None,
+                dest_type,
+                dest_needs_drop,
             }),
             _ => None,
         }
@@ -2288,6 +2622,9 @@ struct MirCall {
     /// The dependency bang macro whose expansion made this call, named the
     /// way the stable backend names a macro call (`log::info!`).
     via_macro: Option<String>,
+    /// The call site, relative to the analysis root. The memory-safety
+    /// fact passes report findings at these positions.
+    position: Option<Position>,
     args: Vec<CallArg>,
 }
 
@@ -2305,6 +2642,10 @@ impl MirCall {
 struct CallArg {
     place: Option<PlacePath>,
     type_name: Option<String>,
+    /// The constant as the compiler prints it, when the argument is one:
+    /// `0usize` for `set_len(0)`. The memory-safety rules read a constant
+    /// zero as a restore; argument values never reach a finding.
+    constant_display: Option<String>,
 }
 
 impl CallArg {
@@ -2319,15 +2660,18 @@ impl CallArg {
                 Self {
                     place: Some(path.clone()),
                     type_name: Some(body.local_decls[place.local].ty.to_string()),
+                    constant_display: None,
                 }
             }
             Operand::Constant(constant) => Self {
                 place: None,
                 type_name: Some(constant.const_.ty().to_string()),
+                constant_display: Some(constant.const_.to_string()),
             },
             Operand::RuntimeChecks(_) => Self {
                 place: None,
                 type_name: None,
+                constant_display: None,
             },
         }
     }
@@ -2455,6 +2799,11 @@ fn place_to_path(debug_names: &HashMap<Local, String>, place: Place<'_>) -> Plac
             // keeping the flow through it is the conservative choice.
             #[cfg(rusi_rustc_mir_phantom_deref)]
             ProjectionElem::PhantomDeref => current.projections.push(PlaceProjection::Deref),
+            // A newer nightly added the wrap projection for wrapped
+            // references; nothing the passes read depends on it, so the
+            // path keeps the base place and drops the projection.
+            #[cfg(rusi_rustc_projection_wrap)]
+            ProjectionElem::Wrap(_) => {}
         }
     }
     current
@@ -9049,6 +9398,9 @@ mod tests {
             sources: sources.to_vec(),
             alias: None,
             field_sources: Vec::new(),
+            binop: None,
+            dest_type: None,
+            dest_needs_drop: false,
         })
     }
 
@@ -9084,8 +9436,10 @@ mod tests {
                 .map(|arg| CallArg {
                     place: Some(arg.clone()),
                     type_name: None,
+                    constant_display: None,
                 })
                 .collect(),
+            position: None,
         }))
     }
 
@@ -9095,6 +9449,10 @@ mod tests {
             ops,
             successors: successors.iter().map(|next| format!("bb{next}")).collect(),
             returns,
+            unwind_targets: Vec::new(),
+            drops: Vec::new(),
+            switch_value: None,
+            assert_with_cleanup: false,
         }
     }
 
@@ -9115,6 +9473,7 @@ mod tests {
                 .collect(),
             return_type: "()".to_string(),
             blocks,
+            type_params: Vec::new(),
         }
     }
 
@@ -9444,6 +9803,7 @@ mod tests {
         let args = [CallArg {
             place: Some(place("a", &[field("b")])),
             type_name: None,
+            constant_display: None,
         }];
         let field_place = place("q", &[field("c")]);
         assert_eq!(

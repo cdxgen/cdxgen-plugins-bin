@@ -30,6 +30,8 @@ fn analyze_source(name: &str, source: &str) -> BTreeMap<String, u64> {
 
     let before = counters();
     let report = analyze(AnalyzeOptionsInput {
+        memory_safety: false,
+        memory_api_config: None,
         dir: dir.clone(),
         backend: "stable".to_string(),
         analysis_scope: AnalysisScope::Default,

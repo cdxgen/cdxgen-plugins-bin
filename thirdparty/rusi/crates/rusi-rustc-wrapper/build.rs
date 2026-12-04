@@ -76,6 +76,35 @@ const PROBES: &[Probe] = &[
                      matches!(elem, rustc_middle::mir::ProjectionElem::PhantomDeref)
                  }",
     },
+    // Newer nightlies carry the wrap projection for wrapped references.
+    // The place match covers the variant only when the toolchain has it.
+    Probe {
+        cfg: "rusi_rustc_projection_wrap",
+        source: "pub fn probe(elem: rustc_middle::mir::PlaceElem<'_>) -> bool {
+                     matches!(elem, rustc_middle::mir::ProjectionElem::Wrap(_))
+                 }",
+    },
+    // The predicates query renamed: `predicates_of` became
+    // `explicit_clauses_of` returning `GenericClauses` (1.100). The
+    // memory-safety impl-bound pass reads the clauses either way.
+    Probe {
+        cfg: "rusi_rustc_clauses_query",
+        source: "pub fn probe(tcx: rustc_middle::ty::TyCtxt<'_>, id: rustc_hir::def_id::DefId) {
+                     let _ = tcx.explicit_clauses_of(id);
+                 }",
+    },
+    // `EarlyBinder::instantiate_identity` began returning
+    // `Unnormalized<T>`, which needs `skip_normalization` before it
+    // displays (1.100). The impl self type prints through it.
+    Probe {
+        cfg: "rusi_rustc_unnormalized_binder",
+        source: "pub fn probe(tcx: rustc_middle::ty::TyCtxt<'_>, id: rustc_hir::def_id::DefId) -> String {
+                     tcx.type_of(id)
+                         .instantiate_identity()
+                         .skip_normalization()
+                         .to_string()
+                 }",
+    },
 ];
 
 /// The crates every probe may name; the same set the wrapper links against.
