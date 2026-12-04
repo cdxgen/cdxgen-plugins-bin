@@ -13,10 +13,18 @@
  * 3. the golden SARIF validates against the official SARIF 2.1.0 schema and
  *    matches the golden comparison, which is the layout every analyzer
  *    renders.
+ *
+ * The advisory arm is covered here too, without a network: throwaway git
+ * repositories in a temporary directory carry one vulnerable commit and one
+ * fix commit, and the tests prove the ground-truth derivation from the fix
+ * diff, the fixed commit as the negative control, the loud failure when a
+ * commit no longer resolves, and the self-check's planted false positive and
+ * planted recall drop.
  */
 
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +42,13 @@ import {
 } from "./validate.js";
 import { parseLine, scanRoot } from "./scan-markers.js";
 import { evaluateGates, loadFindings, score } from "./score.js";
+import {
+  buildCorpus,
+  deriveGroundTruth,
+  loadTable,
+  main as advisoryMain,
+  selfCheck,
+} from "./advisory-corpus.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -401,4 +416,332 @@ test("the scorer reads a memorySafetyFindings report section", () => {
   };
   const result = score(manifest, loadFindings(report));
   assert.equal(result.truePositives, 1);
+});
+
+describe("the advisory corpus arm", () => {
+  function runGit(cwd, args) {
+    return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
+  }
+
+  /** Create a throwaway git repository holding one vulnerable commit and
+   * one fix commit of real Rust lines, so the advisory arm's tests run
+   * without a network. The kind picks the fix shape: "removal" replaces the
+   * defect line, "addition" inserts a guard line and removes nothing. */
+  function advisoryRepo(kind) {
+    const dir = mkdtempSync(join(tmpdir(), "memsafe-advisory-"));
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    runGit(repo, ["init", "--quiet"]);
+    runGit(repo, ["config", "user.email", "corpus@example.com"]);
+    runGit(repo, ["config", "user.name", "Corpus Fixture"]);
+    const vulnerable = [
+      "pub fn find(v: &[u8], i: usize) -> u8 {",
+      "    unsafe { *v.get_unchecked(i) }",
+      "}",
+      "",
+      "pub fn send_all(q: &Queue) {",
+      "    for item in q.items {",
+      "        item.deliver();",
+      "    }",
+      "}",
+    ];
+    const fixed = [...vulnerable];
+    if (kind === "removal") {
+      fixed[1] = "    v[i]";
+    } else {
+      fixed.splice(5, 0, "    assert_send(q.items);");
+    }
+    writeFileSync(join(repo, "src", "lib.rs"), `${vulnerable.join("\n")}\n`);
+    runGit(repo, ["add", "."]);
+    runGit(repo, ["commit", "--quiet", "-m", "vulnerable"]);
+    writeFileSync(join(repo, "src", "lib.rs"), `${fixed.join("\n")}\n`);
+    runGit(repo, ["commit", "--quiet", "-am", "fix the defect"]);
+    return {
+      dir,
+      repo,
+      vulnerableCommit: runGit(repo, ["rev-parse", "HEAD^"]),
+      fixCommit: runGit(repo, ["rev-parse", "HEAD"]),
+    };
+  }
+
+  function fixtureTable(fixture, advisory, rule, cwe) {
+    return {
+      version: 1,
+      source: "test",
+      lang: "rust",
+      entries: [
+        {
+          advisory,
+          package: "fixture",
+          repository: fixture.repo,
+          fixCommit: fixture.fixCommit,
+          cwe,
+          rule,
+        },
+      ],
+    };
+  }
+
+  test("deriveGroundTruth reads unified diff hunks across files", () => {
+    const diff = [
+      "diff --git a/src/a.rs b/src/a.rs",
+      "index 0000000..1111111 100644",
+      "--- a/src/a.rs",
+      "+++ b/src/a.rs",
+      "@@ -8,4 +8,4 @@ pub fn before() {",
+      "    context_one();",
+      "    context_two();",
+      "-    let broken = read(ptr);",
+      "+    let checked = read(ptr);",
+      "@@ -40,3 +40,4 @@ pub fn tail() {",
+      "    tail_one();",
+      "+    let inserted = bound(ptr);",
+      "    tail_two();",
+    ].join("\n");
+    const removed = deriveGroundTruth(diff);
+    assert.deepEqual(removed, {
+      kind: "removed-line",
+      file: "src/a.rs",
+      line: 10,
+      fixedLine: 10,
+      lineText: "    let broken = read(ptr);",
+    });
+
+    const pureAddition = deriveGroundTruth(
+      [
+        "diff --git a/src/b.rs b/src/b.rs",
+        "index 0000000..1111111 100644",
+        "--- a/src/b.rs",
+        "+++ b/src/b.rs",
+        "@@ -3,2 +3,3 @@ pub fn guard() {",
+        "    open();",
+        "+    check(ptr);",
+      ].join("\n"),
+    );
+    assert.deepEqual(pureAddition, {
+      kind: "insertion-point",
+      file: "src/b.rs",
+      line: 4,
+      fixedLine: 4,
+      lineText: "    check(ptr);",
+    });
+    assert.equal(deriveGroundTruth(""), null);
+  });
+
+  test("ground truth is the first removed line of the fix diff", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      const entry = manifest.entries[0];
+      assert.equal(manifest.arm, "advisory");
+      assert.equal(manifest.lang, "rust");
+      assert.equal(entry.vulnerableCommit, fixture.vulnerableCommit);
+      assert.deepEqual(
+        {
+          file: entry.derived.file,
+          line: entry.derived.line,
+          kind: entry.derived.kind,
+          lineText: entry.derived.lineText,
+        },
+        {
+          file: "src/lib.rs",
+          line: 2,
+          kind: "removed-line",
+          lineText: "    unsafe { *v.get_unchecked(i) }",
+        },
+      );
+      assert.deepEqual(manifest.expected, [
+        {
+          file: "src/lib.rs",
+          line: 2,
+          rule: "RUSI-MS-TRUST-001",
+          cwe: 125,
+          advisory: "TEST-2024-0001",
+          package: "fixture",
+        },
+      ]);
+      assert.deepEqual(manifest.negatives, [
+        { file: "src/lib.rs", line: 2, advisory: "TEST-2024-0001" },
+      ]);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a pure addition fix derives the statement at the insertion point", () => {
+    const fixture = advisoryRepo("addition");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0002", "RUSI-MS-SEND-001", 362),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      const entry = manifest.entries[0];
+      assert.equal(entry.derived.kind, "insertion-point");
+      assert.equal(entry.derived.line, 6);
+      assert.equal(entry.derived.fixedLine, 6);
+      assert.equal(entry.derived.lineText, "    assert_send(q.items);");
+      assert.deepEqual(manifest.expected, [
+        {
+          file: "src/lib.rs",
+          line: 6,
+          rule: "RUSI-MS-SEND-001",
+          cwe: 362,
+          advisory: "TEST-2024-0002",
+          package: "fixture",
+        },
+      ]);
+      assert.deepEqual(manifest.negatives, [
+        { file: "src/lib.rs", line: 6, advisory: "TEST-2024-0002" },
+      ]);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the fixed commit is the negative control the gates punish", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      // The perfect run finds the expectation on the vulnerable checkout and
+      // nothing on the fixed one, so the gates stay green.
+      const perfect = manifest.expected.map((e) => ({
+        ruleId: e.rule,
+        cwe: e.cwe,
+        file: e.file,
+        line: e.line,
+      }));
+      assert.deepEqual(
+        evaluateGates(score(manifest, loadFindings(perfect), { lineTolerance: 0 }), 1, 1),
+        [],
+      );
+      // A tool that reports the defect again on the fixed checkout lands on
+      // the negative control, and the run fails outright.
+      const fixedManifest = { ...manifest, expected: [], negatives: manifest.negatives };
+      const planted = loadFindings([
+        { ruleId: "RUSI-MS-TRUST-001", cwe: 125, file: "src/lib.rs", line: 2 },
+      ]);
+      const result = score(fixedManifest, planted, { lineTolerance: 0 });
+      assert.equal(result.negativeControlHits, 1);
+      assert.ok(evaluateGates(result, 1, 1).length > 0);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a fix commit that no longer resolves fails loudly", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(
+        fixture,
+        "TEST-2024-0009",
+        "RUSI-MS-TRUST-001",
+        125,
+      );
+      table.entries[0].fixCommit = "0123456789abcdef0123456789abcdef01234567";
+      assert.throws(
+        () => buildCorpus(table, { root: join(fixture.dir, "checkouts") }),
+        /TEST-2024-0009.*no longer resolves/,
+      );
+      // The CLI reports the same failure and exits 2, so the nightly
+      // regeneration cannot mistake it for an empty corpus.
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      const logged = [];
+      const originalError = console.error;
+      console.error = (...args) => logged.push(args.join(" "));
+      try {
+        assert.equal(advisoryMain(["--table", tablePath, "--root", join(fixture.dir, "checkouts")]), 2);
+      } finally {
+        console.error = originalError;
+      }
+      assert.ok(
+        logged.some((line) => line.includes("no longer resolves")),
+        "the CLI names the advisory and the unresolvable commit",
+      );
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the self-check plants a false positive and a recall drop", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      const result = selfCheck(manifest);
+      assert.deepEqual(result.failures, []);
+      assert.deepEqual(result.stages.clean, { recall: 1, precision: 1 });
+      assert.equal(result.stages.plantedFalsePositive.negativeControlHits, 1);
+      assert.equal(result.stages.plantedRecallDrop.recall, 0);
+
+      // A manifest that lost its negative controls fails the self-check:
+      // the planted false positive would go unpunished.
+      const doctored = { ...manifest, negatives: [] };
+      const broken = selfCheck(doctored);
+      assert.equal(broken.ok, false);
+      assert.ok(
+        broken.failures.some((f) => f.includes("no negative controls")),
+      );
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the self-check runs as the local gate command", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      const manifestPath = join(fixture.dir, "corpus.json");
+      writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+      assert.equal(advisoryMain(["--self-check", manifestPath]), 0);
+      // The doctored manifest above, written out, must fail the gate.
+      const doctoredPath = join(fixture.dir, "doctored.json");
+      writeFileSync(
+        doctoredPath,
+        `${JSON.stringify({ ...manifest, negatives: [] })}\n`,
+      );
+      assert.equal(advisoryMain(["--self-check", doctoredPath]), 1);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the seeded RustSec table is real and registry-consistent", () => {
+    const table = loadTable(join(here, "advisories.json"));
+    assert.equal(table.source, "rustsec");
+    assert.equal(table.lang, "rust");
+    assert.ok(table.entries.length >= 4, "the seed carries a few verified entries");
+    const rules = new Map(loadRules().rules.map((r) => [r.id, r]));
+    const advisories = new Set();
+    for (const entry of table.entries) {
+      assert.match(entry.fixCommit, /^[0-9a-f]{40,64}$/, `${entry.advisory} pins a full SHA`);
+      assert.match(entry.repository, /^https:\/\//, `${entry.advisory} names an https repository`);
+      const rule = rules.get(entry.rule);
+      assert.ok(rule, `${entry.advisory} names a registered rule`);
+      assert.ok(
+        rule.cwes.includes(entry.cwe),
+        `${entry.advisory}: rule ${rule.id} reports CWE-${entry.cwe}`,
+      );
+      assert.ok(
+        entry.categories.some((c) => ["memory-corruption", "memory-exposure"].includes(c)),
+        `${entry.advisory} is a memory-corruption or memory-exposure advisory`,
+      );
+      advisories.add(entry.advisory);
+    }
+    assert.ok(
+      advisories.has("CVE-2020-36323"),
+      "the join underflow family is in the seed",
+    );
+  });
 });

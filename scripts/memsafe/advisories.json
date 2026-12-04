@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "source": "rustsec",
+  "lang": "rust",
+  "comment": [
+    "The seed table of the advisory arm: one row per published advisory with",
+    "an upstream fix commit. Columns: advisory (the id the RustSec advisory-db",
+    "uses), repository (the upstream repository the fix landed in), fixCommit",
+    "(the full SHA of the fix commit), cwe and rule (a rule id from rules.json",
+    "that reports this CWE), plus the package and categories copied from the",
+    "advisory entry and a note on the defect.",
+    "Every row was verified before being committed here: the fix commit",
+    "fetches from its repository, and the fix diff carries the removed or",
+    "inserted line the generator derives the ground truth from. The arm",
+    "regenerates from this table and fails loudly when a row stops",
+    "resolving, so a moved repository cannot quietly shrink the corpus.",
+    "Ground truth is the first removed line of the fix diff (for a pure",
+    "addition, the statement at the insertion point). For the std join fix",
+    "that line is the renamed macro the soundness fix sits inside, one hunk",
+    "before the borrow call it corrects; for the lru fix it is the doc line",
+    "describing the unsound lifetime signature."
+  ],
+  "entries": [
+    {
+      "advisory": "CVE-2020-36323",
+      "package": "std",
+      "categories": ["memory-exposure"],
+      "repository": "https://github.com/rust-lang/rust",
+      "fixCommit": "6d43225bfb08ec91f7476b76c7fec632c4a096ef",
+      "cwe": 367,
+      "rule": "RUSI-MS-TRUST-002",
+      "note": "join for [Borrow<str>] borrows each string once for the length calculation and again for the copy, so a Borrow impl returning a second, longer result exposes uninitialized bytes"
+    },
+    {
+      "advisory": "RUSTSEC-2021-0130",
+      "package": "lru",
+      "categories": ["memory-corruption"],
+      "repository": "https://github.com/jeromefroe/lru-rs",
+      "fixCommit": "416a2d480547f6b88ef6d23aa34b1fea292f65fb",
+      "cwe": 416,
+      "rule": "KOSI-MS-KN-002",
+      "note": "iter and iter_mut tied the iterator lifetime to an arbitrary 'a instead of the cache borrow, so the references the iterators hand out survive a pop that frees the entry"
+    },
+    {
+      "advisory": "RUSTSEC-2021-0119",
+      "package": "nix",
+      "categories": ["memory-corruption"],
+      "repository": "https://github.com/nix-rust/nix",
+      "fixCommit": "1671edc3e7d3fea63fbf721071bd2ddbad8e9e67",
+      "cwe": 130,
+      "rule": "KOSI-MS-JNI-001",
+      "note": "getgrouplist kept the group count fixed while libc overwrites the count through its in/out parameter, so a user with more groups than the buffer holds writes past its end on the next call"
+    },
+    {
+      "advisory": "RUSTSEC-2020-0122",
+      "package": "beef",
+      "categories": ["memory-corruption", "thread-safety"],
+      "repository": "https://github.com/maciejhirsz/beef",
+      "fixCommit": "d1c7658dab37c2d4407dd32f5032991252e9a10c",
+      "cwe": 362,
+      "rule": "RUSI-MS-SEND-001",
+      "note": "the Send and Sync impls for Cow lacked the Sync bound on the element and its Owned type, so a Send-but-not-Sync type such as Cell could race across threads"
+    },
+    {
+      "advisory": "RUSTSEC-2020-0146",
+      "package": "generic-array",
+      "categories": ["memory-corruption"],
+      "repository": "https://github.com/fizyk20/generic-array",
+      "fixCommit": "100b0f6b15fdd2a9ba19c5ab7ea63a19022d1cd2",
+      "cwe": 416,
+      "rule": "KOSI-MS-KN-001",
+      "note": "the arr! macro transmuted an array into GenericArray while erasing the elements' lifetimes, so a temporary could be extended to 'static and read after its scope ends"
+    }
+  ]
+}
