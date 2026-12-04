@@ -20,6 +20,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isEntryPoint } from "./entry.js";
 import { loadRules } from "./validate.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -212,6 +213,6 @@ export function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   process.exit(main());
 }
