@@ -807,6 +807,23 @@ object BenchRunner {
             ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
+        // A gated entry whose run analysed no bodies passes its ceiling for
+        // no reason at all, so the row fails instead: the jdk-foreign arm
+        // must lower and analyse the tree before its zero can mean clean.
+        val vacuousNegativeControl =
+            if (
+                entry.maxHighFindings != null &&
+                NegativeControlGate.measuredNothing(report.stats.functionsAnalysed)
+            ) {
+                failureDetails.add(
+                    "${entry.slug}/${slot.label}: the negative-control gate ran over zero analysed functions, " +
+                        "so the max_high_findings ceiling passes vacuously; configure the tier so the backend " +
+                        "lowers and analyses the tree's bodies before trusting its zero",
+                )
+                1
+            } else {
+                0
+            }
         val connectivity = Connectivity.of(report)
         val integrity = Connectivity.integrityViolations(report)
         val graphMetrics = GraphMetrics.of(report)
@@ -827,7 +844,7 @@ object BenchRunner {
             positivesPassed = evaluation.pass.count { it.annotation.want },
             positivesRecallDenominator = evaluation.outcomes.count { it.annotation.want && it.annotation.knownFailFor(options.backend.id) == null },
             fail = evaluation.fail.size + classpathFailureCount + undeclaredResolutionErrors +
-                negativeControlFailures.size,
+                negativeControlFailures.size + vacuousNegativeControl,
             xfail = evaluation.xfail.size,
             xpass = evaluation.xpass.size,
             recall = evaluation.recall(options.backend.id),

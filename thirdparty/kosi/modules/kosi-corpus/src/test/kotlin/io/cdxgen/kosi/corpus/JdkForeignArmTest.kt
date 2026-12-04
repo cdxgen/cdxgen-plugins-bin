@@ -6,6 +6,7 @@ import kotlin.io.path.absolute
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -203,6 +204,18 @@ class NegativeControlGateTest {
     @Test
     fun noFindingsMeansNoViolations() {
         assertEquals(emptyList(), NegativeControlGate.violations(emptyList(), 0))
+    }
+
+    @Test
+    fun aRunThatAnalysedNoBodiesMeasuredNothing() {
+        assertTrue(
+            NegativeControlGate.measuredNothing(0),
+            "zero analysed functions means the ceiling passes vacuously",
+        )
+        assertFalse(
+            NegativeControlGate.measuredNothing(1),
+            "a run with analysed bodies measured something",
+        )
     }
 
     @Test

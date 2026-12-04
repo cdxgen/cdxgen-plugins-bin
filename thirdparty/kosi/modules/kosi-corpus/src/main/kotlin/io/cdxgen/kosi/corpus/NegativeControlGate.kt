@@ -35,4 +35,14 @@ object NegativeControlGate {
                     "in ${finding.function} (false-positive candidate on clean-by-construction sources)"
             }
     }
+
+    /**
+     * Whether a gated run measured anything at all. A ceiling of zero passes
+     * trivially when the analysis lowered no function bodies, because there
+     * are no findings to count; that green build measures nothing, the shape
+     * the warmed-classpath guard covers for the vuln tier. The bench runner
+     * fails the row when this returns true, so the arm cannot go green
+     * vacuously while its sources stay unanalysed.
+     */
+    fun measuredNothing(functionsAnalysed: Int): Boolean = functionsAnalysed == 0
 }
