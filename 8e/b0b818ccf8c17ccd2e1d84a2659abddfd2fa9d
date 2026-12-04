@@ -1,0 +1,14 @@
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/ResolvedAnalyzer.kt
+  h_0926447d100ad2 120-131,259-260,288-289,301-302,352-353,401-402,495-496,501-502,523-524,574-575,588-589,628-629,663-664,701-702
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8eb0b818ccf8c17ccd2e1d84a2659abddfd2fa9d",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
