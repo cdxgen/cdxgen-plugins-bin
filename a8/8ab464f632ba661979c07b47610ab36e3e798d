@@ -1,0 +1,25 @@
+scripts/memsafe/README.md
+  s_ea2459c53cb017::t_e51ea7ffbee5ae 24-26,165-171,174-201,212-258
+scripts/memsafe/advisories.json
+  s_ea2459c53cb017::t_f41ed6b654ff80 10-14,16-18,20-21,32-40
+scripts/memsafe/advisory-corpus.js
+  s_ea2459c53cb017::t_ee0d70e3061d75 5-20,34-41,43,45,53-60,62-83,88-89,97-102,107,122-126,133-135,140-171,174,198-205,207-231,234-247,249,251-253,256-264,278-281,287-295,306-351,354-365,368-373,376-392,394-406,409,413-416,419-420,422,424-434,436,438,442-443,446,450-487,491-492,503,512-543,549-550,552,559-565,572-576,628-635,637,740
+scripts/memsafe/memsafe.test.js
+  s_ea2459c53cb017::t_dca5b19957cc17 27,31-38,53,462-468,489-493,548,568,603,612-616,637,646-650,680-685,782,790-794,810-1134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a88ab464f632ba661979c07b47610ab36e3e798d",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
