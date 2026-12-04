@@ -1,0 +1,26 @@
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_a8c523594712b9::t_76bad0578238ca 847
+  s_a8c523594712b9::t_a6b0824d7bb3b6 810-826
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_a8c523594712b9::t_46b6410f37b6e9 210-220
+  s_a8c523594712b9::t_9e4dac9c79eacf 9
+  s_a8c523594712b9::t_a067abc779690d 209
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_a8c523594712b9::t_f6f6c4fda41309 38-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "286f71efd0da82f7e72e1cefa3a62024b5f17235",
+  "prompts": {},
+  "sessions": {
+    "s_a8c523594712b9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_d34d3dbd-39ce-4029-9f79-5cf9a757f54c",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
