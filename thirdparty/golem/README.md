@@ -340,14 +340,23 @@ Golem's accuracy is measured rather than asserted. Two artifacts do the work:
 
 - **The vet arm** (`golem vet-compare`), which runs golem's memory-safety
   analysis and `go vet -json -unsafeptr -cgocall` over the same corpus cases
-  and writes the comparison to `testdata/arms/`: per-case agreement matched on
-  the enclosing function, golem-only and vet-only findings, and the cases the
-  pinned `CGO_ENABLED=0` keeps go vet from loading (the `import "C"` ones)
-  recorded as unavailable with the reason. The committed JSON and markdown are
-  regenerated with `golem vet-compare`, and the suite checks they stay in step
-  with a fresh run. The labelled vet-analyzer testdata of golang.org/x/tools
-  can be fetched for manual triage with `scripts/fetch-x-tools-arm.sh`; no
-  test or gate runs it.
+  and writes the comparison to `testdata/arms/`: per-case agreement,
+  golem-only and vet-only findings, and the cases the pinned `CGO_ENABLED=0`
+  keeps go vet from loading (the `import "C"` ones) recorded as unavailable
+  with the reason. A golem finding and a vet diagnostic agree when both sit
+  in the same function declaration of the same file; the declaration is
+  resolved from the case's own source for both, so methods that share a name,
+  several `init` functions and subpackages stay apart. Both arms run with
+  `CGO_ENABLED=0`, `GOPROXY=off`, `GOTOOLCHAIN=local`, `GOFLAGS` empty and
+  `GOWORK` and `GOENV` off, and the corpus path is resolved through symbolic
+  links first, so the record names only case-relative files. A vet run whose
+  output cannot be read, or in which an analyzer failed, is recorded as
+  `error` with the reason. The committed JSON and markdown are regenerated
+  with `golem vet-compare`, and the suite compares them with a fresh run
+  byte for byte, with only the three tool versions taken from the committed
+  file. The labelled vet-analyzer testdata of golang.org/x/tools can be
+  fetched for manual triage with `scripts/fetch-x-tools-arm.sh`, which checks
+  the archive against a pinned SHA-256; no test or gate runs it.
 
 Current quick-tier measurement, for reference: 97 expectations across 63 corpus
 cases, 18 of them marked against a known defect — every one still open in
