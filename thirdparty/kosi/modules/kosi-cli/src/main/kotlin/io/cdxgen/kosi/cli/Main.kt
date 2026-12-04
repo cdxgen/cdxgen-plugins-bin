@@ -205,7 +205,7 @@ object Main {
         // read. A run with findings but no data flow writes the findings
         // alone: the inventory produces them with no taint engine, and
         // refusing the export would hide computed evidence. Only a run
-        // with neither is refused — a file of nothing.
+        // with neither is refused, a file of nothing.
         parsed.value("sarif-out")?.let { sarifOut ->
             val dataFlow = report.dataFlow
             if (dataFlow == null && report.memorySafetyFindings.isEmpty()) {

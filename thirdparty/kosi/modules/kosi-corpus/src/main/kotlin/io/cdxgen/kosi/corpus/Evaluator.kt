@@ -376,7 +376,7 @@ object Evaluator {
      * Finding expectations against `memorySafetyFindings[]` (the shared
      * rusi/golem/kosi contract): the rule id, the CWE the finding carries,
      * an optional confidence level, and `fn=` scoped to the finding's
-     * canonical function name — the defect and its clean twin hold each
+     * canonical function name: the defect and its clean twin hold each
      * other in place the way a flow's source and its clean sibling do.
      */
     private fun findingSatisfied(report: KosiReport, ann: Annotation): Boolean {

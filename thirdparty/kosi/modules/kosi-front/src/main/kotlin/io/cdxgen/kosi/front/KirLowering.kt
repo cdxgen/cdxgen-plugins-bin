@@ -1126,7 +1126,7 @@ object KirLowering {
 
             // An INIT block is executable code the JVM runs in the owner's
             // static initializer (an object or a companion) or constructor
-            // (a class), and the KIR had no function for it — a
+            // (a class), and the KIR had no function for it: a
             // `System.loadLibrary` bound in `object Native { init { .. } }`,
             // the JNI seam's own idiom, was invisible to every engine (the
             // native-interop fixture carries the named gap in a comment).
