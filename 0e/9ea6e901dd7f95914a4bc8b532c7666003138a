@@ -1,0 +1,39 @@
+scripts/memsafe/memsafe.test.js
+  s_ffee858901bee1::t_0d7e490186424c 45-51
+  s_ffee858901bee1::t_7d013a530259a3 25
+  s_ffee858901bee1::t_369c74ca81062f 16-22,27
+  s_ffee858901bee1::t_7c4e05fce270dc 420-747
+scripts/memsafe/advisory-corpus.js
+  s_ffee858901bee1::t_8b4eb476779243 84,87-90
+  s_ffee858901bee1::t_20fbb442aa4644 1-83,85-86,91-430
+scripts/memsafe/advisories.json
+  s_ffee858901bee1::t_680b235b572d07 1-75
+scripts/memsafe/README.md
+  s_ffee858901bee1::t_8c65b1df6c71c9 9-10,24-25
+  s_ffee858901bee1::t_61dad8fa1ffd6f 155,159-212
+  s_bf34b69e7b5008::t_6ad19b4b4793ee 213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0e9ea6e901dd7f95914a4bc8b532c7666003138a",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_ffee858901bee1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_3",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
