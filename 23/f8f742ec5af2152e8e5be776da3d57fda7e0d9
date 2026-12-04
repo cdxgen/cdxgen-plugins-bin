@@ -1,0 +1,21 @@
+thirdparty/kosi/scripts/fetch-jdk-foreign.sh
+  s_ea2459c53cb017::t_cb3f44f287da21 30-32,52,143-144,157-161,164-168,172-173,187-195
+thirdparty/kosi/scripts/jdk-foreign-assert.sh
+  s_ea2459c53cb017::t_adfaf98d34885f 21-23,34,43,78-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "23f8f742ec5af2152e8e5be776da3d57fda7e0d9",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
