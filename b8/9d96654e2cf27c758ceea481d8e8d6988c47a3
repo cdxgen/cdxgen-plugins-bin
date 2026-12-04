@@ -1,0 +1,19 @@
+thirdparty/golem/testdata/framework-stubs/echo/echo.go
+  s_1c8531ff9fa97c::t_2fcf60fa0d199a 36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b89d96654e2cf27c758ceea481d8e8d6988c47a3",
+  "prompts": {},
+  "sessions": {
+    "s_1c8531ff9fa97c": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_4",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
