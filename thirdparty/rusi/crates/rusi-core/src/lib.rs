@@ -2230,29 +2230,10 @@ fn analyze_on_this_thread(
     // the payload has nothing on.
     if options.memory_safety {
         let registry = rusi_schema::memsafe::MemorySafetyRuleRegistry::builtin();
-        let before = report.memory_safety_findings.len();
-        for finding in send_findings(&unsafe_impl_facts, &registry) {
-            // One impl is one site: a finding of the same rule on the same
-            // line, whatever its column, is the compiler's report of it.
-            let reported = report.memory_safety_findings.iter().any(|existing| {
-                existing.rule_id == finding.rule_id
-                    && existing.file == finding.file
-                    && existing.line == finding.line
-            });
-            if !reported {
-                report.memory_safety_findings.push(finding);
-            }
-        }
-        if report.memory_safety_findings.len() != before {
-            report.memory_safety_findings.sort_by(|left, right| {
-                (&left.file, left.line, left.column, &left.rule_id).cmp(&(
-                    &right.file,
-                    right.line,
-                    right.column,
-                    &right.rule_id,
-                ))
-            });
-        }
+        memsafe_stable::merge_send_findings(
+            &mut report.memory_safety_findings,
+            send_findings(&unsafe_impl_facts, &registry),
+        );
         extend_unique_security_signals(&mut report.security_signals, memory_api_signals);
     }
 

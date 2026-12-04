@@ -206,6 +206,56 @@ pub(crate) fn send_findings(
     findings
 }
 
+/// The trait of the `unsafe-impl` step of a SEND finding, last path segment
+/// only (`Send` for both `Send` and `std::marker::Send`).
+fn impl_trait(finding: &MemorySafetyFinding) -> Option<&str> {
+    let note = &finding
+        .flow
+        .iter()
+        .find(|step| step.role == "unsafe-impl")?
+        .note;
+    let path = note.strip_prefix("unsafe impl ")?.split(" for ").next()?;
+    path.rsplit("::").next()
+}
+
+/// Add the stable findings to the ones the compiler backend reported. A
+/// stable finding is dropped when a compiler finding of the same rule, file,
+/// line, type and trait exists, whatever its column: that is the compiler's
+/// report of the same impl. The stable findings are compared with the
+/// compiler's only, never with each other, so two impls on one line stay two
+/// findings. An impl a macro generates reports at the invocation, so several
+/// generated impls share one site in both arms and the type and trait tell
+/// them apart.
+pub(crate) fn merge_send_findings(
+    findings: &mut Vec<MemorySafetyFinding>,
+    stable: Vec<MemorySafetyFinding>,
+) {
+    let compiler = findings.clone();
+    let before = findings.len();
+    for finding in stable {
+        let reported = compiler.iter().any(|existing| {
+            existing.rule_id == finding.rule_id
+                && existing.file == finding.file
+                && existing.line == finding.line
+                && existing.function == finding.function
+                && impl_trait(existing) == impl_trait(&finding)
+        });
+        if !reported {
+            findings.push(finding);
+        }
+    }
+    if findings.len() != before {
+        findings.sort_by(|left, right| {
+            (&left.file, left.line, left.column, &left.rule_id).cmp(&(
+                &right.file,
+                right.line,
+                right.column,
+                &right.rule_id,
+            ))
+        });
+    }
+}
+
 /// The inventory entry one call at the stable backend matches.
 ///
 /// The compiler backend matches resolved definition paths
@@ -240,28 +290,48 @@ pub(crate) fn inventory_match<'a>(
         }
         return Some(entry);
     }
-    let written = resolve_written_path(callee, imports)?;
     let mut best: Option<&MemoryApiEntry> = None;
-    for entry in &inventory.apis {
-        if names_c_function(entry) {
-            if !(written.len() == 1 || written.first().map(String::as_str) == Some("libc"))
-                || written.last() != Some(&entry.path)
+    for candidate in written_candidates(callee, imports) {
+        for entry in &inventory.apis {
+            if !free_call_matches(entry, &candidate) {
+                continue;
+            }
+            if let (Some(contains), Some(receiver)) = (&entry.receiver_contains, receiver_type)
+                && !receiver.contains(contains.as_str())
             {
                 continue;
             }
-        } else if !path_matches(&written, &entry_segments(&entry.path)) {
-            continue;
+            if best.is_none_or(|current| entry.path.len() > current.path.len()) {
+                best = Some(entry);
+            }
         }
-        if let (Some(contains), Some(receiver)) = (&entry.receiver_contains, receiver_type)
-            && !receiver.contains(contains.as_str())
-        {
-            continue;
-        }
-        if best.is_none_or(|current| entry.path.len() > current.path.len()) {
-            best = Some(entry);
+        if best.is_some() {
+            break;
         }
     }
     best
+}
+
+/// A written callee path, with the leading segments a `use` declaration
+/// supplied filled in.
+struct WrittenPath {
+    segments: Vec<String>,
+}
+
+/// Whether a free call spelled `written` is a call of `entry`. A bare entry
+/// that is not a C function (`add`, `get_unchecked`) is a method name and
+/// never matches a free call. A C function (`setenv`, `exit`) matches only
+/// where the path says libc: `libc::exit`, or a name a `use` of libc
+/// brought in; a bare `exit(0)` is as likely a function of the crate.
+fn free_call_matches(entry: &MemoryApiEntry, written: &WrittenPath) -> bool {
+    let segments = &written.segments;
+    if names_c_function(entry) {
+        return segments.len() == 2 && segments[0] == "libc" && segments[1] == entry.path;
+    }
+    if !entry.path.contains("::") {
+        return false;
+    }
+    path_matches(segments, &entry_segments(&entry.path))
 }
 
 /// Whether an entry is a free C function (`setenv`, `exit`): the entries
@@ -290,22 +360,36 @@ fn normalize_root(segment: &str) -> String {
     }
 }
 
-/// The segments of a written callee path, the first one replaced by what a
-/// `use` declaration of the file binds it to. `None` for a path that starts
-/// in the crate's own modules, or that is not a plain path.
-fn resolve_written_path(callee: &str, imports: &[ImportUsage]) -> Option<Vec<String>> {
+/// The paths a written callee can stand for. The first segment is replaced
+/// by what a `use` declaration of the file binds it to; with no such
+/// declaration, each glob import (`use std::mem::*`) offers its prefix as a
+/// candidate. Empty for a path that starts in the crate's own modules, or
+/// that is not a plain path. `use` declarations are read for the whole file,
+/// not for the enclosing module.
+fn written_candidates(callee: &str, imports: &[ImportUsage]) -> Vec<WrittenPath> {
     let trimmed = callee.trim_start_matches(':').replace(' ', "");
     if trimmed.is_empty() || trimmed.contains(['<', '(', '.']) {
-        return None;
+        return Vec::new();
     }
-    let mut segments: Vec<String> = trimmed.split("::").map(str::to_string).collect();
-    if segments.iter().any(String::is_empty) {
-        return None;
+    let segments: Vec<String> = trimmed.split("::").map(str::to_string).collect();
+    if segments.iter().any(String::is_empty)
+        || matches!(segments[0].as_str(), "crate" | "self" | "super")
+    {
+        return Vec::new();
     }
-    if matches!(segments[0].as_str(), "crate" | "self" | "super") {
-        return None;
-    }
-    let first = segments[0].clone();
+    let finish = |prefix: Vec<String>, rest: &[String]| {
+        let own = |root: &String| matches!(root.as_str(), "crate" | "self" | "super");
+        if prefix.first().is_some_and(own) {
+            return None;
+        }
+        let segments = prefix
+            .iter()
+            .chain(rest)
+            .map(|segment| normalize_root(segment))
+            .collect();
+        Some(WrittenPath { segments })
+    };
+    let first = &segments[0];
     let bound = imports.iter().rev().find(|import| {
         import.alias.as_deref().unwrap_or_else(|| {
             import
@@ -313,25 +397,20 @@ fn resolve_written_path(callee: &str, imports: &[ImportUsage]) -> Option<Vec<Str
                 .rsplit("::")
                 .next()
                 .unwrap_or(import.path.as_str())
-        }) == first
+        }) == first.as_str()
     });
     if let Some(import) = bound {
-        let mut resolved: Vec<String> = import.path.split("::").map(str::to_string).collect();
-        if resolved
-            .first()
-            .is_some_and(|root| root == "crate" || root == "self" || root == "super")
-        {
-            return None;
-        }
-        resolved.extend(segments.drain(1..));
-        segments = resolved;
+        let prefix = import.path.split("::").map(str::to_string).collect();
+        return finish(prefix, &segments[1..]).into_iter().collect();
     }
-    Some(
-        segments
-            .iter()
-            .map(|segment| normalize_root(segment))
-            .collect(),
-    )
+    let mut candidates: Vec<WrittenPath> = imports
+        .iter()
+        .rev()
+        .filter_map(|import| import.path.strip_suffix("::*"))
+        .filter_map(|prefix| finish(prefix.split("::").map(str::to_string).collect(), &segments))
+        .collect();
+    candidates.extend(finish(Vec::new(), &segments));
+    candidates
 }
 
 /// Whether a written path and an entry path name the same function: equal,
@@ -487,7 +566,7 @@ mod tests {
                 "string-from_utf8_unchecked",
             ),
             ("libc::setenv", "libc-setenv"),
-            ("exit", "libc-exit"),
+            ("libc::exit", "libc-exit"),
             ("process::exit", "process-exit"),
         ] {
             assert_eq!(
@@ -502,6 +581,11 @@ mod tests {
             "crate::ptr::read",
             "self::ptr::read",
             "other::exit",
+            "exit",
+            "setenv",
+            "add",
+            "offset",
+            "get_unchecked",
             "app.exit",
         ] {
             assert_eq!(name_of(written, &[]), None, "{written}");
@@ -518,6 +602,16 @@ mod tests {
         assert_eq!(name_of("p::read", &renamed).as_deref(), Some("ptr-read"));
         let exit = [import("std::process::exit", None)];
         assert_eq!(name_of("exit", &exit).as_deref(), Some("process-exit"));
+        let libc_exit = [import("libc::exit", None)];
+        assert_eq!(name_of("exit", &libc_exit).as_deref(), Some("libc-exit"));
+        let glob = [import("std::mem::*", None)];
+        assert_eq!(name_of("forget", &glob).as_deref(), Some("mem-forget"));
+        assert_eq!(name_of("swap", &glob), None);
+        let process_glob = [import("std::process::*", None)];
+        assert_eq!(
+            name_of("exit", &process_glob).as_deref(),
+            Some("process-exit")
+        );
         let local = [import("crate::util::read", None)];
         assert_eq!(name_of("read", &local), None);
     }
@@ -528,6 +622,40 @@ mod tests {
         assert!(inventory_match(&inventory, "exit", Some("App"), true, &[]).is_none());
         assert!(inventory_match(&inventory, "setenv", None, true, &[]).is_none());
         assert!(inventory_match(&inventory, "get_unchecked", None, true, &[]).is_some());
+    }
+
+    #[test]
+    fn two_impls_on_one_line_are_two_findings_and_the_compiler_wins_a_shared_one() {
+        let registry = MemorySafetyRuleRegistry::builtin();
+        let stable = send_findings(
+            &[
+                fact("unsafe impl<T> Send for A<T> {}"),
+                fact("unsafe impl<T> Send for B<T> {}"),
+                fact("unsafe impl<T> Sync for A<T> {}"),
+            ],
+            &registry,
+        );
+        assert_eq!(stable.len(), 3);
+        let mut merged = Vec::new();
+        merge_send_findings(&mut merged, stable.clone());
+        assert_eq!(merged.len(), 3, "stable findings do not hide each other");
+
+        // The compiler reported the Send impl for A on the same line at
+        // another column and with the resolved trait path.
+        let mut compiler = stable[0].clone();
+        compiler.column += 4;
+        for step in &mut compiler.flow {
+            step.note = step.note.replace("impl Send", "impl std::marker::Send");
+        }
+        let mut merged = vec![compiler];
+        merge_send_findings(&mut merged, stable);
+        let notes: Vec<_> = merged
+            .iter()
+            .map(|finding| (finding.function.as_str(), impl_trait(finding)))
+            .collect();
+        assert_eq!(merged.len(), 3, "{notes:?}");
+        assert!(notes.contains(&("B<T>", Some("Send"))));
+        assert!(notes.contains(&("A<T>", Some("Sync"))));
     }
 
     #[test]

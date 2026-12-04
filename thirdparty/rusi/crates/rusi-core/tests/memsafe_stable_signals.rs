@@ -222,3 +222,43 @@ fn an_impl_a_macro_generates_is_reported_at_the_invocation() {
         .collect();
     assert_eq!(positions, vec![(7, 1)], "the invocation site, once");
 }
+
+#[test]
+fn two_impls_on_one_line_are_two_findings() {
+    let source = "pub struct A<T>(*mut T);\npub struct B<T>(*mut T);\nunsafe impl<T> Send for A<T> {} unsafe impl<T> Send for B<T> {}\n";
+    let report = run(source, "memsafe-one-line");
+    let mut columns: Vec<(usize, usize)> = report
+        .memory_safety_findings
+        .iter()
+        .map(|finding| (finding.line, finding.column))
+        .collect();
+    columns.sort_unstable();
+    assert_eq!(columns, vec![(3, 1), (3, 33)]);
+}
+
+#[test]
+fn user_functions_named_like_inventory_methods_stay_silent() {
+    let source = r#"use std::mem::*;
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn offset(a: i32) -> i32 { a }
+fn exit(code: i32) {}
+pub fn calls(v: Vec<u8>) {
+    add(1, 2);
+    offset(3);
+    exit(0);
+    forget(v);
+}
+"#;
+    let report = run(source, "memsafe-user-fns");
+    for api in ["ptr-add", "ptr-offset", "libc-exit", "process-exit"] {
+        assert!(
+            api_lines(&report, api).is_empty(),
+            "{api} is a user function"
+        );
+    }
+    assert_eq!(
+        api_lines(&report, "mem-forget"),
+        vec![9],
+        "a glob import of std::mem resolves forget"
+    );
+}

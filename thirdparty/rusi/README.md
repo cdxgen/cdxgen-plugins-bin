@@ -410,8 +410,9 @@ works on any toolchain and on sources rustc cannot load, and `--toolchain`
 does not apply to it. The syntax tree says nothing about unwinding or value
 flow, so the command prints only SEND-001 findings from that arm, at low
 confidence. Findings from the two arms share one site (the `unsafe` keyword
-of the impl, or the macro invocation for a generated impl), so a run that
-has both reports the compiler's and keeps no duplicate.
+of the impl, or the macro invocation for a generated impl, told apart by type
+and trait), so a run that has both reports the compiler's and keeps no
+duplicate.
 
 The stable backend also matches calls against the unsafe API inventory and
 records each match as a low-confidence `unsafe-code` signal with `api`,
@@ -425,8 +426,14 @@ an inventory call. A free call matches by its written path after the file's
 method call matches by its name, and an entry that needs a receiver type
 (`Vec`, `MaybeUninit`, a raw pointer) matches only where the source wrote it:
 a parameter or `let` type for a bare local, or a chain of pointer-preserving
-calls on one. The entries that name a C function (`setenv`, `exit`) never
-match a method.
+calls on one. An entry that is a bare method name (`add`, `get_unchecked`)
+never matches a free call, and the entries that name a C function (`setenv`,
+`exit`) never match a method and match a free call only when the path says
+libc (`libc::exit`, or a name `use libc::exit` brought in), so a crate's own
+`exit(0)` is not one. A glob import such as `use std::mem::*` resolves the
+bare names it brings in. `use` declarations are read for the whole file, not
+for the enclosing module, so a `use` in one module also resolves names in
+another.
 
 The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
 A configuration file adds or replaces entries by name, which covers project
