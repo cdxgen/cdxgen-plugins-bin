@@ -1,0 +1,21 @@
+.cargo/config.toml
+  s_4910429060b3cc::t_47d28c3eda95df 1-12
+thirdparty/rusi/.cargo/config.toml
+  s_4910429060b3cc::t_e49818016f14a5 1-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c06865238b3431751c18d52b41bea231070fe68d",
+  "prompts": {},
+  "sessions": {
+    "s_4910429060b3cc": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_2",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
