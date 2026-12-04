@@ -27,7 +27,9 @@
 #   --repo <url>       the repository (default: https://github.com/openjdk/jdk);
 #                      a file:// URL or local path makes the fetch offline, which
 #                      is how the no-network tests drive this script
-#   --cache-root <dir> where <slug>/ lands (default: <repo root>/.corpus-cache)
+#   --cache-root <dir> where <slug>/ lands (default: <repo root>/.corpus-cache);
+#                      the bench reads only <repo root>/.corpus-cache/<slug>, so
+#                      any other root is for tests of this script
 #   --manifest <file>  the corpus manifest holding the pinned sha
 #                      (default: <repo root>/corpus.toml)
 #   --force            replace an existing cache even when its HEAD is not the
@@ -47,7 +49,7 @@ default_pin="jdk-25-ga"
 sparse_dir="test/jdk/java/foreign"
 repo_url="https://github.com/openjdk/jdk"
 manifest_file="$repo_root/corpus.toml"
-cache_root="${KOSI_JDK_FOREIGN_CACHE:-$repo_root/.corpus-cache}"
+cache_root="$repo_root/.corpus-cache"
 pin="$default_pin"
 force=0
 
@@ -138,8 +140,8 @@ fi
 manifest_sha="$(awk '
   function flush() { if (slug_s == "'"$slug"'") print sha_s }
   /^\[\[fixtures\]\]/ { flush(); slug_s=""; sha_s="" }
-  /^slug *=/ { gsub(/[" ]/, "", $3); slug_s=$3 }
-  /^sha *=/  { gsub(/[" ]/, "", $3); sha_s=$3 }
+  /^[ \t]*slug[ \t]*=/ { v=$0; sub(/^[^=]*=/, "", v); gsub(/[" \t]/, "", v); slug_s=v }
+  /^[ \t]*sha[ \t]*=/  { v=$0; sub(/^[^=]*=/, "", v); gsub(/[" \t]/, "", v); sha_s=v }
   END { flush() }
 ' "$manifest_file")"
 if [ -z "$manifest_sha" ]; then
@@ -152,17 +154,23 @@ if [ "$manifest_sha" != "$commit" ]; then
   exit 2
 fi
 
-# 3. A cache already at the commit needs nothing; an off-sha cache is a
-#    refusal unless --force said otherwise (the bench would re-clone behind
-#    a silently stale cache, so the stale state is never quiet).
+# 3. A cache already at the commit WITH the sparse directory needs nothing;
+#    an off-sha cache is a refusal unless --force said otherwise (the bench
+#    would re-clone behind a silently stale cache, so the stale state is
+#    never quiet). A cache at the right commit whose sparse directory has
+#    been deleted is repaired in place with the sparse-checkout step below.
 if [ -d "$cache/.git" ] && [ "$force" != 1 ]; then
   head_sha="$(git -C "$cache" rev-parse HEAD 2>/dev/null || true)"
-  if [ "$head_sha" = "$commit" ]; then
+  if [ "$head_sha" != "$commit" ]; then
+    echo "fetch-jdk-foreign.sh: refusing: $cache exists at ${head_sha:-an unreadable HEAD}, not $commit; pass --force to replace it" >&2
+    exit 2
+  fi
+  if [ -d "$cache/$sparse_dir" ]; then
     echo "fetch-jdk-foreign.sh: cache already at $commit: $cache"
     exit 0
   fi
-  echo "fetch-jdk-foreign.sh: refusing: $cache exists at $head_sha, not $commit; pass --force to replace it" >&2
-  exit 2
+  echo "fetch-jdk-foreign.sh: cache at $commit lacks $sparse_dir; fetching it again"
+  force=1
 fi
 if [ "$force" = 1 ] && [ -d "$cache" ]; then
   rm -rf "$cache"
@@ -176,7 +184,15 @@ if ! git clone --quiet --depth 1 --branch "$pin" --filter=blob:none --sparse \
   echo "fetch-jdk-foreign.sh: refusing: the depth-1 sparse clone at pin '$pin' failed (git output above)" >&2
   exit 2
 fi
-git -C "$cache" sparse-checkout set "$sparse_dir"
+if ! git -C "$cache" sparse-checkout set "$sparse_dir"; then
+  echo "fetch-jdk-foreign.sh: refusing: sparse-checkout of $sparse_dir failed (git output above)" >&2
+  exit 2
+fi
+fetched_sha="$(git -C "$cache" rev-parse HEAD 2>/dev/null || true)"
+if [ "$fetched_sha" != "$commit" ]; then
+  echo "fetch-jdk-foreign.sh: refusing: the clone of tag '$pin' is at ${fetched_sha:-an unreadable HEAD}, not the resolved commit $commit (the tag moved during the fetch)" >&2
+  exit 2
+fi
 
 # 5. Verify the layout the arm promises. A checkout without the directory is
 #    a fetch that fetched the wrong thing (a moved upstream path, a sparse

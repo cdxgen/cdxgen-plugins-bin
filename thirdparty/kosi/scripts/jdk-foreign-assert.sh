@@ -18,7 +18,9 @@
 # Usage:
 #   scripts/jdk-foreign-assert.sh                    # fetch if needed, run, assert
 #   scripts/jdk-foreign-assert.sh --no-fetch         # refuse if the cache is missing
-#   scripts/jdk-foreign-assert.sh --cache-root <dir> # where jdk-foreign/ lands
+#
+# The bench reads the arm from <repo root>/.corpus-cache/jdk-foreign only, so
+# this script offers no way to point it elsewhere.
 #
 # Exit codes: 0 the arm carried no HIGH-confidence finding; 1 the bench
 # failed (expectations, including the negative-control gate); 2 usage error
@@ -29,7 +31,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 slug="jdk-foreign"
 sparse_dir="test/jdk/java/foreign"
-cache_root="${KOSI_JDK_FOREIGN_CACHE:-$repo_root/.corpus-cache}"
+cache_root="$repo_root/.corpus-cache"
 fetch=1
 
 usage() {
@@ -38,7 +40,7 @@ jdk-foreign-assert.sh — run the jdk-foreign corpus arm and fail when any
 HIGH-confidence memory-safety finding appears on the JDK foreign tests.
 
 Usage:
-  scripts/jdk-foreign-assert.sh [--no-fetch] [--cache-root <dir>]
+  scripts/jdk-foreign-assert.sh [--no-fetch]
 
 Exit codes: 0 clean; 1 the bench failed (the gate names rule ids and files);
 2 usage error or refused.
@@ -54,11 +56,6 @@ while [ $# -gt 0 ]; do
     --no-fetch)
       fetch=0
       shift
-      ;;
-    --cache-root)
-      [ $# -ge 2 ] || { echo "jdk-foreign-assert.sh: --cache-root needs a value" >&2; usage >&2; exit 2; }
-      cache_root="$2"
-      shift 2
       ;;
     *)
       echo "jdk-foreign-assert.sh: unknown argument '$1'" >&2
@@ -78,7 +75,11 @@ cache="$cache_root/$slug"
 if [ ! -d "$cache/$sparse_dir" ]; then
   if [ "$fetch" = 1 ]; then
     echo "jdk-foreign-assert.sh: no cache with $sparse_dir under $cache_root; fetching the pin first"
-    bash "$repo_root/scripts/fetch-jdk-foreign.sh" --cache-root "$cache_root"
+    bash "$repo_root/scripts/fetch-jdk-foreign.sh"
+    if [ ! -d "$cache/$sparse_dir" ]; then
+      echo "jdk-foreign-assert.sh: refusing: the fetch left no $sparse_dir under $cache" >&2
+      exit 2
+    fi
   else
     echo "jdk-foreign-assert.sh: refusing: $cache carries no $sparse_dir; run scripts/fetch-jdk-foreign.sh first" >&2
     exit 2
