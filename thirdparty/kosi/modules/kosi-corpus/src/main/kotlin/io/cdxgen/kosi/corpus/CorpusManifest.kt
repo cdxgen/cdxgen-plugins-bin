@@ -38,6 +38,18 @@ data class CorpusEntry(
      */
     val minFindings: Int? = null,
     /**
+     * The HIGH-confidence finding CEILING for a negative-control arm: an arm
+     * whose sources are clean by construction and belong to upstream, so no
+     * `kosi:want-not` annotation can be written into them. The jdk-foreign
+     * arm (tier `jdk`, fetched by scripts/fetch-jdk-foreign.sh) pins 0: any
+     * HIGH-confidence memory-safety finding on the JDK foreign tests fails
+     * the row and names the rule id and file as a false-positive candidate
+     * (the enforcement is [NegativeControlGate], read by the bench runner).
+     * NULL = ungated, the shape of every tier where findings are EXPECTED
+     * (vuln, repos) rather than asserted absent.
+     */
+    val maxHighFindings: Int? = null,
+    /**
      * A per-entry override of `--deps-max-classes` for the deps slot.
      * AndroGoat's TRANSITIVE-warmed classpath (161 coordinates of AndroidX)
      * makes the default 500-class lowering fill any heap the corpus JVM can
@@ -74,6 +86,9 @@ data class CorpusEntry(
         }
         if (slug.isBlank()) {
             throw IllegalArgumentException("corpus.toml entry: slug must not be blank")
+        }
+        if (maxHighFindings != null && maxHighFindings < 0) {
+            throw IllegalArgumentException("corpus.toml entry $slug: max_high_findings must not be negative")
         }
     }
 }
@@ -197,6 +212,7 @@ data class CorpusManifest(
                 features = list("features"),
                 classpathFile = str("classpath_file"),
                 minFindings = int("min_findings"),
+                maxHighFindings = int("max_high_findings"),
                 depsMaxClasses = int("deps_max_classes"),
                 // NOT the `list()` helper: that coerces an absent key to
                 // emptyList, collapsing "ungated" into "declared clean" —
