@@ -8,6 +8,9 @@
 #   android / kmp / hybrid - on demand
 #   vuln     - intentionally vulnerable, ground truth, every change
 #   ported   - DroidBench/Ghera cases rewritten in idiomatic Kotlin, every change
+#   jdk      - the openjdk/jdk foreign-test negative-control arm, LOCAL-ONLY
+#              (never named by a CI tier task; fetched sparse by
+#              scripts/fetch-jdk-foreign.sh)
 #
 # capabilities are recorded, not enforced. expected_flows points at a JSONL
 # file of hand-annotated ground truth for pinned repos; bundled fixtures carry
@@ -19,6 +22,12 @@
 # otherwise passed every want over code the compiler rejects. An empty list
 # declares "typechecks clean"; repo-tier entries carry no field (real code
 # under partial classpaths resolves legitimately imperfectly).
+#
+# max_high_findings: the ceiling of HIGH-confidence memory-safety findings a
+# negative-control arm may carry. The jdk-foreign arm pins 0: a
+# HIGH-confidence finding on clean-by-construction upstream sources is a
+# false-positive candidate, named by rule id and file in the bench failures
+# (modules/kosi-corpus NegativeControlGate). Absent = ungated.
 
 [[fixtures]]
 slug = "nio-path-sinks"
@@ -1847,3 +1856,29 @@ tier = "fixtures"
 path = "fixtures/deep-nesting"
 capabilities = ["deep-nesting", "walk-budget"]
 tolerated_resolution_errors = []
+
+# The jdk-foreign arm (issue 187's done-when, the JVM arms of issue 189):
+# the openjdk/jdk test/jdk/java/foreign suite as the FFM rules' negative
+# control, pinned at the jdk-25-ga tag. The fetch is deliberately SPARSE
+# (only test/jdk/java/foreign) and depth-1, done by
+# scripts/fetch-jdk-foreign.sh into the shared .corpus-cache (a full clone
+# of openjdk/jdk is gigabytes); the cache lands at this entry's sha, which
+# is what lets the bench materialize it without re-cloning. Tier `jdk` is
+# LOCAL-ONLY on purpose: neither corpusQuick nor corpusFull names it,
+# because the fetch needs the network and the tree is real JDK test code.
+# Run it deliberately with scripts/jdk-foreign-assert.sh (or
+# `./gradlew jdkForeign`). No tolerated_resolution_errors, by the repo-tier
+# rule above: JDK sources under a partial classpath resolve legitimately
+# imperfectly, and gating those classes would ratchet the JDK's own
+# typechecking, not kosi. max_high_findings = 0 is the arm's assertion and
+# issue 187's done-when: the arm fails the run the moment a HIGH-confidence
+# memory-safety finding appears on these sources, naming the rule id and
+# file as a false-positive candidate.
+
+[[fixtures]]
+slug = "jdk-foreign"
+tier = "jdk"
+repo = "https://github.com/openjdk/jdk"
+sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
+max_high_findings = 0
+capabilities = ["memory-safety", "ffm", "java-interop", "jdk-tests"]

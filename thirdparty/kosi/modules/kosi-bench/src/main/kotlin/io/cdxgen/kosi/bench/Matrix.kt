@@ -54,9 +54,19 @@ object Matrix {
      */
     val DEEP_TIERS = setOf("deep")
 
+    /**
+     * The tiers that run the RESOLVED slot only, under the same cost rule
+     * [DEEP_TIERS] states. The jdk-foreign arm analyses a whole JDK test
+     * tree; the five-slot matrix would multiply the price without
+     * multiplying the proof, because the memory-safety findings the arm
+     * exists to gate (`max_high_findings`) are read from the resolved slot
+     * alone.
+     */
+    val SINGLE_SLOT_TIERS = DEEP_TIERS + "jdk"
+
     /** The slots a corpus entry's tier runs. */
     fun slotsFor(tier: String): List<MatrixSlot> =
-        if (tier in DEEP_TIERS) {
+        if (tier in SINGLE_SLOT_TIERS) {
             defaultMatrix().filter { it.label == MatrixSlot.RESOLVED_LABEL }
         } else {
             defaultMatrix()

@@ -5,6 +5,7 @@ import io.cdxgen.kosi.corpus.AnnotationParser
 import io.cdxgen.kosi.corpus.CorpusEntry
 import io.cdxgen.kosi.corpus.CorpusManifest
 import io.cdxgen.kosi.corpus.Evaluator
+import io.cdxgen.kosi.corpus.NegativeControlGate
 import io.cdxgen.kosi.front.Analyzer
 import io.cdxgen.kosi.schema.AnalyzeOptions
 import io.cdxgen.kosi.schema.JsonReader
@@ -187,6 +188,14 @@ object BenchRunner {
          * declare none.
          */
         val minFindings: Int? = null,
+    /**
+     * The entry's declared `max_high_findings` ceiling, carried across the
+     * bench boundary beside [minFindings] so a consumer of the JSON can tell
+     * a row GATED for high-confidence findings (the jdk-foreign arm, ceiling
+     * 0) from a row that publishes findings without an assertion. Null on
+     * entries that declare none.
+     */
+    val maxHighFindings: Int? = null,
         /**
          * True when the entry DECLARES a `classpath_file` that is not on
          * disk: a warm-classpath step that never ran (the shape). The
@@ -273,6 +282,7 @@ object BenchRunner {
                 w.num(construct, (loweringFailures[construct] ?: 0).toLong())
             }
             w.endObject()
+            maxHighFindings?.let { w.num("maxHighFindings", it) }
             minFindings?.let { w.num("minFindings", it) }
             w.num("negatives", negatives)
             w.num("parseErrors", parseErrors)
@@ -525,6 +535,7 @@ object BenchRunner {
                         peakRssBytes = r.long("peakRssBytes"),
                         digest = Digests.FixtureDigest(r.str("slug") ?: "", r.str("slot") ?: "", emptyMap()),
                         minFindings = r.long("minFindings")?.toInt(),
+                        maxHighFindings = r.long("maxHighFindings")?.toInt(),
                         classpathFileMissing = r.bool("classpathFileMissing"),
                     )
                 } ?: emptyList()
@@ -787,6 +798,15 @@ object BenchRunner {
                 }
             }
         }
+        // The negative-control arms (corpus.toml's `max_high_findings`, the
+        // jdk-foreign tier): an upstream tree that is clean by construction
+        // carries no want-not annotations, so the gate reads the findings
+        // directly and every HIGH-confidence one past the ceiling fails the
+        // row, named by rule id and file as a false-positive candidate.
+        val negativeControlFailures = entry.maxHighFindings
+            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
+            ?: emptyList()
+        failureDetails.addAll(negativeControlFailures)
         val connectivity = Connectivity.of(report)
         val integrity = Connectivity.integrityViolations(report)
         val graphMetrics = GraphMetrics.of(report)
@@ -806,7 +826,8 @@ object BenchRunner {
             pass = evaluation.pass.size,
             positivesPassed = evaluation.pass.count { it.annotation.want },
             positivesRecallDenominator = evaluation.outcomes.count { it.annotation.want && it.annotation.knownFailFor(options.backend.id) == null },
-            fail = evaluation.fail.size + classpathFailureCount + undeclaredResolutionErrors,
+            fail = evaluation.fail.size + classpathFailureCount + undeclaredResolutionErrors +
+                negativeControlFailures.size,
             xfail = evaluation.xfail.size,
             xpass = evaluation.xpass.size,
             recall = evaluation.recall(options.backend.id),
@@ -874,6 +895,7 @@ object BenchRunner {
             digest = digest,
             failures = failureDetails,
             minFindings = entry.minFindings,
+            maxHighFindings = entry.maxHighFindings,
             classpathFileMissing = classpathFileMissing.takeIf { it },
         )
     }

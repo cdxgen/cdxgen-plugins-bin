@@ -238,6 +238,17 @@ kosiTask("kosiEap", "EAP tier: fixtures using the next version's syntax (only me
     args = listOf("bench", "--tier", "eap", "--repo-root", rootDir.absolutePath)
 }
 
+// The jdk-foreign negative-control arm. Local-only by the JVM-arms split
+// (issue 189): neither corpusQuick nor corpusFull names the `jdk` tier, so
+// this task and scripts/jdk-foreign-assert.sh are the only runners. No
+// --skip-missing-repos here on purpose: a cache fetched by
+// scripts/fetch-jdk-foreign.sh satisfies the pinned sha, and a run WITHOUT
+// the cache must fail loudly (a full clone, then the arm) rather than skip
+// every row and exit zero over a population nobody measured.
+kosiTask("jdkForeign", "JDK foreign negative-control arm (local-only; fetch first with scripts/fetch-jdk-foreign.sh).") {
+    args = listOf("bench", "--tier", "jdk", "--repo-root", rootDir.absolutePath)
+}
+
 kosiTask("golden", "Verify digest goldens for every fixture in both modes.") {
     args = listOf("golden", "--repo-root", rootDir.absolutePath)
 }
