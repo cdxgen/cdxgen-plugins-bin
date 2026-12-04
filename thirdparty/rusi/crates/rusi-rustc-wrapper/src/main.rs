@@ -1,4 +1,3 @@
-
 extern crate rustc_driver;
 extern crate rustc_driver_impl;
 extern crate rustc_hir;
@@ -1256,7 +1255,7 @@ impl EmbeddedCollector {
         // an associated type, say) bounds nothing here.
         let mut unbounded = type_params.clone();
         for (self_ty, clause_trait) in self.item_trait_clause_pairs(tcx, owner) {
-            if !clause_trait.ends_with("Send") && !clause_trait.ends_with("Sync") {
+            if !memory_safety::names_send_or_sync(&clause_trait) {
                 continue;
             }
             unbounded.retain(|param| !self_ty.contains(param));

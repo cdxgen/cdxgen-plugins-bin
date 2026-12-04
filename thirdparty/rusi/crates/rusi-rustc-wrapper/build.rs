@@ -121,6 +121,12 @@ fn main() {
     // Unlocks `rustc_private` on a release compiler; whether it is set
     // decides whether any probe can compile.
     println!("cargo::rerun-if-env-changed=RUSTC_BOOTSTRAP");
+    println!("cargo::rerun-if-env-changed=RUSI_WRAPPER_REQUIRE_ENGINE");
+    // Installing the `rustc-dev` component adds libraries under the
+    // sysroot's rustlib directory without touching the build script or any
+    // variable above, and the probe's outcome depends on them, so a change
+    // there reruns the probes instead of leaving a cached stub in place.
+    watch_sysroot_libraries();
     // The cfg the entry point reads when even the baseline probe cannot
     // compile, so a workspace build on a toolchain without the component
     // builds the stub instead of failing on the engine.
@@ -154,6 +160,15 @@ fn main() {
              the wrapper needs the rustc-dev component, and RUSTC_BOOTSTRAP=1 on a \
              stable or beta compiler"
         );
+        // A stub build passes `cargo test` with no tests, so a job that is
+        // meant to exercise the engine sets this variable to turn the stub
+        // into a build failure.
+        if env::var_os("RUSI_WRAPPER_REQUIRE_ENGINE").is_some_and(|value| value == "1") {
+            panic!(
+                "RUSI_WRAPPER_REQUIRE_ENGINE=1 but rustc_private is unavailable to this \
+                 toolchain ({reason})"
+            );
+        }
         println!("cargo::rustc-cfg=rusi_wrapper_unsupported");
         return;
     }
@@ -165,6 +180,24 @@ fn main() {
     }
 
     link_sysroot_llvm();
+}
+
+/// Ask cargo to rerun this script when the sysroot's compiler libraries
+/// change. The directory is the one `rustc-dev` installs into for the host.
+fn watch_sysroot_libraries() {
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+    let Ok(output) = Command::new(rustc).args(["--print", "sysroot"]).output() else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let Some(host) = env::var_os("HOST") else {
+        return;
+    };
+    let libraries = sysroot.join("lib").join("rustlib").join(host).join("lib");
+    println!("cargo::rerun-if-changed={}", libraries.display());
 }
 
 /// `rustc_driver` links `-lLLVM`. Some toolchains ship the LLVM library only

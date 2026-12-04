@@ -17,6 +17,11 @@
 #[cfg(not(rusi_wrapper_unsupported))]
 include!("main.rs");
 
+// The stub uses none of the engine's dependencies; naming them keeps the
+// build from reporting them as unused.
+#[cfg(rusi_wrapper_unsupported)]
+use {anyhow as _, indexmap as _, rusi_schema as _, serde as _, serde_json as _};
+
 #[cfg(rusi_wrapper_unsupported)]
 fn main() {
     eprintln!(

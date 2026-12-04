@@ -651,6 +651,12 @@ fn untrusted_call_fact(
     })
 }
 
+/// Whether a trait path names `Send` or `Sync`: its last segment is one of
+/// them, so `core::marker::Send` does and `probe::MaybeSend` does not.
+pub fn names_send_or_sync(path: &str) -> bool {
+    matches!(path.rsplit("::").next(), Some("Send" | "Sync"))
+}
+
 /// Whether a printed type spells the type parameter: as the whole type, a
 /// path segment or a generic argument, but never as part of a longer
 /// identifier.
@@ -741,7 +747,7 @@ fn rule_send_001(
         let Some(trait_path) = &fact.trait_path else {
             continue;
         };
-        if !trait_path.ends_with("Send") && !trait_path.ends_with("Sync") {
+        if !names_send_or_sync(trait_path) {
             continue;
         }
         let Some(param) = fact.type_params.iter().find(|param| {
@@ -2564,5 +2570,23 @@ mod tests {
             findings.is_empty(),
             "the bounded impl stays silent: {findings:?}"
         );
+    }
+
+    #[test]
+    fn a_trait_that_only_ends_in_send_is_not_send_001() {
+        let registry = MemorySafetyRuleRegistry::builtin();
+        let inventory = MemoryApiInventory::builtin();
+        let fact = UnsafeImplFact {
+            file: "src/lib.rs".to_string(),
+            line: 14,
+            column: 1,
+            self_type: "B<T>".to_string(),
+            trait_path: Some("probe::MaybeSend".to_string()),
+            type_params: vec!["T".to_string()],
+            unbounded_params: vec!["T".to_string()],
+            is_trait_definition: false,
+        };
+        let findings = run(&[], &[fact], &inventory, &registry, false).findings;
+        assert!(findings.is_empty(), "MaybeSend is not Send: {findings:?}");
     }
 }
