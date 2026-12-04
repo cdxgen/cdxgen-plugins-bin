@@ -6,10 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 )
+
+// jsonPath spells a file path as the inside of a JSON string, escaping the
+// backslashes of a Windows path.
+func jsonPath(path string) string {
+	quoted, err := json.Marshal(path)
+	if err != nil {
+		panic(err)
+	}
+	return string(quoted[1 : len(quoted)-1])
+}
 
 // corpusRoot is the annotated corpus the comparison runs over, one directory
 // per self-contained case.
@@ -197,6 +208,9 @@ func TestVetArmMarkdownSummary(t *testing.T) {
 // tool versions are taken from the committed file first, because they name the
 // toolchain that produced the record and not what the record says.
 func TestCommittedArmsDocumentMatchesRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the committed record is a unix record: mem-mmap-unmap uses syscall.Mmap, which does not build on Windows, so the vet arm records an error there")
+	}
 	skipIfShort(t, "shares the comparison the cases test ran")
 	document, err := runOnce()
 	if err != nil {
@@ -278,10 +292,10 @@ func TestParseVetJSON(t *testing.T) {
 	output := `{
 	"example.com/case": {
 		"unsafeptr": [
-			{"posn": "` + filepath.Join(dir, "main.go") + `:3:8", "end": "` + filepath.Join(dir, "main.go") + `:3:20", "message": "possible misuse of unsafe.Pointer"}
+			{"posn": "` + jsonPath(filepath.Join(dir, "main.go")) + `:3:8", "end": "` + jsonPath(filepath.Join(dir, "main.go")) + `:3:20", "message": "possible misuse of unsafe.Pointer"}
 		],
 		"cgocall": [
-			{"posn": "` + filepath.Join(dir, "main.go") + `:3:2", "end": "", "message": "passing Go pointer to C"}
+			{"posn": "` + jsonPath(filepath.Join(dir, "main.go")) + `:3:2", "end": "", "message": "passing Go pointer to C"}
 		]
 	}
 }`
@@ -332,8 +346,8 @@ func TestParseVetJSONReadsEveryPackage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	output := `{"example.com/p": {"unsafeptr": [{"posn": "` + filepath.Join(dir, "main.go") + `:4:1", "message": "one"}]}}
-{"example.com/p/sub": {"unsafeptr": [{"posn": "` + filepath.Join(dir, "sub", "sub.go") + `:4:1", "message": "two"}]}}
+	output := `{"example.com/p": {"unsafeptr": [{"posn": "` + jsonPath(filepath.Join(dir, "main.go")) + `:4:1", "message": "one"}]}}
+{"example.com/p/sub": {"unsafeptr": [{"posn": "` + jsonPath(filepath.Join(dir, "sub", "sub.go")) + `:4:1", "message": "two"}]}}
 `
 	index, _, err := indexCase(dir)
 	if err != nil {
@@ -630,7 +644,7 @@ func TestRelToCase(t *testing.T) {
 	if got := relToCase(filepath.Join(link, "main.go"), real); got != "main.go" {
 		t.Errorf("through a link: %q", got)
 	}
-	if got := relToCase("/elsewhere/x.go", real); got != externalPrefix+"x.go" {
+	if got := relToCase(filepath.Join(t.TempDir(), "x.go"), real); got != externalPrefix+"x.go" {
 		t.Errorf("outside the case: %q", got)
 	}
 	if got := relToCase("sub/x.go", real); got != "sub/x.go" {

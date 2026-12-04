@@ -354,7 +354,9 @@ Golem's accuracy is measured rather than asserted. Two artifacts do the work:
   `error` with the reason. The committed JSON and markdown are regenerated
   with `golem vet-compare`, and the suite compares them with a fresh run
   byte for byte, with only the three tool versions taken from the committed
-  file. The labelled vet-analyzer testdata of golang.org/x/tools can be
+  file. The record is a unix record: on Windows `mem-mmap-unmap` does not
+  build (`syscall.Mmap`), so the vet arm records an error for it and the
+  comparison test skips there. The labelled vet-analyzer testdata of golang.org/x/tools can be
   fetched for manual triage with `scripts/fetch-x-tools-arm.sh`, which checks
   the archive against a pinned SHA-256; no test or gate runs it.
 
