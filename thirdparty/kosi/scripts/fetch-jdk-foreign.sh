@@ -158,7 +158,7 @@ fi
 #    an off-sha cache is a refusal unless --force said otherwise (the bench
 #    would re-clone behind a silently stale cache, so the stale state is
 #    never quiet). A cache at the right commit whose sparse directory has
-#    been deleted is repaired in place with the sparse-checkout step below.
+#    been deleted is removed and fetched again by step 4.
 if [ -d "$cache/.git" ] && [ "$force" != 1 ]; then
   head_sha="$(git -C "$cache" rev-parse HEAD 2>/dev/null || true)"
   if [ "$head_sha" != "$commit" ]; then

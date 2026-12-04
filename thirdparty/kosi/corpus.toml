@@ -29,10 +29,11 @@
 # false-positive candidate, named by rule id and file in the bench failures
 # (modules/kosi-corpus NegativeControlGate). Only HIGH counts: FFM-001
 # reports at medium confidence and FFM-002 at low, so the gate cannot see a
-# false positive from either. The ceiling is read from the RESOLVED slot
-# only. A gated row also fails when the run lowered no functions, or too few
-# against the callables parsed, because a ceiling of zero over unanalysed
-# sources measures nothing. Absent = ungated.
+# false positive from either. The ceiling applies to every slot that runs
+# the resolved backend (default, exported, deps), not the syntax slots. A
+# gated row also fails when nothing was lowered, or when under a quarter of
+# the parsed callables are Kotlin (Java callables are never lowered), because
+# a ceiling of zero over unread sources measures nothing. Absent = ungated.
 
 [[fixtures]]
 slug = "nio-path-sinks"

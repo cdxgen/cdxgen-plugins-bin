@@ -309,8 +309,10 @@ The arm cannot pass today, and it is meant to fail until it can measure
 something. The memory-safety rules read lowered KIR functions, and Java
 declarations never enter the KIR: the pinned tree is 134 `.java` files and no
 `.kt` files, so no function is lowered and no rule can fire. The row therefore
-fails with the "negative-control gate" message (zero lowered functions, or too
-few lowered functions against the callables the parse found) instead of
+fails with the "negative-control gate" message (nothing lowered, or under a
+quarter of the parsed callables are Kotlin, since Java callables are never
+lowered and counting lowered KIR functions would let Kotlin property
+initializers stand in for them) instead of
 reporting a clean zero. Making the arm real needs one of two pieces of work:
 lowering Java method bodies into the KIR, or a Kotlin negative-control corpus
 of correct FFM usage. Giving the resolved backend a classpath does not change
@@ -323,8 +325,9 @@ even once the arm lowers code; only a HIGH finding from another memory-safety
 rule (for example KOSI-MS-UNSAFE-002) can. That threshold follows the literal
 wording of issue 187's done-when and is a maintainer decision; widening it to
 medium would be a change to `NegativeControlGate.GATED_CONFIDENCE`. The
-ceiling applies to the resolved slot only, so a tier that runs several slots
-does not fail its syntax slot for findings that slot cannot produce.
+ceiling applies to every slot that runs the resolved backend (default,
+exported and deps), so a tier that runs several slots does not fail its
+syntax slots for findings those slots cannot produce.
 
 The corpus is a two-way ratchet: a regressed expectation fails the build and
 a `known-fail` that starts passing fails the build (XPASS). Scoped markers

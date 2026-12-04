@@ -112,6 +112,22 @@ class NegativeControlRowTest {
     }
 
     @Test
+    fun topLevelKotlinPropertiesDoNotRedeemAJavaTree() {
+        val properties = buildString {
+            append("package dev.memsafe.props\n\n")
+            for (i in 0 until 200) append("val p$i = $i + 1\n")
+        }
+        withRoot(
+            "jdk",
+            mapOf("kotlin/Props.kt" to properties, "kotlin/Clean.kt" to cleanKotlin, "java/Many.java" to javaMethods(40)),
+        ) { root ->
+            val row = rows(root, "jdk").single()
+            assertTrue(row.fail > 0, "lowered initializers must not cover forty Java callables: $row")
+            assertTrue(row.failures.any { "negative-control gate" in it }, "the failure must say why: ${row.failures}")
+        }
+    }
+
+    @Test
     fun aCleanKotlinTreePasses() = withRoot("jdk", mapOf("kotlin/Clean.kt" to cleanKotlin)) { root ->
         val row = rows(root, "jdk").single()
         assertEquals(0, row.fail, "a clean lowered tree must pass: ${row.failures}")

@@ -605,8 +605,11 @@ object BenchRunner {
         )
     }
 
-    /** Declaration kinds the parse reports for callables the lowering can reach. */
-    private val CALLABLE_KINDS = setOf("function", "method", "constructor")
+    /**
+     * Declaration kinds that are callable: a graph node, and a function the
+     * negative-control gate expects the lowering to have read.
+     */
+    internal val CALLABLE_KINDS = setOf("function", "method", "extension-function", "constructor")
 
     /**
      * The row a slot publishes when its analysis throws: a named failure,
@@ -823,29 +826,35 @@ object BenchRunner {
         // carries no want-not annotations, so the gate reads the findings
         // directly and every HIGH-confidence one past the ceiling fails the
         // row, named by rule id and file as a false-positive candidate. The
-        // ceiling belongs to the RESOLVED slot: only that backend lowers the
-        // KIR the memory-safety rules read, so a syntax slot of a multi-slot
-        // tier would fail on the lowering guard below every time.
+        // ceiling applies to every slot that runs the resolved backend (the
+        // default, exported and deps slots alike, which differ in roots and
+        // dependency lowering but all lower the KIR the memory-safety rules
+        // read); the syntax slots lower nothing and would fail the lowering
+        // guard below every time.
         val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
         val negativeControlFailures = gateCeiling
             ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
-        // A gated entry whose run lowered no bodies, or a small share of the
-        // callables the parse found, passes its ceiling for no reason, so the
-        // row fails instead. The memory-safety rules walk the lowered KIR
-        // functions (Java declarations never enter the KIR), so that is the
-        // count compared against the parsed callables.
-        val callablesParsed = report.declarations.count { it.kind in CALLABLE_KINDS }
+        // A gated entry whose run lowered nothing, or whose callables are
+        // mostly Java, passes its ceiling for no reason, so the row fails
+        // instead. The memory-safety rules read lowered KIR and Java
+        // declarations never enter it, so the two languages are counted
+        // separately from the parse: Kotlin callables can be read, Java
+        // callables never are, and no number of lowered Kotlin initializers
+        // or accessors (which the KIR counts as functions) covers them.
+        val callables = report.declarations.filter { it.kind in CALLABLE_KINDS }
+        val javaCallables = callables.count { it.filePath.endsWith(".java") }
+        val kotlinCallables = callables.size - javaCallables
         val vacuousNegativeControl =
             if (
                 gateCeiling != null &&
-                NegativeControlGate.measuredNothing(report.stats.functionsLowered, callablesParsed)
+                NegativeControlGate.measuredNothing(report.stats.functionsLowered, kotlinCallables, javaCallables)
             ) {
                 failureDetails.add(
-                    "${entry.slug}/${slot.label}: the negative-control gate ran over " +
-                        "${report.stats.functionsLowered} lowered function(s) against $callablesParsed parsed " +
-                        "callable(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
+                    "${entry.slug}/${slot.label}: the negative-control gate ran over $kotlinCallables Kotlin and " +
+                        "$javaCallables Java parsed callable(s) with ${report.stats.functionsLowered} lowered " +
+                        "function(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
                         "rules read lowered KIR and Java declarations never enter it, so the tree needs " +
                         "Java body lowering or Kotlin sources before its zero can mean clean",
                 )
@@ -1042,9 +1051,6 @@ data class GraphMetrics(
             )
         }
 
-        /** Declaration kinds that are callable, i.e. can be a graph node. */
-        private val CALLABLE_KINDS = setOf("function", "method", "extension-function", "constructor")
-
         /** Declaration kinds that own members and can hide them. */
         private val OWNER_KINDS = setOf(
             "class", "interface", "enum", "annotation", "data-class", "sealed-class", "object", "companion",
@@ -1065,7 +1071,7 @@ data class GraphMetrics(
                 .associate { it.canonicalName to it.visibility }
             return declarations
                 .filter { decl ->
-                    decl.kind in CALLABLE_KINDS &&
+                    decl.kind in BenchRunner.CALLABLE_KINDS &&
                         decl.visibility in API_VISIBILITIES &&
                         (ownerVisibility[decl.canonicalName.substringBeforeLast('.', "")]
                             ?: "unknown") in API_VISIBILITIES

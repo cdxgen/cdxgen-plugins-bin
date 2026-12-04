@@ -207,29 +207,17 @@ class NegativeControlGateTest {
     }
 
     @Test
-    fun aRunThatAnalysedNoBodiesMeasuredNothing() {
-        assertTrue(
-            NegativeControlGate.measuredNothing(0, 20),
-            "zero lowered functions means the ceiling passes vacuously",
-        )
-        assertTrue(
-            NegativeControlGate.measuredNothing(0, 0),
-            "an empty parse measured nothing either",
-        )
-        assertFalse(
-            NegativeControlGate.measuredNothing(5, 10),
-            "a run that lowered half the callables measured something",
-        )
+    fun aRunThatLoweredNothingMeasuredNothing() {
+        assertTrue(NegativeControlGate.measuredNothing(0, 20, 0), "zero lowered functions means a vacuous ceiling")
+        assertTrue(NegativeControlGate.measuredNothing(5, 0, 0), "an empty parse measured nothing either")
+        assertFalse(NegativeControlGate.measuredNothing(5, 10, 0), "a Kotlin tree that lowered measured something")
     }
 
     @Test
-    fun aFewLoweredFunctionsAmongManyUnreadCallablesMeasuredNothing() {
-        assertTrue(
-            NegativeControlGate.measuredNothing(1, 134),
-            "one lowered function among a Java-heavy tree must not redeem the arm",
-        )
-        assertFalse(NegativeControlGate.measuredNothing(25, 100), "exactly the floor counts as measured")
-        assertTrue(NegativeControlGate.measuredNothing(24, 100), "just under the floor measured nothing")
+    fun javaCallablesAreNeverCoveredByLoweredKotlinFunctions() {
+        assertTrue(NegativeControlGate.measuredNothing(5000, 1, 134), "lowered counts must not redeem a Java tree")
+        assertFalse(NegativeControlGate.measuredNothing(1, 25, 75), "exactly the Kotlin floor counts as measured")
+        assertTrue(NegativeControlGate.measuredNothing(1, 24, 76), "just under the Kotlin floor measured nothing")
     }
 
     @Test

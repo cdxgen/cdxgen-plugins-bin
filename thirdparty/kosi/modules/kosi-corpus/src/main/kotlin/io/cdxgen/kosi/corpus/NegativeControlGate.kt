@@ -52,23 +52,29 @@ object NegativeControlGate {
     }
 
     /**
-     * The smallest share of the parsed callables the lowering must have
-     * reached for a gated run to count as having measured the tree.
+     * The smallest Kotlin share of the parsed callables for a gated run to
+     * count as having measured the tree.
      */
-    const val MIN_LOWERED_RATIO = 0.25
+    const val MIN_KOTLIN_SHARE = 0.25
 
     /**
      * Whether a gated run measured (almost) nothing. A ceiling of zero passes
-     * trivially when the analysis lowered no function bodies, because there
-     * are no findings to count; that green build measures nothing, the shape
-     * the warmed-classpath guard covers for the vuln tier. The memory-safety
-     * rules read lowered KIR functions, so [functionsLowered] is the count the
-     * rules actually walk, and it is compared against [callablesParsed], the
-     * callables the parse found: a tree of which a few Kotlin functions lower
-     * while the rest (Java, whose declarations never enter the KIR) stay
-     * unread is as unmeasured as one with none. The bench runner fails the
-     * row when this returns true.
+     * trivially when the analysis read no function bodies, because there are
+     * no findings to count; that green build measures nothing, the shape the
+     * warmed-classpath guard covers for the vuln tier.
+     *
+     * The memory-safety rules read lowered KIR functions, and Java
+     * declarations never enter the KIR, so the tree's callables are counted
+     * per language from the parse: [kotlinCallables] can be read and
+     * [javaCallables] cannot. [functionsLowered] is only a check that the
+     * lowering ran at all, never a numerator: the KIR also counts property
+     * accessors, initializers and init blocks as functions, so comparing it
+     * with parsed callables would let a few Kotlin properties cover a Java
+     * tree. The run measured something when the Kotlin share of the callables
+     * reaches [MIN_KOTLIN_SHARE].
      */
-    fun measuredNothing(functionsLowered: Int, callablesParsed: Int): Boolean =
-        functionsLowered == 0 || functionsLowered.toDouble() < callablesParsed * MIN_LOWERED_RATIO
+    fun measuredNothing(functionsLowered: Int, kotlinCallables: Int, javaCallables: Int): Boolean =
+        functionsLowered == 0 ||
+            kotlinCallables == 0 ||
+            kotlinCallables.toDouble() < (kotlinCallables + javaCallables) * MIN_KOTLIN_SHARE
 }
