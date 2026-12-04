@@ -1,0 +1,18 @@
+thirdparty/kosi/modules/kosi-evidence/src/main/kotlin/io/cdxgen/kosi/evidence/NativeBoundary.kt
+  h_0926447d100ad2 29-30,32-33,719-720
+thirdparty/kosi/modules/kosi-export/src/main/kotlin/io/cdxgen/kosi/export/Sarif.kt
+  h_0926447d100ad2 47,97-106
+thirdparty/kosi/modules/kosi-export/src/test/kotlin/io/cdxgen/kosi/export/SarifTest.kt
+  h_0926447d100ad2 166-202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef1508b41e15538273afc20080bd3af44dd004ef",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
