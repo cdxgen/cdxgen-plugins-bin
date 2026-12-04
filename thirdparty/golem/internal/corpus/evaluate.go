@@ -116,6 +116,11 @@ func EvaluateWithGroundTruth(report *model.Report, annotations []Annotation, mod
 	if report != nil && report.DataFlow != nil && report.DataFlow.Engine != "" {
 		engine = report.DataFlow.Engine
 	}
+	// Finding expectations measure precision over the whole case, the way
+	// flow expectations measure it over the whole case's flows: an
+	// unannotated finding is a false positive. Cases that expect no findings
+	// keep the older behaviour exactly, because their reports carry none.
+	exhaustiveFindings := exhaustive && HasKind(annotations, KindFinding)
 
 	for _, ann := range annotations {
 		if !ann.AppliesTo(mode) {
@@ -130,6 +135,9 @@ func EvaluateWithGroundTruth(report *model.Report, annotations []Annotation, mod
 
 		if ann.Kind == KindFlow && ann.Want {
 			sanctioned[flowKey(ann.Source, ann.Sink)] = true
+		}
+		if ann.Kind == KindFinding && ann.Want {
+			sanctioned[findingKey(ann)] = true
 		}
 		// A violated want-not is a false positive whether or not a known-fail
 		// marker records it. The marker keeps the *build* green while a defect
@@ -158,7 +166,23 @@ func EvaluateWithGroundTruth(report *model.Report, annotations []Annotation, mod
 			}
 		}
 	}
+	if exhaustiveFindings && report != nil {
+		for i := range report.MemorySafetyFindings {
+			if !sanctioned[strings.ToLower(report.MemorySafetyFindings[i].RuleID)] {
+				eval.FalsePositives++
+			}
+		}
+	}
 	return eval
+}
+
+// findingKey names the rule a finding expectation sanctions, for the
+// exhaustive precision count over a case's findings. It keys on the rule
+// alone, the way a flow expectation keys on its category pair rather than the
+// site: an expectation pins one line, and a second finding of the same rule
+// elsewhere is the same rule firing, not an unsanctioned one.
+func findingKey(ann Annotation) string {
+	return strings.ToLower(ann.Rule)
 }
 
 func flowKey(source, sink string) string {
@@ -175,9 +199,46 @@ func evaluateAnnotation(report *model.Report, ann Annotation) Outcome {
 		return evaluateReachable(report, ann)
 	case KindSignal:
 		return evaluateSignal(report, ann)
+	case KindFinding:
+		return evaluateFinding(report, ann)
 	default:
 		return Outcome{Annotation: ann, Detail: "unsupported annotation kind " + ann.Kind}
 	}
+}
+
+// evaluateFinding matches memory-safety findings against a finding
+// expectation. The rule is the only required constraint; CWE, confidence,
+// function and line narrow the match the way the flow constraints do. The
+// line the expectation pins is its own line unless line= names another, so a
+// marker written on the defect line asks about that line.
+func evaluateFinding(report *model.Report, ann Annotation) Outcome {
+	if report == nil {
+		return finish(ann, 0, "report is nil")
+	}
+	matches := 0
+	var observed []string
+	for i := range report.MemorySafetyFindings {
+		finding := &report.MemorySafetyFindings[i]
+		observed = append(observed, fmt.Sprintf("%s@%s:%d", finding.RuleID, finding.File, finding.Line))
+		if !Matches(ann.Rule, finding.RuleID) {
+			continue
+		}
+		if ann.CWE > 0 && ann.CWE != finding.CWE {
+			continue
+		}
+		if !Matches(ann.Confidence, finding.Confidence) {
+			continue
+		}
+		if !Matches(ann.Function, finding.Function) {
+			continue
+		}
+		if line := ann.FindingLine(); line > 0 && finding.Line != line {
+			continue
+		}
+		matches++
+	}
+	detail := fmt.Sprintf("matched %d of %d reported findings %v", matches, len(report.MemorySafetyFindings), dedupe(observed))
+	return finish(ann, matches, detail)
 }
 
 // cgoModeOfReport normalises the cgo mode a report ran with into the

@@ -1,0 +1,29 @@
+{
+  "ruleId": "RUSI-MS-TRUST-001",
+  "cwe": 125,
+  "kind": "untrusted-trait-value-as-index",
+  "severity": "high",
+  "confidence": "medium",
+  "message": "find_byte sizes or indexes memory with the result of the untrusted method Borrow::borrow",
+  "file": "src/find.rs",
+  "line": 42,
+  "column": 9,
+  "function": "find_byte",
+  "flow": [
+    {
+      "file": "src/find.rs",
+      "line": 41,
+      "column": 12,
+      "role": "untrusted-call",
+      "note": "Borrow::borrow"
+    },
+    {
+      "file": "src/find.rs",
+      "line": 42,
+      "column": 9,
+      "role": "index",
+      "note": "get_unchecked"
+    }
+  ],
+  "fingerprint": "476f38d3ab67ca38"
+}

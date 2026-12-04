@@ -1,0 +1,111 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "rusi",
+          "informationUri": "https://github.com/cdxgen/cdxgen-plugins-bin",
+          "rules": [
+            {
+              "id": "RUSI-MS-TRUST-001",
+              "name": "untrusted-trait-value-as-index",
+              "shortDescription": {
+                "text": "CWE-125 untrusted-trait-value-as-index"
+              },
+              "helpUri": "https://cwe.mitre.org/data/definitions/125.html",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "memory-safety",
+                  "CWE-125",
+                  "untrusted-trait-value-as-index"
+                ],
+                "confidence": "medium"
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "uri": "file:///project/"
+        }
+      },
+      "results": [
+        {
+          "ruleId": "RUSI-MS-TRUST-001",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": {
+            "text": "find_byte sizes or indexes memory with the result of the untrusted method Borrow::borrow"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/find.rs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 42,
+                  "startColumn": 9
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "memorySafetyFinding/v1": "476f38d3ab67ca38"
+          },
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "src/find.rs",
+                            "uriBaseId": "%SRCROOT%"
+                          },
+                          "region": {
+                            "startLine": 41,
+                            "startColumn": 12
+                          }
+                        },
+                        "message": {
+                          "text": "untrusted-call: Borrow::borrow"
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "src/find.rs",
+                            "uriBaseId": "%SRCROOT%"
+                          },
+                          "region": {
+                            "startLine": 42,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "index: get_unchecked"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -96,6 +96,8 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn options(dir: &Path, deps: bool, no_cache: bool) -> AnalyzeOptionsInput {
     AnalyzeOptionsInput {
+        memory_safety: false,
+        memory_api_config: None,
         dir: dir.to_path_buf(),
         backend: "stable".to_string(),
         analysis_scope: rusi_core::AnalysisScope::Default,

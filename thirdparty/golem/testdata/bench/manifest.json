@@ -187,6 +187,61 @@
       "tier": "quick"
     },
     {
+      "name": "mem-cgo-double-free",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-cgo-leak",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-cgo-pointer",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-finalizer-keepalive",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-mmap-unmap",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-ptr-offset",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-ptr-roundtrip",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-reflect-header",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-reflect-pointer",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-string-alias",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "mem-unsafe-slice",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
       "name": "method-field-flow",
       "type": "corpus",
       "tier": "quick"

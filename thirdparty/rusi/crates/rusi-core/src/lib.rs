@@ -126,6 +126,14 @@ pub struct AnalyzeOptionsInput {
     /// for nothing. The default asks `cargo metadata` for the host's graph
     /// with `--filter-platform`; this flag keeps every locked platform.
     pub all_platforms: bool,
+    /// Run the memory-safety fact passes and rules. On the compiler backend
+    /// the findings land on the report's `memory_safety_findings`; on the
+    /// stable backend the run records `unsafe impl Send`/`Sync` at low
+    /// confidence the same way. Set by the `memory-safety` command.
+    pub memory_safety: bool,
+    /// The `--memory-api-config` file, parsed against the compiled-in
+    /// inventory: entries add or replace by name.
+    pub memory_api_config: Option<std::path::PathBuf>,
 }
 
 /// Default ceiling on edges emitted per ambiguous call site.
@@ -151,6 +159,8 @@ impl Default for AnalyzeOptionsInput {
             include_dependencies: false,
             no_cache: false,
             all_platforms: false,
+            memory_safety: false,
+            memory_api_config: None,
         }
     }
 }
@@ -166,6 +176,9 @@ pub struct CompilerBackendPayload {
     pub crypto: Option<CryptoEvidence>,
     pub call_graph: Option<CallGraph>,
     pub data_flow: Option<DataFlowEvidence>,
+    /// The memory-safety findings of the compiler backend, in the shared
+    /// contract. Empty when the run asked for none.
+    pub memory_safety_findings: Vec<rusi_schema::memsafe::MemorySafetyFinding>,
     /// `rustc --version` of the toolchain the compiler backend resolved,
     /// which is not necessarily the `rustc` first on `PATH`. The report's
     /// runtime names this one when it is known.
@@ -2164,6 +2177,7 @@ fn analyze_on_this_thread(
             &payload.security_signals,
         );
         extend_unique_security_signals(&mut report.security_signals, payload.security_signals);
+        report.memory_safety_findings = payload.memory_safety_findings;
         merge_crypto_evidence(&mut report.crypto, payload.crypto);
         report.call_graph = if options.call_graph_mode != "none" {
             payload.call_graph.or(fallback_call_graph)
@@ -5956,6 +5970,36 @@ impl<'ast> Visit<'ast> for SourceCollector {
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         let receiver = node.self_ty.to_token_stream().to_string().replace(' ', "");
         let trait_name = node.trait_.as_ref().map(|(path, _)| path_to_string(path));
+        // An `unsafe impl` is the inventory the memory-safety SEND rule
+        // reads; the stable backend records it as a signal so the analysis
+        // sees it without the compiler backend's MIR.
+        if node.unsafety.is_some() {
+            let scope = format!(
+                "impl {}for {}",
+                trait_name
+                    .as_deref()
+                    .map(|trait_text| format!("{trait_text} "))
+                    .unwrap_or_default(),
+                receiver
+            );
+            let module_symbol = self.module_qualified(&scope);
+            let id = self.path_dependent_id("signal", &[&module_symbol, "unsafe-impl"]);
+            let description = format!("unsafe impl detected: {scope}");
+            self.security_signals.push(SecuritySignal {
+                id,
+                category: "unsafe-code".to_string(),
+                severity: "medium".to_string(),
+                confidence: "high".to_string(),
+                description,
+                package_path: self.file_ctx.package_path.clone(),
+                purl: String::new(),
+                file_path: self.file_ctx.relative_file_path.clone(),
+                position: position_from_span(&self.file_ctx.relative_file_path, node.span()),
+                cfg_gate: self.current_cfg_gate(),
+                properties: IndexMap::new(),
+                expanded_from: self.current_expanded_from(),
+            });
+        }
         // The trait as written with its generic arguments, which is what
         // separates two impls of one trait for one type under different
         // context arguments (`ToJson<ApiCtx>` vs `ToJson<RpcCtx>`).
@@ -6215,6 +6259,28 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     None,
                     item.ident.span(),
                 );
+                if item.unsafety.is_some() {
+                    let symbol = self.module_qualified(&item.ident.to_string());
+                    let id = self.path_dependent_id("signal", &[&symbol, "unsafe-trait"]);
+                    let description = format!("unsafe trait {} detected", item.ident);
+                    self.security_signals.push(SecuritySignal {
+                        id,
+                        category: "unsafe-code".to_string(),
+                        severity: "medium".to_string(),
+                        confidence: "high".to_string(),
+                        description,
+                        package_path: self.file_ctx.package_path.clone(),
+                        purl: String::new(),
+                        file_path: self.file_ctx.relative_file_path.clone(),
+                        position: position_from_span(
+                            &self.file_ctx.relative_file_path,
+                            item.span(),
+                        ),
+                        cfg_gate: self.current_cfg_gate(),
+                        properties: IndexMap::new(),
+                        expanded_from: self.current_expanded_from(),
+                    });
+                }
                 // Object safety is a fact about the trait definition, so it is
                 // recorded where the definition is visited. The name stored is
                 // the bare identifier — the same key the type token reducer
@@ -18658,6 +18724,7 @@ fn compute_stats(report: &Report) -> Stats {
             .as_ref()
             .map(|crypto| crypto.findings.len())
             .unwrap_or(0),
+        memory_safety_finding_count: report.memory_safety_findings.len(),
         call_graph_node_count: report
             .call_graph
             .as_ref()
@@ -18731,6 +18798,8 @@ mod tests {
     #[test]
     fn basic_fixture_collects_source_evidence() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -18760,6 +18829,8 @@ mod tests {
     #[test]
     fn report_does_not_duplicate_collections_in_files() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -18794,6 +18865,8 @@ mod tests {
     fn report_output_is_deterministic_across_runs() {
         let run = || {
             let report = analyze(AnalyzeOptionsInput {
+                memory_safety: false,
+                memory_api_config: None,
                 dir: fixture_path("vulnerable-web-app"),
                 call_graph_mode: "static".to_string(),
                 data_flow_mode: "security".to_string(),
@@ -18811,6 +18884,8 @@ mod tests {
     #[test]
     fn data_flow_patterns_are_sorted() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("vulnerable-web-app"),
             data_flow_mode: "security".to_string(),
             ..AnalyzeOptionsInput::default()
@@ -18836,6 +18911,8 @@ mod tests {
     #[test]
     fn basic_fixture_builds_call_graph_and_dataflow() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -18876,6 +18953,8 @@ mod tests {
     #[test]
     fn multi_file_fixture_links_cross_file_calls() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("multi-file-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -18939,6 +19018,8 @@ mod tests {
     fn ambiguous_call_sites_are_capped_and_marked() {
         let root = ambiguous_workspace(40);
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -18979,6 +19060,8 @@ mod tests {
     fn zero_disables_the_cap() {
         let root = ambiguous_workspace(40);
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19002,6 +19085,8 @@ mod tests {
     fn capping_is_deterministic_and_does_not_touch_resolved_sites() {
         let root = ambiguous_workspace(40);
         let options = || AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19050,6 +19135,8 @@ mod tests {
     #[test]
     fn cfg_evaluation_drops_inactive_code_and_records_active_gates() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cfg-modtree-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19094,6 +19181,8 @@ mod tests {
     #[test]
     fn module_paths_follow_mod_declarations_rather_than_the_file_layout() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cfg-modtree-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19194,6 +19283,8 @@ impl Other {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19236,6 +19327,8 @@ impl Holder {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19257,6 +19350,8 @@ impl Holder {
     fn graph_of(name: &str, source: &str) -> rusi_schema::Report {
         let root = fixture_crate(name, source);
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -19556,6 +19651,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
     #[test]
     fn a_dependency_call_is_external_until_dependencies_are_analyzed() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -19576,6 +19673,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
     #[test]
     fn dependency_analysis_resolves_calls_into_dependencies() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -19610,6 +19709,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
         // workspace taint findings are unchanged rather than swallowed by a
         // body-less summary.
         let workspace_only = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -19635,6 +19736,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
         // run keeps parsed at most twice read, and no file is analyzed that
         // discovery did not read, so the sums keep both facts.
         analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -19675,6 +19778,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
     #[test]
     fn security_deps_carries_taint_through_a_dependency() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: crate::DATAFLOW_SECURITY_DEPS.to_string(),
@@ -19746,6 +19851,8 @@ impl_fmt!(fmt::Debug, fmt::Display, fmt::Octal);
         tweak: impl FnOnce(&mut AnalyzeOptionsInput),
     ) -> rusi_schema::Report {
         let mut options = AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: app.to_path_buf(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: crate::DATAFLOW_SECURITY_DEPS.to_string(),
@@ -20465,6 +20572,8 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
             .expect("write module");
         }
         let single_pass = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: workspace.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20590,6 +20699,8 @@ pub fn untouched() { std::fs::write("a", "b").unwrap(); }
     #[test]
     fn dependency_bins_and_tests_are_not_analyzed() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deps-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20635,6 +20746,8 @@ pub fn unannotated() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -20681,6 +20794,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20716,6 +20831,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20751,6 +20868,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20769,6 +20888,8 @@ pub fn run() {
     #[test]
     fn a_dyn_trait_receiver_dispatches_to_the_traits_impls() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-dispatch-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20793,6 +20914,8 @@ pub fn run() {
         // bounds after `+` must not stop the receiver reducer. Real code
         // spells trait objects with these bounds constantly.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-bounds-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20837,6 +20960,8 @@ pub fn run() {
         // so a loop can dispatch through the element trait. Iteration and
         // indexing receivers must type as the element, not the container.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-collection-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20894,6 +21019,8 @@ pub fn run() {
         // receiver must not dispatch to `Loader`'s impls — the site cannot
         // compile as written — and the report must say why.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-object-unsafe-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -20997,6 +21124,8 @@ pub fn via_clone() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -21039,6 +21168,8 @@ pub fn exec_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21122,6 +21253,8 @@ pub fn unrelated_builder() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21171,6 +21304,8 @@ pub fn write_tainted() -> std::io::Result<()> {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21212,6 +21347,8 @@ pub fn exec_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21254,6 +21391,8 @@ pub fn lookup_tainted() -> Option<String> {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21293,6 +21432,8 @@ pub fn fetch_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21347,6 +21488,8 @@ pub fn command_chain() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21392,6 +21535,8 @@ pub fn log_tainted() -> std::io::Result<()> {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21458,6 +21603,8 @@ pub fn appended_file_inline_argument() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21509,6 +21656,8 @@ pub fn accumulate_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21547,6 +21696,8 @@ pub fn persist_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21628,6 +21779,8 @@ pub fn clean_container() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21678,6 +21831,8 @@ pub fn persist_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21732,6 +21887,8 @@ pub fn unrelated(value: u32) -> u32 {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21803,6 +21960,8 @@ pub fn copy_env_to_file() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21847,6 +22006,8 @@ pub fn destructure_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21885,6 +22046,8 @@ pub fn run_tainted() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -21951,6 +22114,8 @@ pub fn run(s: &str) -> usize {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -22012,6 +22177,8 @@ pub fn mutate_env() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22057,6 +22224,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22091,6 +22260,8 @@ pub fn run() {}
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22151,6 +22322,8 @@ pub fn run() { let _ = &*SHARED; }
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22189,6 +22362,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22235,6 +22410,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22282,6 +22459,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22331,6 +22510,8 @@ pub fn run() {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22376,6 +22557,8 @@ pub fn dispatch(client: &Arc<Client>) {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22397,6 +22580,8 @@ pub fn dispatch(client: &Arc<Client>) {
     #[test]
     fn edges_are_normalized_against_their_nodes() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22427,6 +22612,8 @@ pub fn dispatch(client: &Arc<Client>) {
     #[test]
     fn identities_are_unique_within_a_report() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-dispatch-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22486,6 +22673,8 @@ impl Holder {
         .expect("write lib.rs");
 
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22538,6 +22727,8 @@ impl ComponentSection for Holder {
         .expect("write lib.rs");
 
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22558,6 +22749,8 @@ impl ComponentSection for Holder {
     #[test]
     fn each_cargo_target_roots_its_own_qualified_names() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("multi-target-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -22606,6 +22799,8 @@ impl ComponentSection for Holder {
     #[test]
     fn macro_zoo_expands_workspace_macros_into_evidence() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("macro-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -22734,6 +22929,8 @@ impl ComponentSection for Holder {
     #[test]
     fn macro_zoo_hygiene_keeps_the_caller_binding() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("macro-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -22758,6 +22955,8 @@ impl ComponentSection for Holder {
     #[test]
     fn macro_zoo_dependency_macros_become_calls_and_edges() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("macro-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -22824,6 +23023,8 @@ impl ComponentSection for Holder {
     #[test]
     fn macro_zoo_glob_reexports_resolve_without_workspace_diagnostic() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("macro-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -22887,6 +23088,8 @@ mk!(clean, { drop(v); });
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23005,6 +23208,8 @@ mod tree {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23044,6 +23249,8 @@ pub fn echo() -> u32 { echo_forever!(x) }
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23090,6 +23297,8 @@ pub fn take() -> u32 { only_lit!(not_a_literal) }
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23142,6 +23351,8 @@ pub fn note() { event!("happened"); }
         )
         .expect("write lib.rs");
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23176,6 +23387,8 @@ pub fn note() { event!("happened"); }
 
     fn static_report(root: &std::path::Path) -> rusi_schema::Report {
         analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.to_path_buf(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -23913,6 +24126,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn glob_and_reexport_imports_resolve_to_the_declaring_module() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cfg-modtree-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -23938,6 +24153,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn expanded_fixture_emits_filesystem_and_network_slices() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("expanded-packs-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -23999,6 +24216,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn vulnerable_web_fixture_emits_sql_ssrf_and_html_slices() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("vulnerable-web-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24046,6 +24265,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn sanitized_web_fixture_suppresses_html_response_slice() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("sanitized-web-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24065,6 +24286,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn http_framework_zoo_emits_handler_flows() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("http-framework-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24107,6 +24330,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn forwarded_headers_app_emits_proxy_derived_flows() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("forwarded-headers-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24193,6 +24418,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn forwarded_headers_app_emits_trusted_proxy_signals() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("forwarded-headers-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24224,6 +24451,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn sql_zoo_emits_multi_library_sql_slices() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("sql-zoo-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24257,6 +24486,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn sql_sanitized_fixture_suppresses_sql_flows() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("sql-sanitized-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24276,6 +24507,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn sql_generic_methods_fixture_suppresses_false_positive_sql_flows() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("sql-generic-methods-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24295,6 +24528,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn real_cbom_fixture_emits_crypto_evidence() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cbom-real-crates-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -24374,6 +24609,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn modern_cbom_fixture_emits_chacha_and_sha1_evidence() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cbom-real-modern-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -24417,6 +24654,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn asymmetric_cbom_fixture_emits_ring_rsa_and_ed25519_evidence() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cbom-real-asymmetric-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -24461,6 +24700,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn report_enriches_callgraph_edges_and_slices_with_purls() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -24510,6 +24751,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn report_records_selected_backend() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             backend: BACKEND_COMPILER.to_string(),
             ..AnalyzeOptionsInput::default()
@@ -24522,6 +24765,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn compiler_payload_is_merged_into_report_diagnostics() {
         let compiler_payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             diagnostics: vec![Diagnostic {
                 kind: "backend".to_string(),
                 message: "compiler backend scaffold selected for fixture".to_string(),
@@ -24548,6 +24792,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -24579,6 +24825,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
     fn compiler_options_for(dir: PathBuf) -> AnalyzeOptionsInput {
         AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             include_dependencies: false,
             no_cache: false,
             max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -24629,6 +24877,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             ..stable_call.clone()
         };
         let payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             files: vec![FileEvidence {
                 path: "src/lib.rs".to_string(),
                 package_name: "macro-zoo-app".to_string(),
@@ -24705,6 +24954,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             .expect("stable reports the hand-written unsafe block")
             .clone();
         let payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             security_signals: vec![SecuritySignal {
                 id: "signal-compiler-hand-written".to_string(),
                 ..hand_written.clone()
@@ -24732,6 +24982,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn report_runtime_names_the_compiler_backend_toolchain() {
         let options = |backend: &str| AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             include_dependencies: false,
             no_cache: false,
             max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -24747,6 +24999,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
             all_platforms: false,
         };
         let compiler_payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             rustc_version: Some("rustc 1.101.0-nightly (2d20b42b8 2026-11-04)".to_string()),
             cargo_version: Some("cargo 1.101.0-nightly (0f8bc8e7a 2026-10-30)".to_string()),
             ..CompilerBackendPayload::default()
@@ -24846,6 +25099,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn compiler_payload_merges_source_evidence_into_report() {
         let compiler_payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             diagnostics: Vec::new(),
             files: vec![FileEvidence {
                 path: "src/helper.rs".to_string(),
@@ -24925,6 +25179,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -24980,6 +25236,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         create_dir_symlink(&outside_src, &root.join("src"));
 
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -25003,6 +25261,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn custom_patterns_are_merged_into_data_flow() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25050,6 +25310,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn cryptos_scope_filters_reports_to_crypto_related_flows() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("async-crypto-app"),
             analysis_scope: AnalysisScope::Cryptos,
             call_graph_mode: "static".to_string(),
@@ -25075,6 +25337,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn api_discovery_fixture_emits_endpoints_across_frameworks() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("api-discovery-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -25192,6 +25456,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // should emit an empty endpoint list — proving the pass is a
         // strict no-op for non-web crates.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("basic-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -25213,6 +25479,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // dependencies, so the resolved purl falls back to an
         // unversioned `pkg:cargo/<framework>` form.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("api-discovery-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -25252,6 +25520,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // libraries so the crypto filter retains nothing, but the
         // endpoint set should still be populated.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("api-discovery-app"),
             analysis_scope: AnalysisScope::Cryptos,
             ..AnalyzeOptionsInput::default()
@@ -25275,6 +25545,7 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // nightly toolchain components and is exercised by the
         // rusi-cli smoke tests).
         let compiler_payload = CompilerBackendPayload {
+            memory_safety_findings: Vec::new(),
             diagnostics: Vec::new(),
             files: Vec::new(),
             imports: Vec::new(),
@@ -25290,6 +25561,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         };
 
         let stable_report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("api-discovery-app"),
             ..AnalyzeOptionsInput::default()
         })
@@ -25297,6 +25570,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let compiler_report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -25346,6 +25621,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn full_taint_fixture_reconstructs_multi_hop_path() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("full-taint-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25382,6 +25659,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn crypto_flow_fixture_emits_env_to_digest_slices_with_method_chains() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("crypto-flow-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25416,6 +25695,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn field_taint_app_emits_env_slices_through_struct_fields() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("field-taint-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25460,6 +25741,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // eliminate the FP; this test pins the behavior so a regression
         // that re-introduces field-level pollution fails loudly.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("field-taint-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25502,6 +25785,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn fixpoint_flow_app_finds_every_deep_and_loop_carried_flow() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("fixpoint-flow-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25626,6 +25911,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn deep_nesting_app_is_analyzed_without_overflowing_the_stack() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("deep-nesting-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25651,6 +25938,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn chain_flow_app_emits_flow_through_method_chain() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("chain-flow-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25670,6 +25959,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn dyn_dispatch_app_emits_trait_impl_methods_in_callgraph() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("dyn-dispatch-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -25746,6 +26037,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn name_collision_app_resolves_methods_by_receiver_type() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("name-collision-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -25804,6 +26097,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn higher_order_app_emits_edges_to_closure_bodies() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("higher-order-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -25852,6 +26147,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn dataflow_diagnostics_include_missing_passthrough_info() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("crypto-flow-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25874,6 +26171,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn projection_flow_app_emits_env_to_process_and_network() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("projection-flow-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25906,6 +26205,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // rx_unsafe.recv() (must slice). Pre-P4.2 the global taint slot
         // produced two env->process-exec slices; only one is correct.
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("channel-alias-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25934,6 +26235,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
         // a tainted-format! slice (must fire) and a parameterized
         // bind-on-literal (must NOT fire).
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("sanitizer-scope-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25963,6 +26266,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn auto_discovered_passthroughs_are_present_in_patterns() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("auto-passthrough-app"),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -25990,6 +26295,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     #[test]
     fn crypto_flow_with_as_bytes_produces_slices() {
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: fixture_path("cbom-real-crates-app"),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "security".to_string(),
@@ -26025,6 +26332,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
     fn security_flows(name: &str, source: &str) -> BTreeSet<(String, String, String)> {
         let root = fixture_crate(name, source);
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
@@ -26227,6 +26536,8 @@ impl Command {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -26312,6 +26623,8 @@ pub fn emit(_: &Other, builder: &mut Builder) {
 "#,
         );
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "static".to_string(),
             data_flow_mode: "none".to_string(),
@@ -26760,6 +27073,8 @@ pub fn channel_sender() {
     fn a_rejected_cfg_attr_backend_is_not_swept_in_a_dependency() {
         let root = fixture_with_cfg_attr_backends("cfg-attr-orphan-dep");
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -26828,6 +27143,8 @@ pub fn channel_sender() {
             report.packages.iter().any(|entry| entry.name == package)
         };
         let host_report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -26841,6 +27158,8 @@ pub fn channel_sender() {
         assert_eq!(planned(&host_report, "unix-dep"), cfg!(unix));
         assert_eq!(planned(&host_report, "win-dep"), cfg!(windows));
         let all_report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -26914,6 +27233,8 @@ pub fn channel_sender() {
         let (app_a, app_ab, dep_a) = fixture_with_sibling_sets("per-package-independence");
         let report_of = |dir: &std::path::Path| {
             analyze(AnalyzeOptionsInput {
+                memory_safety: false,
+                memory_api_config: None,
                 dir: dir.to_path_buf(),
                 call_graph_mode: "none".to_string(),
                 data_flow_mode: "none".to_string(),
@@ -27030,6 +27351,8 @@ pub fn channel_sender() {
             .expect("write dependency module");
         }
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: app.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -27106,6 +27429,8 @@ pub fn channel_sender() {
             .expect("write dependency module");
         }
         let report = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: app.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -28593,6 +28918,8 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
 "#,
         );
         let first = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             ..AnalyzeOptionsInput::default()
         })
@@ -28602,6 +28929,8 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
         // first run's, and the report must not follow them.
         let _ = syn::parse_str::<syn::File>("pub fn unrelated() { let x = 1; }");
         let second = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             ..AnalyzeOptionsInput::default()
         })
@@ -28643,6 +28972,8 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
         }
         fs::write(root.join("src").join("lib.rs"), lib).expect("write lib.rs");
         let first = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),
@@ -28699,6 +29030,8 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
         }
         assert!(!settled_in.is_empty(), "modules before the cut expand");
         let second = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
             dir: root.clone(),
             call_graph_mode: "none".to_string(),
             data_flow_mode: "none".to_string(),

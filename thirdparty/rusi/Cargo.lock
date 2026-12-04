@@ -409,6 +409,7 @@ version = "4.5.0"
 dependencies = [
  "indexmap",
  "serde",
+ "serde_json",
  "sha2",
 ]
 

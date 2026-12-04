@@ -47,6 +47,8 @@ fn a_write_in_an_inner_loop_reaches_the_code_after_the_outer_loop() {
     fs::write(src.join("main.rs"), SOURCE).expect("main.rs is written");
 
     let report = analyze(AnalyzeOptionsInput {
+        memory_safety: false,
+        memory_api_config: None,
         dir: dir.clone(),
         backend: "stable".to_string(),
         analysis_scope: AnalysisScope::Default,

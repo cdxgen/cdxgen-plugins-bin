@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "comment": [
+    "The rusi memory-safety rule registry. A filtered copy of",
+    "scripts/memsafe/rules.json, the registry the three analyzers share;",
+    "rusi-driver carries a test that holds the two in sync, and every rule",
+    "here exists because a plan names it. The finding contract, message",
+    "templates and capabilities are documented in scripts/memsafe/README.md."
+  ],
+  "rules": [
+    {
+      "id": "RUSI-MS-SEND-001",
+      "tool": "rusi",
+      "class": "SEND",
+      "cwes": [
+        362
+      ],
+      "kind": "unbounded-send-impl",
+      "severity": "high",
+      "confidence": "medium",
+      "capabilities": [
+        "generic"
+      ],
+      "message": "{function} implements Send or Sync for a type parameter with no Send or Sync bound"
+    },
+    {
+      "id": "RUSI-MS-TRUST-001",
+      "tool": "rusi",
+      "class": "TRUST",
+      "cwes": [
+        125,
+        787
+      ],
+      "kind": "untrusted-trait-value-as-index",
+      "severity": "high",
+      "confidence": "medium",
+      "capabilities": [
+        "generic",
+        "interprocedural"
+      ],
+      "message": "{function} sizes or indexes memory with the result of the untrusted method {api}"
+    },
+    {
+      "id": "RUSI-MS-TRUST-002",
+      "tool": "rusi",
+      "class": "TRUST",
+      "cwes": [
+        367
+      ],
+      "kind": "inconsistent-double-call",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": [
+        "generic"
+      ],
+      "message": "{function} calls the untrusted method {api} twice on one value and lets the second result bound the first"
+    },
+    {
+      "id": "RUSI-MS-TRUST-003",
+      "tool": "rusi",
+      "class": "TRUST",
+      "cwes": [
+        838
+      ],
+      "kind": "untrusted-utf8",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": [
+        "generic",
+        "interprocedural"
+      ],
+      "message": "{function} passes bytes from the untrusted call {api} to a requiresUtf8 API"
+    },
+    {
+      "id": "RUSI-MS-PANIC-001",
+      "tool": "rusi",
+      "class": "PANIC",
+      "cwes": [
+        415,
+        457
+      ],
+      "kind": "unwind-through-broken-invariant",
+      "severity": "high",
+      "confidence": "medium",
+      "capabilities": [
+        "unwind-path",
+        "interprocedural"
+      ],
+      "message": "{function} leaves the {api} invariant broken across the call that may unwind"
+    },
+    {
+      "id": "RUSI-MS-PANIC-002",
+      "tool": "rusi",
+      "class": "PANIC",
+      "cwes": [
+        457
+      ],
+      "kind": "uninit-drop-on-unwind",
+      "severity": "medium",
+      "confidence": "medium",
+      "capabilities": [
+        "unwind-path"
+      ],
+      "message": "{function} fills a Drop type that reads MaybeUninit fields while calling code that may unwind"
+    },
+    {
+      "id": "RUSI-MS-PANIC-003",
+      "tool": "rusi",
+      "class": "PANIC",
+      "cwes": [
+        415,
+        457
+      ],
+      "kind": "allocator-unwind-broken-invariant",
+      "severity": "medium",
+      "confidence": "low",
+      "capabilities": [
+        "unwind-path",
+        "generic"
+      ],
+      "message": "{function} breaks the {api} invariant across a generic Allocator call that may unwind"
+    },
+    {
+      "id": "RUSI-MS-SYS-001",
+      "tool": "rusi",
+      "class": "SYS",
+      "cwes": [
+        362
+      ],
+      "kind": "global-write-under-read-lock",
+      "severity": "medium",
+      "confidence": "low",
+      "capabilities": [
+        "ffi"
+      ],
+      "message": "{function} writes the process-wide {api} state while only a read guard is held"
+    },
+    {
+      "id": "RUSI-MS-SYS-002",
+      "tool": "rusi",
+      "class": "SYS",
+      "cwes": [
+        415
+      ],
+      "kind": "exit-in-drop-path",
+      "severity": "low",
+      "confidence": "low",
+      "capabilities": [
+        "ffi"
+      ],
+      "message": "{function} can reach the {api} call from a drop or thread-local destructor path"
+    },
+    {
+      "id": "RUSI-MS-SYS-003",
+      "tool": "rusi",
+      "class": "SYS",
+      "cwes": [
+        416
+      ],
+      "kind": "process-resource-release-across-threads",
+      "severity": "low",
+      "confidence": "low",
+      "capabilities": [
+        "ffi"
+      ],
+      "message": "{function} releases the process-wide resource of {api} on a path a spawned thread can reach"
+    }
+  ]
+}

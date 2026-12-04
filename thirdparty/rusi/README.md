@@ -380,6 +380,51 @@ cargo run -p rusi-cli -- cryptos \
 
 The report records this narrowed mode under `options.analysis_scope = "cryptos"`.
 
+## Memory-safety analysis
+
+The `memory-safety` command reports where `unsafe` code trusts something it
+does not control. It requires the compiler backend, whose MIR the fact passes
+read, so it runs the same embedded rustc wrapper the analysis uses and needs
+a nightly toolchain available. A run emits findings that follow the shared
+memory-safety contract of the plugins repository (`scripts/memsafe/README.md`
+there): each finding carries the rule id, the CWE, a kind, a severity, a
+confidence, the message, the position, the function, an optional flow and a
+fingerprint that stays stable across runs.
+
+The rules are the ten `RUSI-MS-*` entries of the shared registry. SEND-001
+flags an `unsafe impl Send` or `Sync` for a type parameter with no such
+bound. TRUST-001 to TRUST-003 flag values from trait calls the code does not
+control used as a length or an index, called twice on one value so the
+second result bounds the first, and passed to an API that requires UTF-8.
+PANIC-001 to PANIC-003 flag an invariant broken across a call that may
+unwind, including the drop of a type that reads `MaybeUninit` fields, with
+the allocator-only shape reported at low confidence. SYS-001 to SYS-003 flag
+a process-wide write under a read lock, an `exit` reachable from a drop
+path, and a process-wide release on a path a spawned thread can reach.
+Suppression is evidence-based: a guard that dominates the risky use, a drop
+guard such as the standard library's `SetLenOnDrop`, a restore of the broken
+value, or a wrap in `mem::forget` or `ManuallyDrop` silences the finding.
+
+The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
+A configuration file adds or replaces entries by name, which covers project
+APIs the built-in inventory does not know:
+
+```sh
+rusi memory-safety --dir crates/my-crate --format json --out findings.json
+rusi memory-safety --dir crates/my-crate --format sarif --out findings.sarif
+rusi memory-safety --dir . --min-confidence medium
+rusi memory-safety --dir . --memory-api-config apis.json
+```
+
+The JSON output is an array of findings; `--format sarif` produces a SARIF
+2.1.0 document with the fingerprint in `partialFingerprints` and one rule
+per finding the run raised. Both validate against the schemas the plugins
+repository ships. `--tests` includes test targets in the scan.
+
+The same findings also appear on the main analysis report as the
+`memory_safety_findings` field when the analysis runs with the compiler
+backend and memory safety enabled.
+
 ## Crypto evidence and CBOM use
 
 Rusi emits crypto evidence in the `crypto` section of the JSON report.

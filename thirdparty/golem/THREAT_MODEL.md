@@ -34,6 +34,8 @@ Two loopholes remain by Go's design and widening them is the analyst's responsib
 
 Even when raw secrets are omitted, reports can contain sensitive metadata. Examples include absolute source paths, package and module paths, private repository names, internal service names, endpoint paths, function names, dependency names, and source line numbers.
 
+The memory-safety findings follow the same property hygiene as every other section: a finding's message names the API and the function and never copies argument values, environment values or source text, and the notes in an evidence flow name APIs and facts, not code. The SARIF rendering carries the same text plus the analysed root URI, so the redaction guidance for reports applies to `--format sarif` and `--sarif-out` output unchanged.
+
 Treat a Golem report as internal analysis output unless it has been reviewed and redacted for the intended audience.
 
 ## Analysis limitations
@@ -43,6 +45,8 @@ Golem output is evidence for prioritization. A finding is not proof of exploitab
 Static analysis can miss behavior that depends on runtime configuration, reflection, plugins, dynamic loading, generated code not present in the loaded files, platform-specific files excluded by the selected build tags, or packages that fail to load. Diagnostics should be reviewed before relying on negative results.
 
 Call graphs and data-flow slices are approximations. More conservative graph modes can add false positives. More precise or budget-limited modes can miss edges or truncate slices.
+
+The memory-safety inventory is intraprocedural and reads the analysed module's own code. A uintptr that leaves a function through a parameter and comes back in another, an allocation freed in a helper, and a mapping released on another goroutine are beyond what it sees, and its extents and guards are approximations of the source's control flow. Its findings are review candidates with a rule id and an evidence trail, not verdicts, and the corpus's negative controls in `testdata/corpus/mem-*` record the shapes each rule must stay silent on.
 
 ## Operator guidance
 
