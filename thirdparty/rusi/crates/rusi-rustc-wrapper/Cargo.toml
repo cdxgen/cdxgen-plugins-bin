@@ -9,7 +9,7 @@ license.workspace = true
 
 [[bin]]
 name = "rusi-rustc-wrapper"
-path = "src/main.rs"
+path = "src/wrapper_main.rs"
 bench = false
 
 [dependencies]

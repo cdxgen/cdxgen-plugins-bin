@@ -807,6 +807,15 @@ const EMBEDDED_WRAPPER_FILES: &[(&str, &str)] = &[
         "crates/rusi-rustc-wrapper/src/main.rs",
         include_str!("../../rusi-rustc-wrapper/src/main.rs"),
     ),
+    // The crate entry point, which the wrapper's Cargo.toml bin target names;
+    // it includes main.rs as the engine or builds the stub when the build
+    // script found rustc_private unavailable. Leaving it out of the list
+    // makes a wrapper built from the embedded sources fail with a missing
+    // file.
+    (
+        "crates/rusi-rustc-wrapper/src/wrapper_main.rs",
+        include_str!("../../rusi-rustc-wrapper/src/wrapper_main.rs"),
+    ),
     // A module of the wrapper the macro attribution lives in; leaving it out
     // of the list makes a wrapper built from the embedded sources fail with a
     // missing module.

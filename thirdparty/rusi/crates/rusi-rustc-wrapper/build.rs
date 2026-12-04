@@ -121,6 +121,10 @@ fn main() {
     // Unlocks `rustc_private` on a release compiler; whether it is set
     // decides whether any probe can compile.
     println!("cargo::rerun-if-env-changed=RUSTC_BOOTSTRAP");
+    // The cfg the entry point reads when even the baseline probe cannot
+    // compile, so a workspace build on a toolchain without the component
+    // builds the stub instead of failing on the engine.
+    println!("cargo::rustc-check-cfg=cfg(rusi_wrapper_unsupported)");
     for probe in PROBES {
         println!("cargo::rustc-check-cfg=cfg({})", probe.cfg);
     }
@@ -136,8 +140,10 @@ fn main() {
     }
 
     // Without the prelude compiling, no probe can, and every cfg would stay
-    // unset for a reason that has nothing to do with the API shape. Say why
-    // instead; the wrapper's own compile then fails with the same cause.
+    // unset for a reason that has nothing to do with the API shape. Say why,
+    // and build the entry point's stub instead of the engine: without
+    // `rustc_private` the engine cannot compile, and a workspace build or
+    // lint on such a toolchain should still succeed.
     if let Err(stderr) = compile(&probe_dir, "baseline", "") {
         let reason = stderr
             .lines()
@@ -148,6 +154,7 @@ fn main() {
              the wrapper needs the rustc-dev component, and RUSTC_BOOTSTRAP=1 on a \
              stable or beta compiler"
         );
+        println!("cargo::rustc-cfg=rusi_wrapper_unsupported");
         return;
     }
 
