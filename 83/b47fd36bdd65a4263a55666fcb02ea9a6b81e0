@@ -1,0 +1,61 @@
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/FixtureResultJsonTest.kt
+  s_60d4ce4003e451::t_fcbaeff42ef425 89
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_60d4ce4003e451::t_98367d9b534a9d 225
+  s_60d4ce4003e451::t_4e1e8f5dde3c5c 418
+  s_60d4ce4003e451::t_e4969d92389a99 26-35,227-233,241-243,271,321,336,347,364,370-371,376,390,412-413,445,453
+  s_60d4ce4003e451::t_82e3467c029ac3 1-25,36-196,201-224,226,234-240,244-245,248-251,254-270,272-320,322-335,337-346,348-363,365-369,372-375,377-389,391-411,414-417,419-444,446-452,454-461
+  s_60d4ce4003e451::t_19bbe61b99b16a 197-200
+  s_60d4ce4003e451::t_baf173eb1a7d52 246-247,252-253
+thirdparty/kosi/scripts/fetch-jdk-foreign.sh
+  s_60d4ce4003e451::t_34d047855e12d1 1-174,176-190
+  s_60d4ce4003e451::t_a1379bf3b91fe4 175
+thirdparty/kosi/scripts/jdk-foreign-assert.sh
+  s_60d4ce4003e451::t_fa299a246ef6df 92-95
+  s_60d4ce4003e451::t_baefa87940fd23 1-91,96-98
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/CorpusManifest.kt
+  s_60d4ce4003e451::t_a66faaf7720f9f 215
+  s_60d4ce4003e451::t_e5c3c2431bc3d8 41-51
+  s_60d4ce4003e451::t_e45382bb048ac3 90-92
+  s_60d4ce4003e451::t_cec531ea2731f0 40
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/JdkForeignArmGateTest.kt
+  s_60d4ce4003e451::t_c7a6187c87dedf 1-119
+thirdparty/kosi/corpus.toml
+  s_60d4ce4003e451::t_03e56c8b790296 25-30
+  s_60d4ce4003e451::t_253dfabfb3e880 1859-1872,1874-1884
+  s_60d4ce4003e451::t_f9a645035dd7b0 11-13
+  s_60d4ce4003e451::t_f8d68b58782d7d 1873
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_60d4ce4003e451::t_9fd7314df7efd5 35
+  s_60d4ce4003e451::t_f053311b73f4d8 1-34,36-38
+thirdparty/kosi/README.md
+  s_60d4ce4003e451::t_f311915ef18196 300-310
+thirdparty/kosi/build.gradle.kts
+  s_60d4ce4003e451::t_5d1b3960d24b9d 241-251
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_60d4ce4003e451::t_0c4a1681694f26 829
+  s_60d4ce4003e451::t_91afda5e09a9da 285
+  s_60d4ce4003e451::t_acc00784c26e9d 801-808
+  s_60d4ce4003e451::t_7f2eaa655695cb 191-198
+  s_60d4ce4003e451::t_195f7070b0497f 8
+  s_60d4ce4003e451::t_f5ffda7ead113e 538
+  s_60d4ce4003e451::t_2bb9fb2b7f1c6a 809,830,898
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/Matrix.kt
+  s_60d4ce4003e451::t_ff787bb8135e59 57-66,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "83b47fd36bdd65a4263a55666fcb02ea9a6b81e0",
+  "prompts": {},
+  "sessions": {
+    "s_60d4ce4003e451": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
