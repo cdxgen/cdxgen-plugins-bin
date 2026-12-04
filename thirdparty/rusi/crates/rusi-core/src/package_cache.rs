@@ -289,6 +289,11 @@ fn recompute_path_dependent_ids(file: &mut crate::AnalyzedFile, old_display: &st
             signal.id = id;
         }
     }
+    for signal in &mut file.memory_api_signals {
+        if let Some(id) = rename(&signal.id) {
+            signal.id = id;
+        }
+    }
     if let Some(crypto) = file.file.crypto.as_mut() {
         for library in &mut crypto.libraries {
             if let Some(id) = rename(&library.id) {
@@ -674,6 +679,8 @@ mod tests {
             static_names: vec!["TOKEN".to_string()],
             global_writes: vec![("dec-1".to_string(), "TOKEN".to_string())],
             id_components: Vec::new(),
+            unsafe_impl_facts: Vec::new(),
+            memory_api_signals: Vec::new(),
         };
         PackageAnalysis {
             files: vec![DiscoveredFile {

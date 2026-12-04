@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "source": "rustsec",
+  "lang": "rust",
+  "comment": [
+    "The seed table of the advisory arm: one row per published advisory with",
+    "an upstream fix commit. Columns: advisory (the id the RustSec advisory-db",
+    "uses), repository (the upstream repository the fix landed in), fixCommit",
+    "(the full SHA of the fix commit), cwe and rule (a rule id from rules.json",
+    "that describes this defect and reports this CWE), plus the package and",
+    "categories copied from the advisory entry and a note on the defect.",
+    "A row may carry a groundTruth override (file, line, fixedLine, lineText,",
+    "fixedLineText, reason) when the first removed code line of the fix diff is",
+    "not the defect. The generator checks the override against both checkouts.",
+    "Every row was verified before being committed here: the fix commit",
+    "fetches from its repository, and the ground truth points at the defect on",
+    "the vulnerable side and at its fix on the fixed side.",
+    "The arm regenerates from this table and fails loudly when a row stops",
+    "resolving, so a moved repository cannot quietly shrink the corpus.",
+    "Only rows a rusi rule describes belong here. The README lists the",
+    "advisories that were considered and left out, with the reason."
+  ],
+  "entries": [
+    {
+      "advisory": "CVE-2020-36323",
+      "package": "std",
+      "categories": ["memory-exposure"],
+      "repository": "https://github.com/rust-lang/rust",
+      "fixCommit": "6d43225bfb08ec91f7476b76c7fec632c4a096ef",
+      "cwe": 367,
+      "rule": "RUSI-MS-TRUST-002",
+      "note": "join for [Borrow<str>] borrows each string once for the length calculation and again for the copy, so a Borrow impl returning a second, longer result exposes uninitialized bytes",
+      "groundTruth": {
+        "file": "library/alloc/src/str.rs",
+        "line": 179,
+        "fixedLine": 185,
+        "lineText": "result.set_len(len);",
+        "fixedLineText": "result.set_len(result_len);",
+        "reason": "The finding rusi reports for RUSI-MS-TRUST-002 sits at the first inventory sink after the second untrusted call (the call position is only the fallback), and positions are taken at the macro call site. In the vulnerable file the copy-side borrow() calls sit in a macro invoked at line 177 and the only sink after them is result.set_len(len) at line 179, which the fix replaces with the length the copy actually filled; line 177 is accepted as well for the fallback. The first removed code line of the diff is the macro pattern, which is not the defect.",
+        "alternativeLine": 177,
+        "alternativeLineText": "spezialize_for_lengths!(sep, target, iter; 0, 1, 2, 3, 4);"
+      }
+    }
+  ]
+}

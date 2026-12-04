@@ -5,6 +5,7 @@ import io.cdxgen.kosi.corpus.AnnotationParser
 import io.cdxgen.kosi.corpus.CorpusEntry
 import io.cdxgen.kosi.corpus.CorpusManifest
 import io.cdxgen.kosi.corpus.Evaluator
+import io.cdxgen.kosi.corpus.NegativeControlGate
 import io.cdxgen.kosi.front.Analyzer
 import io.cdxgen.kosi.schema.AnalyzeOptions
 import io.cdxgen.kosi.schema.JsonReader
@@ -187,6 +188,14 @@ object BenchRunner {
          * declare none.
          */
         val minFindings: Int? = null,
+    /**
+     * The entry's declared `max_high_findings` ceiling, carried across the
+     * bench boundary beside [minFindings] so a consumer of the JSON can tell
+     * a row GATED for high-confidence findings (the jdk-foreign arm, ceiling
+     * 0) from a row that publishes findings without an assertion. Null on
+     * entries that declare none.
+     */
+    val maxHighFindings: Int? = null,
         /**
          * True when the entry DECLARES a `classpath_file` that is not on
          * disk: a warm-classpath step that never ran (the shape). The
@@ -273,6 +282,7 @@ object BenchRunner {
                 w.num(construct, (loweringFailures[construct] ?: 0).toLong())
             }
             w.endObject()
+            maxHighFindings?.let { w.num("maxHighFindings", it) }
             minFindings?.let { w.num("minFindings", it) }
             w.num("negatives", negatives)
             w.num("parseErrors", parseErrors)
@@ -525,6 +535,7 @@ object BenchRunner {
                         peakRssBytes = r.long("peakRssBytes"),
                         digest = Digests.FixtureDigest(r.str("slug") ?: "", r.str("slot") ?: "", emptyMap()),
                         minFindings = r.long("minFindings")?.toInt(),
+                        maxHighFindings = r.long("maxHighFindings")?.toInt(),
                         classpathFileMissing = r.bool("classpathFileMissing"),
                     )
                 } ?: emptyList()
@@ -578,29 +589,7 @@ object BenchRunner {
                         // #9 — a degradation nobody can see is the one that
                         // ships). http4k's partial offline classpath trips
                         // an upstream Analysis API checker and lands here.
-                        val message = (t.message ?: t::class.simpleName ?: "error").take(200)
-                        FixtureResult(
-                            slug = entry.slug,
-                            tier = entry.tier,
-                            slot = slot.label,
-                            annotations = annotations.size,
-                            positives = annotations.count { !it.isNegative },
-                            negatives = annotations.count { it.isNegative },
-                            pass = 0,
-                            fail = annotations.count { !it.isNegative },
-                            xfail = 0,
-                            xpass = 0,
-                            positivesPassed = 0,
-                            positivesRecallDenominator = annotations.count { !it.isNegative },
-                            recall = 0.0,
-                            connectivity = 0.0,
-                            sliceCount = 0,
-                            integrityViolations = 0,
-                            wallMillis = 0,
-                            parseErrors = 0,
-                            digest = Digests.FixtureDigest(entry.slug, slot.label, emptyMap()),
-                            failures = listOf("analysis failed: $message"),
-                        )
+                        analysisFailureRow(entry, annotations, slot, t)
                     },
                 )
             }
@@ -615,6 +604,51 @@ object BenchRunner {
             peakRssBytes = PeakRss.bytes(),
         )
     }
+
+    /**
+     * Declaration kinds that are callable: a graph node, and a function the
+     * negative-control gate expects the lowering to have read.
+     */
+    internal val CALLABLE_KINDS = setOf("function", "method", "extension-function", "constructor")
+
+    /**
+     * The row a slot publishes when its analysis throws: a named failure,
+     * never a skipped slot. The row always counts as at least one failure,
+     * whatever the entry's annotations say, because an entry without
+     * annotations (the jdk-foreign arm) would otherwise report zero failed
+     * expectations for an analysis that never finished.
+     */
+    internal fun analysisFailureRow(
+        entry: CorpusEntry,
+        annotations: List<Annotation>,
+        slot: MatrixSlot,
+        t: Throwable,
+    ): FixtureResult {
+        val message = (t.message ?: t::class.simpleName ?: "error").take(200)
+        return FixtureResult(
+            slug = entry.slug,
+            tier = entry.tier,
+            slot = slot.label,
+            annotations = annotations.size,
+            positives = annotations.count { !it.isNegative },
+            negatives = annotations.count { it.isNegative },
+            pass = 0,
+            fail = annotations.count { !it.isNegative }.coerceAtLeast(1),
+            xfail = 0,
+            xpass = 0,
+            positivesPassed = 0,
+            positivesRecallDenominator = annotations.count { !it.isNegative },
+            recall = 0.0,
+            connectivity = 0.0,
+            sliceCount = 0,
+            integrityViolations = 0,
+            wallMillis = 0,
+            parseErrors = 0,
+            digest = Digests.FixtureDigest(entry.slug, slot.label, emptyMap()),
+            failures = listOf("analysis failed: $message"),
+        )
+    }
+
 
     private fun materialize(repoRoot: Path, entry: CorpusEntry, skipMissing: Boolean): Path? {
         if (entry.path != null) {
@@ -787,6 +821,47 @@ object BenchRunner {
                 }
             }
         }
+        // The negative-control arms (corpus.toml's `max_high_findings`, the
+        // jdk-foreign tier): an upstream tree that is clean by construction
+        // carries no want-not annotations, so the gate reads the findings
+        // directly and every HIGH-confidence one past the ceiling fails the
+        // row, named by rule id and file as a false-positive candidate. The
+        // ceiling applies to every slot that runs the resolved backend (the
+        // default, exported and deps slots alike, which differ in roots and
+        // dependency lowering but all lower the KIR the memory-safety rules
+        // read); the syntax slots lower nothing and would fail the lowering
+        // guard below every time.
+        val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
+        val negativeControlFailures = gateCeiling
+            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
+            ?: emptyList()
+        failureDetails.addAll(negativeControlFailures)
+        // A gated entry whose run lowered nothing, or whose callables are
+        // mostly Java, passes its ceiling for no reason, so the row fails
+        // instead. The memory-safety rules read lowered KIR and Java
+        // declarations never enter it, so the two languages are counted
+        // separately from the parse: Kotlin callables can be read, Java
+        // callables never are, and no number of lowered Kotlin initializers
+        // or accessors (which the KIR counts as functions) covers them.
+        val callables = report.declarations.filter { it.kind in CALLABLE_KINDS }
+        val javaCallables = callables.count { it.filePath.endsWith(".java") }
+        val kotlinCallables = callables.size - javaCallables
+        val vacuousNegativeControl =
+            if (
+                gateCeiling != null &&
+                NegativeControlGate.measuredNothing(report.stats.functionsLowered, kotlinCallables, javaCallables)
+            ) {
+                failureDetails.add(
+                    "${entry.slug}/${slot.label}: the negative-control gate ran over $kotlinCallables Kotlin and " +
+                        "$javaCallables Java parsed callable(s) with ${report.stats.functionsLowered} lowered " +
+                        "function(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
+                        "rules read lowered KIR and Java declarations never enter it, so the tree needs " +
+                        "Java body lowering or Kotlin sources before its zero can mean clean",
+                )
+                1
+            } else {
+                0
+            }
         val connectivity = Connectivity.of(report)
         val integrity = Connectivity.integrityViolations(report)
         val graphMetrics = GraphMetrics.of(report)
@@ -806,7 +881,8 @@ object BenchRunner {
             pass = evaluation.pass.size,
             positivesPassed = evaluation.pass.count { it.annotation.want },
             positivesRecallDenominator = evaluation.outcomes.count { it.annotation.want && it.annotation.knownFailFor(options.backend.id) == null },
-            fail = evaluation.fail.size + classpathFailureCount + undeclaredResolutionErrors,
+            fail = evaluation.fail.size + classpathFailureCount + undeclaredResolutionErrors +
+                negativeControlFailures.size + vacuousNegativeControl,
             xfail = evaluation.xfail.size,
             xpass = evaluation.xpass.size,
             recall = evaluation.recall(options.backend.id),
@@ -874,6 +950,7 @@ object BenchRunner {
             digest = digest,
             failures = failureDetails,
             minFindings = entry.minFindings,
+            maxHighFindings = entry.maxHighFindings,
             classpathFileMissing = classpathFileMissing.takeIf { it },
         )
     }
@@ -974,9 +1051,6 @@ data class GraphMetrics(
             )
         }
 
-        /** Declaration kinds that are callable, i.e. can be a graph node. */
-        private val CALLABLE_KINDS = setOf("function", "method", "extension-function", "constructor")
-
         /** Declaration kinds that own members and can hide them. */
         private val OWNER_KINDS = setOf(
             "class", "interface", "enum", "annotation", "data-class", "sealed-class", "object", "companion",
@@ -997,7 +1071,7 @@ data class GraphMetrics(
                 .associate { it.canonicalName to it.visibility }
             return declarations
                 .filter { decl ->
-                    decl.kind in CALLABLE_KINDS &&
+                    decl.kind in BenchRunner.CALLABLE_KINDS &&
                         decl.visibility in API_VISIBILITIES &&
                         (ownerVisibility[decl.canonicalName.substringBeforeLast('.', "")]
                             ?: "unknown") in API_VISIBILITIES

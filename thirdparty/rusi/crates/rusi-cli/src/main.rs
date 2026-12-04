@@ -34,8 +34,10 @@ enum Command {
     /// Analyze the code that opts out of memory safety: unsafe blocks and
     /// functions, unsafe impl Send/Sync, calls into the unsafe API
     /// inventory, and the three misplaced-trust bug classes the plan
-    /// describes. Requires the compiler backend, whose MIR the fact passes
-    /// read. Findings follow the shared contract in
+    /// describes. The default compiler backend runs the full rule set from
+    /// MIR; `--backend stable` reports only low-confidence unsafe impl Send
+    /// and Sync findings, from the syntax tree. Findings follow the shared
+    /// contract in
     /// scripts/memsafe/README.md of the plugins repository.
     MemorySafety(MemorySafetyArgs),
     #[command(subcommand)]
@@ -424,7 +426,18 @@ struct MemorySafetyArgs {
         help = "Crate or workspace directory to analyze"
     )]
     dir: PathBuf,
-    #[arg(long, default_value = "auto")]
+    #[arg(
+        long,
+        default_value = BACKEND_COMPILER,
+        value_parser = [BACKEND_COMPILER, BACKEND_STABLE],
+        help = "Backend that produces the findings: the compiler backend runs the full rule set, the stable backend reports unsafe impl Send and Sync findings at low confidence"
+    )]
+    backend: String,
+    #[arg(
+        long,
+        default_value = "auto",
+        help = "Toolchain for the compiler backend; ignored with --backend stable"
+    )]
     toolchain: String,
     #[arg(
         long,
@@ -482,7 +495,7 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         .with_context(|| format!("failed to resolve {}", args.dir.display()))?;
     let options = AnalyzeOptionsInput {
         dir: dir.clone(),
-        backend: BACKEND_COMPILER.to_string(),
+        backend: args.backend.clone(),
         analysis_scope: AnalysisScope::Default,
         call_graph_mode: "static".to_string(),
         data_flow_mode: "security".to_string(),
@@ -497,17 +510,33 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         memory_safety: true,
         memory_api_config: args.memory_api_config.clone(),
     };
-    let mut driver_options = DriverOptions::from_analyze_options(&options);
-    driver_options.rustc_toolchain = args.toolchain.clone();
-    let envelope = run_driver(&driver_options)?;
-    if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
+    if options.backend == BACKEND_STABLE && args.toolchain != "auto" {
         eprintln!(
-            "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
+            "warning: --toolchain {} is ignored with --backend stable, which does not run a compiler",
+            args.toolchain
         );
     }
-    // The findings the command prints come from the report the analysis
-    // built, so a run over several crates merges them the way analyze does.
-    let report = analyze_with_optional_compiler(options, Some(envelope.into_compiler_payload()))?;
+    let report = if options.backend == BACKEND_STABLE {
+        // The stable backend's syntax analysis carries its memory-safety
+        // work itself: no wrapper to build and no rustc-dev toolchain to
+        // find. Its findings are the low-confidence SEND records; the API
+        // inventory calls it matches are `unsafe-code` signals on the
+        // report, not findings, and the MIR-only rules need the compiler
+        // backend.
+        analyze(options)?
+    } else {
+        let mut driver_options = DriverOptions::from_analyze_options(&options);
+        driver_options.rustc_toolchain = args.toolchain.clone();
+        let envelope = run_driver(&driver_options)?;
+        if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
+            eprintln!(
+                "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
+            );
+        }
+        // The findings the command prints come from the report the analysis
+        // built, so a run over several crates merges them the way analyze does.
+        analyze_with_optional_compiler(options, Some(envelope.into_compiler_payload()))?
+    };
     let findings = &report.memory_safety_findings;
     match args.format.as_str() {
         "json" => write_findings_json(findings, args.out.as_deref(), args.pretty)?,

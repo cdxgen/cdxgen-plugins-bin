@@ -1,0 +1,526 @@
+{
+  "generatedBy": "golem vet-compare",
+  "golemVersion": "dev",
+  "harnessGoVersion": "go1.27.4",
+  "vetGoVersion": "go1.27.4",
+  "cgoEnabled": "0",
+  "cgoNote": "Both arms run with CGO_ENABLED=0, the value internal/bench pins every bench and golden run to: cgo on would run the host C compiler with flags the fixture chooses. Under the pin the cases that import \"C\" load no packages, so go vet cannot run its cgocall analyzer on them and their vet column records unavailable. golem reads those files textually, so golem's findings for them stand alone in this document.",
+  "analyzers": [
+    "unsafeptr",
+    "cgocall"
+  ],
+  "scope": "the corpus cases whose annotations expect memory-safety findings",
+  "cases": [
+    {
+      "name": "mem-cgo-double-free",
+      "importsC": true,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-CGO-002",
+          "file": "main.go",
+          "line": 13,
+          "function": "doubleFree",
+          "cwe": 415
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-002",
+          "file": "main.go",
+          "line": 20,
+          "function": "useAfterFree",
+          "cwe": 416
+        }
+      ],
+      "vet": {
+        "status": "unavailable",
+        "exitCode": 1,
+        "reason": "go: warning: \"./...\" matched no packages\nno packages to vet. The case's files import \"C\", and CGO_ENABLED=0 excludes them before any analyzer runs; the pin is the one internal/bench sets.",
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-CGO-002",
+          "file": "main.go",
+          "line": 13,
+          "function": "doubleFree",
+          "cwe": 415
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-002",
+          "file": "main.go",
+          "line": 20,
+          "function": "useAfterFree",
+          "cwe": 416
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-cgo-leak",
+      "importsC": true,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-CGO-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "leak",
+          "cwe": 401
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-001",
+          "file": "main.go",
+          "line": 18,
+          "function": "leakOnAPath",
+          "cwe": 401
+        }
+      ],
+      "vet": {
+        "status": "unavailable",
+        "exitCode": 1,
+        "reason": "go: warning: \"./...\" matched no packages\nno packages to vet. The case's files import \"C\", and CGO_ENABLED=0 excludes them before any analyzer runs; the pin is the one internal/bench sets.",
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-CGO-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "leak",
+          "cwe": 401
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-001",
+          "file": "main.go",
+          "line": 18,
+          "function": "leakOnAPath",
+          "cwe": 401
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-cgo-pointer",
+      "importsC": true,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-CGO-003",
+          "file": "main.go",
+          "line": 21,
+          "function": "frame",
+          "cwe": 119
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-003",
+          "file": "main.go",
+          "line": 26,
+          "function": "strings_",
+          "cwe": 119
+        }
+      ],
+      "vet": {
+        "status": "unavailable",
+        "exitCode": 1,
+        "reason": "go: warning: \"./...\" matched no packages\nno packages to vet. The case's files import \"C\", and CGO_ENABLED=0 excludes them before any analyzer runs; the pin is the one internal/bench sets.",
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-CGO-003",
+          "file": "main.go",
+          "line": 21,
+          "function": "frame",
+          "cwe": 119
+        },
+        {
+          "ruleId": "GOLEM-MS-CGO-003",
+          "file": "main.go",
+          "line": 26,
+          "function": "strings_",
+          "cwe": 119
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-finalizer-keepalive",
+      "importsC": true,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-KEEP-001",
+          "file": "main.go",
+          "line": 22,
+          "function": "lost",
+          "cwe": 416
+        }
+      ],
+      "vet": {
+        "status": "unavailable",
+        "exitCode": 1,
+        "reason": "go: warning: \"./...\" matched no packages\nno packages to vet. The case's files import \"C\", and CGO_ENABLED=0 excludes them before any analyzer runs; the pin is the one internal/bench sets.",
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-KEEP-001",
+          "file": "main.go",
+          "line": 22,
+          "function": "lost",
+          "cwe": 416
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-mmap-unmap",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-MMAP-001",
+          "file": "main.go",
+          "line": 13,
+          "function": "useAfter",
+          "cwe": 416
+        },
+        {
+          "ruleId": "GOLEM-MS-MMAP-001",
+          "file": "main.go",
+          "line": 23,
+          "function": "passAfter",
+          "cwe": 416
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-MMAP-001",
+          "file": "main.go",
+          "line": 13,
+          "function": "useAfter",
+          "cwe": 416
+        },
+        {
+          "ruleId": "GOLEM-MS-MMAP-001",
+          "file": "main.go",
+          "line": 23,
+          "function": "passAfter",
+          "cwe": 416
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-ptr-offset",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-PTR-002",
+          "file": "main.go",
+          "line": 7,
+          "function": "unbounded",
+          "cwe": 823
+        },
+        {
+          "ruleId": "GOLEM-MS-PTR-002",
+          "file": "main.go",
+          "line": 29,
+          "function": "constantGuard",
+          "cwe": 823
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-PTR-002",
+          "file": "main.go",
+          "line": 7,
+          "function": "unbounded",
+          "cwe": 823
+        },
+        {
+          "ruleId": "GOLEM-MS-PTR-002",
+          "file": "main.go",
+          "line": 29,
+          "function": "constantGuard",
+          "cwe": 823
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-ptr-roundtrip",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-PTR-001",
+          "file": "main.go",
+          "line": 19,
+          "function": "load",
+          "cwe": 119
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": [
+          {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 19,
+            "column": 15,
+            "function": "load",
+            "message": "possible misuse of unsafe.Pointer"
+          }
+        ]
+      },
+      "agreed": [
+        {
+          "file": "main.go",
+          "function": "load",
+          "golem": {
+            "ruleId": "GOLEM-MS-PTR-001",
+            "file": "main.go",
+            "line": 19,
+            "function": "load",
+            "cwe": 119
+          },
+          "vet": {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 19,
+            "column": 15,
+            "function": "load",
+            "message": "possible misuse of unsafe.Pointer"
+          }
+        }
+      ],
+      "golemOnly": [],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-reflect-header",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-HDR-001",
+          "file": "main.go",
+          "line": 11,
+          "function": "builtHeader",
+          "cwe": 119
+        },
+        {
+          "ruleId": "GOLEM-MS-HDR-001",
+          "file": "main.go",
+          "line": 18,
+          "function": "declaredHeader",
+          "cwe": 119
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": [
+          {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 12,
+            "column": 32,
+            "function": "builtHeader",
+            "message": "possible misuse of reflect.SliceHeader"
+          }
+        ]
+      },
+      "agreed": [
+        {
+          "file": "main.go",
+          "function": "builtHeader",
+          "golem": {
+            "ruleId": "GOLEM-MS-HDR-001",
+            "file": "main.go",
+            "line": 11,
+            "function": "builtHeader",
+            "cwe": 119
+          },
+          "vet": {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 12,
+            "column": 32,
+            "function": "builtHeader",
+            "message": "possible misuse of reflect.SliceHeader"
+          }
+        }
+      ],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-HDR-001",
+          "file": "main.go",
+          "line": 18,
+          "function": "declaredHeader",
+          "cwe": 119
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-reflect-pointer",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-REFL-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "arithmetic",
+          "cwe": 119
+        },
+        {
+          "ruleId": "GOLEM-MS-REFL-001",
+          "file": "main.go",
+          "line": 19,
+          "function": "slice",
+          "cwe": 119
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": [
+          {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 19,
+            "column": 27,
+            "function": "slice",
+            "message": "possible misuse of unsafe.Pointer"
+          }
+        ]
+      },
+      "agreed": [
+        {
+          "file": "main.go",
+          "function": "slice",
+          "golem": {
+            "ruleId": "GOLEM-MS-REFL-001",
+            "file": "main.go",
+            "line": 19,
+            "function": "slice",
+            "cwe": 119
+          },
+          "vet": {
+            "analyzer": "unsafeptr",
+            "file": "main.go",
+            "line": 19,
+            "column": 27,
+            "function": "slice",
+            "message": "possible misuse of unsafe.Pointer"
+          }
+        }
+      ],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-REFL-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "arithmetic",
+          "cwe": 119
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-string-alias",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-STR-001",
+          "file": "main.go",
+          "line": 9,
+          "function": "mutated",
+          "cwe": 664
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-STR-001",
+          "file": "main.go",
+          "line": 9,
+          "function": "mutated",
+          "cwe": 664
+        }
+      ],
+      "vetOnly": []
+    },
+    {
+      "name": "mem-unsafe-slice",
+      "importsC": false,
+      "golem": [
+        {
+          "ruleId": "GOLEM-MS-SLICE-001",
+          "file": "main.go",
+          "line": 7,
+          "function": "unbounded",
+          "cwe": 125
+        },
+        {
+          "ruleId": "GOLEM-MS-SLICE-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "unboundedString",
+          "cwe": 125
+        }
+      ],
+      "vet": {
+        "status": "ok",
+        "exitCode": 0,
+        "findings": []
+      },
+      "agreed": [],
+      "golemOnly": [
+        {
+          "ruleId": "GOLEM-MS-SLICE-001",
+          "file": "main.go",
+          "line": 7,
+          "function": "unbounded",
+          "cwe": 125
+        },
+        {
+          "ruleId": "GOLEM-MS-SLICE-001",
+          "file": "main.go",
+          "line": 12,
+          "function": "unboundedString",
+          "cwe": 125
+        }
+      ],
+      "vetOnly": []
+    }
+  ],
+  "summary": {
+    "cases": 11,
+    "golemFindings": 19,
+    "vetFindings": 3,
+    "agreed": 3,
+    "golemOnly": 16,
+    "vetOnly": 0,
+    "vetRan": 7,
+    "vetUnavailable": 4,
+    "vetErrored": 0
+  }
+}

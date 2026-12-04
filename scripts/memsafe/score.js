@@ -19,6 +19,8 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 
+import { isEntryPoint } from "./entry.js";
+
 const CONFIDENCE_ORDER = { high: 3, medium: 2, low: 1 };
 const SEVERITIES = ["critical", "high", "medium", "low"];
 
@@ -300,6 +302,6 @@ export function main(argv = process.argv.slice(2)) {
 export const confidenceOrder = CONFIDENCE_ORDER;
 export const severityOrder = SEVERITIES;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url)) {
   process.exit(main());
 }

@@ -39,6 +39,7 @@ mod cfg;
 mod endpoint_auth;
 mod import_resolution;
 mod macro_expand;
+mod memsafe_stable;
 mod modeling;
 mod module_tree;
 pub mod multi;
@@ -51,6 +52,7 @@ use api_discovery::discover_api_endpoints;
 use cfg::{CfgEvaluator, CfgExpr, CfgOptions};
 use import_resolution::{ImportResolution, ItemTable, UseRecord, collect_use_records};
 pub use macro_expand::SuffixStripWriter;
+use memsafe_stable::{inventory_match, send_findings};
 pub use modeling::{AnalysisScope, load_custom_pattern_set};
 use modeling::{crypto_only_pattern_set, merge_pattern_sets, retain_crypto_focus};
 
@@ -128,8 +130,10 @@ pub struct AnalyzeOptionsInput {
     pub all_platforms: bool,
     /// Run the memory-safety fact passes and rules. On the compiler backend
     /// the findings land on the report's `memory_safety_findings`; on the
-    /// stable backend the run records `unsafe impl Send`/`Sync` at low
-    /// confidence the same way. Set by the `memory-safety` command.
+    /// stable backend the run records `unsafe impl Send`/`Sync` as
+    /// RUSI-MS-SEND-001 findings at low confidence the same way, plus a
+    /// low-confidence signal per call to an unsafe API in the inventory.
+    /// Set by the `memory-safety` command.
     pub memory_safety: bool,
     /// The `--memory-api-config` file, parsed against the compiled-in
     /// inventory: entries add or replace by name.
@@ -1272,6 +1276,15 @@ struct AnalyzedFile {
     /// components. Absent for values produced before the field existed.
     #[serde(default)]
     id_components: Vec<(String, Vec<String>)>,
+    /// The `unsafe impl` facts of this file, the inventory the memory-safety
+    /// SEND rule reads. Part of the cached value so a memory-safety run over
+    /// cached dependency packages sees the same facts a fresh analysis would.
+    #[serde(default)]
+    unsafe_impl_facts: Vec<memsafe_stable::UnsafeImplFact>,
+    /// The calls the unsafe API inventory matched, as low-confidence signals
+    /// the report keeps only in memory-safety mode.
+    #[serde(default)]
+    memory_api_signals: Vec<SecuritySignal>,
 }
 
 #[derive(Debug, Clone)]
@@ -1392,6 +1405,16 @@ fn analyze_on_this_thread(
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref());
     let mut diagnostics = Vec::new();
+    // The unsafe API inventory the stable backend's call matching runs
+    // against. A config file that does not parse is a usage error, and the
+    // memory-safety command rejects one before the analysis starts; a run
+    // that reaches this line with an unreadable file has nothing honest to
+    // fall back to.
+    let memory_apis = std::sync::Arc::new(match options.memory_api_config.as_ref() {
+        Some(path) => rusi_schema::memsafe::MemoryApiInventory::with_config_file(path)
+            .map_err(|error| anyhow::anyhow!("{error}"))?,
+        None => rusi_schema::memsafe::MemoryApiInventory::builtin(),
+    });
 
     // The debugging aid reads one variable once per run: every dependency
     // package's values then travel through the cache encoding at the points
@@ -1580,6 +1603,7 @@ fn analyze_on_this_thread(
                 } else {
                     macro_expand::ExpansionScope::Dependency { package_slot }
                 },
+                memory_apis: memory_apis.clone(),
             });
         }
     }
@@ -1976,6 +2000,8 @@ fn analyze_on_this_thread(
 
     let mut all_functions = Vec::new();
     let mut static_initializers = Vec::new();
+    let mut unsafe_impl_facts = Vec::new();
+    let mut memory_api_signals = Vec::new();
     let mut function_count = 0usize;
     // The report arrays are filled by appends from every file. Sizing them
     // once to the exact total keeps each Vec from doubling its way up, which
@@ -2021,6 +2047,8 @@ fn analyze_on_this_thread(
             all_functions.append(&mut analyzed.functions);
             static_initializers.append(&mut analyzed.static_initializers);
         }
+        unsafe_impl_facts.append(&mut analyzed.unsafe_impl_facts);
+        memory_api_signals.append(&mut analyzed.memory_api_signals);
     }
 
     stats::work()
@@ -2193,6 +2221,20 @@ fn analyze_on_this_thread(
     } else {
         report.call_graph = fallback_call_graph;
         report.data_flow = fallback_data_flow;
+    }
+
+    // The memory-safety mode's stable-backend additions: the SEND rule's
+    // findings from the collected `unsafe impl` facts, and the unsafe API
+    // call inventory as low-confidence signals. The compiler payload's
+    // findings are the stronger arm, so a stable finding only fills a site
+    // the payload has nothing on.
+    if options.memory_safety {
+        let registry = rusi_schema::memsafe::MemorySafetyRuleRegistry::builtin();
+        memsafe_stable::merge_send_findings(
+            &mut report.memory_safety_findings,
+            send_findings(&unsafe_impl_facts, &registry),
+        );
+        extend_unique_security_signals(&mut report.security_signals, memory_api_signals);
     }
 
     report.diagnostics = diagnostics;
@@ -2729,6 +2771,9 @@ struct FileAnalysisTask {
     /// Which expansion budget the file charges: the analyzed project's own,
     /// or the one the dependency packages share.
     expansion_scope: macro_expand::ExpansionScope,
+    /// The unsafe API inventory the file's call matching runs against: the
+    /// compiled-in entries, plus whatever `--memory-api-config` replaced.
+    memory_apis: std::sync::Arc<rusi_schema::memsafe::MemoryApiInventory>,
 }
 
 /// The text of every file to analyze, in task order, read once by discovery
@@ -4030,6 +4075,7 @@ fn analyze_file(
         source_slot,
         record_id_components,
         expansion_scope,
+        memory_apis,
         ..
     } = task;
     EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
@@ -4062,6 +4108,7 @@ fn analyze_file(
         *collect_bodies,
         macro_table.clone(),
         *expansion_scope,
+        std::sync::Arc::clone(memory_apis),
     );
     collector.record_id_components = *record_id_components;
     // The task's cfg environment is shared across the package's files, so the
@@ -4107,6 +4154,8 @@ fn analyze_file(
         static_initializers: collector.static_initializers,
         static_names: collector.static_names,
         global_writes: collector.global_writes,
+        unsafe_impl_facts: collector.unsafe_impl_facts,
+        memory_api_signals: collector.memory_api_signals,
         id_components: collector.id_components,
     })
 }
@@ -4213,6 +4262,17 @@ struct SourceCollector {
     /// Expansions made ahead of the walk, to give an expression-position
     /// invocation a value; the walk takes them instead of expanding again.
     expansion_cache: HashMap<(usize, usize, usize, u64), (macro_expand::Expansion, usize)>,
+    /// The `unsafe impl` facts of this file, the inventory the memory-safety
+    /// SEND rule reads. Collected on every run; the report keeps them only
+    /// in memory-safety mode.
+    unsafe_impl_facts: Vec<memsafe_stable::UnsafeImplFact>,
+    /// The calls the unsafe API inventory matched, as low-confidence
+    /// `unsafe-code` signals. Collected on every run for the same cache
+    /// reason, and appended to the report only in memory-safety mode.
+    memory_api_signals: Vec<SecuritySignal>,
+    /// The unsafe API inventory the call matching runs against: the
+    /// compiled-in entries, plus whatever `--memory-api-config` replaced.
+    memory_apis: std::sync::Arc<rusi_schema::memsafe::MemoryApiInventory>,
 }
 
 /// An expansion being visited: what to stamp on the evidence it produces.
@@ -4471,6 +4531,9 @@ struct FunctionFrame {
     /// `impl Store` reduce to the same token; only the written text says which
     /// one it was.
     declared_type_texts: BTreeMap<String, String>,
+    /// The type text written on each parameter (`v` to `Vec<u8>`), which
+    /// types a receiver written as a bare parameter name.
+    param_type_texts: BTreeMap<String, String>,
     /// Element type of each binding whose written type is a container
     /// (`Vec<Box<dyn Store>>` → `Store`), from the same annotations.
     declared_element_types: BTreeMap<String, String>,
@@ -4579,6 +4642,86 @@ impl FunctionFrame {
 }
 
 impl SourceCollector {
+    /// The type text a receiver's root local carries, when the source wrote
+    /// it: a parameter's type, or a `let` binding's type annotation. The
+    /// stable backend has no inference beyond what the syntax spells out, so
+    /// a receiver whose type nothing wrote comes back `None`. Only a bare
+    /// local (behind borrow, dereference or parentheses) and a chain of
+    /// pointer-preserving methods on one (`p.add(1).add(2)`) have the type of
+    /// that local; `self.buf` and `ptrs.len()` do not have the type of `self`
+    /// or `ptrs`.
+    fn receiver_type_text(&self, receiver_text: Option<&str>) -> Option<String> {
+        let expr = syn::parse_str::<Expr>(receiver_text?).ok()?;
+        let root = pointer_chain_root(&expr)?;
+        let frame = self.current_function.as_ref()?;
+        frame
+            .param_type_texts
+            .get(&root)
+            .or_else(|| frame.declared_types.get(&root))
+            .or_else(|| frame.declared_type_texts.get(&root))
+            .cloned()
+    }
+
+    /// The low-confidence signal for one call the unsafe API inventory
+    /// matched. The compiler backend's memory-safety passes read the same
+    /// call from MIR; the stable backend's record says only that a call
+    /// spelled like an inventory API happened here.
+    /// `position` and `site_key` say where the call's own token is: a method
+    /// call chain shares one start across its calls, so the method name's
+    /// position is what tells `p.add(1).add(2)` apart.
+    fn record_memory_api_call(
+        &mut self,
+        call: &SimplifiedCall,
+        position: Position,
+        site_key: String,
+    ) {
+        let receiver_type = self.receiver_type_text(call.receiver_text.as_deref());
+        // The entry's data is copied out before the mutable borrows below:
+        // the matcher's borrow of the inventory would otherwise hold across
+        // the id computation.
+        let (api_name, breaks, restores) = {
+            let Some(entry) = inventory_match(
+                &self.memory_apis,
+                &call.callee_text,
+                receiver_type.as_deref(),
+                call.method_name.is_some(),
+                &self.imports,
+            ) else {
+                return;
+            };
+            (
+                entry.name.clone(),
+                entry.breaks.clone(),
+                entry.restores.clone(),
+            )
+        };
+        let path = self.file_ctx.relative_file_path.clone();
+        let id = self.path_dependent_id("signal", &[&path, "unsafe-api-call", &site_key]);
+        let description = format!("unsafe standard-library API {} called", api_name);
+        let mut properties = IndexMap::new();
+        properties.insert("api".to_string(), api_name);
+        if let Some(breaks) = breaks {
+            properties.insert("breaks".to_string(), breaks);
+        }
+        if let Some(restores) = restores {
+            properties.insert("restores".to_string(), restores);
+        }
+        self.memory_api_signals.push(SecuritySignal {
+            id,
+            category: "unsafe-code".to_string(),
+            severity: "low".to_string(),
+            confidence: "low".to_string(),
+            description,
+            package_path: self.file_ctx.package_path.clone(),
+            purl: String::new(),
+            file_path: path,
+            position,
+            cfg_gate: self.current_cfg_gate(),
+            properties,
+            expanded_from: call.expanded_from.clone(),
+        });
+    }
+
     /// Emits the trusted-proxy-config signal when an expression's text uses
     /// axum-client-ip's `ClientIpSource`: the enum the crate's README passes
     /// into `Router::layer` to choose which header the `ClientIp` extractor
@@ -4700,6 +4843,7 @@ impl SourceCollector {
         collect_bodies: bool,
         macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
         expansion_scope: macro_expand::ExpansionScope,
+        memory_apis: std::sync::Arc<rusi_schema::memsafe::MemoryApiInventory>,
     ) -> Self {
         Self {
             file_ctx,
@@ -4728,6 +4872,9 @@ impl SourceCollector {
             global_writes: Vec::new(),
             id_components: Vec::new(),
             record_id_components: false,
+            unsafe_impl_facts: Vec::new(),
+            memory_api_signals: Vec::new(),
+            memory_apis,
             macro_table,
             expansion_scope,
             expansion_stack: Vec::new(),
@@ -5790,6 +5937,7 @@ impl SourceCollector {
             channel_pairs: Vec::new(),
             declared_types: BTreeMap::new(),
             declared_type_texts: BTreeMap::new(),
+            param_type_texts: BTreeMap::new(),
             declared_element_types: BTreeMap::new(),
             loop_iterables: Vec::new(),
             collect_bodies: self.collect_bodies,
@@ -5918,6 +6066,10 @@ impl<'ast> Visit<'ast> for SourceCollector {
             channel_pairs: Vec::new(),
             declared_types: BTreeMap::new(),
             declared_type_texts: BTreeMap::new(),
+            param_type_texts: function_parameters(&node.sig)
+                .into_iter()
+                .zip(function_parameter_types(&node.sig))
+                .collect(),
             declared_element_types: BTreeMap::new(),
             loop_iterables: Vec::new(),
             collect_bodies: self.collect_bodies,
@@ -5973,7 +6125,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
         // An `unsafe impl` is the inventory the memory-safety SEND rule
         // reads; the stable backend records it as a signal so the analysis
         // sees it without the compiler backend's MIR.
-        if node.unsafety.is_some() {
+        if let Some(unsafety) = node.unsafety.as_ref() {
             let scope = format!(
                 "impl {}for {}",
                 trait_name
@@ -5999,6 +6151,16 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 properties: IndexMap::new(),
                 expanded_from: self.current_expanded_from(),
             });
+            // The same impl as a fact, with the parts the SEND rule reads:
+            // the trait, the type parameters, and the ones no Send or Sync
+            // clause bounds.
+            if let Some(fact) = memsafe_stable::UnsafeImplFact::from_item_impl(
+                &self.file_ctx.relative_file_path,
+                node,
+                self.evidence_position(unsafety.span),
+            ) {
+                self.unsafe_impl_facts.push(fact);
+            }
         }
         // The trait as written with its generic arguments, which is what
         // separates two impls of one trait for one type under different
@@ -6082,6 +6244,10 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     channel_pairs: Vec::new(),
                     declared_types: BTreeMap::new(),
                     declared_type_texts: BTreeMap::new(),
+                    param_type_texts: function_parameters(&method.sig)
+                        .into_iter()
+                        .zip(function_parameter_types(&method.sig))
+                        .collect(),
                     declared_element_types: BTreeMap::new(),
                     loop_iterables: Vec::new(),
                     collect_bodies: self.collect_bodies,
@@ -6355,41 +6521,47 @@ impl<'ast> Visit<'ast> for SourceCollector {
             self.evidence_position(node.span()),
             self.current_expanded_from(),
         );
+        // A trait-form qualified call (`ToJson::<RpcCtx>::to_json(&id)`)
+        // names no self type; its first argument is the receiver, and its
+        // type narrows the impls the call can reach.
+        let trait_form = qualified_trait_call
+            .as_ref()
+            .is_some_and(|parts| parts.self_type.is_none());
+        let call = SimplifiedCall {
+            callee_text: callee_name.clone(),
+            position: call_position.clone(),
+            receiver_text: trait_form
+                .then(|| {
+                    node.args
+                        .first()
+                        .map(|arg| arg.to_token_stream().to_string())
+                })
+                .flatten(),
+            receiver_expr: trait_form
+                .then(|| node.args.first())
+                .flatten()
+                .map(simple_expr),
+            method_name: None,
+            is_higher_order: false,
+            closure_id: None,
+            is_macro_call: false,
+            qualified_trait_call: qualified_trait_call.clone(),
+            expanded_from: expanded_from.clone(),
+        };
+        let (position, site_key) = (
+            call.position.clone(),
+            self.evidence_span_key(node.func.span()),
+        );
+        self.record_memory_api_call(&call, position, site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let args = node.args.iter().map(simple_expr).collect::<Vec<_>>();
-            let call = SimpleExpr::Call {
+            let expr = SimpleExpr::Call {
                 callee: callee_name.clone(),
                 args: args.clone(),
                 position: call_position.clone(),
             };
-            frame.record_operation(Operation::Expr(call.clone()));
-            // A trait-form qualified call (`ToJson::<RpcCtx>::to_json(&id)`)
-            // names no self type; its first argument is the receiver, and its
-            // type narrows the impls the call can reach.
-            let trait_form = qualified_trait_call
-                .as_ref()
-                .is_some_and(|parts| parts.self_type.is_none());
-            frame.record_call(SimplifiedCall {
-                callee_text: callee_name.clone(),
-                position: call_position.clone(),
-                receiver_text: trait_form
-                    .then(|| {
-                        node.args
-                            .first()
-                            .map(|arg| arg.to_token_stream().to_string())
-                    })
-                    .flatten(),
-                receiver_expr: trait_form
-                    .then(|| node.args.first())
-                    .flatten()
-                    .map(simple_expr),
-                method_name: None,
-                is_higher_order: false,
-                closure_id: None,
-                is_macro_call: false,
-                qualified_trait_call: qualified_trait_call.clone(),
-                expanded_from: expanded_from.clone(),
-            });
+            frame.record_operation(Operation::Expr(expr));
+            frame.record_call(call);
         }
         syn::visit::visit_expr(self, &node.func);
         for (index, arg) in node.args.iter().enumerate() {
@@ -6449,6 +6621,20 @@ impl<'ast> Visit<'ast> for SourceCollector {
             self.evidence_position(node.span()),
             self.current_expanded_from(),
         );
+        let simplified = SimplifiedCall {
+            callee_text: callee_name.clone(),
+            position: call_position.clone(),
+            receiver_text: Some(receiver_text.clone()),
+            receiver_expr: Some(simple_expr(&node.receiver)),
+            method_name: Some(node.method.to_string()),
+            is_higher_order: false,
+            closure_id: None,
+            is_macro_call: false,
+            qualified_trait_call: None,
+            expanded_from: expanded_from.clone(),
+        };
+        let site_key = self.evidence_span_key(node.method.span());
+        self.record_memory_api_call(&simplified, method_position.clone(), site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let call = SimpleExpr::Call {
                 callee: callee_name.clone(),
@@ -6459,19 +6645,8 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 // twice — once per form.
                 position: method_position.clone(),
             };
-            frame.record_operation(Operation::Expr(call.clone()));
-            frame.record_call(SimplifiedCall {
-                callee_text: callee_name.clone(),
-                position: call_position.clone(),
-                receiver_text: Some(receiver_text.clone()),
-                receiver_expr: Some(simple_expr(&node.receiver)),
-                method_name: Some(node.method.to_string()),
-                is_higher_order: false,
-                closure_id: None,
-                is_macro_call: false,
-                qualified_trait_call: None,
-                expanded_from: expanded_from.clone(),
-            });
+            frame.record_operation(Operation::Expr(call));
+            frame.record_call(simplified);
         }
         syn::visit::visit_expr(self, &node.receiver);
         // `KEY.with(|value| ..)` on a `thread_local!` global hands the closure
@@ -8337,6 +8512,42 @@ pub(crate) fn position_from_span(file_path: &str, span: Span) -> Position {
     }
 }
 
+/// The local a chain of pointer-preserving calls starts from, looking through
+/// borrows, dereferences and parentheses: `p`, `&mut p`, `(*p).add(1)` and
+/// `p.add(1).add(2)` read as `p`. Any other expression has no single local
+/// whose type it shares.
+fn pointer_chain_root(expr: &Expr) -> Option<String> {
+    const POINTER_PRESERVING: &[&str] = &[
+        "add",
+        "sub",
+        "offset",
+        "wrapping_add",
+        "wrapping_sub",
+        "wrapping_offset",
+        "byte_add",
+        "byte_sub",
+        "byte_offset",
+        "cast_mut",
+        "cast_const",
+    ];
+    match expr {
+        Expr::Path(ExprPath {
+            qself: None, path, ..
+        }) => path.get_ident().map(ToString::to_string),
+        Expr::Reference(inner) => pointer_chain_root(&inner.expr),
+        Expr::Paren(inner) => pointer_chain_root(&inner.expr),
+        Expr::Unary(inner) if matches!(inner.op, syn::UnOp::Deref(_)) => {
+            pointer_chain_root(&inner.expr)
+        }
+        Expr::MethodCall(call)
+            if POINTER_PRESERVING.contains(&call.method.to_string().as_str()) =>
+        {
+            pointer_chain_root(&call.receiver)
+        }
+        _ => None,
+    }
+}
+
 fn span_key(span: Span) -> String {
     let start = span.start();
     format!("{}:{}", start.line, start.column + 1)
@@ -8647,7 +8858,7 @@ fn qualified_trait_call_parts(func: &Expr) -> Option<QualifiedTraitCall> {
     })
 }
 
-fn path_to_string(path: &syn::Path) -> String {
+pub(crate) fn path_to_string(path: &syn::Path) -> String {
     path.segments
         .iter()
         .map(|segment| segment.ident.to_string())
@@ -22203,6 +22414,204 @@ pub fn mutate_env() {
     }
 
     #[test]
+    fn an_unsafe_impl_send_for_a_type_parameter_is_detected() {
+        // The shape the SEND rule reads: an `unsafe impl Send` whose type
+        // parameter appears in the self type with no Send or Sync bound.
+        let root = fixture_crate(
+            "memsafe-stable-send",
+            r#"
+pub struct SharedUnbounded<T> {
+    value: *mut T,
+}
+
+unsafe impl<T> Send for SharedUnbounded<T> {}
+"#,
+        );
+        let report = analyze(AnalyzeOptionsInput {
+            memory_safety: true,
+            memory_api_config: None,
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let findings: Vec<_> = report
+            .memory_safety_findings
+            .iter()
+            .filter(|finding| finding.rule_id == "RUSI-MS-SEND-001")
+            .collect();
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected one SEND-001 finding, got {:?}",
+            findings
+        );
+        let finding = findings[0];
+        assert_eq!(finding.confidence, "low");
+        assert_eq!(finding.cwe, 362);
+        assert_eq!(
+            (finding.file.as_str(), finding.line, finding.column),
+            ("src/lib.rs", 6, 1)
+        );
+        assert_eq!(finding.function, "SharedUnbounded<T>");
+        assert!(
+            finding.flow.iter().any(|step| step.role == "unsafe-impl"
+                && step.note == "unsafe impl Send for SharedUnbounded<T> (T unbounded)"),
+            "the flow names the unbounded parameter, got {:?}",
+            finding.flow
+        );
+        // The coarse `unsafe-code` signal the stable backend always raised
+        // for the impl stands beside the finding.
+        assert_eq!(
+            report
+                .security_signals
+                .iter()
+                .filter(|signal| signal.category == "unsafe-code"
+                    && signal.description.contains("unsafe impl detected"))
+                .count(),
+            1
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_safe_impl_and_a_bounded_impl_stay_silent() {
+        // A safe impl makes no Send or Sync promise, and an unsafe impl
+        // whose parameter carries the bound is sound. Neither is a finding.
+        let root = fixture_crate(
+            "memsafe-stable-safe-impl",
+            r#"
+use std::marker::PhantomData;
+
+pub struct SharedBounded<T: Send> {
+    value: *mut T,
+    marker: PhantomData<T>,
+}
+
+unsafe impl<T: Send> Send for SharedBounded<T> {}
+
+pub struct Plain<T> {
+    value: T,
+}
+
+impl<T> Default for Plain<T> where T: Default {
+    fn default() -> Self {
+        Plain { value: T::default() }
+    }
+}
+"#,
+        );
+        let report = analyze(AnalyzeOptionsInput {
+            memory_safety: true,
+            memory_api_config: None,
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        assert!(
+            report.memory_safety_findings.is_empty(),
+            "neither impl is a finding, got {:?}",
+            report.memory_safety_findings
+        );
+        // The bounded impl is still an `unsafe impl` the coarse signal
+        // names; the safe Default impl is no unsafe code at all.
+        let unsafe_impl_signals: Vec<_> = report
+            .security_signals
+            .iter()
+            .filter(|signal| signal.description.contains("unsafe impl detected"))
+            .collect();
+        assert_eq!(unsafe_impl_signals.len(), 1);
+        assert!(
+            unsafe_impl_signals[0]
+                .description
+                .contains("SharedBounded<T>"),
+            "the signal names the unsafe impl, got {:?}",
+            unsafe_impl_signals[0].description
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_vec_set_len_call_is_recorded_at_low_confidence() {
+        // The receiver's type is written, so the inventory entry's Vec
+        // constraint holds; the wrapping_add on an i32 matches nothing.
+        let root = fixture_crate(
+            "memsafe-stable-set-len",
+            r#"
+pub fn shorten(v: Vec<u8>) -> Vec<u8> {
+    let mut v = v;
+    unsafe {
+        v.set_len(1);
+    }
+    v
+}
+
+pub fn counting(i: i32) -> i32 {
+    i.wrapping_add(1)
+}
+"#,
+        );
+        let report = analyze(AnalyzeOptionsInput {
+            memory_safety: true,
+            memory_api_config: None,
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        let inventory_signals: Vec<_> = report
+            .security_signals
+            .iter()
+            .filter(|signal| {
+                signal.properties.get("api").map(String::as_str) == Some("vec-set-len")
+            })
+            .collect();
+        assert_eq!(inventory_signals.len(), 1, "expected one set_len record");
+        let signal = inventory_signals[0];
+        assert_eq!(signal.category, "unsafe-code");
+        assert_eq!(signal.severity, "low");
+        assert_eq!(signal.confidence, "low");
+        assert_eq!(signal.file_path, "src/lib.rs");
+        assert!(
+            signal.description.contains("vec-set-len"),
+            "the description names the inventory entry, got {:?}",
+            signal.description
+        );
+        assert!(
+            !report
+                .security_signals
+                .iter()
+                .any(|signal| signal.properties.contains_key("api")
+                    && signal.properties["api"] != "vec-set-len"),
+            "wrapping_add on an i32 matches no inventory entry"
+        );
+        // The same run without the memory-safety mode keeps the inventory
+        // out of the report: the coarse unsafe-code signal of the unsafe
+        // block is all that is left.
+        let plain = analyze(AnalyzeOptionsInput {
+            memory_safety: false,
+            memory_api_config: None,
+            dir: root.clone(),
+            call_graph_mode: "none".to_string(),
+            data_flow_mode: "none".to_string(),
+            ..AnalyzeOptionsInput::default()
+        })
+        .expect("analysis succeeds");
+        assert!(
+            !plain
+                .security_signals
+                .iter()
+                .any(|signal| signal.properties.contains_key("api")),
+            "the inventory is a memory-safety mode record only"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn calls_inside_macro_arguments_are_visible() {
         let root = fixture_crate(
             "macro-arguments",
@@ -28092,6 +28501,7 @@ mod fixpoint_tests {
             true,
             std::sync::Arc::new(macro_expand::MacroScopeTable::default()),
             macro_expand::ExpansionScope::Workspace,
+            std::sync::Arc::new(rusi_schema::memsafe::MemoryApiInventory::builtin()),
         );
         collector.visit_file(&syntax);
         collector.functions
