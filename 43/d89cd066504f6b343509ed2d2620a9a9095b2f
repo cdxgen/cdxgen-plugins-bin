@@ -1,0 +1,22 @@
+scripts/memsafe/memsafe.test.js
+  s_ffee858901bee1::t_8ef3a1ca4cda82 593,623,656,691,717,739
+  s_ffee858901bee1::t_77791b128d0e3b 426-444,456-459
+scripts/memsafe/advisory-corpus.js
+  s_ffee858901bee1::t_eb6cdc435da72e 116-120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "43d89cd066504f6b343509ed2d2620a9a9095b2f",
+  "prompts": {},
+  "sessions": {
+    "s_ffee858901bee1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_3",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
