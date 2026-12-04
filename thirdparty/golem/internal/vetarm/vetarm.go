@@ -25,6 +25,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/analyzer"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/bench"
@@ -200,10 +202,12 @@ func Run(options Options) (*Document, error) {
 	// go vet's JSON positions are absolute, so the rest of the harness keys
 	// its function index on absolute paths too and one root resolution feeds
 	// both arms.
-	corpusRoot, err := filepath.Abs(options.CorpusRoot)
+	corpusRoot, err := resolveDir(options.CorpusRoot)
 	if err != nil {
 		return nil, fmt.Errorf("vetarm: resolving the corpus root: %w", err)
 	}
+	restore := pinProcessEnv()
+	defer restore()
 	names, err := selectCases(corpusRoot, options)
 	if err != nil {
 		return nil, err
@@ -224,7 +228,11 @@ func Run(options Options) (*Document, error) {
 	}
 	var failures []string
 	for _, name := range names {
-		dir := filepath.Join(corpusRoot, name)
+		dir, err := resolveDir(filepath.Join(corpusRoot, name))
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
+			continue
+		}
 		result, err := runCase(dir, options)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
@@ -239,6 +247,61 @@ func Run(options Options) (*Document, error) {
 		return document, fmt.Errorf("%d case failure(s):\n  %s", len(failures), strings.Join(failures, "\n  "))
 	}
 	return document, nil
+}
+
+// resolveDir returns the absolute path of dir with symbolic links resolved.
+// go reports positions from the working directory it was started in, and the
+// harness hands it this spelling, so every path the two arms compare shares
+// one root even when the corpus is reached through a link such as macOS's
+// /tmp.
+func resolveDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// pinnedEnvKeys are the variables both arms run with fixed values, and
+// pinnedEnvValues their values. The proxy goes off so a fixture that would
+// need a download fails loudly instead of reaching the network, and
+// GOTOOLCHAIN follows the same rule. GOFLAGS, GOWORK and GOENV would let the
+// invoking shell or a go.env file change what is loaded, so they are cleared.
+var pinnedEnvValues = []string{"CGO_ENABLED=" + bench.CgoEnabled, "GOPROXY=off", "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off", "GOENV=off"}
+
+// processEnvMutex serialises the changes pinProcessEnv makes to the process
+// environment.
+var processEnvMutex sync.Mutex
+
+// pinProcessEnv applies the pinned variables to the process environment for
+// the golem arm, whose package loader inherits it, and returns the function
+// that puts the previous values back. Run holds the pin for its whole
+// duration, so concurrent runs would see each other's pin, which is why the
+// mutex makes a second Run wait.
+func pinProcessEnv() func() {
+	processEnvMutex.Lock()
+	type previous struct {
+		key   string
+		value string
+		set   bool
+	}
+	var saved []previous
+	for _, pair := range pinnedEnvValues {
+		key, value, _ := strings.Cut(pair, "=")
+		old, set := os.LookupEnv(key)
+		saved = append(saved, previous{key, old, set})
+		os.Setenv(key, value)
+	}
+	return func() {
+		for _, entry := range saved {
+			if entry.set {
+				os.Setenv(entry.key, entry.value)
+			} else {
+				os.Unsetenv(entry.key)
+			}
+		}
+		processEnvMutex.Unlock()
+	}
 }
 
 func scopeLabel(all bool) string {
@@ -297,24 +360,24 @@ func selectCases(corpusRoot string, options Options) ([]string, error) {
 
 // runCase executes both arms on one case directory and matches the findings.
 func runCase(dir string, options Options) (Case, error) {
-	result := Case{Name: filepath.Base(dir), ImportsC: importsC(dir)}
-	findings, err := golemArm(dir, options)
+	index, importsCgo, err := indexCase(dir)
 	if err != nil {
-		return result, err
+		return Case{Name: filepath.Base(dir)}, err
 	}
-	lookups, err := functionIndex(dir)
+	result := Case{Name: filepath.Base(dir), ImportsC: importsCgo}
+	findings, err := golemArm(dir, index, options)
 	if err != nil {
 		return result, err
 	}
 	result.Golem = findings
-	result.Vet = vetArm(dir, lookups)
-	matchFindings(&result)
+	result.Vet = vetArm(dir, index, importsCgo)
+	matchFindings(&result, index)
 	return result, nil
 }
 
 // golemArm runs golem's memory-safety inventory over one case and reduces the
 // findings to the comparison's shape.
-func golemArm(dir string, options Options) ([]Finding, error) {
+func golemArm(dir string, index caseIndex, options Options) ([]Finding, error) {
 	env, err := corpus.ParseEnvSettings(dir)
 	if err != nil {
 		return nil, fmt.Errorf("parsing golem:env directives: %w", err)
@@ -332,11 +395,16 @@ func golemArm(dir string, options Options) ([]Finding, error) {
 	}
 	findings := make([]Finding, 0, len(report.MemorySafetyFindings))
 	for _, finding := range report.MemorySafetyFindings {
+		file := relToCase(finding.File, dir)
+		function := bareFunction(finding.Function)
+		if name, _, ok := index.at(file, finding.Line); ok {
+			function = name
+		}
 		findings = append(findings, Finding{
 			RuleID:   finding.RuleID,
-			File:     filepath.Base(finding.File),
+			File:     file,
 			Line:     finding.Line,
-			Function: bareFunction(finding.Function),
+			Function: function,
 			CWE:      finding.CWE,
 		})
 	}
@@ -344,9 +412,9 @@ func golemArm(dir string, options Options) ([]Finding, error) {
 	return findings, nil
 }
 
-// bareFunction strips the package qualifier from a canonical function name,
-// the only part both arms can agree on without guessing at receiver and
-// package spelling.
+// bareFunction strips the package qualifier from a canonical function name.
+// It names a golem finding only when the case's source has no declaration
+// covering the line; otherwise the declaration's own name is used.
 func bareFunction(canonical string) string {
 	if i := strings.LastIndex(canonical, "."); i >= 0 {
 		return canonical[i+1:]
@@ -365,10 +433,10 @@ func golemBefore(a, b Finding) bool {
 }
 
 // vetArm invokes go vet on a case directory and reduces its output.
-func vetArm(dir string, lookups map[string]func(int) string) VetRun {
+func vetArm(dir string, index caseIndex, importsCgo bool) VetRun {
 	cmd := exec.Command("go", append(vetFlags(), "./...")...)
 	cmd.Dir = dir
-	cmd.Env = pinnedEnv()
+	cmd.Env = pinnedEnv(dir)
 	stdout, stderr := &strings.Builder{}, &strings.Builder{}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -380,31 +448,38 @@ func vetArm(dir string, lookups map[string]func(int) string) VetRun {
 		}
 		exitCode = exitErr.ExitCode()
 	}
-	findings, parseErr := parseVetJSON(stdout.String(), dir, lookups)
-	switch {
-	case parseErr == nil:
-		run := VetRun{Status: VetOK, ExitCode: exitCode, Findings: findings}
-		// go vet reports packages that failed to load or build on stderr
-		// while still emitting diagnostics for the rest; the note keeps the
-		// document honest about a partial run.
-		if note := strings.TrimSpace(stderr.String()); note != "" {
-			run.Reason = truncate(note)
+	if strings.TrimSpace(stdout.String()) == "" {
+		if exitCode == 0 {
+			// No output and a clean exit means the analyzers ran on packages
+			// with nothing to report.
+			return VetRun{Status: VetOK, Findings: []VetFinding{}}
 		}
-		return run
-	case exitCode == 0:
-		// Diagnostic-free output that is not JSON means the analyzers ran on
-		// packages with nothing to report.
-		return VetRun{Status: VetOK, ExitCode: exitCode, Findings: []VetFinding{}}
-	default:
-		run := VetRun{Status: VetErrored, ExitCode: exitCode, Findings: []VetFinding{}}
 		if isNoPackages(stderr.String()) {
-			run.Status = VetUnavailable
-			run.Reason = noPackagesReason(stderr.String(), importsC(dir))
-			return run
+			return VetRun{Status: VetUnavailable, ExitCode: exitCode, Findings: []VetFinding{},
+				Reason: noPackagesReason(stderr.String(), importsCgo)}
 		}
-		run.Reason = truncate(strings.TrimSpace(stderr.String()))
-		return run
+		return VetRun{Status: VetErrored, ExitCode: exitCode, Findings: []VetFinding{},
+			Reason: truncate(strings.TrimSpace(stderr.String()))}
 	}
+	findings, problems, parseErr := parseVetJSON(stdout.String(), dir, index)
+	if parseErr != nil {
+		reason := parseErr.Error()
+		if note := strings.TrimSpace(stderr.String()); note != "" {
+			reason += "; " + note
+		}
+		return VetRun{Status: VetErrored, ExitCode: exitCode, Findings: findings, Reason: truncate(reason)}
+	}
+	if len(problems) > 0 {
+		return VetRun{Status: VetErrored, ExitCode: exitCode, Findings: findings, Reason: truncate(strings.Join(problems, "; "))}
+	}
+	run := VetRun{Status: VetOK, ExitCode: exitCode, Findings: findings}
+	// go vet reports packages that failed to load or build on stderr while
+	// still emitting diagnostics for the rest; the note keeps the document
+	// honest about a partial run.
+	if note := strings.TrimSpace(stderr.String()); note != "" {
+		run.Reason = truncate(note)
+	}
+	return run
 }
 
 // vetFlags assembles the go vet invocation: JSON output, so every diagnostic
@@ -419,20 +494,25 @@ func vetFlags() []string {
 }
 
 // pinnedEnv builds the environment every vet run gets: the process
-// environment with the cgo mode, the module proxy and the toolchain pinned.
-// The proxy goes off so a fixture that would need a download fails loudly
-// instead of reaching the network, and GOTOOLCHAIN follows the same rule.
-func pinnedEnv() []string {
+// environment with the pinned variables set, and PWD naming the directory the
+// command runs in so that go's positions use the same spelling as the
+// harness.
+func pinnedEnv(dir string) []string {
+	pinned := map[string]bool{"PWD": true}
+	for _, pair := range pinnedEnvValues {
+		key, _, _ := strings.Cut(pair, "=")
+		pinned[key] = true
+	}
 	var out []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "CGO_ENABLED", "GOPROXY", "GOTOOLCHAIN":
+		if pinned[key] {
 			continue
 		}
 		out = append(out, entry)
 	}
-	return append(out, "CGO_ENABLED="+bench.CgoEnabled, "GOPROXY=off", "GOTOOLCHAIN=local")
+	out = append(out, pinnedEnvValues...)
+	return append(out, "PWD="+dir)
 }
 
 // isNoPackages reports whether go vet's output says it had no package to vet,
@@ -459,15 +539,34 @@ func truncate(text string) string {
 	return text[:limit] + "..."
 }
 
-// matchFindings pairs the arms' findings on the enclosing function and sorts
-// what remains into the golem-only and vet-only lists. Both lists sort by
-// position so the document is stable across runs.
-func matchFindings(result *Case) {
+// declarationKey identifies the function declaration a finding sits in: the
+// case-relative file and the line the declaration starts on. Methods that
+// share a name, several init functions and same-named functions in different
+// packages all get different keys. A finding no parsed declaration covers has
+// no key and never pairs.
+func declarationKey(index caseIndex, file string, line int) (string, bool) {
+	_, start, ok := index.at(file, line)
+	if !ok {
+		return "", false
+	}
+	return file + ":" + strconv.Itoa(start), true
+}
+
+// matchFindings pairs the arms' findings on the enclosing function
+// declaration and sorts what remains into the golem-only and vet-only lists.
+// Both lists sort by position so the document is stable across runs.
+func matchFindings(result *Case, index caseIndex) {
 	result.Agreed = []Agreement{}
 	result.GolemOnly = []Finding{}
 	remaining := map[string][]VetFinding{}
+	var unpaired []VetFinding
 	for _, finding := range result.Vet.Findings {
-		remaining[finding.Function] = append(remaining[finding.Function], finding)
+		key, ok := declarationKey(index, finding.File, finding.Line)
+		if !ok {
+			unpaired = append(unpaired, finding)
+			continue
+		}
+		remaining[key] = append(remaining[key], finding)
 	}
 	for _, key := range sortedVetLists(remaining) {
 		list := remaining[key]
@@ -475,13 +574,13 @@ func matchFindings(result *Case) {
 		remaining[key] = list
 	}
 	for _, finding := range result.Golem {
-		counterparts := remaining[finding.Function]
-		if len(counterparts) == 0 {
+		key, ok := declarationKey(index, finding.File, finding.Line)
+		if !ok || len(remaining[key]) == 0 {
 			result.GolemOnly = append(result.GolemOnly, finding)
 			continue
 		}
-		vetFinding := counterparts[0]
-		remaining[finding.Function] = counterparts[1:]
+		vetFinding := remaining[key][0]
+		remaining[key] = remaining[key][1:]
 		result.Agreed = append(result.Agreed, Agreement{
 			File:     finding.File,
 			Function: finding.Function,
@@ -493,6 +592,8 @@ func matchFindings(result *Case) {
 	for _, key := range sortedVetLists(remaining) {
 		result.VetOnly = append(result.VetOnly, remaining[key]...)
 	}
+	result.VetOnly = append(result.VetOnly, unpaired...)
+	sort.SliceStable(result.VetOnly, func(i, j int) bool { return vetBefore(result.VetOnly[i], result.VetOnly[j]) })
 }
 
 func vetBefore(a, b VetFinding) bool {
@@ -543,48 +644,82 @@ func goVersion() (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// vetJSON is the shape of `go vet -json`: package path to analyzer name to
-// the analyzer's diagnostics.
-type vetJSON map[string]map[string][]struct {
+// vetDiagnostic is one diagnostic in `go vet -json` output.
+type vetDiagnostic struct {
 	Posn    string `json:"posn"`
 	End     string `json:"end"`
 	Message string `json:"message"`
 }
 
+// vetAnalyzerError is what `go vet -json` prints in place of an analyzer's
+// diagnostics when the analyzer itself failed on a package.
+type vetAnalyzerError struct {
+	Error string `json:"error"`
+}
+
 // parseVetJSON decodes go vet's JSON output and resolves every diagnostic's
-// function from the case's own source. Positions arrive as absolute paths
-// under -json.
-func parseVetJSON(data string, dir string, lookups map[string]func(int) string) ([]VetFinding, error) {
-	data = strings.TrimSpace(data)
-	if data == "" {
-		return nil, errors.New("vetarm: empty vet output")
+// function from the case's own source. go vet prints one JSON object per
+// package, package path to analyzer name to the analyzer's diagnostics, so
+// the output is a stream of objects. Positions arrive as absolute paths under
+// -json. An analyzer that failed on a package is returned as a problem
+// string, and findings decoded before a malformed object stay in the result
+// next to the error.
+func parseVetJSON(data string, dir string, index caseIndex) ([]VetFinding, []string, error) {
+	if strings.TrimSpace(data) == "" {
+		return nil, nil, errors.New("vetarm: empty vet output")
 	}
-	var parsed vetJSON
-	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
-		return nil, fmt.Errorf("vetarm: decoding go vet output: %w", err)
-	}
+	decoder := json.NewDecoder(strings.NewReader(data))
 	findings := []VetFinding{}
-	for _, pkg := range sortedStringKeys(parsed) {
-		analyzers := parsed[pkg]
-		for _, analyzerName := range sortedStringKeys(analyzers) {
-			for _, diagnostic := range analyzers[analyzerName] {
-				file, line, column, ok := splitPosn(diagnostic.Posn)
-				if !ok {
-					return nil, fmt.Errorf("vetarm: go vet position %q does not parse", diagnostic.Posn)
+	var problems []string
+	finish := func() {
+		sort.SliceStable(findings, func(i, j int) bool { return vetBefore(findings[i], findings[j]) })
+		sort.Strings(problems)
+	}
+	for {
+		var tree map[string]map[string]json.RawMessage
+		err := decoder.Decode(&tree)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			finish()
+			return findings, problems, fmt.Errorf("vetarm: decoding go vet output: %w", err)
+		}
+		for _, pkg := range sortedStringKeys(tree) {
+			analyzers := tree[pkg]
+			for _, analyzerName := range sortedStringKeys(analyzers) {
+				var diagnostics []vetDiagnostic
+				if err := json.Unmarshal(analyzers[analyzerName], &diagnostics); err != nil {
+					var failure vetAnalyzerError
+					if json.Unmarshal(analyzers[analyzerName], &failure) != nil || failure.Error == "" {
+						finish()
+						return findings, problems, fmt.Errorf("vetarm: decoding go vet output for %s %s: %w", pkg, analyzerName, err)
+					}
+					problems = append(problems, fmt.Sprintf("%s %s: %s", pkg, analyzerName, failure.Error))
+					continue
 				}
-				findings = append(findings, VetFinding{
-					Analyzer: analyzerName,
-					File:     relToCase(file, dir),
-					Line:     line,
-					Column:   column,
-					Function: functionAt(lookups, lookupKey(dir, file), line),
-					Message:  diagnostic.Message,
-				})
+				for _, diagnostic := range diagnostics {
+					file, line, column, ok := splitPosn(diagnostic.Posn)
+					if !ok {
+						finish()
+						return findings, problems, fmt.Errorf("vetarm: go vet position %q does not parse", diagnostic.Posn)
+					}
+					relative := relToCase(file, dir)
+					function, _, _ := index.at(relative, line)
+					findings = append(findings, VetFinding{
+						Analyzer: analyzerName,
+						File:     relative,
+						Line:     line,
+						Column:   column,
+						Function: function,
+						Message:  diagnostic.Message,
+					})
+				}
 			}
 		}
 	}
-	sort.SliceStable(findings, func(i, j int) bool { return vetBefore(findings[i], findings[j]) })
-	return findings, nil
+	finish()
+	return findings, problems, nil
 }
 
 func sortedStringKeys[V any](m map[string]V) []string {
@@ -615,54 +750,102 @@ func splitPosn(posn string) (file string, line int, column int, ok bool) {
 	return strings.Join(parts[:len(parts)-2], ":"), line, column, true
 }
 
-// relToCase shortens a vet position's path for the document: relative to the
-// case directory when it is under it, unchanged otherwise.
+// externalPrefix marks a position outside the case directory; the document
+// keeps the file's base name and never an absolute host path.
+const externalPrefix = "<outside the case>/"
+
+// relToCase shortens a position's path for the document: slash-separated and
+// relative to the case directory when it is under it, with symbolic links
+// resolved before giving up. A path outside the case keeps only its base
+// name.
 func relToCase(path, dir string) string {
-	if rel, err := filepath.Rel(dir, path); err == nil && !strings.HasPrefix(rel, "..") {
-		return filepath.ToSlash(rel)
+	if !filepath.IsAbs(path) {
+		return filepath.ToSlash(filepath.Clean(path))
 	}
-	return path
-}
-
-// lookupKey resolves the index key for a vet-reported file: the cleaned
-// absolute path when the path is one, else the case-relative path joined.
-func lookupKey(dir, file string) string {
-	if !filepath.IsAbs(file) {
-		file = filepath.Join(dir, file)
+	candidates := []string{path}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		candidates = append(candidates, resolved)
 	}
-	return filepath.Clean(file)
-}
-
-// functionAt names the function a line falls in, or "" when the case has no
-// parsed index for the file.
-func functionAt(lookups map[string]func(int) string, key string, line int) string {
-	if lookup, ok := lookups[key]; ok {
-		return lookup(line)
-	}
-	return ""
-}
-
-// functionIndex parses every .go file under dir and returns, per file, a
-// function that names the enclosing function of a line. Files that do not
-// parse contribute no entry rather than failing the case: a fixture the
-// loader cannot type-check still deserves its vet column. Indexes are keyed
-// by cleaned absolute path and by base name, so both an absolute vet position
-// and a relative one resolve.
-func functionIndex(dir string) (map[string]func(int) string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("vetarm: reading %s: %w", dir, err)
-	}
-	fset := token.NewFileSet()
-	lookups := map[string]func(int) string{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
+	for _, candidate := range candidates {
+		rel, err := filepath.Rel(dir, candidate)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
 		}
-		path := filepath.Join(dir, entry.Name())
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil || file == nil {
-			continue
+	}
+	return externalPrefix + filepath.Base(path)
+}
+
+// caseIndex holds, per case-relative slash path, the function declarations of
+// a parsed .go file.
+type caseIndex map[string]fileIndex
+
+// at names the function declaration that covers the line of the file and
+// returns the line the declaration starts on. ok is false when the file is
+// not indexed or the line is outside every declaration.
+func (c caseIndex) at(file string, line int) (name string, start int, ok bool) {
+	index, found := c[file]
+	if !found {
+		return "", 0, false
+	}
+	return index.at(line)
+}
+
+// walkGoFiles calls visit for every .go file a `go ... ./...` run over dir
+// considers: directories whose names start with "." or "_", named testdata or
+// vendor, and nested modules are skipped, as the go command skips them. visit
+// receives the absolute path and the case-relative slash path.
+func walkGoFiles(dir string, visit func(path, rel string)) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path == dir {
+				return nil
+			}
+			name := entry.Name()
+			if name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return fs.SkipDir
+			}
+			if _, statErr := os.Stat(filepath.Join(path, "go.mod")); statErr == nil {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(entry.Name(), ".go") {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		visit(path, filepath.ToSlash(rel))
+		return nil
+	})
+}
+
+// indexCase parses every .go file the case's packages cover and returns the
+// function index of them and whether any of them imports "C". Files that do
+// not parse contribute no index entry rather than failing the case: a
+// fixture the loader cannot type-check still deserves its vet column.
+func indexCase(dir string) (caseIndex, bool, error) {
+	fset := token.NewFileSet()
+	index := caseIndex{}
+	importsCgo := false
+	err := walkGoFiles(dir, func(path, rel string) {
+		// A file with syntax errors still yields its import list, which is
+		// all the cgo question needs.
+		file, parseErr := parser.ParseFile(fset, path, nil, 0)
+		if file == nil {
+			return
+		}
+		for _, spec := range file.Imports {
+			if value, unquoteErr := strconv.Unquote(spec.Path.Value); unquoteErr == nil && value == "C" {
+				importsCgo = true
+			}
+		}
+		if parseErr != nil {
+			return
 		}
 		var spans []funcSpan
 		for _, decl := range file.Decls {
@@ -671,20 +854,45 @@ func functionIndex(dir string) (map[string]func(int) string, error) {
 				continue
 			}
 			spans = append(spans, funcSpan{
-				name:      funcDecl.Name.Name,
+				name:      declarationName(funcDecl),
 				startLine: fset.Position(funcDecl.Pos()).Line,
 				endLine:   fset.Position(funcDecl.Body.End()).Line,
 			})
 		}
-		if len(spans) == 0 {
-			continue
+		if len(spans) > 0 {
+			index[rel] = fileIndex{spans: spans}
 		}
-		index := fileIndex{spans: spans}
-		key := filepath.Clean(path)
-		lookups[key] = index.at
-		lookups[entry.Name()] = index.at
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("vetarm: reading %s: %w", dir, err)
 	}
-	return lookups, nil
+	return index, importsCgo, nil
+}
+
+// declarationName spells a function declaration the way the document names
+// it: Name for a function, Receiver.Name for a method, with the pointer and
+// type parameters of the receiver dropped.
+func declarationName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	expr := decl.Recv.List[0].Type
+	for {
+		switch typed := expr.(type) {
+		case *ast.StarExpr:
+			expr = typed.X
+		case *ast.ParenExpr:
+			expr = typed.X
+		case *ast.IndexExpr:
+			expr = typed.X
+		case *ast.IndexListExpr:
+			expr = typed.X
+		case *ast.Ident:
+			return typed.Name + "." + decl.Name.Name
+		default:
+			return decl.Name.Name
+		}
+	}
 }
 
 // fileIndex is one parsed file's function table.
@@ -700,35 +908,15 @@ type funcSpan struct {
 	endLine   int
 }
 
-// at names the function whose declaration covers the line, or "" when the
-// line falls outside every function.
-func (f fileIndex) at(line int) string {
+// at names the function whose declaration covers the line and returns the
+// line it starts on, or ok false when the line falls outside every function.
+func (f fileIndex) at(line int) (name string, start int, ok bool) {
 	for _, span := range f.spans {
 		if span.startLine <= line && line <= span.endLine {
-			return span.name
+			return span.name, span.startLine, true
 		}
 	}
-	return ""
-}
-
-// importsC reports whether a case has a .go file that imports "C". The same
-// question decides the analyzer tests' cgo mode; here it decides whether an
-// unavailable vet column is explained by the pin.
-func importsC(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err == nil && strings.Contains(string(data), `import "C"`) {
-			return true
-		}
-	}
-	return false
+	return "", 0, false
 }
 
 func logf(w io.Writer, format string, args ...any) {

@@ -26,9 +26,9 @@ Both arms run with CGO_ENABLED=0, the value internal/bench pins every bench and 
 
 Findings are matched on the enclosing function. A golem-only finding is one whose function carries no vet diagnostic; the reverse is a vet-only finding.
 
-- mem-ptr-roundtrip: both arms report GOLEM-MS-PTR-001 on function load (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:15).
-- mem-reflect-header: both arms report GOLEM-MS-HDR-001 on function builtHeader (golem at main.go:11, vet's unsafeptr analyzer at main.go:12:32).
-- mem-reflect-pointer: both arms report GOLEM-MS-REFL-001 on function slice (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:27).
+- mem-ptr-roundtrip: golem reports GOLEM-MS-PTR-001 and vet reports a diagnostic on function load (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:15).
+- mem-reflect-header: golem reports GOLEM-MS-HDR-001 and vet reports a diagnostic on function builtHeader (golem at main.go:11, vet's unsafeptr analyzer at main.go:12:32).
+- mem-reflect-pointer: golem reports GOLEM-MS-REFL-001 and vet reports a diagnostic on function slice (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:27).
 
 - mem-cgo-double-free: GOLEM-MS-CGO-002 main.go:13 (doubleFree); GOLEM-MS-CGO-002 main.go:20 (useAfterFree).
 - mem-cgo-leak: GOLEM-MS-CGO-001 main.go:12 (leak); GOLEM-MS-CGO-001 main.go:18 (leakOnAPath).

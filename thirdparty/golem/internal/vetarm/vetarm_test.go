@@ -2,6 +2,7 @@ package vetarm
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -191,43 +192,61 @@ func TestVetArmMarkdownSummary(t *testing.T) {
 }
 
 // TestCommittedArmsDocumentMatchesRun keeps the committed record in step with
-// what the harness computes: same cases, same agreement counts, same cgo
-// statuses. The diagnostic messages inside may name toolchain-specific
-// wording, so nothing compares text beyond the counts.
+// what the harness computes. The run's whole document is rendered and
+// compared byte for byte with the committed JSON and markdown; only the three
+// tool versions are taken from the committed file first, because they name the
+// toolchain that produced the record and not what the record says.
 func TestCommittedArmsDocumentMatchesRun(t *testing.T) {
 	skipIfShort(t, "shares the comparison the cases test ran")
 	document, err := runOnce()
 	if err != nil {
 		t.Fatalf("vet comparison failed: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "arms", JSONName))
+	arms := filepath.Join("..", "..", "testdata", "arms")
+	committedJSON, err := os.ReadFile(filepath.Join(arms, JSONName))
 	if err != nil {
 		t.Fatalf("reading the committed comparison: %v", err)
 	}
+	committedMarkdown, err := os.ReadFile(filepath.Join(arms, MarkdownName))
+	if err != nil {
+		t.Fatalf("reading the committed markdown: %v", err)
+	}
 	var committed Document
-	if err := json.Unmarshal(raw, &committed); err != nil {
+	if err := json.Unmarshal(committedJSON, &committed); err != nil {
 		t.Fatalf("the committed %s does not parse: %v", JSONName, err)
 	}
-	if len(committed.Cases) != len(document.Cases) {
-		t.Fatalf("the committed document holds %d cases, the run produced %d; regenerate it with golem vet-compare", len(committed.Cases), len(document.Cases))
+	masked := *document
+	masked.GolemVersion = committed.GolemVersion
+	masked.HarnessGoVersion = committed.HarnessGoVersion
+	masked.VetGoVersion = committed.VetGoVersion
+	rendered, err := masked.JSONBytes()
+	if err != nil {
+		t.Fatalf("rendering the run: %v", err)
 	}
-	for i, result := range document.Cases {
-		other := committed.Cases[i]
-		if other.Name != result.Name {
-			t.Errorf("committed case %d = %s, want %s", i, other.Name, result.Name)
-			continue
+	if string(rendered) != string(committedJSON) {
+		t.Errorf("the committed %s differs from a fresh run (tool versions masked); regenerate it with golem vet-compare%s", JSONName, firstDifference(string(committedJSON), string(rendered)))
+	}
+	if got := string(masked.Markdown()); got != string(committedMarkdown) {
+		t.Errorf("the committed %s differs from the markdown of a fresh run; regenerate it with golem vet-compare%s", MarkdownName, firstDifference(string(committedMarkdown), got))
+	}
+}
+
+// firstDifference names the first line two texts disagree on.
+func firstDifference(committed, fresh string) string {
+	want, got := strings.Split(committed, "\n"), strings.Split(fresh, "\n")
+	for i := 0; i < len(want) || i < len(got); i++ {
+		var a, b string
+		if i < len(want) {
+			a = want[i]
 		}
-		if other.ImportsC != result.ImportsC || other.Vet.Status != result.Vet.Status {
-			t.Errorf("%s: the committed vet arm says status %q (importsC %v), the run says %q (%v)", result.Name, other.Vet.Status, other.ImportsC, result.Vet.Status, result.ImportsC)
+		if i < len(got) {
+			b = got[i]
 		}
-		if len(other.Golem) != len(result.Golem) || len(other.Agreed) != len(result.Agreed) || len(other.GolemOnly) != len(result.GolemOnly) || len(other.VetOnly) != len(result.VetOnly) {
-			t.Errorf("%s: the committed counts (golem %d, agreed %d, golemOnly %d, vetOnly %d) drifted from the run's (golem %d, agreed %d, golemOnly %d, vetOnly %d); regenerate the document with golem vet-compare",
-				result.Name, len(other.Golem), len(other.Agreed), len(other.GolemOnly), len(other.VetOnly), len(result.Golem), len(result.Agreed), len(result.GolemOnly), len(result.VetOnly))
+		if a != b {
+			return fmt.Sprintf("\nline %d:\n  committed: %s\n  fresh:     %s", i+1, a, b)
 		}
 	}
-	if committed.Summary != document.Summary {
-		t.Errorf("the committed summary %+v drifted from the run's %+v; regenerate the document with golem vet-compare", committed.Summary, document.Summary)
-	}
+	return ""
 }
 
 // TestSelectCasesRejectsUnknownOnlyNames guards against a typo in --only
@@ -266,13 +285,13 @@ func TestParseVetJSON(t *testing.T) {
 		]
 	}
 }`
-	lookups, err := functionIndex(dir)
+	index, _, err := indexCase(dir)
 	if err != nil {
 		t.Fatalf("function index: %v", err)
 	}
-	findings, err := parseVetJSON(output, dir, lookups)
-	if err != nil {
-		t.Fatalf("parseVetJSON: %v", err)
+	findings, problems, err := parseVetJSON(output, dir, index)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("parseVetJSON: %v, problems %v", err, problems)
 	}
 	if len(findings) != 2 {
 		t.Fatalf("findings = %d, want 2", len(findings))
@@ -287,15 +306,64 @@ func TestParseVetJSON(t *testing.T) {
 		t.Errorf("file = %q, want the case-relative main.go", findings[0].File)
 	}
 
-	if _, err := parseVetJSON("not json", dir, lookups); err == nil {
+	if _, _, err := parseVetJSON("not json", dir, index); err == nil {
 		t.Error("garbage output parsed without an error")
 	}
-	if _, err := parseVetJSON("", dir, lookups); err == nil {
+	if _, _, err := parseVetJSON("", dir, index); err == nil {
 		t.Error("empty output parsed without an error")
 	}
 	broken := `{"pkg": {"unsafeptr": [{"posn": "no-position-here", "message": "m"}]}}`
-	if _, err := parseVetJSON(broken, dir, lookups); err == nil {
+	if _, _, err := parseVetJSON(broken, dir, index); err == nil {
 		t.Error("a diagnostic without a parsable position parsed without an error")
+	}
+}
+
+// TestParseVetJSONReadsEveryPackage is the reproducer for a multi-package
+// run: go vet prints one JSON object per package, and every one of them
+// counts, including an object that follows a diagnostic-free one.
+func TestParseVetJSONReadsEveryPackage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := "package p\n\nfunc f() {\n}\n"
+	for _, rel := range []string{"main.go", "sub/sub.go"} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output := `{"example.com/p": {"unsafeptr": [{"posn": "` + filepath.Join(dir, "main.go") + `:4:1", "message": "one"}]}}
+{"example.com/p/sub": {"unsafeptr": [{"posn": "` + filepath.Join(dir, "sub", "sub.go") + `:4:1", "message": "two"}]}}
+`
+	index, _, err := indexCase(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, problems, err := parseVetJSON(output, dir, index)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("parseVetJSON: %v, problems %v", err, problems)
+	}
+	if len(findings) != 2 || findings[0].File != "main.go" || findings[1].File != "sub/sub.go" || findings[1].Function != "f" {
+		t.Errorf("findings = %+v, want one in main.go and one in sub/sub.go", findings)
+	}
+
+	// A malformed second object keeps the first one's findings and reports
+	// the error rather than hiding it.
+	findings, _, err = parseVetJSON(strings.SplitN(output, "\n", 2)[0]+"\n{oops", dir, index)
+	if err == nil || len(findings) != 1 {
+		t.Errorf("findings = %+v, err = %v, want the first package's finding and an error", findings, err)
+	}
+}
+
+// TestParseVetJSONReportsAnalyzerErrors covers go vet's {"error": ...} value,
+// which stands where an analyzer's diagnostics would.
+func TestParseVetJSONReportsAnalyzerErrors(t *testing.T) {
+	findings, problems, err := parseVetJSON(`{"example.com/p": {"unsafeptr": {"error": "boom"}}}`, t.TempDir(), caseIndex{})
+	if err != nil {
+		t.Fatalf("parseVetJSON: %v", err)
+	}
+	if len(findings) != 0 || len(problems) != 1 || !strings.Contains(problems[0], "unsafeptr") || !strings.Contains(problems[0], "boom") {
+		t.Errorf("findings = %v, problems = %v, want one problem naming the analyzer and the message", findings, problems)
 	}
 }
 
@@ -308,23 +376,79 @@ func TestFunctionIndexCoversSpans(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lookups, err := functionIndex(dir)
+	index, _, err := indexCase(dir)
 	if err != nil {
 		t.Fatalf("function index: %v", err)
 	}
-	key := lookupKey(dir, filepath.Join(dir, "main.go"))
 	// The source above puts first() on lines 3 to 5, the gap on line 6, and
 	// second() on lines 7 to 9; line 10 is past the last function.
 	for _, tc := range []struct {
 		line int
 		want string
 	}{{3, "first"}, {4, "first"}, {5, "first"}, {6, ""}, {7, "second"}, {8, "second"}, {9, "second"}, {10, ""}} {
-		if got := functionAt(lookups, key, tc.line); got != tc.want {
+		if got, _, _ := index.at("main.go", tc.line); got != tc.want {
 			t.Errorf("line %d resolved to %q, want %q", tc.line, got, tc.want)
 		}
 	}
-	if got := functionAt(lookups, lookupKey(dir, filepath.Join(dir, "absent.go")), 3); got != "" {
-		t.Errorf("a file outside the index resolved to %q, want empty", got)
+	if _, _, ok := index.at("absent.go", 3); ok {
+		t.Error("a file outside the index resolved")
+	}
+}
+
+// TestIndexCaseWalksPackagesLikeGo checks that the index covers subpackages
+// and skips what ./... skips: testdata, underscore and dot directories, and
+// nested modules. It also checks method naming and the cgo question.
+func TestIndexCaseWalksPackagesLikeGo(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"main.go":          "package p\n\ntype T struct{}\ntype G[X any] struct{}\n\nfunc (T) a() {}\nfunc (*T) b() {}\nfunc (g *G[X]) c() {}\nfunc init() {}\nfunc init() {}\n",
+		"sub/deep/x.go":    "package deep\n\nfunc d() {}\n",
+		"testdata/skip.go": "package skip\n\nfunc s() {}\n",
+		"_hidden/skip.go":  "package skip\n\nfunc s() {}\n",
+		"nested/go.mod":    "module example.com/nested\n",
+		"nested/skip.go":   "package nested\n\nfunc s() {}\n",
+		"comment.go":       "package p\n\n// import \"C\"\nfunc commented() {}\n",
+		"grouped.go":       "package p\n\nimport (\n\t\"C\"\n\t\"unsafe\"\n)\n\nvar _ unsafe.Pointer\n",
+	}
+	for rel, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index, importsCgo, err := indexCase(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !importsCgo {
+		t.Error("a grouped import of \"C\" was not found")
+	}
+	for _, rel := range []string{"testdata/skip.go", "_hidden/skip.go", "nested/skip.go"} {
+		if _, ok := index[rel]; ok {
+			t.Errorf("%s is indexed but ./... skips it", rel)
+		}
+	}
+	if name, _, ok := index.at("sub/deep/x.go", 3); !ok || name != "d" {
+		t.Errorf("sub/deep/x.go line 3 = %q, %v, want d", name, ok)
+	}
+	var names []string
+	for line := 6; line <= 10; line++ {
+		name, _, _ := index.at("main.go", line)
+		names = append(names, name)
+	}
+	if want := []string{"T.a", "T.b", "G.c", "init", "init"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("declaration names = %v, want %v", names, want)
+	}
+
+	// A "C" in a comment is not an import.
+	if err := os.Remove(filepath.Join(dir, "grouped.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, importsCgo, _ = indexCase(dir); importsCgo {
+		t.Error("an import \"C\" inside a comment counted as a cgo import")
 	}
 }
 
@@ -360,5 +484,214 @@ func TestBareFunction(t *testing.T) {
 		if got := bareFunction(tc.canonical); got != tc.want {
 			t.Errorf("bareFunction(%q) = %q, want %q", tc.canonical, got, tc.want)
 		}
+	}
+}
+
+// roundTrip is the statement unsafeptr and golem's PTR-001 both flag: a
+// uintptr held in a package variable converted back to a pointer.
+const roundTrip = "\t_ = *(*byte)(unsafe.Pointer(stored))\n"
+
+// writeCase writes one module as a corpus case under root.
+func writeCase(t *testing.T, root, name string, files map[string]string) {
+	t.Helper()
+	files["go.mod"] = "module example.com/" + name + "\n\ngo 1.25\n"
+	for rel, content := range files {
+		path := filepath.Join(root, name, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// runSynthetic compares the cases under root and returns them by name.
+func runSynthetic(t *testing.T, root string) map[string]Case {
+	t.Helper()
+	skipIfShort(t, "runs golem and go vet over synthetic cases")
+	document, err := Run(Options{CorpusRoot: root, All: true, ToolVersion: "test"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	out := map[string]Case{}
+	for _, result := range document.Cases {
+		out[result.Name] = result
+	}
+	return out
+}
+
+// TestRunSyntheticCases drives the whole comparison over small modules, one
+// per reviewed failure: a case with a subpackage, methods and init functions
+// that share a name, a closure, and a case that mixes cgo and non-cgo files.
+func TestRunSyntheticCases(t *testing.T) {
+	root := t.TempDir()
+	prefix := "package p\n\nimport \"unsafe\"\n\nvar stored uintptr\n\n"
+	writeCase(t, root, "multi", map[string]string{
+		"main.go":    prefix + "func load() {\n" + roundTrip + "}\n",
+		"sub/sub.go": "package sub\n\nimport \"unsafe\"\n\nvar stored uintptr\n\nfunc other() {\n" + roundTrip + "}\n",
+	})
+	writeCase(t, root, "meth", map[string]string{
+		"main.go": prefix + "type A struct{}\ntype B struct{}\n\nfunc (A) load(p *byte, n int) {\n\t_ = unsafe.Slice(p, n)\n}\n\nfunc (*B) load() {\n" + roundTrip + "}\n",
+	})
+	writeCase(t, root, "inits", map[string]string{
+		"main.go": "package p\n\nimport \"unsafe\"\n\nvar (\n\tstored uintptr\n\tbase   *byte\n\toffset int\n)\n\n" + "func init() {\n\t_ = unsafe.Add(unsafe.Pointer(base), offset)\n}\n\nfunc init() {\n" + roundTrip + "}\n",
+	})
+	writeCase(t, root, "clos", map[string]string{
+		"main.go": prefix + "func outer() func() {\n\treturn func() {\n" + roundTrip + "\t}\n}\n",
+	})
+	writeCase(t, root, "mixed", map[string]string{
+		"main.go": prefix + "func load() {\n" + roundTrip + "}\n",
+		"cgo.go":  "package p\n\nimport (\n\t\"C\"\n)\n\nfunc c() {}\n",
+	})
+	cases := runSynthetic(t, root)
+
+	multi := cases["multi"]
+	if multi.Vet.Status != VetOK || len(multi.Vet.Findings) != 2 {
+		t.Fatalf("multi: vet = %s with %d findings (%s), want both packages' diagnostics", multi.Vet.Status, len(multi.Vet.Findings), multi.Vet.Reason)
+	}
+	if len(multi.Agreed) != 2 || multi.Agreed[0].File != "main.go" || multi.Agreed[1].File != "sub/sub.go" || len(multi.GolemOnly) != 0 || len(multi.VetOnly) != 0 {
+		t.Errorf("multi: agreed = %+v, golemOnly = %+v, vetOnly = %+v, want one agreement per package", multi.Agreed, multi.GolemOnly, multi.VetOnly)
+	}
+
+	meth := cases["meth"]
+	if len(meth.Agreed) != 1 || meth.Agreed[0].Function != "B.load" || len(meth.GolemOnly) != 1 || meth.GolemOnly[0].Function != "A.load" || len(meth.VetOnly) != 0 {
+		t.Errorf("meth: agreed = %+v, golemOnly = %+v, vetOnly = %+v, want B.load agreed and A.load golem-only", meth.Agreed, meth.GolemOnly, meth.VetOnly)
+	}
+
+	inits := cases["inits"]
+	// Both init functions are named init; only the second holds the round
+	// trip vet flags, so the pair must come from the declaration and not the
+	// name.
+	if len(inits.Agreed) != 1 || len(inits.GolemOnly) != 1 || len(inits.VetOnly) != 0 || inits.GolemOnly[0].Line >= inits.Agreed[0].Golem.Line {
+		t.Errorf("inits: agreed = %+v, golemOnly = %+v, vetOnly = %+v, want the second init agreed and the first golem-only", inits.Agreed, inits.GolemOnly, inits.VetOnly)
+	}
+
+	clos := cases["clos"]
+	if len(clos.Agreed) != 1 || clos.Agreed[0].Function != "outer" {
+		t.Errorf("clos: agreed = %+v, want the closure matched to its enclosing outer", clos.Agreed)
+	}
+
+	mixed := cases["mixed"]
+	if !mixed.ImportsC || mixed.Vet.Status != VetOK || len(mixed.Agreed) != 1 {
+		t.Errorf("mixed: importsC = %v, vet = %s (%s), agreed = %+v, want vet to run on the non-cgo file", mixed.ImportsC, mixed.Vet.Status, mixed.Vet.Reason, mixed.Agreed)
+	}
+}
+
+// TestRunThroughSymlinkedRoot is the reproducer for a corpus reached through
+// a symbolic link, as macOS's /tmp is: the agreements survive and the record
+// holds no absolute host path.
+func TestRunThroughSymlinkedRoot(t *testing.T) {
+	skipIfShort(t, "runs golem and go vet over a synthetic case")
+	real := t.TempDir()
+	writeCase(t, real, "link", map[string]string{
+		"main.go": "package p\n\nimport \"unsafe\"\n\nvar stored uintptr\n\nfunc load() {\n" + roundTrip + "}\n",
+	})
+	linkRoot := filepath.Join(t.TempDir(), "corpus-link")
+	if err := os.Symlink(real, linkRoot); err != nil {
+		t.Skipf("symbolic links are unavailable: %v", err)
+	}
+	document, err := Run(Options{CorpusRoot: linkRoot, All: true, ToolVersion: "test"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(document.Cases) != 1 || len(document.Cases[0].Agreed) != 1 {
+		t.Fatalf("cases = %+v, want the one agreement to survive the link", document.Cases)
+	}
+	raw, err := document.JSONBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := filepath.EvalSymlinks(real)
+	for _, host := range []string{real, linkRoot, resolved} {
+		if strings.Contains(string(raw)+string(document.Markdown()), host) {
+			t.Errorf("the record contains the host path %s", host)
+		}
+	}
+}
+
+// TestRelToCase covers the path normalisation both arms share, including a
+// symlinked spelling of the case directory and a path outside it.
+func TestRelToCase(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "main.go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symbolic links are unavailable: %v", err)
+	}
+	if got := relToCase(filepath.Join(real, "main.go"), real); got != "main.go" {
+		t.Errorf("under the case: %q", got)
+	}
+	if got := relToCase(filepath.Join(link, "main.go"), real); got != "main.go" {
+		t.Errorf("through a link: %q", got)
+	}
+	if got := relToCase("/elsewhere/x.go", real); got != externalPrefix+"x.go" {
+		t.Errorf("outside the case: %q", got)
+	}
+	if got := relToCase("sub/x.go", real); got != "sub/x.go" {
+		t.Errorf("already relative: %q", got)
+	}
+}
+
+// TestVetArmRecordsErrors checks the failure paths of the vet arm: a package
+// that does not build is an errored run with the tool's words as the reason,
+// and a case with no loadable file is unavailable.
+func TestVetArmRecordsErrors(t *testing.T) {
+	skipIfShort(t, "runs go vet over synthetic cases")
+	root := t.TempDir()
+	writeCase(t, root, "broken", map[string]string{"main.go": "package p\n\nfunc f() { undefinedName() }\n"})
+	writeCase(t, root, "onlycgo", map[string]string{"main.go": "package p\n\nimport \"C\"\n\nfunc f() {}\n"})
+	for name, want := range map[string]string{"broken": VetErrored, "onlycgo": VetUnavailable} {
+		dir := filepath.Join(root, name)
+		index, importsCgo, err := indexCase(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := vetArm(dir, index, importsCgo)
+		if run.Status != want || run.Reason == "" {
+			t.Errorf("%s: vet = %q with reason %q, want %q with a reason", name, run.Status, run.Reason, want)
+		}
+	}
+}
+
+// TestPinnedEnvOverridesTheShell checks that go's configuration variables
+// from the invoking shell do not reach the vet arm, and that PWD names the
+// directory the command runs in.
+func TestPinnedEnvOverridesTheShell(t *testing.T) {
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "/somewhere/go.work")
+	t.Setenv("GOENV", "/somewhere/env")
+	t.Setenv("GOPROXY", "https://proxy.example")
+	t.Setenv("PWD", "/not/the/case")
+	env := pinnedEnv("/the/case")
+	last := map[string]string{}
+	count := map[string]int{}
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		last[key] = value
+		count[key]++
+	}
+	for key, want := range map[string]string{"GOFLAGS": "", "GOWORK": "off", "GOENV": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local", "PWD": "/the/case"} {
+		if got, ok := last[key]; !ok || got != want || count[key] != 1 {
+			t.Errorf("%s = %q (%d entries), want exactly %q", key, got, count[key], want)
+		}
+	}
+}
+
+// TestMatchFindingsNeverPairsUnresolvedFunctions checks that findings no
+// declaration covers stay unpaired, even when both sit at the same place.
+func TestMatchFindingsNeverPairsUnresolvedFunctions(t *testing.T) {
+	result := Case{
+		Golem: []Finding{{RuleID: "GOLEM-MS-PTR-001", File: "gone.go", Line: 3}},
+		Vet:   VetRun{Findings: []VetFinding{{Analyzer: "unsafeptr", File: "gone.go", Line: 3}}},
+	}
+	matchFindings(&result, caseIndex{})
+	if len(result.Agreed) != 0 || len(result.GolemOnly) != 1 || len(result.VetOnly) != 1 {
+		t.Errorf("agreed = %+v, golemOnly = %+v, vetOnly = %+v, want no pairing", result.Agreed, result.GolemOnly, result.VetOnly)
 	}
 }

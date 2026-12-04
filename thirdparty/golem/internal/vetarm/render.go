@@ -61,7 +61,7 @@ func (d *Document) Markdown() []byte {
 	for _, result := range d.Cases {
 		for _, agreement := range result.Agreed {
 			agreed++
-			printf("- %s: both arms report %s on function %s (golem at %s:%d, vet's %s analyzer at %s:%d:%d).",
+			printf("- %s: golem reports %s and vet reports a diagnostic on function %s (golem at %s:%d, vet's %s analyzer at %s:%d:%d).",
 				result.Name, agreement.Golem.RuleID, agreement.Function, agreement.Golem.File, agreement.Golem.Line, agreement.Vet.Analyzer, agreement.Vet.File, agreement.Vet.Line, agreement.Vet.Column)
 		}
 	}
