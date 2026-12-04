@@ -1,0 +1,25 @@
+thirdparty/golem/internal/vetarm/render.go
+  s_ea2459c53cb017::t_9e4118b72af3ea 64
+thirdparty/golem/internal/vetarm/vetarm.go
+  s_ea2459c53cb017::t_e62d86f3ae03eb 28,36,205,209-210,231-235,252-306,363,365,367-368,373-374,380,398-402,405,407,415-417,436,439,451-455,458-459,461-473,475-482,497-505,509,514-515,542-558,562,564-569,577-578,582-583,595-596,647-648,654-659,661-671,673-716,721-722,753-760,762-763,765-775,778-788,790,793-824,827-831,833-840,842-848,857,862-893,911-913,916,919
+thirdparty/golem/internal/vetarm/vetarm_test.go
+  s_ea2459c53cb017::t_0956a0773bdbfc 5,195-198,205-206,210-213,215,218-227,229-240,242-243,245-246,249,288,292-294,309,312,316,321-369,379,389,393-451,489-697
+thirdparty/golem/testdata/arms/vet-comparison.md
+  s_ea2459c53cb017::t_85874df0d7d744 29-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "02295e42bbcd91206523908960c5c1f70c90deb7",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
