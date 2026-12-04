@@ -1,0 +1,27 @@
+thirdparty/rusi/crates/rusi-cli/src/main.rs
+  s_ac19dcb21377e7::t_98aa61b64e0839 451-455,544,548-555,603-606
+thirdparty/rusi/crates/rusi-schema/src/memsafe.rs
+  s_ac19dcb21377e7::t_6fc9d3499d833a 161,304-307,346,570
+  s_ac19dcb21377e7::t_f74fcecdb1eb83 567-569
+  s_ac19dcb21377e7::t_98aa61b64e0839 59-64,81-84,265-266,283-287,297,482-484,487-496,508-512,539-544,576-577,582-591,648-654
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/memory_safety.rs
+  s_ac19dcb21377e7::t_1532ac847826b5 2028
+  s_ac19dcb21377e7::t_98aa61b64e0839 18,245,252-255,306-308,357,361,397,455-458,461-464,484,493-497,508,552-556,663,761-764,792-793,871-876,1027-1069,1071-1076,1078-1080,1163-1166,1272-1293,1295-1300,1302-1304,1507-1510,1513-1515,1528-1531,1630-1652,1654-1656,1737-1738,1874-1877,2052-2059,2061-2068,2095-2102,2144-2146,2160-2167,2232-2239,2289,2369,2410-2412,2424-2431,2473-2480,2505-2512,2563-2566
+  s_ac19dcb21377e7::t_93dcb2d3cec67e 438-443,606-609,849-853,1168-1169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1e5f64754849918640a8b2dcde3c19a161c0a32",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
