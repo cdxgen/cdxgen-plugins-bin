@@ -1,0 +1,25 @@
+.github/workflows/rusi-test.yml
+  s_ea2459c53cb017::t_afc9c8f0ec14fa 104-109,174-176
+thirdparty/rusi/Makefile
+  s_ea2459c53cb017::t_090c9bc79c68c6 160-164,167,171
+thirdparty/rusi/README.md
+  s_ea2459c53cb017::t_b58bc2cf91f173 109,147,388,409-429,448,451-452
+thirdparty/rusi/crates/rusi-cli/src/main.rs
+  s_ea2459c53cb017::t_2c3ae8abf6df9d 37-40,433,436-440,513-518,522-525
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "58f1e9e5bac2ba7650b1bfc6bba051618a1492c6",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
