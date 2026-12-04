@@ -24,11 +24,18 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 
 import {
@@ -43,6 +50,7 @@ import {
 import { parseLine, scanRoot } from "./scan-markers.js";
 import { evaluateGates, loadFindings, score } from "./score.js";
 import {
+  assertAdvisoryId,
   buildCorpus,
   deriveGroundTruth,
   loadTable,
@@ -451,6 +459,13 @@ describe("the advisory corpus arm", () => {
     const repo = join(dir, "repo");
     mkdirSync(join(repo, "src"), { recursive: true });
     runGit(repo, ["init", "--quiet"]);
+    // The fixture commits must not depend on the machine's git setup: no
+    // signing, and no hooks from a global core.hooksPath.
+    const hooks = join(dir, "no-hooks");
+    mkdirSync(hooks);
+    runGit(repo, ["config", "commit.gpgsign", "false"]);
+    runGit(repo, ["config", "tag.gpgsign", "false"]);
+    runGit(repo, ["config", "core.hooksPath", hooks]);
     runGit(repo, ["config", "user.email", "corpus@example.com"]);
     runGit(repo, ["config", "user.name", "Corpus Fixture"]);
     // Same reason as in the generator: no background maintenance writing
@@ -471,6 +486,11 @@ describe("the advisory corpus arm", () => {
     const fixed = [...vulnerable];
     if (kind === "removal") {
       fixed[1] = "    v[i]";
+    } else if (kind === "shifted") {
+      // Two lines land above the defect, so the defect sits at line 2 of
+      // the vulnerable file and line 4 of the fixed one.
+      fixed.splice(0, 0, "// Bounds are checked.", "#[inline]");
+      fixed[3] = "    v[i]";
     } else {
       fixed.splice(5, 0, "    assert_send(q.items);");
     }
@@ -525,6 +545,7 @@ describe("the advisory corpus arm", () => {
     assert.deepEqual(removed, {
       kind: "removed-line",
       file: "src/a.rs",
+      fixedFile: "src/a.rs",
       line: 10,
       fixedLine: 10,
       lineText: "    let broken = read(ptr);",
@@ -544,6 +565,7 @@ describe("the advisory corpus arm", () => {
     assert.deepEqual(pureAddition, {
       kind: "insertion-point",
       file: "src/b.rs",
+      fixedFile: "src/b.rs",
       line: 4,
       fixedLine: 4,
       lineText: "    check(ptr);",
@@ -578,7 +600,7 @@ describe("the advisory corpus arm", () => {
       );
       assert.deepEqual(manifest.expected, [
         {
-          file: "src/lib.rs",
+          file: "TEST-2024-0001/vulnerable/src/lib.rs",
           line: 2,
           rule: "RUSI-MS-TRUST-001",
           cwe: 125,
@@ -587,7 +609,11 @@ describe("the advisory corpus arm", () => {
         },
       ]);
       assert.deepEqual(manifest.negatives, [
-        { file: "src/lib.rs", line: 2, advisory: "TEST-2024-0001" },
+        {
+          file: "TEST-2024-0001/fixed/src/lib.rs",
+          line: 2,
+          advisory: "TEST-2024-0001",
+        },
       ]);
     } finally {
       removeFixture(fixture.dir);
@@ -608,7 +634,7 @@ describe("the advisory corpus arm", () => {
       assert.equal(entry.derived.lineText, "    assert_send(q.items);");
       assert.deepEqual(manifest.expected, [
         {
-          file: "src/lib.rs",
+          file: "TEST-2024-0002/vulnerable/src/lib.rs",
           line: 6,
           rule: "RUSI-MS-SEND-001",
           cwe: 362,
@@ -617,7 +643,11 @@ describe("the advisory corpus arm", () => {
         },
       ]);
       assert.deepEqual(manifest.negatives, [
-        { file: "src/lib.rs", line: 6, advisory: "TEST-2024-0002" },
+        {
+          file: "TEST-2024-0002/fixed/src/lib.rs",
+          line: 6,
+          advisory: "TEST-2024-0002",
+        },
       ]);
     } finally {
       removeFixture(fixture.dir);
@@ -647,7 +677,12 @@ describe("the advisory corpus arm", () => {
       // the negative control, and the run fails outright.
       const fixedManifest = { ...manifest, expected: [], negatives: manifest.negatives };
       const planted = loadFindings([
-        { ruleId: "RUSI-MS-TRUST-001", cwe: 125, file: "src/lib.rs", line: 2 },
+        {
+          ruleId: "RUSI-MS-TRUST-001",
+          cwe: 125,
+          file: "TEST-2024-0001/fixed/src/lib.rs",
+          line: 2,
+        },
       ]);
       const result = score(fixedManifest, planted, { lineTolerance: 0 });
       assert.equal(result.negativeControlHits, 1);
@@ -744,7 +779,7 @@ describe("the advisory corpus arm", () => {
     const table = loadTable(join(here, "advisories.json"));
     assert.equal(table.source, "rustsec");
     assert.equal(table.lang, "rust");
-    assert.ok(table.entries.length >= 4, "the seed carries a few verified entries");
+    assert.ok(table.entries.length >= 1, "the seed carries a verified entry");
     const rules = new Map(loadRules().rules.map((r) => [r.id, r]));
     const advisories = new Set();
     for (const entry of table.entries) {
@@ -752,6 +787,11 @@ describe("the advisory corpus arm", () => {
       assert.match(entry.repository, /^https:\/\//, `${entry.advisory} names an https repository`);
       const rule = rules.get(entry.rule);
       assert.ok(rule, `${entry.advisory} names a registered rule`);
+      assert.equal(
+        rule.tool,
+        "rusi",
+        `${entry.advisory}: a rust row names a rusi rule, not ${rule.tool}`,
+      );
       assert.ok(
         rule.cwes.includes(entry.cwe),
         `${entry.advisory}: rule ${rule.id} reports CWE-${entry.cwe}`,
@@ -766,5 +806,330 @@ describe("the advisory corpus arm", () => {
       advisories.has("CVE-2020-36323"),
       "the join underflow family is in the seed",
     );
+  });
+
+  test("a row naming a rule of another analyzer is rejected", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0003", "KOSI-MS-KN-002", 416);
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      assert.throws(
+        () => loadTable(tablePath),
+        /TEST-2024-0003.*KOSI-MS-KN-002 of kosi.*scanned by rusi/,
+      );
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("an advisory id that could leave the corpus root is rejected", () => {
+    for (const id of ["..", "../x", "a/b", "RUSTSEC-2020-0122/..", "", ".", "x"]) {
+      assert.throws(() => assertAdvisoryId(id), /is not an advisory id/, id);
+    }
+    assertAdvisoryId("RUSTSEC-2020-0122");
+    assertAdvisoryId("CVE-2020-36323");
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "..", "RUSI-MS-TRUST-001", 125);
+      const root = join(fixture.dir, "checkouts");
+      const sentinel = join(fixture.dir, "sentinel.txt");
+      writeFileSync(sentinel, "keep");
+      assert.throws(() => buildCorpus(table, { root }), /is not an advisory id/);
+      assert.ok(existsSync(sentinel), "nothing outside the root was touched");
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("both the vulnerable and the fixed tree exist on disk", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const root = join(fixture.dir, "checkouts");
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root },
+      );
+      const entry = manifest.entries[0];
+      assert.equal(entry.vulnerableDir, "TEST-2024-0001/vulnerable");
+      assert.equal(entry.fixedDir, "TEST-2024-0001/fixed");
+      const read = (dir) =>
+        readFileSync(join(root, dir, "src", "lib.rs"), "utf-8").split("\n");
+      assert.equal(read(entry.vulnerableDir)[1], "    unsafe { *v.get_unchecked(i) }");
+      assert.equal(read(entry.fixedDir)[1], "    v[i]");
+      assert.equal(
+        runGit(join(root, entry.vulnerableDir), ["rev-parse", "HEAD"]),
+        fixture.vulnerableCommit,
+      );
+      assert.equal(
+        runGit(join(root, entry.fixedDir), ["rev-parse", "HEAD"]),
+        fixture.fixCommit,
+      );
+      // The manifest is portable: no absolute path in it.
+      assert.equal(JSON.stringify(manifest).includes(root), false);
+      // A second run reuses the checkouts.
+      const again = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root },
+      );
+      assert.deepEqual(again.expected, manifest.expected);
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a recorded ground truth that points at other text fails", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125);
+      table.entries[0].groundTruth = {
+        file: "src/lib.rs",
+        line: 2,
+        fixedLine: 2,
+        lineText: "    v[i]",
+        fixedLineText: "    v[i]",
+        reason: "a wrong row",
+      };
+      assert.throws(
+        () => buildCorpus(table, { root: join(fixture.dir, "checkouts") }),
+        /vulnerable checkout does not hold/,
+      );
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("an explicit groundTruth override replaces the diff heuristic", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125);
+      table.entries[0].groundTruth = {
+        file: "src/lib.rs",
+        line: 6,
+        fixedLine: 6,
+        lineText: "for item in q.items {",
+        fixedLineText: "for item in q.items {",
+        reason: "the loop is the place the advisory names",
+      };
+      const manifest = buildCorpus(table, { root: join(fixture.dir, "checkouts") });
+      assert.equal(manifest.expected[0].line, 6);
+      assert.equal(manifest.negatives[0].line, 6);
+      assert.equal(manifest.entries[0].derived.kind, "override");
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("the vulnerable and the fixed line differ when the fix shifts the file", () => {
+    const fixture = advisoryRepo("shifted");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0004", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      assert.equal(manifest.expected[0].line, 2);
+      assert.equal(manifest.negatives[0].line, 4);
+      const tolerance = { lineTolerance: 0 };
+      // A finding on the vulnerable line is a hit; the same line number on
+      // the fixed tree is not the negative control, line 4 is.
+      const onFixedAtVulnerableLine = score(
+        { ...manifest, expected: [] },
+        loadFindings([
+          {
+            ruleId: "RUSI-MS-TRUST-001",
+            cwe: 125,
+            file: "TEST-2024-0004/fixed/src/lib.rs",
+            line: 2,
+          },
+        ]),
+        tolerance,
+      );
+      assert.equal(onFixedAtVulnerableLine.negativeControlHits, 0);
+      const onFixedAtFixedLine = score(
+        { ...manifest, expected: [] },
+        loadFindings([
+          {
+            ruleId: "RUSI-MS-TRUST-001",
+            cwe: 125,
+            file: "TEST-2024-0004/fixed/src/lib.rs",
+            line: 4,
+          },
+        ]),
+        tolerance,
+      );
+      assert.equal(onFixedAtFixedLine.negativeControlHits, 1);
+      assert.equal(selfCheck(manifest).ok, true);
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("two advisories touching the same path do not share findings", () => {
+    const first = advisoryRepo("removal");
+    const second = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(first, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125);
+      table.entries.push(
+        fixtureTable(second, "TEST-2024-0005", "RUSI-MS-TRUST-001", 125).entries[0],
+      );
+      const manifest = buildCorpus(table, {
+        root: join(first.dir, "checkouts"),
+      });
+      assert.equal(manifest.expected.length, 2);
+      // A finding in the first advisory's tree satisfies only that
+      // advisory's expectation, however the path is spelled.
+      const result = score(
+        manifest,
+        loadFindings([
+          {
+            ruleId: "RUSI-MS-TRUST-001",
+            cwe: 125,
+            file: "/work/corpus/TEST-2024-0001/vulnerable/src/lib.rs",
+            line: 2,
+          },
+        ]),
+        { lineTolerance: 0 },
+      );
+      assert.equal(result.truePositives, 1);
+      assert.deepEqual(
+        result.missed.map((m) => m.advisory),
+        ["TEST-2024-0005"],
+      );
+    } finally {
+      removeFixture(first.dir);
+      removeFixture(second.dir);
+    }
+  });
+
+  test("the self-check plants a false positive that carries a rule and a CWE", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root: join(fixture.dir, "checkouts") },
+      );
+      assert.equal(manifest.entries[0].rule, "RUSI-MS-TRUST-001");
+      assert.equal(manifest.entries[0].cwe, 125);
+      const stripped = {
+        ...manifest,
+        entries: manifest.entries.map(({ rule, cwe, ...rest }) => rest),
+      };
+      const result = selfCheck(stripped);
+      assert.equal(result.ok, false);
+      assert.ok(result.failures.some((f) => f.includes("no entry with a rule")));
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  describe("deriveGroundTruth skips lines that carry no defect", () => {
+    const header = [
+      "diff --git a/src/a.rs b/src/a.rs",
+      "index 0000000..1111111 100644",
+      "--- a/src/a.rs",
+      "+++ b/src/a.rs",
+    ];
+
+    test("a comment, a blank line and a rename", () => {
+      const truth = deriveGroundTruth(
+        [
+          ...header,
+          "@@ -10,9 +10,9 @@ fn x() {",
+          " context();",
+          "-/// the unsound signature",
+          "-",
+          "-macro_rules! spezialize {",
+          "+/// the sound signature",
+          "+",
+          "+macro_rules! specialize {",
+          "-    let n = read(ptr);",
+          "+    let n = read_checked(ptr);",
+          " tail();",
+        ].join("\n"),
+      );
+      assert.equal(truth.lineText, "    let n = read(ptr);");
+      assert.equal(truth.line, 14);
+      assert.equal(truth.fixedLine, 14);
+    });
+
+    test("content lines that look like file headers", () => {
+      const truth = deriveGroundTruth(
+        [
+          ...header,
+          "@@ -1,3 +1,3 @@",
+          " a();",
+          "--- not a header, a removed line that starts with two dashes",
+          "+++ not a header either",
+          " b();",
+          "diff --git a/src/b.rs b/src/b.rs",
+          "--- a/src/b.rs",
+          "+++ b/src/b.rs",
+          "@@ -5,1 +5,1 @@",
+          "-late();",
+          "+later();",
+        ].join("\n"),
+      );
+      assert.equal(truth.file, "src/a.rs");
+      assert.equal(truth.line, 2);
+      assert.equal(truth.lineText, "-- not a header, a removed line that starts with two dashes");
+    });
+
+    test("a pure addition skips an added comment", () => {
+      const truth = deriveGroundTruth(
+        [
+          ...header,
+          "@@ -3,2 +3,4 @@",
+          " open();",
+          "+// Safety: checked.",
+          "+",
+          "+    check(ptr);",
+          " close();",
+        ].join("\n"),
+      );
+      assert.equal(truth.kind, "insertion-point");
+      assert.equal(truth.lineText, "    check(ptr);");
+    });
+  });
+
+  describe("the entry guard", () => {
+    test("the scripts run from a path with a space and through a symlink", () => {
+      const dir = mkdtempSync(join(tmpdir(), "memsafe entry "));
+      try {
+        const copy = join(dir, "sp ace");
+        mkdirSync(copy);
+        for (const name of [
+          "advisory-corpus.js",
+          "entry.js",
+          "score.js",
+          "scan-markers.js",
+          "validate.js",
+          "rules.json",
+          "finding.schema.json",
+          "golden-sarif.json",
+          "sarif-2.1.0-schema.json",
+        ]) {
+          writeFileSync(join(copy, name), readFileSync(join(here, name)));
+        }
+        const link = join(dir, "link.js");
+        symlinkSync(join(copy, "advisory-corpus.js"), link);
+        for (const script of [join(copy, "advisory-corpus.js"), link]) {
+          const run = spawnSync(process.execPath, [script], { encoding: "utf-8" });
+          assert.equal(run.status, 2, `${script} ran main()`);
+          assert.match(run.stderr, /usage: advisory-corpus.js/);
+        }
+        for (const name of ["score.js", "scan-markers.js", "validate.js"]) {
+          const run = spawnSync(process.execPath, [join(copy, name)], {
+            encoding: "utf-8",
+          });
+          assert.notEqual(
+            `${run.stdout}${run.stderr}`.trim(),
+            "",
+            `${name} ran main() and printed something`,
+          );
+        }
+      } finally {
+        removeFixture(dir);
+      }
+    });
   });
 });

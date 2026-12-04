@@ -21,8 +21,9 @@ Files:
 | `validate.js` | A small draft-04 subset validator, plus the three checks below. |
 | `scan-markers.js` | The manifest scanner: reads `@expect` and `@nofinding` markers out of fixture sources and writes a manifest. |
 | `score.js` | The scorer: findings in, recall, precision and F1 out, with CI gates. |
-| `advisories.json` | The advisory-arm seed: real RustSec entries in the memory-corruption and memory-exposure categories with the upstream fix commit, the CWE and the rule each one exercises. |
-| `advisory-corpus.js` | The advisory-arm generator: table in, manifest out, ground truth derived from the fix diff, with the arm's local self-check. |
+| `advisories.json` | The advisory-arm seed: real RustSec entries in the memory-corruption and memory-exposure categories with the upstream fix commit, the CWE and the rule each one exercises, and an optional ground-truth override. |
+| `advisory-corpus.js` | The advisory-arm generator: table in, vulnerable and fixed checkouts and a manifest out, ground truth derived from the fix diff or an explicit override, with the arm's local self-check. |
+| `entry.js` | The command-line entry guard the scripts share. |
 | `memsafe.test.js` | The self-tests for all of the above. |
 
 ## The finding contract
@@ -161,19 +162,43 @@ about the Go/C boundary) and `ffi` (a rule about any other native boundary).
 The advisory arm measures the rules against real fixes: published advisories
 with an upstream fix commit, seeded for RustSec in `advisories.json`. One row
 per advisory carries the advisory id, the repository the fix landed in, the
-full SHA of the fix commit, the CWE, and a rule id from `rules.json` that
-reports that CWE. Every row in the seed was verified before being committed:
-the fix commit fetches from its repository and the fix diff carries the line
-the ground truth comes from.
+full SHA of the fix commit, the CWE, and the id of a rule in `rules.json` that
+describes the defect and reports that CWE. The rule must belong to the
+analyzer that scans the table's language (`rusi` for a `rust` table), and the
+generator rejects any other. A row whose defect no rule describes is left out
+of the table, not mapped to the nearest rule. Advisory ids are checked against
+the shape of a published id (`RUSTSEC-2020-0122`, `CVE-2020-36323`) because
+each one becomes a directory name.
 
 `advisory-corpus.js` regenerates the arm's manifest from the table. For each
-row it fetches the fix commit with its parent and nothing more, checks the
-parent out as the vulnerable commit, and derives the ground truth from the
-fix's diff: the first removed line, or, for a pure addition, the statement at
-the insertion point. The vulnerable commit is the positive case and lands in
-`expected` at that line; the fixed commit is the negative control and lands
-in `negatives` at the position the fix left behind. The manifest is the same
-shape the marker scanner writes, so the scorer reads both arms unchanged.
+row it fetches the fix commit with its parent and nothing more, then puts both
+sides on disk under the corpus root: `<id>/vulnerable` holds the parent commit
+and `<id>/fixed` holds the fix commit, each a detached git worktree of the
+fetched repository in `<id>/repo.git`. A checkout already on disk is reused
+only when it holds the right commit and its origin is the row's repository.
+
+The ground truth is derived from the fix's diff: the first removed line that is
+code, or, for a pure addition, the first added code line. Comment lines, blank
+lines and a declaration that only renames an identifier are skipped. The
+vulnerable side lands in `expected` at that line; the fixed side is the
+negative control and lands in `negatives` at the position the fix left behind
+(`line` and `fixedLine` differ whenever the fix shifts the file). Git runs with
+`--no-ext-diff --no-color --no-renames --diff-algorithm=myers` and explicit
+`a/` and `b/` prefixes, so the diff does not depend on the reader's git
+configuration.
+
+Where that heuristic cannot find the defect, the row carries a `groundTruth`
+override: `file`, `line`, `fixedLine`, `lineText`, `fixedLineText` and a
+`reason`. The generator checks the override, and every derived line, against
+the text of the checkouts on disk and fails when a line holds something else.
+
+The manifest is portable. Every path in it is relative to the corpus root and
+starts with the advisory's directory, as in
+`CVE-2020-36323/vulnerable/library/alloc/src/str.rs`, so two advisories that
+touch `src/lib.rs` never match each other's findings. Run the analyzers on
+`<root>/<id>/vulnerable` and `<root>/<id>/fixed`; the scorer matches an
+absolute path in a finding by its tail. Each entry in the manifest also stores
+its rule and CWE, which the self-check uses for the planted false positive.
 
 ```bash
 node scripts/memsafe/advisory-corpus.js --table scripts/memsafe/advisories.json \
@@ -184,16 +209,53 @@ node scripts/memsafe/advisory-corpus.js --self-check corpus-manifest.json
 The regeneration fails loudly instead of quietly shrinking the corpus: a
 commit that no longer resolves, a repository that resolves it to a different
 commit, a fix commit without a parent, a diff with no change in the arm's
-language, or a row naming a rule or CWE that is not in the registry all
-abort the run with the advisory named. Nothing is written until every row
-produced a vulnerable and a fixed checkout with derived ground truth.
+language, ground truth that points at other text than the table recorded, or a
+row naming a rule or CWE that is not in the registry all abort the run with the
+advisory named. Nothing is written until every row produced a vulnerable and a
+fixed checkout with ground truth that points at real lines.
 
-The first removed line is a convention, not a claim that the flagged
-statement always sits on it. The std join fix, for example, opens by renaming
-the macro the soundness fix sits inside, and the lru fix opens with the doc
-line that describes the unsound lifetime signature; a run scoring those
-entries against findings reported further down can widen `--line-tolerance`
-and say so in the round report.
+### The seed
+
+The seed holds one row.
+
+| Advisory | Rule | Ground truth |
+| --- | --- | --- |
+| CVE-2020-36323 (std `join`) | `RUSI-MS-TRUST-002` | `result.set_len(len)` at line 179 of `library/alloc/src/str.rs`, `result.set_len(result_len)` at line 185 of the fixed file. |
+
+The std row uses an override. The fix opens by renaming the macro the
+soundness fix sits inside, and the lines after it are the macro's pattern, so
+the diff heuristic lands on a line that carries no defect. `set_len` is the
+unsafe use that trusts the length the first `borrow()` produced, which is the
+double call the rule describes. `rusi` cannot analyze this tree today: the std
+workspace needs submodules that the two-commit fetch does not bring, and the
+rule itself needs the compiler backend.
+
+These advisories were considered and left out, because no `rusi` rule
+describes the defect:
+
+- RUSTSEC-2021-0130 (lru, use after free): the iterators carried an
+  unconstrained lifetime (`iter<'a>(&self) -> Iter<'a, K, V>`). No rule reads
+  lifetime signatures. The earlier mapping to `KOSI-MS-KN-002` named a Kotlin
+  Native rule for a Rust crate.
+- RUSTSEC-2021-0119 (nix, out-of-bounds write): `getgrouplist` passed a stale
+  group count through an in/out parameter. No rule models an in/out length
+  parameter at a libc call. The earlier mapping to `KOSI-MS-JNI-001` named a
+  JNI rule for a Rust crate.
+- RUSTSEC-2020-0146 (generic-array, use after free): the `arr!` macro erased
+  lifetimes in a `transmute`. No rule reads lifetime erasure through
+  `transmute`. The earlier mapping to `KOSI-MS-KN-001` named a Kotlin Native
+  rule for a Rust crate.
+- RUSTSEC-2020-0122 (beef, data race): the `Send` impl for `Cow<T, U>` had
+  `T: Send` where the standard library's `Cow` requires `T: Sync`.
+  `RUSI-MS-SEND-001` fires on a type parameter that has no `Send` or `Sync`
+  bound at all, and `T` here has one. On the stable backend the rule does fire
+  on the vulnerable tree, but for the other parameter, `U: Capacity`, and it
+  fires identically on the fixed tree, so a hit would not show that the rule
+  found the advisory's defect. The fix commit the advisory names (`d1c7658`) is
+  an unmerged pull request head whose parent `8e970aa` already holds the `Sync`
+  bound; the commit that isolates the defect is `8e970aa` (parent `0b46851`),
+  with the `Send` line at 531 of `src/generic.rs`. A row can come back if the
+  rule learns to compare the bound against the trait the type needs.
 
 The self-check is the local gate for this arm, and needs the generated
 manifest only, so the workflow can run it without re-cloning anything. It
