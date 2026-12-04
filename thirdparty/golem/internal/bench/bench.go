@@ -198,7 +198,10 @@ func runSlot(fixture Fixture, slot MatrixSlot, dir string, annotations []corpus.
 		TaintEngine:           slot.TaintEngine,
 		Env:                   env,
 		CgoEnabled:            benchCgoEnabled,
-		ToolVersion:           "bench",
+		// The memory-safety pass runs for the cases that expect findings; the
+		// others' measurements stay what they were.
+		MemorySafety: corpus.HasKind(annotations, corpus.KindFinding),
+		ToolVersion:  "bench",
 	})
 	elapsed := time.Since(started)
 	if err != nil {

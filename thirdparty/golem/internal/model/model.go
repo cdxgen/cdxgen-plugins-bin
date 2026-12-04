@@ -769,7 +769,11 @@ type Stats struct {
 	CgoDirectiveCount       int `json:"cgoDirectiveCount"`
 	CgoRiskyFlagCount       int `json:"cgoRiskyFlagCount"`
 	CgoUnloadedPackageCount int `json:"cgoUnloadedPackageCount"`
-	DiagnosticCount         int `json:"diagnosticCount"`
+	// MemorySafetyFindingCount counts the findings of the shared memory-safety
+	// contract. Absent from the JSON when the memory-safety mode did not run,
+	// so older reports keep their shape.
+	MemorySafetyFindingCount int `json:"memorySafetyFindingCount,omitempty"`
+	DiagnosticCount          int `json:"diagnosticCount"`
 }
 
 type GoModDirective struct {
@@ -878,30 +882,34 @@ type SupplyChainEvidence struct {
 	Properties             map[string]string  `json:"properties,omitempty"`
 }
 type Report struct {
-	SchemaVersion    string               `json:"schemaVersion"`
-	Tool             ToolInfo             `json:"tool"`
-	Runtime          RuntimeInfo          `json:"runtime"`
-	Options          AnalysisOptions      `json:"options"`
-	RootModules      []Module             `json:"rootModules,omitempty"`
-	Modules          []Module             `json:"modules,omitempty"`
-	Packages         []PackageEvidence    `json:"packages,omitempty"`
-	Files            []FileEvidence       `json:"files,omitempty"`
-	Imports          []ImportUsage        `json:"imports,omitempty"`
-	Declarations     []Declaration        `json:"declarations,omitempty"`
-	Usages           []LibraryUsage       `json:"usages,omitempty"`
-	BuildDirectives  []BuildDirective     `json:"buildDirectives,omitempty"`
-	NativeArtifacts  []NativeArtifact     `json:"nativeArtifacts,omitempty"`
-	NativeBoundary   []NativeCall         `json:"nativeBoundary,omitempty"`
-	BuildShapeDeltas []BuildShapeDelta    `json:"buildShapeDeltas,omitempty"`
-	APIEndpoints     []APIEndpoint        `json:"apiEndpoints,omitempty"`
-	ExternalURLs     []ExternalURL        `json:"externalUrls,omitempty"`
-	Services         []ServiceEvidence    `json:"services,omitempty"`
-	SecuritySignals  []SecuritySignal     `json:"securitySignals,omitempty"`
-	Crypto           *CryptoEvidence      `json:"crypto,omitempty"`
-	DataFlow         *DataFlowEvidence    `json:"dataFlow,omitempty"`
-	SupplyChain      *SupplyChainEvidence `json:"supplyChain,omitempty"`
-	Cgo              *CgoEvidence         `json:"cgo,omitempty"`
-	CallGraph        *CallGraph           `json:"callGraph,omitempty"`
-	Diagnostics      []Diagnostic         `json:"diagnostics,omitempty"`
-	Stats            Stats                `json:"stats"`
+	SchemaVersion    string            `json:"schemaVersion"`
+	Tool             ToolInfo          `json:"tool"`
+	Runtime          RuntimeInfo       `json:"runtime"`
+	Options          AnalysisOptions   `json:"options"`
+	RootModules      []Module          `json:"rootModules,omitempty"`
+	Modules          []Module          `json:"modules,omitempty"`
+	Packages         []PackageEvidence `json:"packages,omitempty"`
+	Files            []FileEvidence    `json:"files,omitempty"`
+	Imports          []ImportUsage     `json:"imports,omitempty"`
+	Declarations     []Declaration     `json:"declarations,omitempty"`
+	Usages           []LibraryUsage    `json:"usages,omitempty"`
+	BuildDirectives  []BuildDirective  `json:"buildDirectives,omitempty"`
+	NativeArtifacts  []NativeArtifact  `json:"nativeArtifacts,omitempty"`
+	NativeBoundary   []NativeCall      `json:"nativeBoundary,omitempty"`
+	BuildShapeDeltas []BuildShapeDelta `json:"buildShapeDeltas,omitempty"`
+	APIEndpoints     []APIEndpoint     `json:"apiEndpoints,omitempty"`
+	ExternalURLs     []ExternalURL     `json:"externalUrls,omitempty"`
+	Services         []ServiceEvidence `json:"services,omitempty"`
+	SecuritySignals  []SecuritySignal  `json:"securitySignals,omitempty"`
+	// MemorySafetyFindings holds the memory-safety findings of the shared
+	// rusi/golem/kosi contract, in the camelCase shape
+	// scripts/memsafe/finding.schema.json pins.
+	MemorySafetyFindings []MemorySafetyFinding `json:"memorySafetyFindings,omitempty"`
+	Crypto               *CryptoEvidence       `json:"crypto,omitempty"`
+	DataFlow             *DataFlowEvidence     `json:"dataFlow,omitempty"`
+	SupplyChain          *SupplyChainEvidence  `json:"supplyChain,omitempty"`
+	Cgo                  *CgoEvidence          `json:"cgo,omitempty"`
+	CallGraph            *CallGraph            `json:"callGraph,omitempty"`
+	Diagnostics          []Diagnostic          `json:"diagnostics,omitempty"`
+	Stats                Stats                 `json:"stats"`
 }

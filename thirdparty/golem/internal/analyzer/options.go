@@ -63,7 +63,11 @@ type Options struct {
 	ProgressWriter   io.Writer
 	IncludeSSA       bool
 	IncludeSources   bool
-	ToolVersion      string
+	// MemorySafety runs the memory-safety inventory, which reports the
+	// findings of the shared rusi/golem/kosi contract in the report's
+	// memorySafetyFindings section.
+	MemorySafety bool
+	ToolVersion  string
 }
 
 type Analyzer struct {

@@ -52,7 +52,7 @@ For a field-by-field JSON reference, see [JSON_ATTRIBUTE_REFERENCE.md](JSON_ATTR
 
 ## Output Formats
 
-`json` is the complete report format. `graphml` and `gexf` export the call graph only and require `--callgraph static`, `cha`, `rta`, or `vta`. Data-flow graph sidecars are written with `--dataflow-graph-out` and use `--dataflow-graph-format graphml` or `gexf`.
+`json` is the complete report format. `graphml` and `gexf` export the call graph only and require `--callgraph static`, `cha`, `rta`, or `vta`. `sarif` renders the memory-safety findings as SARIF 2.1.0 and requires the memory-safety mode. Data-flow graph sidecars are written with `--dataflow-graph-out` and use `--dataflow-graph-format graphml` or `gexf`.
 
 ## Call Graphs
 
@@ -165,6 +165,41 @@ Large repositories can be controlled with these limits:
 | `--dataflow-skip-tests`                | false   | Skip tests, examples, and benchmarks during slice materialization.                                       |
 
 Use `--max-procs` to cap Go scheduler parallelism, `--memory-limit` to set Go's soft memory limit, and `--progress` to print coarse package loading, SSA, call graph, and data-flow progress logs.
+
+## Memory-Safety Findings
+
+Go is memory-safe until code opts out of it: `unsafe`, cgo, `syscall` memory mappings, `reflect`'s pointer methods. The memory-safety mode, enabled with `--memory-safety`, reports whether that opt-out code follows the rules, as findings in the report's `memorySafetyFindings` section. The finding shape, the rule registry and the SARIF layout are shared with the rusi and kosi analyzers of the same repository (`scripts/memsafe/` holds the contract, the JSON Schema, the golden SARIF file and the rule registry).
+
+The rules are:
+
+| Rule | CWE | What fires it |
+| --- | --- | --- |
+| `GOLEM-MS-PTR-001` | 119 | A `uintptr` made from an `unsafe.Pointer` is stored, passed or returned, then converted back. Conversions passed straight to the raw `syscall` wrappers stay allowed. |
+| `GOLEM-MS-PTR-002` | 823 | `unsafe.Add` or `uintptr` arithmetic with an offset no guard bounds by the object extent. A constant, a `len` or `cap` of the base, `unsafe.Sizeof`, or an early-exit guard against that extent all bound the offset; a bound against a bare number does not. |
+| `GOLEM-MS-HDR-001` | 119 | A `reflect.SliceHeader` or `reflect.StringHeader` value is built or declared by hand instead of being reached through a pointer to a real slice or string. |
+| `GOLEM-MS-SLICE-001` | 125 | `unsafe.Slice` or `unsafe.String` with a length no guard bounds by the extent of its base. |
+| `GOLEM-MS-STR-001` | 664 | A string made from a byte slice with `unsafe.String` is still live when the slice is written again. |
+| `GOLEM-MS-CGO-001` | 401 | Memory `C.CString`, `C.CBytes` or `C.malloc` allocated is not freed on some path. A `defer C.free` counts on every exit, and a value the function returns or stores into a field belongs to the caller. |
+| `GOLEM-MS-CGO-002` | 415, 416 | C memory freed twice (CWE 415) or read after `C.free` (CWE 416). |
+| `GOLEM-MS-CGO-003` | 119 | A view into Go memory holding Go pointers is passed to a C function, or a `//export` function returns one: pointers to pointers, strings, slices of strings, and structs or arrays containing any of those. Byte memory and C memory itself are allowed. |
+| `GOLEM-MS-MMAP-001` | 416 | A slice from `syscall.Mmap`, `unix.Mmap` or `windows.Mmap` is used, passed on or stored after `Munmap`. |
+| `GOLEM-MS-KEEP-001` | 416 | A field a `runtime.SetFinalizer` finalizer releases is used through `uintptr`, an `unsafe.Pointer` conversion, a cgo call or a syscall after the object's last use, with no `runtime.KeepAlive`. |
+| `GOLEM-MS-REFL-001` | 119 | The result of `reflect.Value.UnsafePointer`, `UnsafeAddr` or `reflect.NewAt` feeds pointer arithmetic or `unsafe.Slice`. |
+
+Each finding carries the rule id, one CWE, a kind, severity and confidence, a message that names the API and the function, the site, an evidence flow with one step per contributing site, and a fingerprint that survives unrelated edits. A finding in a `_test.go` file keeps its rule and drops one confidence level, and its `usageScopes` property in the SARIF output names the file's role, so consumers can prefer runtime code.
+
+Every rule has a negative control in `testdata/corpus/mem-*`, one corpus case per rule with the defect and a good look-alike beside it, and the `golem:want finding` annotation kind pins the expectations the same way the flow annotations do:
+
+```
+// golem:want finding rule=GOLEM-MS-CGO-002 cwe=415
+// golem:want-not finding rule=GOLEM-MS-CGO-002
+```
+
+A finding expectation sits on the line it talks about and matches that line unless `line=` names another. `rule=` must be one of golem's own registry entries, so a negative expectation can never be satisfied by a rule another analyzer owns.
+
+The inventory reads the analysed module's own code. Hand-written files that import "C" are parsed and type-checked separately, because what the loader parses of a cgo package is generated cache files with cgo on and nothing at all with cgo off; the findings are the same in both modes, and the corpus checks them under both.
+
+SARIF comes from `--format sarif` or `--sarif-out <file>` (which implies `--memory-safety`). The document is SARIF 2.1.0 with only the rules that fired in `tool.driver.rules`, critical and high findings at `error`, medium at `warning`, low at `note`, the flow as `codeFlows`, and the fingerprint in `partialFingerprints["memorySafetyFinding/v1"]`. It equals the shared golden file once the tool identity is normalised, and `scripts/memsafe/validate.js sarif` checks it against the official schema.
 
 ## Strengths
 

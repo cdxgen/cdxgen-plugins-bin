@@ -6,9 +6,11 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/memsafe"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
 )
 
@@ -19,6 +21,7 @@ const (
 	FormatJSON      Format              = "json"
 	FormatGraphML   Format              = "graphml"
 	FormatGEXF      Format              = "gexf"
+	FormatSARIF     Format              = "sarif"
 	DataFlowGraphML DataFlowGraphFormat = "graphml"
 	DataFlowGEXF    DataFlowGraphFormat = "gexf"
 )
@@ -31,8 +34,10 @@ func ParseFormat(value string) (Format, error) {
 		return FormatGraphML, nil
 	case "gexf":
 		return FormatGEXF, nil
+	case "sarif":
+		return FormatSARIF, nil
 	default:
-		return "", fmt.Errorf("unsupported format %q: expected json, graphml, or gexf", value)
+		return "", fmt.Errorf("unsupported format %q: expected json, graphml, gexf, or sarif", value)
 	}
 }
 
@@ -60,9 +65,45 @@ func Write(w io.Writer, report *model.Report, format Format, pretty bool) error 
 		return GraphML(w, report.CallGraph)
 	case FormatGEXF:
 		return GEXF(w, report.CallGraph)
+	case FormatSARIF:
+		return WriteMemorySafetySARIF(w, report, SARIFOptions{BaseURI: report.Options.Directory, ToolName: "golem", ToolVersion: report.Tool.Version}, pretty)
 	default:
 		return fmt.Errorf("unsupported export format %q", format)
 	}
+}
+
+// WriteMemorySafetySARIF renders the report's memory-safety findings as the
+// SARIF 2.1.0 document the shared contract pins: fired rules only in
+// tool.driver.rules, the flow as codeFlows, the fingerprint in
+// partialFingerprints["memorySafetyFinding/v1"].
+func WriteMemorySafetySARIF(w io.Writer, report *model.Report, options SARIFOptions, pretty bool) error {
+	if report == nil {
+		return fmt.Errorf("nil report")
+	}
+	registry, err := memsafe.BuiltinRegistry()
+	if err != nil {
+		return err
+	}
+	sourceRoot := "file:///"
+	if options.BaseURI != "" {
+		sourceRoot = "file://" + filepath.ToSlash(filepath.Clean(options.BaseURI)) + "/"
+	}
+	toolName := nonEmptyString(options.ToolName, "golem")
+	document := memsafe.RenderSARIF(report.MemorySafetyFindings, registry, memsafe.SARIFOptions{
+		ToolName:           toolName,
+		ToolVersion:        nonEmptyString(options.ToolVersion, report.Tool.Version),
+		ToolInformationURI: "https://github.com/cdxgen/cdxgen-plugins-bin",
+		SourceRootURI:      sourceRoot,
+	})
+	b, err := encodeIndent(document, 0, pretty, true)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(b); err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, "\n")
+	return err
 }
 
 // DataFlowGraph renders the data-flow evidence as GraphML or GEXF straight to

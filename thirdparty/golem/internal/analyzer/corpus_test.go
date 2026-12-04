@@ -22,7 +22,7 @@ var corpusModes = []string{"security", "all"}
 
 const corpusRoot = "../../testdata/corpus"
 
-func analyzeCorpusCase(t *testing.T, dir, mode string) *model.Report {
+func analyzeCorpusCase(t *testing.T, dir, mode string, annotations []corpus.Annotation) *model.Report {
 	t.Helper()
 	// The case's golem:env build shape (GOEXPERIMENT, target GOARCH) travels
 	// in the load configuration: cases run in parallel in this process, so
@@ -44,6 +44,9 @@ func analyzeCorpusCase(t *testing.T, dir, mode string) *model.Report {
 		Env:                   env,
 		ToolVersion:           "test",
 	}
+	// The memory-safety pass runs for the cases that expect findings; the
+	// others' reports stay exactly what they were.
+	options.MemorySafety = corpus.HasKind(annotations, corpus.KindFinding)
 	if caseImportsC(dir) {
 		options.CgoEnabled = "1"
 	}
@@ -103,7 +106,7 @@ func TestCorpus(t *testing.T) {
 					continue
 				}
 				t.Run(mode, func(t *testing.T) {
-					report := analyzeCorpusCase(t, dir, mode)
+					report := analyzeCorpusCase(t, dir, mode, annotations)
 					evaluation := corpus.Evaluate(report, annotations, mode)
 					mu.Lock()
 					defer mu.Unlock()

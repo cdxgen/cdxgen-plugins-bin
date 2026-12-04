@@ -12,7 +12,16 @@
 //	// golem:want-not reachable symbol=<symbol>
 //	// golem:want     signal category=<category> [line=N] [symbol=<s>] [severity=S] [confidence=C] [cgo=textual|compiled] [count=N] [known-fail=<defect>]
 //	// golem:want-not signal category=<category> [line=N] [symbol=<s>] [cgo=textual|compiled]
+//	// golem:want     finding rule=<id> [cwe=<n>] [confidence=C] [function=<name>] [line=N] [count=N] [known-fail=<defect>]
+//	// golem:want-not finding rule=<id> [cwe=<n>] [function=<name>] [line=N] [known-fail=<defect>]
 //	// golem:env      KEY=VALUE [KEY=VALUE …]
+//
+// A finding expectation names a rule id of golem's half of the shared
+// memory-safety registry, and matches a reported finding by rule id, CWE,
+// confidence, function and line. A finding annotation pins its own line by
+// default, because the marker sits on the line it talks about; line=N widens
+// or moves that pin, and a want-not on a function header line can use
+// line=0 to mean "this rule must not fire anywhere in the case".
 //
 // golem:env is not an expectation but the case's build shape: the KEY=VALUE
 // pairs (allowlisted to GOEXPERIMENT, GOOS, GOARCH, GOAMD64 and GOARM64 by
@@ -46,6 +55,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/memsafe"
 )
 
 // KnownEngines are the taint engines an expectation can be scoped to, in the
@@ -74,6 +85,7 @@ const (
 	KindEdge      = "edge"
 	KindReachable = "reachable"
 	KindSignal    = "signal"
+	KindFinding   = "finding"
 )
 
 // Annotation is one ground-truth expectation attached to a source position.
@@ -105,6 +117,14 @@ type Annotation struct {
 	// mode. The cgo pointer-check findings differ by mode by design, which is
 	// why the guard exists for them first.
 	CgoMode string
+	// Finding expectations name a rule id of golem's half of the shared
+	// memory-safety registry, plus optional narrowing by CWE, confidence,
+	// function and line. The rule id must be one golem emits, so a negative
+	// expectation cannot be satisfied vacuously by a rule another analyzer
+	// owns.
+	Rule     string
+	CWE      int
+	Function string
 	// KnownFailByEngine records a defect that is open in one taint engine and
 	// closed in another. Two engines now ship, and without this the corpus can
 	// only describe a defect as open everywhere or nowhere: removing a marker
@@ -113,6 +133,20 @@ type Annotation struct {
 	KnownFailByEngine map[string]int
 	File              string
 	Line              int
+}
+
+// FindingLine is the line a finding expectation matches on: the explicit
+// line= when it names one, else the line the annotation itself sits on. An
+// annotation that carries no line= of its own matches any line, which is how
+// a sidecar expectation written away from the source behaves.
+func (a Annotation) FindingLine() int {
+	if a.WantLine > 0 {
+		return a.WantLine
+	}
+	if a.Line > 0 {
+		return a.Line
+	}
+	return 0
 }
 
 // String renders an annotation for test and benchmark output.
@@ -139,6 +173,20 @@ func (a Annotation) String() string {
 		}
 		if a.Symbol != "" {
 			parts = append(parts, "symbol="+a.Symbol)
+		}
+	case KindFinding:
+		parts = append(parts, "rule="+a.Rule)
+		if a.CWE > 0 {
+			parts = append(parts, "cwe="+strconv.Itoa(a.CWE))
+		}
+		if a.Confidence != "" {
+			parts = append(parts, "confidence="+a.Confidence)
+		}
+		if a.Function != "" {
+			parts = append(parts, "function="+a.Function)
+		}
+		if a.WantLine > 0 {
+			parts = append(parts, "line="+strconv.Itoa(a.WantLine))
 		}
 	}
 	if a.Count > 1 {
@@ -295,10 +343,10 @@ func parseAnnotation(text string) (Annotation, error) {
 		return Annotation{}, fmt.Errorf("unknown annotation verb %q (want or want-not)", fields[0])
 	}
 	switch fields[1] {
-	case KindFlow, KindEdge, KindReachable, KindSignal:
+	case KindFlow, KindEdge, KindReachable, KindSignal, KindFinding:
 		ann.Kind = fields[1]
 	default:
-		return Annotation{}, fmt.Errorf("unknown annotation kind %q (flow, edge, reachable or signal)", fields[1])
+		return Annotation{}, fmt.Errorf("unknown annotation kind %q (flow, edge, reachable, signal or finding)", fields[1])
 	}
 	for _, field := range fields[2:] {
 		key, value, hasValue := strings.Cut(field, "=")
@@ -320,6 +368,16 @@ func parseAnnotation(text string) (Annotation, error) {
 			ann.Symbol = value
 		case "category":
 			ann.Category = value
+		case "rule":
+			ann.Rule = value
+		case "cwe":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return Annotation{}, fmt.Errorf("cwe=%q is not a CWE number", value)
+			}
+			ann.CWE = n
+		case "function":
+			ann.Function = value
 		case "line":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
@@ -413,6 +471,17 @@ func (a Annotation) validate() error {
 		if err := validateCategory(a.Category); err != nil {
 			return err
 		}
+	case KindFinding:
+		if a.Rule == "" {
+			return fmt.Errorf("finding annotation needs rule=")
+		}
+		rule := memsafe.KnownGolemRule(a.Rule)
+		if rule == nil {
+			return fmt.Errorf("unknown finding rule %q; golem emits none by that id (see scripts/memsafe/rules.json)", a.Rule)
+		}
+		if a.CWE > 0 && !ruleReports(rule, a.CWE) {
+			return fmt.Errorf("rule %s does not report CWE-%d", a.Rule, a.CWE)
+		}
 	}
 	if a.Count < 0 {
 		return fmt.Errorf("count must not be negative")
@@ -479,6 +548,29 @@ func Categories() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ruleReports reports whether the registry entry lists the CWE.
+func ruleReports(rule *memsafe.Rule, cwe int) bool {
+	for _, listed := range rule.CWEs {
+		if listed == cwe {
+			return true
+		}
+	}
+	return false
+}
+
+// HasKind reports whether any annotation in the set has the given kind. The
+// corpus drivers use it to decide whether the memory-safety pass has to run:
+// a case that expects no findings cannot be affected by it, and skipping the
+// pass there keeps those cases' reports and scores exactly what they were.
+func HasKind(annotations []Annotation, kind string) bool {
+	for _, ann := range annotations {
+		if ann.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // Matches reports whether a reported value satisfies an expectation value,

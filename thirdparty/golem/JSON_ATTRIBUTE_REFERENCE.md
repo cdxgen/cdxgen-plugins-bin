@@ -38,6 +38,7 @@ The top-level `Report` carries metadata plus optional analysis sections.
 | `options.*`                                              | object                     | Effective analysis options persisted in report. | Auditing and replay of analysis behavior.        |
 | `packages`, `files`, `imports`, `declarations`, `usages` | arrays                     | Core source and symbol evidence.                | Occurrence evidence and code ownership mapping.  |
 | `securitySignals`                                        | array                      | Security API pattern observations.              | Lightweight risk surfacing before taint review.  |
+| `memorySafetyFindings`                                   | array, optional            | Memory-safety findings when `--memory-safety` ran. | Unsafe, cgo and mmap rule findings with evidence flows; see the memory-safety reference below. |
 | `crypto`                                                 | object, optional           | Crypto-focused evidence extracted from source.  | CBOM-like enrichment and crypto policy checks.   |
 | `callGraph`                                              | object, optional           | Call graph section when enabled.                | Reachability and blast radius analysis.          |
 | `dataFlow`                                               | object, optional           | Data-flow section when enabled.                 | Source-to-sink triage and exploitability review. |
@@ -734,6 +735,45 @@ cache rather than its sources, so the check is made against `GoFiles` too.
 | `path`       | string | File system path to the excluded file.                                                                                         |
 | `reason`     | string | `excluded-by-build-constraint`, `test-only`, or `not-in-any-loaded-package`.                                                   |
 | `constraint` | string | The file's parsed `//go:build` expression, or the constraint implied by its name (`GOOS=windows`). Empty when neither applies. |
+
+## Memory-safety findings reference
+
+The `memorySafetyFindings[]` section appears when the analysis ran with
+`--memory-safety` (or `--format sarif` or `--sarif-out`, which imply it). The
+shape is the one contract shared by the rusi, golem and kosi analyzers of this
+repository; `scripts/memsafe/finding.schema.json` is the schema and
+`scripts/memsafe/rules.json` the rule registry, and the SARIF rendering via
+`--format sarif` or `--sarif-out <file>` equals the shared
+`scripts/memsafe/golden-sarif.json` once the tool identity is normalised.
+
+### `memorySafetyFindings[]` fields
+
+| Field         | Type            | Purpose                                                                                                                |
+| ------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `ruleId`      | string          | A `GOLEM-MS-*` entry of the shared registry: pointer roundtrips, unbounded offsets, reflect headers, unbounded `unsafe.Slice` and `unsafe.String` lengths, mutated string aliases, cgo leaks, double frees and Go pointers reaching C, use of unmapped memory, finalizer races, and reflect raw addresses in arithmetic. |
+| `cwe`         | integer         | The one CWE this finding reports; a rule listing several picks the one the shape means (415 for a double free, 416 for a use after free). |
+| `kind`        | string          | The rule's kind from the registry, what a consumer groups on when it does not care which analyzer found the shape.      |
+| `severity`    | string          | `critical`, `high`, `medium` or `low`, the rule's default. In SARIF, critical and high map to `error`, medium to `warning`, low to `note`. |
+| `confidence`  | string          | `high`, `medium` or `low`: the registry default, dropped one level for a finding in a `_test.go` file.                  |
+| `message`     | string          | Names the API and the function. Never carries argument values, environment values or source text.                      |
+| `file`        | string          | Relative to the analysed root, forward slashes.                                                                        |
+| `line`        | integer         | 1-based.                                                                                                               |
+| `column`      | integer         | 1-based.                                                                                                               |
+| `function`    | string          | The canonical name of the enclosing function: package path, optional receiver type, function name.                     |
+| `purl`        | string, optional| Present only on findings about a dependency; findings in the analysed project's own code carry none.                   |
+| `flow[]`      | array           | Ordered evidence steps, each `{file, line, column, role, note}`: `alloc`, `free`, `double-free`, `use-after-free`, `escape`, `convert-back`, `guard-missing`, `offset`, `length`, `header`, `alias`, `write`, `go-pointer`, `mmap`, `munmap`, `finalizer`, `raw-pointer`, `pointer-arithmetic`. `note` names the API or fact, never source text. |
+| `fingerprint` | string          | 16 lowercase hex characters, the first 16 of the SHA-256 of the rule id, function, file and the sorted lowercased flow notes. Line numbers are absent, so a finding survives unrelated edits and runs can be baselined. |
+
+The `usageScopes` property of a SARIF result names the finding file's role
+(`runtime` or `test`), so audit rules can prefer runtime code. It is not part
+of the JSON finding, whose schema allows no additional properties.
+
+The inventory reads the analysed module's own code. Hand-written files that
+import "C" are parsed and type-checked separately in every mode, so a cgo
+file's findings do not depend on `CGO_ENABLED`. The findings are intraprocedural:
+values that cross a function boundary through a parameter and come back are a
+recorded gap, and the corpus's negative controls pin the shapes the rules must
+stay silent on.
 
 ## Notes on compatibility
 
