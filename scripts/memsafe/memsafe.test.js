@@ -829,6 +829,10 @@ describe("the advisory corpus arm", () => {
     }
     assertAdvisoryId("RUSTSEC-2020-0122");
     assertAdvisoryId("CVE-2020-36323");
+    assertAdvisoryId("GHSA-m7w4-8wp8-m2xq");
+    for (const id of ["GHSA-../..", "GHSA-m7w4-8wp8", "GHSA-M7W4-8WP8-M2XQ", "GHSA-m7w4-8wp8-m2xq/.."]) {
+      assert.throws(() => assertAdvisoryId(id), /is not an advisory id/, id);
+    }
     const fixture = advisoryRepo("removal");
     try {
       const table = fixtureTable(fixture, "..", "RUSI-MS-TRUST-001", 125);
@@ -911,6 +915,56 @@ describe("the advisory corpus arm", () => {
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
       }
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a dirty reused worktree is rebuilt, not trusted", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const root = join(fixture.dir, "checkouts");
+      const table = fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125);
+      buildCorpus(table, { root });
+      const file = join(root, "TEST-2024-0001", "vulnerable", "src", "lib.rs");
+      writeFileSync(file, "// edited\n");
+      const manifest = buildCorpus(table, { root });
+      assert.equal(manifest.expected[0].line, 2);
+      assert.match(readFileSync(file, "utf-8"), /get_unchecked/);
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("an alternative line is carried as alt_lines and matches a finding there", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125);
+      table.entries[0].groundTruth = {
+        file: "src/lib.rs",
+        line: 2,
+        fixedLine: 2,
+        lineText: "unsafe { *v.get_unchecked(i) }",
+        fixedLineText: "v[i]",
+        alternativeLine: 1,
+        alternativeLineText: "pub fn find(v: &[u8], i: usize) -> u8 {",
+        reason: "the rule may report the function line",
+      };
+      const manifest = buildCorpus(table, { root: join(fixture.dir, "checkouts") });
+      assert.equal(manifest.expected[0].alt_lines, 1);
+      const result = score(
+        manifest,
+        loadFindings([
+          {
+            ruleId: "RUSI-MS-TRUST-001",
+            cwe: 125,
+            file: "TEST-2024-0001/vulnerable/src/lib.rs",
+            line: 1,
+          },
+        ]),
+        { lineTolerance: 0 },
+      );
+      assert.equal(result.truePositives, 1);
+    } finally {
       removeFixture(fixture.dir);
     }
   });

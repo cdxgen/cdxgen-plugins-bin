@@ -167,7 +167,8 @@ describes the defect and reports that CWE. The rule must belong to the
 analyzer that scans the table's language (`rusi` for a `rust` table), and the
 generator rejects any other. A row whose defect no rule describes is left out
 of the table, not mapped to the nearest rule. Advisory ids are checked against
-the shape of a published id (`RUSTSEC-2020-0122`, `CVE-2020-36323`) because
+the shape of a published id (`RUSTSEC-2020-0122`, `CVE-2020-36323`,
+`GHSA-m7w4-8wp8-m2xq`) because
 each one becomes a directory name.
 
 `advisory-corpus.js` regenerates the arm's manifest from the table. For each
@@ -224,11 +225,23 @@ The seed holds one row.
 
 The std row uses an override. The fix opens by renaming the macro the
 soundness fix sits inside, and the lines after it are the macro's pattern, so
-the diff heuristic lands on a line that carries no defect. `set_len` is the
-unsafe use that trusts the length the first `borrow()` produced, which is the
-double call the rule describes. `rusi` cannot analyze this tree today: the std
-workspace needs submodules that the two-commit fetch does not bring, and the
-rule itself needs the compiler backend.
+the diff heuristic lands on a line that carries no defect. The override
+points at the line `RUSI-MS-TRUST-002` reports. The rule code
+(`rule_trust_002` in `rusi-rustc-wrapper/src/memory_safety.rs`) reports a
+finding at the first unsafe API call after the second untrusted call that
+the result feeds, or at the second call when it finds none; the first call's
+position is only the first step of the finding's flow. Positions are taken at
+the macro call site. In the vulnerable `str.rs` the copy-side `borrow()` calls
+sit in a macro invoked at line 177, and the only unsafe API call after them is
+`result.set_len(len)` at line 179, so the row expects line 179 with 177 as
+the alternative (`alt_lines`).
+
+No analyzer can run this row today. `rusi` cannot analyze the std tree: the
+std workspace needs submodules that the two-commit fetch does not bring, and
+`RUSI-MS-TRUST-002` needs the compiler backend. The row has not been seen to
+fire, and the two borrows are in different bodies (one in a closure), so it
+may not fire when the tree can be built. The advisory arm therefore has no row
+an analyzer can score at the moment, and a run against it measures nothing yet.
 
 These advisories were considered and left out, because no `rusi` rule
 describes the defect:

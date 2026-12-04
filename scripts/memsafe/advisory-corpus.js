@@ -38,6 +38,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { isEntryPoint } from "./entry.js";
@@ -60,6 +61,9 @@ const LANG_TOOLS = {
 
 const COMMIT_PATTERN = /^[0-9a-f]{40,64}$/;
 const ADVISORY_PATTERN = /^[A-Z]+-\d{4}-\d+$/;
+// GHSA ids: three groups of four characters from the lowercase alphabet
+// GitHub uses (digits and letters without a, e, i, l, o, s, t, u, y, z).
+const GHSA_PATTERN = /^GHSA(-[2-9cfghjmpqrvwx]{4}){3}$/;
 
 /**
  * Check an advisory id. The id becomes a directory name under the corpus
@@ -67,9 +71,12 @@ const ADVISORY_PATTERN = /^[A-Z]+-\d{4}-\d+$/;
  * a number, joined by hyphens.
  */
 export function assertAdvisoryId(id, where = "advisory table") {
-  if (typeof id !== "string" || !ADVISORY_PATTERN.test(id)) {
+  if (
+    typeof id !== "string" ||
+    !(ADVISORY_PATTERN.test(id) || GHSA_PATTERN.test(id))
+  ) {
     throw new Error(
-      `${where}: ${JSON.stringify(id)} is not an advisory id (expected a form like RUSTSEC-2020-0122 or CVE-2020-36323)`,
+      `${where}: ${JSON.stringify(id)} is not an advisory id (expected a form like RUSTSEC-2020-0122, CVE-2020-36323 or GHSA-xxxx-xxxx-xxxx)`,
     );
   }
   return id;
@@ -158,6 +165,19 @@ function assertGroundTruthOverride(override, where) {
     );
   }
   if (
+    override.alternativeLine !== undefined &&
+    !(
+      Number.isInteger(override.alternativeLine) &&
+      override.alternativeLine > 0 &&
+      typeof override.alternativeLineText === "string" &&
+      override.alternativeLineText.trim()
+    )
+  ) {
+    throw new Error(
+      `${where}: groundTruth.alternativeLine needs a positive integer and alternativeLineText`,
+    );
+  }
+  if (
     override.file.startsWith("/") ||
     override.file.split(/[\\/]/).includes("..")
   ) {
@@ -169,6 +189,11 @@ function assertGroundTruthOverride(override, where) {
 // reader's configuration: no external diff driver, no colour, no pager.
 // The checkouts are written with LF line endings whatever core.autocrlf or
 // core.eol say, so the recorded line texts match the files on disk.
+const NO_HOOKS_DIR = join(tmpdir(), "memsafe-no-hooks");
+mkdirSync(NO_HOOKS_DIR, { recursive: true });
+
+// A global core.hooksPath would run its post-checkout hook on every
+// worktree this script adds, so hooks point at an empty directory.
 const GIT_BASE = [
   "-c",
   "core.pager=cat",
@@ -178,6 +203,8 @@ const GIT_BASE = [
   "core.autocrlf=false",
   "-c",
   "core.eol=lf",
+  "-c",
+  `core.hooksPath=${NO_HOOKS_DIR}`,
 ];
 
 function runGit(cwd, args) {
@@ -221,7 +248,10 @@ function gitRemoteUrl(cwd) {
 function materialise(gitDir, dir, commit) {
   if (existsSync(dir)) {
     try {
-      if (runGit(dir, ["rev-parse", "HEAD"]).trim() === commit) {
+      if (
+        runGit(dir, ["rev-parse", "HEAD"]).trim() === commit &&
+        runGit(dir, ["status", "--porcelain"]).trim() === ""
+      ) {
         return;
       }
     } catch {
@@ -485,6 +515,14 @@ function verifyOnDisk(advisory, derived, checkout) {
       `${advisory}: ${derived.file}:${derived.line} of the vulnerable checkout does not hold ${JSON.stringify(derived.lineText.trim())}`,
     );
   }
+  if (derived.alternativeLine !== undefined) {
+    const alt = fileLine(checkout.vulnerableDir, derived.file, derived.alternativeLine);
+    if (alt === undefined || alt.trim() !== derived.alternativeLineText.trim()) {
+      throw new Error(
+        `${advisory}: ${derived.file}:${derived.alternativeLine} of the vulnerable checkout does not hold ${JSON.stringify(derived.alternativeLineText.trim())}`,
+      );
+    }
+  }
   const fixedExpected = insertion ? derived.lineText : derived.fixedLineText;
   if (derived.fixedFile && fixedExpected !== undefined) {
     const fixedText = fileLine(checkout.fixedDir, derived.fixedFile, derived.fixedLine);
@@ -532,6 +570,8 @@ export function buildCorpus(table, options = {}) {
         fixedLine: g.fixedLine,
         lineText: g.lineText,
         fixedLineText: g.fixedLineText,
+        alternativeLine: g.alternativeLine,
+        alternativeLineText: g.alternativeLineText,
         reason: g.reason,
       };
     } else {
@@ -566,6 +606,9 @@ export function buildCorpus(table, options = {}) {
       cwe,
       advisory: entry.advisory,
       package: entry.package || "",
+      ...(derived.alternativeLine === undefined
+        ? {}
+        : { alt_lines: derived.alternativeLine }),
     });
     if (derived.fixedFile) {
       negatives.push({

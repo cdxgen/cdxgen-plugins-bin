@@ -36,7 +36,9 @@
         "fixedLine": 185,
         "lineText": "result.set_len(len);",
         "fixedLineText": "result.set_len(result_len);",
-        "reason": "set_len is the unsafe use that trusts the length the first borrow produced; the fix replaces it with the length the second borrow actually filled. The first removed line of the diff is a macro rename and the next ones are the macro's pattern, neither of which is the defect."
+        "reason": "The finding rusi reports for RUSI-MS-TRUST-002 sits at the first inventory sink after the second untrusted call (the call position is only the fallback), and positions are taken at the macro call site. In the vulnerable file the copy-side borrow() calls sit in a macro invoked at line 177 and the only sink after them is result.set_len(len) at line 179, which the fix replaces with the length the copy actually filled; line 177 is accepted as well for the fallback. The first removed code line of the diff is the macro pattern, which is not the defect.",
+        "alternativeLine": 177,
+        "alternativeLineText": "spezialize_for_lengths!(sep, target, iter; 0, 1, 2, 3, 4);"
       }
     }
   ]
