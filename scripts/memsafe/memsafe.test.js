@@ -854,7 +854,7 @@ describe("the advisory corpus arm", () => {
       assert.equal(entry.vulnerableDir, "TEST-2024-0001/vulnerable");
       assert.equal(entry.fixedDir, "TEST-2024-0001/fixed");
       const read = (dir) =>
-        readFileSync(join(root, dir, "src", "lib.rs"), "utf-8").split("\n");
+        readFileSync(join(root, dir, "src", "lib.rs"), "utf-8").split(/\r?\n/);
       assert.equal(read(entry.vulnerableDir)[1], "    unsafe { *v.get_unchecked(i) }");
       assert.equal(read(entry.fixedDir)[1], "    v[i]");
       assert.equal(
@@ -874,6 +874,43 @@ describe("the advisory corpus arm", () => {
       );
       assert.deepEqual(again.expected, manifest.expected);
     } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("the checkouts keep LF endings when the user sets core.autocrlf=true", () => {
+    const fixture = advisoryRepo("removal");
+    const saved = {
+      count: process.env.GIT_CONFIG_COUNT,
+      key: process.env.GIT_CONFIG_KEY_0,
+      value: process.env.GIT_CONFIG_VALUE_0,
+    };
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = "core.autocrlf";
+    process.env.GIT_CONFIG_VALUE_0 = "true";
+    try {
+      const root = join(fixture.dir, "checkouts");
+      const manifest = buildCorpus(
+        fixtureTable(fixture, "TEST-2024-0001", "RUSI-MS-TRUST-001", 125),
+        { root },
+      );
+      assert.equal(manifest.expected[0].line, 2);
+      for (const dir of ["vulnerable", "fixed"]) {
+        const text = readFileSync(
+          join(root, "TEST-2024-0001", dir, "src", "lib.rs"),
+          "utf-8",
+        );
+        assert.equal(text.includes("\r"), false, `${dir} has no CR`);
+      }
+    } finally {
+      for (const [name, value] of [
+        ["GIT_CONFIG_COUNT", saved.count],
+        ["GIT_CONFIG_KEY_0", saved.key],
+        ["GIT_CONFIG_VALUE_0", saved.value],
+      ]) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
       removeFixture(fixture.dir);
     }
   });

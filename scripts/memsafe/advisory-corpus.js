@@ -167,7 +167,18 @@ function assertGroundTruthOverride(override, where) {
 
 // Git runs with the options that make its output independent of the
 // reader's configuration: no external diff driver, no colour, no pager.
-const GIT_BASE = ["-c", "core.pager=cat", "-c", "color.ui=never"];
+// The checkouts are written with LF line endings whatever core.autocrlf or
+// core.eol say, so the recorded line texts match the files on disk.
+const GIT_BASE = [
+  "-c",
+  "core.pager=cat",
+  "-c",
+  "color.ui=never",
+  "-c",
+  "core.autocrlf=false",
+  "-c",
+  "core.eol=lf",
+];
 
 function runGit(cwd, args) {
   try {
