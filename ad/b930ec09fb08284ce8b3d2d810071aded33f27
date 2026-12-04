@@ -1,0 +1,25 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/build.rs
+  s_ea2459c53cb017::t_0b4cad59621c31 124-129,163-171,185-202
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_ea2459c53cb017::t_9a0fd67cc7d5a5 1258
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/memory_safety.rs
+  s_ea2459c53cb017::t_b5d93d43eb52ad 654-659,750,2574-2591
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/wrapper_main.rs
+  s_ea2459c53cb017::t_6ac8e96c39bf83 20-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "adb930ec09fb08284ce8b3d2d810071aded33f27",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
