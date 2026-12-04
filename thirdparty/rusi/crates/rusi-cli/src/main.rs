@@ -34,8 +34,10 @@ enum Command {
     /// Analyze the code that opts out of memory safety: unsafe blocks and
     /// functions, unsafe impl Send/Sync, calls into the unsafe API
     /// inventory, and the three misplaced-trust bug classes the plan
-    /// describes. Requires the compiler backend, whose MIR the fact passes
-    /// read. Findings follow the shared contract in
+    /// describes. The default compiler backend runs the full rule set from
+    /// MIR; `--backend stable` reports only low-confidence unsafe impl Send
+    /// and Sync findings, from the syntax tree. Findings follow the shared
+    /// contract in
     /// scripts/memsafe/README.md of the plugins repository.
     MemorySafety(MemorySafetyArgs),
     #[command(subcommand)]
@@ -428,10 +430,14 @@ struct MemorySafetyArgs {
         long,
         default_value = BACKEND_COMPILER,
         value_parser = [BACKEND_COMPILER, BACKEND_STABLE],
-        help = "Backend that produces the findings: the compiler backend runs the full rule set, the stable backend reports unsafe impl Send and Sync findings and the unsafe API call inventory at low confidence"
+        help = "Backend that produces the findings: the compiler backend runs the full rule set, the stable backend reports unsafe impl Send and Sync findings at low confidence"
     )]
     backend: String,
-    #[arg(long, default_value = "auto")]
+    #[arg(
+        long,
+        default_value = "auto",
+        help = "Toolchain for the compiler backend; ignored with --backend stable"
+    )]
     toolchain: String,
     #[arg(
         long,
@@ -504,11 +510,19 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         memory_safety: true,
         memory_api_config: args.memory_api_config.clone(),
     };
+    if options.backend == BACKEND_STABLE && args.toolchain != "auto" {
+        eprintln!(
+            "warning: --toolchain {} is ignored with --backend stable, which does not run a compiler",
+            args.toolchain
+        );
+    }
     let report = if options.backend == BACKEND_STABLE {
         // The stable backend's syntax analysis carries its memory-safety
         // work itself: no wrapper to build and no rustc-dev toolchain to
-        // find. Its findings are the low-confidence SEND and API-inventory
-        // records; the MIR-only rules need the compiler backend.
+        // find. Its findings are the low-confidence SEND records; the API
+        // inventory calls it matches are `unsafe-code` signals on the
+        // report, not findings, and the MIR-only rules need the compiler
+        // backend.
         analyze(options)?
     } else {
         let mut driver_options = DriverOptions::from_analyze_options(&options);

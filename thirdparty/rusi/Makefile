@@ -157,11 +157,18 @@ $(build_dir)/$(appname)-darwin-arm64: | $(build_dir)
 test:
 	$(cargo_stable) test --locked
 
+# cargo fmt does not follow the include! that pulls the wrapper engine into
+# its entry point, so rustfmt runs on main.rs, and the modules it declares,
+# directly.
+wrapper_engine := crates/rusi-rustc-wrapper/src/main.rs
+
 fmt:
 	$(cargo_stable) fmt --all
+	rustfmt +stable --edition 2024 $(wrapper_engine)
 
 fmt-check:
 	$(cargo_stable) fmt --all --check
+	rustfmt +stable --edition 2024 --check $(wrapper_engine)
 
 lint:
 	$(cargo_stable) clippy --locked --all-targets -- -D warnings

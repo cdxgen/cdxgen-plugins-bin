@@ -101,6 +101,12 @@ jobs:
       - name: cargo fmt
         shell: bash
         run: cargo fmt --check
+      # wrapper_main.rs pulls main.rs in with include!, and cargo fmt does not
+      # follow that, so main.rs and the modules it declares (macro_origin.rs,
+      # memory_safety.rs) are checked by rustfmt directly.
+      - name: rustfmt (rustc-wrapper engine sources)
+        shell: bash
+        run: rustfmt --check --edition 2024 crates/rusi-rustc-wrapper/src/main.rs
 
   # Compiler-backend integration tests. These need a toolchain with the
   # rustc-dev and rust-src components (the embedded backend links rustc
@@ -165,6 +171,9 @@ jobs:
       TOOLCHAIN: ${{ matrix.toolchain }}
       RUSI_TEST_TOOLCHAIN: ${{ matrix.test-toolchain }}
       RUSTC_BOOTSTRAP: "1"
+      # Fail the wrapper build when rustc_private is unavailable, instead of
+      # building the stub, whose clippy and test steps pass with no tests.
+      RUSI_WRAPPER_REQUIRE_ENGINE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

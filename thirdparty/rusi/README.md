@@ -106,7 +106,7 @@ so the flag does not change what it compiles.
 
 ### Compiler backend
 
-The optional `compiler` backend uses an embedded nightly `rustc` wrapper and MIR/HIR-derived evidence. It can add:
+The optional `compiler` backend uses an embedded `rustc` wrapper and MIR/HIR-derived evidence. It can add:
 
 - type-resolved call evidence
 - dispatch metadata for traits, dyn dispatch, closures, and specialization-like patterns
@@ -144,7 +144,7 @@ Because the `rustc_private` APIs carry no stability guarantee, the wrapper compi
 | `rusi_rustc_generic_args_handle`     | `ty::GenericArgs` is a `Copy` handle and `ty::GenericArgsRef` is removed                             | 2026-11-01 (1.101) |
 | `rusi_rustc_mir_terminator_required` | `BasicBlockData::terminator` is a `Terminator`, no longer an `Option`, and `terminator()` is removed | 2026-11-28 (1.102) |
 
-The probes look at the API itself rather than the release number on purpose: nightlies carry the version of the release they lead to, so the first two changes reached toolchains that still report 1.100 and the later ones reached toolchains that already reported 1.101. Nothing needs to be passed by hand — a standalone `cargo +nightly test -p rusi-rustc-wrapper` selects the right shape, and a stable or beta compiler needs only `RUSTC_BOOTSTRAP=1`. If the probes cannot use `rustc_private` at all, the build prints a warning saying why and builds a stub entry point instead of the engine, so a workspace build or lint on such a toolchain still succeeds; the binary prints the same message and exits, and the driver checks the toolchain's components before it builds or runs the wrapper, so the stub never stands in for a real run.
+The probes look at the API itself rather than the release number on purpose: nightlies carry the version of the release they lead to, so the first two changes reached toolchains that still report 1.100 and the later ones reached toolchains that already reported 1.101. Nothing needs to be passed by hand — a standalone `cargo +nightly test -p rusi-rustc-wrapper` selects the right shape, and a stable or beta compiler needs only `RUSTC_BOOTSTRAP=1`. If the probes cannot use `rustc_private` at all, the build prints a warning saying why and builds a stub entry point instead of the engine, so a workspace build or lint on such a toolchain still succeeds; the binary prints the same message and exits, and the driver checks the toolchain's components before it builds or runs the wrapper, so the stub never stands in for a real run. A build that must produce the engine, such as a CI job that lints and tests the wrapper, sets `RUSI_WRAPPER_REQUIRE_ENGINE=1`, which turns the stub into a build failure carrying the same reason. The probes rerun when the sysroot's `rustlib` libraries change, so installing `rustc-dev` replaces a stub that an earlier build left behind.
 
 On macOS, nightlies that ship `libLLVM.dylib` only under `$(rustc --print sysroot)/lib` (and not next to `librustc_driver.dylib` in the rustlib dir) also need that directory on the link path: add `-L$(rustc +nightly --print sysroot)/lib` to `RUSTFLAGS`, or to `build.rustflags` in a cargo config. The driver passes the environment and cargo configuration through to the wrapper build unchanged. When the resolved toolchain is too old, is missing a component, or is not installed, the report carries a `backend-unsupported` diagnostic naming the specific reason instead of silently degrading to a stable-only analysis.
 
@@ -385,7 +385,7 @@ The report records this narrowed mode under `options.analysis_scope = "cryptos"`
 The `memory-safety` command reports where `unsafe` code trusts something it
 does not control. The compiler backend is the default: its MIR is what the
 fact passes read, so the command runs the same embedded rustc wrapper the
-analysis uses and needs a nightly toolchain available. A run emits findings
+analysis uses and needs a toolchain with the `rustc-dev` and `rust-src` components (stable works; see "Compiler backend"). A run emits findings
 that follow the shared memory-safety contract of the plugins repository
 (`scripts/memsafe/README.md` there): each finding carries the rule id, the
 CWE, a kind, a severity, a confidence, the message, the position, the
@@ -406,14 +406,27 @@ guard such as the standard library's `SetLenOnDrop`, a restore of the broken
 value, or a wrap in `mem::forget` or `ManuallyDrop` silences the finding.
 
 `--backend stable` runs the syntax backend instead of the wrapper, so it
-works on any toolchain and on sources rustc cannot load. The syntax tree
-says nothing about unwinding or value flow, so that arm reports only the
-SEND-001 findings, at low confidence, plus a low-confidence `unsafe-code`
-signal for each call that matches an entry of the unsafe API inventory by
-path. An entry whose match needs a receiver type (`Vec`, `MaybeUninit`, a
-raw pointer) only matches where the source wrote the receiver's type, and
-the MIR-only rules stay silent there. Findings from the two arms share one
-site, so a backend that ran both reports the compiler's.
+works on any toolchain and on sources rustc cannot load, and `--toolchain`
+does not apply to it. The syntax tree says nothing about unwinding or value
+flow, so the command prints only SEND-001 findings from that arm, at low
+confidence. Findings from the two arms share one site (the `unsafe` keyword
+of the impl, or the macro invocation for a generated impl), so a run that
+has both reports the compiler's and keeps no duplicate.
+
+The stable backend also matches calls against the unsafe API inventory and
+records each match as a low-confidence `unsafe-code` signal with `api`,
+`breaks` and `restores` properties. Those signals belong to the library
+report (`AnalyzeOptionsInput::memory_safety`): neither `memory-safety` nor
+`analyze` prints them, because the shared findings contract has no record for
+an inventory call. A free call matches by its written path after the file's
+`use` declarations resolve its first segment, with `std` and `alloc` read as
+`core`, so `ptr::read`, `std::ptr::read` and `read` after
+`use std::ptr::read` are one entry while `my_core::ptr::read` is none. A
+method call matches by its name, and an entry that needs a receiver type
+(`Vec`, `MaybeUninit`, a raw pointer) matches only where the source wrote it:
+a parameter or `let` type for a bare local, or a chain of pointer-preserving
+calls on one. The entries that name a C function (`setenv`, `exit`) never
+match a method.
 
 The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
 A configuration file adds or replaces entries by name, which covers project
@@ -432,10 +445,11 @@ The JSON output is an array of findings; `--format sarif` produces a SARIF
 per finding the run raised. Both validate against the schemas the plugins
 repository ships. `--tests` includes test targets in the scan.
 
-The same findings also appear on the main analysis report as the
+The same findings also appear on the library's analysis report as the
 `memory_safety_findings` field when the analysis runs with memory safety
 enabled: the compiler backend's rules with that backend, and the stable
-backend's low-confidence SEND-001 records with the stable one.
+backend's low-confidence SEND-001 records with the stable one. The `analyze`
+command does not enable it.
 
 ## Crypto evidence and CBOM use
 
