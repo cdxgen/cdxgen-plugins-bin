@@ -55,6 +55,9 @@ func vetArmCase(t *testing.T, document *Document, name string) Case {
 // behind each, an unavailable vet column exactly where the cgo pin removes
 // the files, and totals that agree with the per-case lists.
 func TestVetArmMemorySafetyCases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mem-mmap-unmap and mem-ptr-roundtrip call unix syscalls (syscall.Mmap, a five-argument syscall.Syscall) and do not build on Windows")
+	}
 	skipIfShort(t, "runs golem and go vet over the memory-safety corpus")
 	document, err := runOnce()
 	if err != nil {
