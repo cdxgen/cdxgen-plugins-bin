@@ -383,13 +383,13 @@ The report records this narrowed mode under `options.analysis_scope = "cryptos"`
 ## Memory-safety analysis
 
 The `memory-safety` command reports where `unsafe` code trusts something it
-does not control. It requires the compiler backend, whose MIR the fact passes
-read, so it runs the same embedded rustc wrapper the analysis uses and needs
-a nightly toolchain available. A run emits findings that follow the shared
-memory-safety contract of the plugins repository (`scripts/memsafe/README.md`
-there): each finding carries the rule id, the CWE, a kind, a severity, a
-confidence, the message, the position, the function, an optional flow and a
-fingerprint that stays stable across runs.
+does not control. The compiler backend is the default: its MIR is what the
+fact passes read, so the command runs the same embedded rustc wrapper the
+analysis uses and needs a nightly toolchain available. A run emits findings
+that follow the shared memory-safety contract of the plugins repository
+(`scripts/memsafe/README.md` there): each finding carries the rule id, the
+CWE, a kind, a severity, a confidence, the message, the position, the
+function, an optional flow and a fingerprint that stays stable across runs.
 
 The rules are the ten `RUSI-MS-*` entries of the shared registry. SEND-001
 flags an `unsafe impl Send` or `Sync` for a type parameter with no such
@@ -405,6 +405,16 @@ Suppression is evidence-based: a guard that dominates the risky use, a drop
 guard such as the standard library's `SetLenOnDrop`, a restore of the broken
 value, or a wrap in `mem::forget` or `ManuallyDrop` silences the finding.
 
+`--backend stable` runs the syntax backend instead of the wrapper, so it
+works on any toolchain and on sources rustc cannot load. The syntax tree
+says nothing about unwinding or value flow, so that arm reports only the
+SEND-001 findings, at low confidence, plus a low-confidence `unsafe-code`
+signal for each call that matches an entry of the unsafe API inventory by
+path. An entry whose match needs a receiver type (`Vec`, `MaybeUninit`, a
+raw pointer) only matches where the source wrote the receiver's type, and
+the MIR-only rules stay silent there. Findings from the two arms share one
+site, so a backend that ran both reports the compiler's.
+
 The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
 A configuration file adds or replaces entries by name, which covers project
 APIs the built-in inventory does not know:
@@ -414,6 +424,7 @@ rusi memory-safety --dir crates/my-crate --format json --out findings.json
 rusi memory-safety --dir crates/my-crate --format sarif --out findings.sarif
 rusi memory-safety --dir . --min-confidence medium
 rusi memory-safety --dir . --memory-api-config apis.json
+rusi memory-safety --dir crates/my-crate --backend stable --format json --out findings.json
 ```
 
 The JSON output is an array of findings; `--format sarif` produces a SARIF
@@ -422,8 +433,9 @@ per finding the run raised. Both validate against the schemas the plugins
 repository ships. `--tests` includes test targets in the scan.
 
 The same findings also appear on the main analysis report as the
-`memory_safety_findings` field when the analysis runs with the compiler
-backend and memory safety enabled.
+`memory_safety_findings` field when the analysis runs with memory safety
+enabled: the compiler backend's rules with that backend, and the stable
+backend's low-confidence SEND-001 records with the stable one.
 
 ## Crypto evidence and CBOM use
 

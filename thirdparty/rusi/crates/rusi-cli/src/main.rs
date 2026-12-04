@@ -424,6 +424,13 @@ struct MemorySafetyArgs {
         help = "Crate or workspace directory to analyze"
     )]
     dir: PathBuf,
+    #[arg(
+        long,
+        default_value = BACKEND_COMPILER,
+        value_parser = [BACKEND_COMPILER, BACKEND_STABLE],
+        help = "Backend that produces the findings: the compiler backend runs the full rule set, the stable backend reports unsafe impl Send and Sync findings and the unsafe API call inventory at low confidence"
+    )]
+    backend: String,
     #[arg(long, default_value = "auto")]
     toolchain: String,
     #[arg(
@@ -482,7 +489,7 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         .with_context(|| format!("failed to resolve {}", args.dir.display()))?;
     let options = AnalyzeOptionsInput {
         dir: dir.clone(),
-        backend: BACKEND_COMPILER.to_string(),
+        backend: args.backend.clone(),
         analysis_scope: AnalysisScope::Default,
         call_graph_mode: "static".to_string(),
         data_flow_mode: "security".to_string(),
@@ -497,17 +504,25 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         memory_safety: true,
         memory_api_config: args.memory_api_config.clone(),
     };
-    let mut driver_options = DriverOptions::from_analyze_options(&options);
-    driver_options.rustc_toolchain = args.toolchain.clone();
-    let envelope = run_driver(&driver_options)?;
-    if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
-        eprintln!(
-            "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
-        );
-    }
-    // The findings the command prints come from the report the analysis
-    // built, so a run over several crates merges them the way analyze does.
-    let report = analyze_with_optional_compiler(options, Some(envelope.into_compiler_payload()))?;
+    let report = if options.backend == BACKEND_STABLE {
+        // The stable backend's syntax analysis carries its memory-safety
+        // work itself: no wrapper to build and no rustc-dev toolchain to
+        // find. Its findings are the low-confidence SEND and API-inventory
+        // records; the MIR-only rules need the compiler backend.
+        analyze(options)?
+    } else {
+        let mut driver_options = DriverOptions::from_analyze_options(&options);
+        driver_options.rustc_toolchain = args.toolchain.clone();
+        let envelope = run_driver(&driver_options)?;
+        if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
+            eprintln!(
+                "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
+            );
+        }
+        // The findings the command prints come from the report the analysis
+        // built, so a run over several crates merges them the way analyze does.
+        analyze_with_optional_compiler(options, Some(envelope.into_compiler_payload()))?
+    };
     let findings = &report.memory_safety_findings;
     match args.format.as_str() {
         "json" => write_findings_json(findings, args.out.as_deref(), args.pretty)?,
