@@ -338,6 +338,17 @@ Golem's accuracy is measured rather than asserted. Two artifacts do the work:
   rather than whole reports, which for a medium repository run to tens of
   megabytes of mostly machine-specific detail.
 
+- **The vet arm** (`golem vet-compare`), which runs golem's memory-safety
+  analysis and `go vet -json -unsafeptr -cgocall` over the same corpus cases
+  and writes the comparison to `testdata/arms/`: per-case agreement matched on
+  the enclosing function, golem-only and vet-only findings, and the cases the
+  pinned `CGO_ENABLED=0` keeps go vet from loading (the `import "C"` ones)
+  recorded as unavailable with the reason. The committed JSON and markdown are
+  regenerated with `golem vet-compare`, and the suite checks they stay in step
+  with a fresh run. The labelled vet-analyzer testdata of golang.org/x/tools
+  can be fetched for manual triage with `scripts/fetch-x-tools-arm.sh`; no
+  test or gate runs it.
+
 Current quick-tier measurement, for reference: 97 expectations across 63 corpus
 cases, 18 of them marked against a known defect — every one still open in
 legacy and closed in SEAM. On the labeled upstream
