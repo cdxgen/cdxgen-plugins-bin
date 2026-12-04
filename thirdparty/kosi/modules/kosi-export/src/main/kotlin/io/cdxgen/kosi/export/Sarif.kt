@@ -44,7 +44,7 @@ object Sarif {
      * Streams the SARIF document into [sink]: one result is written as soon
      * as it is complete, so a report with a flow per call site never holds
      * the whole document again. The bytes are the ones [write] returns. A
-     * run with findings but no data flow writes the findings alone — the
+     * run with findings but no data flow writes the findings alone, so the
      * export no longer refuses when dataflow is unavailable.
      */
     fun write(
@@ -94,7 +94,16 @@ object Sarif {
             .toMap() // later pairs win, so descending order leaves the LOWEST id
         val slices = dataFlow?.slices ?: emptyList()
         val findingRules = MemorySafetySarif.firedRules(memorySafetyFindings, registry)
-        val findingRuleIndex = findingRules.withIndex().associate { (index, rule) -> rule.id to index }
+        // One list over both rule kinds, id-sorted, each entry rendered in
+        // its own shape: a slice rule describes a taint model, a finding
+        // rule carries the shared contract's metadata. Built before results
+        // are emitted so every finding's ruleIndex names its slot in the
+        // merged driver.rules array rather than the unmerged finding slice.
+        val mergedRules = buildList<Pair<String, Any>> {
+            for (rule in sliceRules(dataFlow)) add(rule.id to rule)
+            for (rule in findingRules) add(rule.id to rule)
+        }.sortedBy { it.first }
+        val findingRuleIndex = mergedRules.withIndex().associate { (index, entry) -> entry.first to index }
         w.beginArray("results")
         for (slice in slices) {
             w.beginObject()
@@ -185,13 +194,6 @@ object Sarif {
         w.str("informationUri", "https://github.com/cdxgen/cdxgen-plugins-bin/tree/main/thirdparty/kosi")
         w.str("name", toolName)
         w.beginArray("rules")
-        // One list over both rule kinds, id-sorted, each entry rendered in
-        // its own shape: a slice rule describes a taint model, a finding
-        // rule carries the shared contract's metadata.
-        val mergedRules = buildList<Pair<String, Any>> {
-            for (rule in sliceRules(dataFlow)) add(rule.id to rule)
-            for (rule in findingRules) add(rule.id to rule)
-        }.sortedBy { it.first }
         for ((_, rule) in mergedRules) {
             w.beginObject()
             when (rule) {

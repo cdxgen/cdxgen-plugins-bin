@@ -26,11 +26,11 @@ import java.nio.file.Path
 
 /**
  * The native-boundary memory-safety inventory (the kosi plan's fact passes):
- * every boundary site the JVM crosses into code that trusts the managed side
- * — Java `native` and Kotlin `external` methods, `sun.misc.Unsafe`, the FFM
+ * every boundary site the JVM crosses into code that trusts the managed side:
+ * Java `native` and Kotlin `external` methods, `sun.misc.Unsafe`, the FFM
  * restricted methods, JNA's `Pointer`, the Kotlin/Native `kotlinx.cinterop`
- * markers, and direct-`ByteBuffer` address extraction — and the ten
- * KOSI-MS rules the plan registers, evaluated over those facts.
+ * markers, and direct-`ByteBuffer` address extraction. The ten KOSI-MS rules
+ * the plan registers are evaluated over those facts.
  *
  * The rules are FACT rules: they read what the lowered KIR proves about a
  * call site (the provenance of its argument registers, the extents the code
@@ -716,7 +716,8 @@ object NativeBoundary {
         }
 
         return Result(
-            findings.sortedWith(MemorySafetyFinding.COMPARATOR),
+            findings.distinctBy { listOf(it.ruleId, it.file, it.line, it.column, it.cwe, it.function) }
+                .sortedWith(MemorySafetyFinding.COMPARATOR),
             signals.distinctBy { Triple(it.code, it.filePath, it.position.line) }
                 .sortedWith(SecuritySignal.COMPARATOR),
         )
