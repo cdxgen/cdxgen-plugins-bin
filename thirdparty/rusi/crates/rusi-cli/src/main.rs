@@ -448,7 +448,11 @@ struct MemorySafetyArgs {
     memory_api_config: Option<PathBuf>,
     #[arg(long, default_value_t = false, help = "Include test sources/targets")]
     tests: bool,
-    #[arg(long, default_value_t = false, help = "Print analysis progress to stderr")]
+    #[arg(
+        long,
+        default_value_t = false,
+        help = "Print analysis progress to stderr"
+    )]
     debug: bool,
     #[arg(long, default_value_t = false, help = "Indent the JSON output")]
     pretty: bool,
@@ -537,13 +541,18 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
 /// with, percent-encoding what a URI cannot carry raw.
 fn directory_uri(dir: &Path) -> String {
     let mut uri = String::from("file://");
-    for component in String::from(dir.display().to_string().trim_start_matches('/'))
-        .split('/')
-    {
+    for component in String::from(dir.display().to_string().trim_start_matches('/')).split('/') {
         uri.push('/');
         for byte in component.bytes() {
             match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@'
+                b'A'..=b'Z'
+                | b'a'..=b'z'
+                | b'0'..=b'9'
+                | b'-'
+                | b'_'
+                | b'.'
+                | b'~'
+                | b'@'
                 | b'+' => uri.push(byte as char),
                 other => uri.push_str(&format!("%{other:02X}")),
             }
@@ -591,8 +600,10 @@ fn write_document_json<T: serde::Serialize>(
             } else {
                 serde_json::to_writer(&mut writer, document)?;
             }
-            writer.write_all(b"
-")?;
+            writer.write_all(
+                b"
+",
+            )?;
             writer.flush()?;
             Ok(())
         }

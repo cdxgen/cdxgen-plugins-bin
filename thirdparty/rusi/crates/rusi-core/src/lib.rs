@@ -18865,8 +18865,8 @@ mod tests {
     fn report_output_is_deterministic_across_runs() {
         let run = || {
             let report = analyze(AnalyzeOptionsInput {
-            memory_safety: false,
-            memory_api_config: None,
+                memory_safety: false,
+                memory_api_config: None,
                 dir: fixture_path("vulnerable-web-app"),
                 call_graph_mode: "static".to_string(),
                 data_flow_mode: "security".to_string(),
@@ -24792,8 +24792,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
-            memory_safety: false,
-            memory_api_config: None,
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -25179,8 +25179,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
-            memory_safety: false,
-            memory_api_config: None,
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -25570,8 +25570,8 @@ pub fn total() -> usize {{ cnt!({long}) }}
 
         let compiler_report = analyze_with_optional_compiler(
             AnalyzeOptionsInput {
-            memory_safety: false,
-            memory_api_config: None,
+                memory_safety: false,
+                memory_api_config: None,
                 include_dependencies: false,
                 no_cache: false,
                 max_call_candidates: crate::DEFAULT_MAX_CALL_CANDIDATES,
@@ -27233,8 +27233,8 @@ pub fn channel_sender() {
         let (app_a, app_ab, dep_a) = fixture_with_sibling_sets("per-package-independence");
         let report_of = |dir: &std::path::Path| {
             analyze(AnalyzeOptionsInput {
-            memory_safety: false,
-            memory_api_config: None,
+                memory_safety: false,
+                memory_api_config: None,
                 dir: dir.to_path_buf(),
                 call_graph_mode: "none".to_string(),
                 data_flow_mode: "none".to_string(),

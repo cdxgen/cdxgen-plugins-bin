@@ -1202,7 +1202,10 @@ impl EmbeddedCollector {
                 let ty::ClauseKind::Trait(predicate) = clause.kind().skip_binder() else {
                     return None;
                 };
-                Some((predicate.self_ty().to_string(), def_path(tcx, predicate.def_id())))
+                Some((
+                    predicate.self_ty().to_string(),
+                    def_path(tcx, predicate.def_id()),
+                ))
             })
             .collect()
     }
@@ -1217,7 +1220,10 @@ impl EmbeddedCollector {
                 let ty::ClauseKind::Trait(predicate) = clause.kind().skip_binder() else {
                     return None;
                 };
-                Some((predicate.self_ty().to_string(), def_path(tcx, predicate.def_id())))
+                Some((
+                    predicate.self_ty().to_string(),
+                    def_path(tcx, predicate.def_id()),
+                ))
             })
             .collect()
     }
@@ -2069,7 +2075,10 @@ struct MirFunction {
 /// the newer shape unwraps it first.
 #[cfg(rusi_rustc_unnormalized_binder)]
 fn type_of_identity_string(tcx: TyCtxt<'_>, owner: DefId) -> String {
-    tcx.type_of(owner).instantiate_identity().skip_normalization().to_string()
+    tcx.type_of(owner)
+        .instantiate_identity()
+        .skip_normalization()
+        .to_string()
 }
 
 #[cfg(not(rusi_rustc_unnormalized_binder))]
@@ -2227,7 +2236,8 @@ impl MirBlock {
                         )],
                         binop: None,
                         dest_type: Some(dest_ty.to_string()),
-                        dest_needs_drop: dest_ty.needs_drop(tcx, ty::TypingEnv::fully_monomorphized()),
+                        dest_needs_drop: dest_ty
+                            .needs_drop(tcx, ty::TypingEnv::fully_monomorphized()),
                     }));
                 }
                 _ => {}
@@ -2246,7 +2256,10 @@ impl MirBlock {
                     TerminatorKind::Goto { .. } => "Goto".to_string(),
                     _ => "other".to_string(),
                 };
-                eprintln!("rusi debug: pass=ms-term block={} {kind_name}", label_for(bb));
+                eprintln!(
+                    "rusi debug: pass=ms-term block={} {kind_name}",
+                    label_for(bb)
+                );
             }
             match &terminator.kind {
                 TerminatorKind::Return => returns = true,
@@ -2260,7 +2273,10 @@ impl MirBlock {
                     successors.extend(targets.all_targets().iter().map(|bb| label_for(*bb)));
                 }
                 TerminatorKind::Drop {
-                    place, target, unwind, ..
+                    place,
+                    target,
+                    unwind,
+                    ..
                 } => {
                     drops.push(DropRecord {
                         place: place_to_path(debug_names, *place),
@@ -2275,10 +2291,7 @@ impl MirBlock {
                     // shapes count. The same reads for a call whose unwind
                     // edge is a cleanup block: the compiler only adds one
                     // when the call can panic and locals need dropping.
-                    if matches!(
-                        unwind,
-                        UnwindAction::Cleanup(_) | UnwindAction::Continue
-                    ) {
+                    if matches!(unwind, UnwindAction::Cleanup(_) | UnwindAction::Continue) {
                         assert_with_cleanup = true;
                     }
                     successors.push(label_for(*target));

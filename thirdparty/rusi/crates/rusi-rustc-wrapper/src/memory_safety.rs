@@ -15,10 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use rusi_schema::Position;
 use rusi_schema::memsafe::{
     MemoryApiInventory, MemorySafetyFinding, MemorySafetyFlowStep, MemorySafetyRuleRegistry,
 };
-use rusi_schema::Position;
 
 use crate::{MirFunction, MirOp};
 
@@ -242,18 +242,17 @@ impl<'a> FunctionFacts<'a> {
                             block: block.label.clone(),
                             op_index,
                             dest: rendered.clone(),
-                            sources: assign
-                                .sources
-                                .iter()
-                                .map(|place| place.render())
-                                .collect(),
+                            sources: assign.sources.iter().map(|place| place.render()).collect(),
                             binop: assign.binop.clone(),
                             source_call: None,
                             dest_type: dest_type.clone(),
                             dest_needs_drop: assign.dest_needs_drop,
                             is_aggregate: !assign.field_sources.is_empty(),
                         });
-                        if dest_type.as_deref().is_some_and(|ty| ty.contains("RwLockReadGuard")) {
+                        if dest_type
+                            .as_deref()
+                            .is_some_and(|ty| ty.contains("RwLockReadGuard"))
+                        {
                             read_guards.push((block.label.clone(), None));
                             guard_places.push(rendered);
                         }
@@ -304,11 +303,9 @@ impl<'a> FunctionFacts<'a> {
                                     if name.as_str() != role {
                                         return None;
                                     }
-                                    call.args
-                                        .get((*index as usize).saturating_sub(1))
-                                        .and_then(|arg| {
-                                            arg.place.as_ref().map(|place| place.render())
-                                        })
+                                    call.args.get((*index as usize).saturating_sub(1)).and_then(
+                                        |arg| arg.place.as_ref().map(|place| place.render()),
+                                    )
                                 })
                             };
                             let constant_zero_len = entry.name == "vec-set-len"
@@ -357,13 +354,11 @@ impl<'a> FunctionFacts<'a> {
                                 reason: "allocator",
                             });
                         }
-                        if let Some(fact) =
-                            untrusted_call_fact(call, &type_params, block, op_index)
+                        if let Some(fact) = untrusted_call_fact(call, &type_params, block, op_index)
                         {
                             facts.untrusted_calls.push(fact.clone());
                             if facts.may_unwind_calls.iter().all(|existing| {
-                                existing.block != block.label
-                                    || existing.op_index != fact.op_index
+                                existing.block != block.label || existing.op_index != fact.op_index
                             }) {
                                 facts.may_unwind_calls.push(UnwindCallFact {
                                     block: block.label.clone(),
@@ -399,9 +394,7 @@ impl<'a> FunctionFacts<'a> {
                                 dest,
                                 sources,
                                 binop: Some("__call".into()),
-                                source_call: Some(
-                                    last_segment(&call.callee_display).to_string(),
-                                ),
+                                source_call: Some(last_segment(&call.callee_display).to_string()),
                                 dest_type: call.dest_type.clone(),
                                 dest_needs_drop: false,
                                 is_aggregate: false,
@@ -442,12 +435,12 @@ impl<'a> FunctionFacts<'a> {
                             .as_deref()
                             .is_some_and(|binop| matches!(binop, "Lt" | "Le" | "Gt" | "Ge"))
                 });
-                if let Some(compare) = compare {
-                    if !compare.sources.is_empty() {
-                        facts.guards.push(GuardFact {
-                            operands: compare.sources.clone(),
-                        });
-                    }
+                if let Some(compare) = compare
+                    && !compare.sources.is_empty()
+                {
+                    facts.guards.push(GuardFact {
+                        operands: compare.sources.clone(),
+                    });
                 }
             }
             blocks.push(facts);
@@ -459,11 +452,16 @@ impl<'a> FunctionFacts<'a> {
                 function.qualified_name,
                 blocks.len(),
                 blocks.iter().map(|b| b.breaks_ops.len()).sum::<usize>(),
-                blocks.iter().map(|b| b.untrusted_calls.len()).sum::<usize>(),
+                blocks
+                    .iter()
+                    .map(|b| b.untrusted_calls.len())
+                    .sum::<usize>(),
                 blocks.iter().map(|b| b.guards.len()).sum::<usize>(),
                 read_guards.len(),
-                blocks.iter().map(|b| b.may_unwind_calls.len()).sum::<usize>(),
-
+                blocks
+                    .iter()
+                    .map(|b| b.may_unwind_calls.len())
+                    .sum::<usize>(),
             ),
         );
         Self {
@@ -483,9 +481,7 @@ impl<'a> FunctionFacts<'a> {
     fn annotate_unwind(&mut self, may_unwind: &HashMap<String, bool>) {
         let function_blocks = &self.function.blocks;
         for block in &mut self.blocks {
-            let mir_block = function_blocks
-                .iter()
-                .find(|mir| mir.label == block.label);
+            let mir_block = function_blocks.iter().find(|mir| mir.label == block.label);
             let Some(mir_block) = mir_block else {
                 continue;
             };
@@ -494,9 +490,11 @@ impl<'a> FunctionFacts<'a> {
                 let MirOp::Call(call) = op else {
                     continue;
                 };
-                if block.may_unwind_calls.iter().any(|existing| {
-                    existing.block == block.label && existing.op_index == op_index
-                }) {
+                if block
+                    .may_unwind_calls
+                    .iter()
+                    .any(|existing| existing.block == block.label && existing.op_index == op_index)
+                {
                     continue;
                 }
                 if call.target_names.iter().any(|target| {
@@ -507,8 +505,7 @@ impl<'a> FunctionFacts<'a> {
                         || target.ends_with(&self.function.qualified_name)
                         || self.function.qualified_name.ends_with(target.as_str())
                         || may_unwind.iter().any(|(name, unwind)| {
-                            *unwind
-                                && (target.ends_with(name) || name.ends_with(target.as_str()))
+                            *unwind && (target.ends_with(name) || name.ends_with(target.as_str()))
                         })
                 }) {
                     decided.push(UnwindCallFact {
@@ -552,13 +549,11 @@ fn is_allocator_call(call: &crate::MirCall) -> bool {
     // never appears. The Allocator trait's method names carry the verdict
     // instead: they do not collide with shapes the other passes need.
     matches!(
-        last_segment(
-            if call.callee_display.is_empty() {
-                call.operand_display.as_str()
-            } else {
-                call.callee_display.as_str()
-            },
-        ),
+        last_segment(if call.callee_display.is_empty() {
+            call.operand_display.as_str()
+        } else {
+            call.callee_display.as_str()
+        },),
         "allocate" | "allocate_zeroed" | "grow" | "grow_zeroed" | "shrink"
     )
 }
@@ -608,10 +603,10 @@ fn untrusted_call_fact(
     const UNSAFE_TRAITS: [&str; 4] = ["Send", "Sync", "GlobalAlloc", "Allocator"];
     let is_unsafe_trait =
         |trait_path: &str| UNSAFE_TRAITS.iter().any(|name| trait_path.ends_with(name));
-    if let Some(trait_path) = call.dispatch_trait.as_deref() {
-        if is_unsafe_trait(trait_path) {
-            return None;
-        }
+    if let Some(trait_path) = call.dispatch_trait.as_deref()
+        && is_unsafe_trait(trait_path)
+    {
+        return None;
     }
     for trait_path in call.target_impl_traits.iter().flatten() {
         if is_unsafe_trait(trait_path) {
@@ -665,8 +660,7 @@ fn mentions_type_param(text: &str, param: &str) -> bool {
     }
     // A hit is the parameter when neither side continues an identifier:
     // `SharedUnbounded<T>` and `Vec<T, u8>` hit, `XType` does not.
-    let boundary =
-        |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
     let mut rest = text;
     while let Some(at) = rest.find(param) {
         let before = boundary(rest[..at].chars().next_back());
@@ -764,7 +758,10 @@ fn rule_send_001(
             line: fact.line,
             column: fact.column,
             role: "unsafe-impl".into(),
-            note: format!("unsafe impl {trait_path} for {} ({param} unbounded)", fact.self_type),
+            note: format!(
+                "unsafe impl {trait_path} for {} ({param} unbounded)",
+                fact.self_type
+            ),
         }];
         if let Some(finding) = registry.build_finding(
             "RUSI-MS-SEND-001",
@@ -792,10 +789,8 @@ fn dominators_of(blocks: &[BlockFacts]) -> BTreeMap<&str, BTreeSet<&str>> {
     if labels.is_empty() {
         return BTreeMap::new();
     }
-    let mut predecessors: BTreeMap<&str, Vec<&str>> = labels
-        .iter()
-        .map(|label| (*label, Vec::new()))
-        .collect();
+    let mut predecessors: BTreeMap<&str, Vec<&str>> =
+        labels.iter().map(|label| (*label, Vec::new())).collect();
     for block in blocks {
         for successor in &block.successors {
             if let Some(list) = predecessors.get_mut(successor.as_str()) {
@@ -851,11 +846,11 @@ fn dominators_of(blocks: &[BlockFacts]) -> BTreeMap<&str, BTreeSet<&str>> {
                 }
             }
             intersection.insert(label);
-            if let Some(current) = dominators.get_mut(label) {
-                if *current != intersection {
-                    *current = intersection;
-                    changed = true;
-                }
+            if let Some(current) = dominators.get_mut(label)
+                && *current != intersection
+            {
+                *current = intersection;
+                changed = true;
             }
         }
     }
@@ -873,10 +868,12 @@ fn guarded_by(
     };
     blocks.iter().any(|block| {
         dominating.contains(block.label.as_str())
-            && block
-                .guards
-                .iter()
-                .any(|guard| guard.operands.iter().any(|operand| derived_from(blocks, operand, place)))
+            && block.guards.iter().any(|guard| {
+                guard
+                    .operands
+                    .iter()
+                    .any(|operand| derived_from(blocks, operand, place))
+            })
     })
 }
 
@@ -1027,48 +1024,60 @@ fn rule_panic_001(
         // death intervenes.
         let mut unwinding: Option<UnwindCallFact> = None;
         let mut drop_guard_seen = false;
-        forward_walk(&facts.blocks, &site.block, site.op_index + 1, |block, from_op| {
-            for assign in &block.assigns {
-                let after = block.label != site.block || assign.op_index >= from_op;
-                if !after {
-                    continue;
+        forward_walk(
+            &facts.blocks,
+            &site.block,
+            site.op_index + 1,
+            |block, from_op| {
+                for assign in &block.assigns {
+                    let after = block.label != site.block || assign.op_index >= from_op;
+                    if !after {
+                        continue;
+                    }
+                    if assign.binop.as_deref() == Some("__kill") && assign.dest == broken_place {
+                        // The value's storage died before anything unwound.
+                        return false;
+                    }
+                    if assign.dest == broken_place && !assign.sources.is_empty() {
+                        // A fresh write to the place restores the invariant
+                        // this walk can see.
+                        return false;
+                    }
+                    if assign.dest == broken_place
+                        && assign.source_call.as_deref() == Some("forget")
+                    {
+                        // mem::forget disarms the value's drop.
+                        return false;
+                    }
+                    if assign
+                        .dest_type
+                        .as_deref()
+                        .is_some_and(|ty| ty.contains("ManuallyDrop"))
+                    {
+                        // Wrapping in ManuallyDrop disarms the drop.
+                        return false;
+                    }
+                    if assign.dest_needs_drop
+                        && !assign
+                            .dest_type
+                            .as_deref()
+                            .is_some_and(|ty| ty.contains("ManuallyDrop"))
+                    {
+                        // A drop-typed local held across the call restores the
+                        // invariant on unwind: the SetLenOnDrop pattern.
+                        drop_guard_seen = true;
+                    }
                 }
-                if assign.binop.as_deref() == Some("__kill") && assign.dest == broken_place {
-                    // The value's storage died before anything unwound.
-                    return false;
+                for fact in &block.may_unwind_calls {
+                    let after = block.label != site.block || fact.op_index >= from_op;
+                    if after {
+                        unwinding = Some(fact.clone());
+                        return false;
+                    }
                 }
-                if assign.dest == broken_place && !assign.sources.is_empty() {
-                    // A fresh write to the place restores the invariant
-                    // this walk can see.
-                    return false;
-                }
-                if assign.dest == broken_place && assign.source_call.as_deref() == Some("forget")
-                {
-                    // mem::forget disarms the value's drop.
-                    return false;
-                }
-                if assign.dest_type.as_deref().is_some_and(|ty| ty.contains("ManuallyDrop"))
-                {
-                    // Wrapping in ManuallyDrop disarms the drop.
-                    return false;
-                }
-                if assign.dest_needs_drop
-                    && !assign.dest_type.as_deref().is_some_and(|ty| ty.contains("ManuallyDrop"))
-                {
-                    // A drop-typed local held across the call restores the
-                    // invariant on unwind: the SetLenOnDrop pattern.
-                    drop_guard_seen = true;
-                }
-            }
-            for fact in &block.may_unwind_calls {
-                let after = block.label != site.block || fact.op_index >= from_op;
-                if after {
-                    unwinding = Some(fact.clone());
-                    return false;
-                }
-            }
-            true
-        });
+                true
+            },
+        );
         let Some(unwind_fact) = unwinding else {
             continue;
         };
@@ -1151,18 +1160,13 @@ fn drop_reader_types(functions: &[MirFunction]) -> BTreeSet<String> {
             continue;
         }
         let reads_uninit = function.blocks.iter().any(|block| {
-            block
-                .ops
-                .iter()
-                .any(|op| match op {
-                    MirOp::Call(call) => call.callee_display.contains("assume_init"),
-                    _ => false,
-                })
+            block.ops.iter().any(|op| match op {
+                MirOp::Call(call) => call.callee_display.contains("assume_init"),
+                _ => false,
+            })
         });
-        if reads_uninit {
-            if let Some(owner) = drop_owner_type(&function.qualified_name) {
-                names.insert(owner);
-            }
+        if reads_uninit && let Some(owner) = drop_owner_type(&function.qualified_name) {
+            names.insert(owner);
         }
     }
     names
@@ -1265,34 +1269,39 @@ fn forward_find_unwind<'a>(
     field_prefix: &str,
 ) -> Option<&'a UnwindCallFact> {
     let mut found: Option<&UnwindCallFact> = None;
-    forward_walk(&facts.blocks, &assign.block, assign.op_index + 1, |walked, from_op| {
-        let in_start = walked.label == assign.block;
-        for later in &walked.assigns {
-            let after = !in_start || later.op_index >= from_op;
-            if !after {
-                continue;
+    forward_walk(
+        &facts.blocks,
+        &assign.block,
+        assign.op_index + 1,
+        |walked, from_op| {
+            let in_start = walked.label == assign.block;
+            for later in &walked.assigns {
+                let after = !in_start || later.op_index >= from_op;
+                if !after {
+                    continue;
+                }
+                let closes_window =
+                    later.dest.starts_with(field_prefix) || later.dest == assign.dest;
+                if closes_window && !later.binop.as_deref().is_some_and(|b| b == "__kill") {
+                    // A field write began filling the value; from here the
+                    // rule needs per-field knowledge the pass does not keep,
+                    // so the window closes.
+                    return false;
+                }
+                if later.binop.as_deref() == Some("__kill") && later.dest == assign.dest {
+                    return false;
+                }
             }
-            let closes_window = later.dest.starts_with(field_prefix)
-                || later.dest == assign.dest;
-            if closes_window && !later.binop.as_deref().is_some_and(|b| b == "__kill") {
-                // A field write began filling the value; from here the
-                // rule needs per-field knowledge the pass does not keep,
-                // so the window closes.
-                return false;
+            for fact in &walked.may_unwind_calls {
+                let after = !in_start || fact.op_index >= from_op;
+                if after {
+                    found = Some(fact);
+                    return false;
+                }
             }
-            if later.binop.as_deref() == Some("__kill") && later.dest == assign.dest {
-                return false;
-            }
-        }
-        for fact in &walked.may_unwind_calls {
-            let after = !in_start || fact.op_index >= from_op;
-            if after {
-                found = Some(fact);
-                return false;
-            }
-        }
-        true
-    });
+            true
+        },
+    );
     let _ = block;
     found
 }
@@ -1495,19 +1504,15 @@ fn rule_trust_002(
             // One result sizes what the other drives: a len/index/ptr
             // argument reached by either call's result, after the second
             // call.
-            let dests: Vec<&String> =
-                [call_a.dest.as_ref(), call_b.dest.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            let dests: Vec<&String> = [call_a.dest.as_ref(), call_b.dest.as_ref()]
+                .into_iter()
+                .flatten()
+                .collect();
             let mut sink_found: Option<(&BreaksOp, String, &str)> = None;
             for dest in &dests {
-                if let Some(found) = role_sink_call(
-                    &facts.blocks,
-                    &call_b.block,
-                    call_b.op_index,
-                    dest,
-                ) {
+                if let Some(found) =
+                    role_sink_call(&facts.blocks, &call_b.block, call_b.op_index, dest)
+                {
                     sink_found = Some(found);
                     break;
                 }
@@ -1520,7 +1525,10 @@ fn rule_trust_002(
                 line: facts.function.position.line,
                 column: facts.function.position.column,
             });
-            let second_position = call_b.position.clone().unwrap_or_else(|| first_position.clone());
+            let second_position = call_b
+                .position
+                .clone()
+                .unwrap_or_else(|| first_position.clone());
             let mut flow = vec![
                 MemorySafetyFlowStep {
                     file: first_position.filename.clone(),
@@ -1619,28 +1627,33 @@ fn rule_trust_003(
         // The requiresUtf8 role sits on the from_utf8_unchecked entries;
         // find a call whose first argument the untrusted result feeds.
         let mut sink: Option<(&BreaksOp, Option<&Position>, &str)> = None;
-        forward_walk(&facts.blocks, &call.block, call.op_index, |block, from_op| {
-            let in_start = block.label == call.block;
-            for op in &block.breaks_ops {
-                let after = !in_start || op.op_index >= from_op;
-                if !after {
-                    continue;
+        forward_walk(
+            &facts.blocks,
+            &call.block,
+            call.op_index,
+            |block, from_op| {
+                let in_start = block.label == call.block;
+                for op in &block.breaks_ops {
+                    let after = !in_start || op.op_index >= from_op;
+                    if !after {
+                        continue;
+                    }
+                    let is_utf8_sink = op.api.contains("from_utf8_unchecked");
+                    if !is_utf8_sink {
+                        continue;
+                    }
+                    let arg = op.bounded_arg.as_deref().or(op.place.as_deref());
+                    let feeds = arg.is_some_and(|arg| {
+                        arg == dest || value_feeds(&facts.blocks, block, arg, dest)
+                    });
+                    if feeds {
+                        sink = Some((op, op.position.as_ref(), block.label.as_str()));
+                        return false;
+                    }
                 }
-                let is_utf8_sink = op.api.contains("from_utf8_unchecked");
-                if !is_utf8_sink {
-                    continue;
-                }
-                let arg = op.bounded_arg.as_deref().or(op.place.as_deref());
-                let feeds = arg.is_some_and(|arg| {
-                    arg == dest || value_feeds(&facts.blocks, block, arg, dest)
-                });
-                if feeds {
-                    sink = Some((op, op.position.as_ref(), block.label.as_str()));
-                    return false;
-                }
-            }
-            true
-        });
+                true
+            },
+        );
         let Some((sink_op, sink_position, sink_block)) = sink else {
             continue;
         };
@@ -1721,8 +1734,8 @@ fn rule_sys_001(
                 continue;
             }
             let guard_live = facts.read_guards.iter().any(|(created, killed)| {
-                let created_before = block_reaches(&facts.blocks, created, &block.label)
-                    || created == &block.label;
+                let created_before =
+                    block_reaches(&facts.blocks, created, &block.label) || created == &block.label;
                 let killed_after = killed
                     .as_ref()
                     .map(|killed| block_reaches(&facts.blocks, &block.label, killed))
@@ -1858,7 +1871,10 @@ fn rule_sys_003(
     }
     let closure_reachable = facts.function.kind == "closure"
         || facts.function.qualified_name.contains("closure")
-        || facts.callees.iter().any(|callee| callee.contains("closure"));
+        || facts
+            .callees
+            .iter()
+            .any(|callee| callee.contains("closure"));
     if !closure_reachable {
         return;
     }
@@ -1898,7 +1914,6 @@ fn rule_sys_003(
 fn is_release_call(api: &str) -> bool {
     api == "libc-munmap" || api == "libc-sigaltstack"
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -2010,7 +2025,7 @@ mod tests {
         }
     }
 
-    fn run_on<'a>(functions: &'a [MirFunction]) -> Vec<MemorySafetyFinding> {
+    fn run_on(functions: &[MirFunction]) -> Vec<MemorySafetyFinding> {
         let inventory = MemoryApiInventory::builtin();
         let registry = MemorySafetyRuleRegistry::builtin();
         memory_safety_run_findings(functions, &inventory, &registry)
@@ -2034,9 +2049,23 @@ mod tests {
             vec![block(
                 "bb0",
                 vec![
-                    call_op("t0", "AsStrLike::as_str", &["pick"], "trait-static", Some("T"), 10),
+                    call_op(
+                        "t0",
+                        "AsStrLike::as_str",
+                        &["pick"],
+                        "trait-static",
+                        Some("T"),
+                        10,
+                    ),
                     call_op("len", "str::len", &["t0"], "static", Some("str"), 11),
-                    call_op("t1", "core::ptr::add", &["bytes", "len"], "static", Some("*const u8"), 12),
+                    call_op(
+                        "t1",
+                        "core::ptr::add",
+                        &["bytes", "len"],
+                        "static",
+                        Some("*const u8"),
+                        12,
+                    ),
                 ],
             )],
         );
@@ -2063,7 +2092,14 @@ mod tests {
                 MirBlock {
                     label: "bb0".to_string(),
                     ops: vec![
-                        call_op("t0", "AsStrLike::as_str", &["pick"], "trait-static", Some("T"), 20),
+                        call_op(
+                            "t0",
+                            "AsStrLike::as_str",
+                            &["pick"],
+                            "trait-static",
+                            Some("T"),
+                            20,
+                        ),
                         call_op("len", "str::len", &["t0"], "static", Some("str"), 21),
                         MirOp::Assign(AssignAction {
                             dest: local_place("cmp"),
@@ -2105,7 +2141,9 @@ mod tests {
         f.type_params = vec!["T".to_string()];
         let findings = run_on(&[f]);
         assert!(
-            findings.iter().all(|finding| finding.rule_id != "RUSI-MS-TRUST-001"),
+            findings
+                .iter()
+                .all(|finding| finding.rule_id != "RUSI-MS-TRUST-001"),
             "the guarded read must stay silent: {findings:?}"
         );
     }
@@ -2119,7 +2157,14 @@ mod tests {
                 MirBlock {
                     label: "bb0".to_string(),
                     ops: vec![
-                        call_op("r0", "Vec::set_len", &["v", "new_len"], "static", Some("Vec<u8>"), 30),
+                        call_op(
+                            "r0",
+                            "Vec::set_len",
+                            &["v", "new_len"],
+                            "static",
+                            Some("Vec<u8>"),
+                            30,
+                        ),
                         call_op("r1", "user_clone", &["element"], "static", None, 31),
                     ],
                     successors: vec!["bb1".to_string()],
@@ -2184,7 +2229,14 @@ mod tests {
             vec![MirBlock {
                 label: "bb0".to_string(),
                 ops: vec![{
-                    let mut op = call_op("r0", "Vec::set_len", &["v", "zero"], "static", Some("Vec<u8>"), 50);
+                    let mut op = call_op(
+                        "r0",
+                        "Vec::set_len",
+                        &["v", "zero"],
+                        "static",
+                        Some("Vec<u8>"),
+                        50,
+                    );
                     if let MirOp::Call(call) = &mut op {
                         call.args[1].constant_display = Some("0usize".to_string());
                     }
@@ -2234,10 +2286,7 @@ mod tests {
                             dest: local_place("packed"),
                             sources: Vec::new(),
                             alias: None,
-                            field_sources: vec![(
-                                local_place("packed.slot"),
-                                Vec::new(),
-                            )],
+                            field_sources: vec![(local_place("packed.slot"), Vec::new())],
                             binop: None,
                             dest_type: Some("test::Holder".to_string()),
                             dest_needs_drop: true,
@@ -2317,10 +2366,7 @@ mod tests {
                         dest: local_place("packed"),
                         sources: Vec::new(),
                         alias: None,
-                        field_sources: vec![(
-                        local_place("packed.slot"),
-                        Vec::new(),
-                    )],
+                        field_sources: vec![(local_place("packed.slot"), Vec::new())],
                         binop: None,
                         dest_type: Some("test::Holder".to_string()),
                         dest_needs_drop: true,
@@ -2361,7 +2407,9 @@ mod tests {
         filler.type_params = Vec::new();
         let findings = run_on(&[drop_body, filled, filler]);
         assert!(
-            findings.iter().all(|finding| finding.rule_id != "RUSI-MS-PANIC-002"),
+            findings
+                .iter()
+                .all(|finding| finding.rule_id != "RUSI-MS-PANIC-002"),
             "the filled slot closes the window: {findings:?}"
         );
     }
@@ -2373,7 +2421,14 @@ mod tests {
             vec![MirBlock {
                 label: "bb0".to_string(),
                 ops: vec![
-                    call_op("t0", "AsStrLike::as_str", &["pick"], "trait-static", Some("T"), 60),
+                    call_op(
+                        "t0",
+                        "AsStrLike::as_str",
+                        &["pick"],
+                        "trait-static",
+                        Some("T"),
+                        60,
+                    ),
                     call_op("bytes", "slice::to_vec", &["t0"], "static", None, 61),
                     call_op(
                         "text",
@@ -2415,7 +2470,14 @@ mod tests {
                         }
                         op
                     },
-                    call_op("done", "libc::setenv", &["name", "value"], "static", None, 71),
+                    call_op(
+                        "done",
+                        "libc::setenv",
+                        &["name", "value"],
+                        "static",
+                        None,
+                        71,
+                    ),
                 ],
                 successors: Vec::new(),
                 returns: true,
@@ -2440,7 +2502,14 @@ mod tests {
             "cleanup_exit",
             vec![MirBlock {
                 label: "bb0".to_string(),
-                ops: vec![call_op("r", "std::process::exit", &["code"], "static", None, 80)],
+                ops: vec![call_op(
+                    "r",
+                    "std::process::exit",
+                    &["code"],
+                    "static",
+                    None,
+                    80,
+                )],
                 successors: Vec::new(),
                 returns: false,
                 unwind_targets: Vec::new(),
@@ -2491,6 +2560,9 @@ mod tests {
             is_trait_definition: false,
         };
         let findings = run(&[], &[bounded], &inventory, &registry, false).findings;
-        assert!(findings.is_empty(), "the bounded impl stays silent: {findings:?}");
+        assert!(
+            findings.is_empty(),
+            "the bounded impl stays silent: {findings:?}"
+        );
     }
 }

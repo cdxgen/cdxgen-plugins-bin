@@ -56,7 +56,12 @@ impl MemorySafetyFinding {
     /// the SHA-256 of the rule id, the canonical function, the relative file
     /// and the sorted, lowercased API names of the flow. No line numbers go
     /// in, so a finding survives unrelated edits and can be baselined.
-    pub fn fingerprint(rule_id: &str, function: &str, file: &str, flow: &[MemorySafetyFlowStep]) -> String {
+    pub fn fingerprint(
+        rule_id: &str,
+        function: &str,
+        file: &str,
+        flow: &[MemorySafetyFlowStep],
+    ) -> String {
         let mut apis: Vec<String> = flow.iter().map(|step| step.note.to_lowercase()).collect();
         apis.sort();
         apis.dedup();
@@ -73,7 +78,10 @@ impl MemorySafetyFinding {
     /// The stable identity two findings deduplicate on: the site and the
     /// rule, the plan's dedup key.
     pub fn dedup_key(&self) -> String {
-        format!("{}#{}:{}#{}", self.rule_id, self.file, self.line, self.column)
+        format!(
+            "{}#{}:{}#{}",
+            self.rule_id, self.file, self.line, self.column
+        )
     }
 }
 
@@ -150,6 +158,7 @@ impl MemorySafetyRuleRegistry {
     /// template with `{api}` and `{function}` filled, and the fingerprint.
     /// The caller supplies the confidence, because evidence may raise or
     /// lower it.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_finding(
         &self,
         rule_id: &str,
@@ -253,8 +262,8 @@ impl MemoryApiInventory {
     /// Apply a config document given as text.
     pub fn with_config(content: &str) -> Result<Self, String> {
         let mut merged = Self::builtin();
-        let overrides: MemoryApiInventory = serde_json::from_str(content)
-            .map_err(|error| format!("memory API config: {error}"))?;
+        let overrides: MemoryApiInventory =
+            serde_json::from_str(content).map_err(|error| format!("memory API config: {error}"))?;
         for entry in overrides.apis {
             if let Some(existing) = merged.apis.iter_mut().find(|api| api.name == entry.name) {
                 *existing = entry;
@@ -271,7 +280,11 @@ impl MemoryApiInventory {
     /// no entry with a longer path matched, so `core::ptr::read` wins over
     /// a hypothetical `read` entry. `receiver` is the receiver type the
     /// backend printed, for the entries that need it.
-    pub fn match_call<'a>(&'a self, callee: &str, receiver: Option<&str>) -> Option<&'a MemoryApiEntry> {
+    pub fn match_call<'a>(
+        &'a self,
+        callee: &str,
+        receiver: Option<&str>,
+    ) -> Option<&'a MemoryApiEntry> {
         let callee_trimmed = callee.trim_start_matches(':');
         let last_segment = callee_trimmed.rsplit("::").next().unwrap_or(callee_trimmed);
         let mut best: Option<&MemoryApiEntry> = None;
@@ -281,18 +294,17 @@ impl MemoryApiInventory {
             } else {
                 // A bare name matches the callee's last segment, the way a
                 // method call or a short function import spells it.
-                last_segment == entry.path
-                    || callee_trimmed.ends_with(&format!("::{}", entry.path))
+                last_segment == entry.path || callee_trimmed.ends_with(&format!("::{}", entry.path))
             };
             if !matched {
                 continue;
             }
             // A receiver constraint only ever narrows: when the backend
             // could not print a receiver type, the path match stands.
-            if let (Some(contains), Some(receiver)) = (&entry.receiver_contains, receiver) {
-                if !receiver.contains(contains.as_str()) {
-                    continue;
-                }
+            if let (Some(contains), Some(receiver)) = (&entry.receiver_contains, receiver)
+                && !receiver.contains(contains.as_str())
+            {
+                continue;
             }
             // Prefer the longest matching path: `core::ptr::read` over a
             // bare `read`, `String::from_utf8_unchecked` over
@@ -331,7 +343,7 @@ pub fn sarif_document(
         "medium" => 2,
         _ => 1,
     };
-    let floor = min_confidence.map(|value| rank(value)).unwrap_or(0);
+    let floor = min_confidence.map_or(0, rank);
     let findings: Vec<&MemorySafetyFinding> = findings
         .iter()
         .filter(|finding| rank(&finding.confidence) >= floor)
@@ -467,15 +479,21 @@ mod tests {
         // A bare method name matches on the callee's last segment, with or
         // without a receiver type to narrow it.
         assert!(inventory.match_call("set_len", Some("Vec<u8>")).is_some());
-        let bare = inventory.match_call("set_len", None).expect("bare names match");
+        let bare = inventory
+            .match_call("set_len", None)
+            .expect("bare names match");
         assert_eq!(bare.name, "vec-set-len");
         // A receiver constraint narrows when the receiver is known.
-        assert!(inventory
-            .match_call("assume_init", Some("core::mem::MaybeUninit<u8>"))
-            .is_some());
-        assert!(inventory
-            .match_call("assume_init", Some("alloc::vec::Vec<u8>"))
-            .is_none());
+        assert!(
+            inventory
+                .match_call("assume_init", Some("core::mem::MaybeUninit<u8>"))
+                .is_some()
+        );
+        assert!(
+            inventory
+                .match_call("assume_init", Some("alloc::vec::Vec<u8>"))
+                .is_none()
+        );
         // The longer path wins over a shorter one.
         let forget = inventory.match_call("core::mem::forget", None).unwrap();
         assert_eq!(forget.name, "mem-forget");
@@ -487,7 +505,11 @@ mod tests {
             r#"{"version":1,"apis":[{"name":"vec-set-len","path":"set_len","receiverContains":"Vec","roles":{"len":2},"restores":"len"}]}"#,
         )
         .expect("config parses");
-        let entry = merged.apis.iter().find(|api| api.name == "vec-set-len").unwrap();
+        let entry = merged
+            .apis
+            .iter()
+            .find(|api| api.name == "vec-set-len")
+            .unwrap();
         assert_eq!(entry.breaks, None);
         assert_eq!(entry.restores.as_deref(), Some("len"));
         let error = MemoryApiInventory::with_config("not json").unwrap_err();
@@ -514,8 +536,12 @@ mod tests {
                 note: "get_unchecked".into(),
             },
         ];
-        let fingerprint =
-            MemorySafetyFinding::fingerprint("RUSI-MS-TRUST-001", "find_byte", "src/find.rs", &flow);
+        let fingerprint = MemorySafetyFinding::fingerprint(
+            "RUSI-MS-TRUST-001",
+            "find_byte",
+            "src/find.rs",
+            &flow,
+        );
         assert_eq!(fingerprint, "476f38d3ab67ca38");
     }
 
@@ -538,20 +564,31 @@ mod tests {
             .filter(|rule| rule["tool"] == "rusi")
             .collect();
         let mut actual: Vec<&MemorySafetyRule> = ours.rules.iter().collect();
-        let key = |rule: &serde_json::Value| rule["id"].as_str().unwrap_or("").to_string();
-        expected.sort_by(|a, b| key(a).cmp(&key(b)));
+        // The expected side is a Vec<&Value>, so the key closure reads
+        // through two references.
+        let key = |rule: &&serde_json::Value| rule["id"].as_str().unwrap_or("").to_string();
+        expected.sort_by_key(key);
         actual.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(actual.len(), expected.len(), "rule count drift");
         for (ours, theirs) in actual.iter().zip(expected.iter()) {
             assert_eq!(ours.id, theirs["id"], "rule order drift");
             assert_eq!(
-                serde_json::json!(ours.cwes), theirs["cwes"],
+                serde_json::json!(ours.cwes),
+                theirs["cwes"],
                 "cwe drift for {}",
                 ours.id
             );
             assert_eq!(ours.kind, theirs["kind"], "kind drift for {}", ours.id);
-            assert_eq!(ours.severity, theirs["severity"], "severity drift for {}", ours.id);
-            assert_eq!(ours.confidence, theirs["confidence"], "confidence drift for {}", ours.id);
+            assert_eq!(
+                ours.severity, theirs["severity"],
+                "severity drift for {}",
+                ours.id
+            );
+            assert_eq!(
+                ours.confidence, theirs["confidence"],
+                "confidence drift for {}",
+                ours.id
+            );
             assert_eq!(
                 ours.message, theirs["message"],
                 "message drift for {}",
@@ -608,7 +645,13 @@ mod tests {
             result["partialFingerprints"]["memorySafetyFinding/v1"],
             "476f38d3ab67ca38"
         );
-        assert_eq!(result["codeFlows"][0]["threadFlows"][0]["locations"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            result["codeFlows"][0]["threadFlows"][0]["locations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         let rule = &document["runs"][0]["tool"]["driver"]["rules"][0];
         assert_eq!(rule["defaultConfiguration"]["level"], "error");
         // The message names the API and the function and nothing else.

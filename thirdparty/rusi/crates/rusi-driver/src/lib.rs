@@ -754,10 +754,9 @@ fn capture_command_output(binary: &str, args: &[&str]) -> String {
             let home = std::env::var_os("CARGO_HOME")
                 .map(std::path::PathBuf::from)
                 .or_else(|| {
-                    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-                        .map(|home| {
-                            std::path::PathBuf::from(home).join(".cargo")
-                        })
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|home| std::path::PathBuf::from(home).join(".cargo"))
                 });
             match home {
                 Some(dir) => Command::new(dir.join("bin").join(binary))
