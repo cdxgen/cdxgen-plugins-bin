@@ -33,7 +33,7 @@ type MiddlewareFunc func(next HandlerFunc) HandlerFunc
 
 type Group struct{}
 
-func (g *Group) GET(path string, h HandlerFunc, middleware ...MiddlewareFunc) {}
+func (g *Group) GET(path string, h HandlerFunc, middleware ...MiddlewareFunc)  {}
 func (g *Group) POST(path string, h HandlerFunc, middleware ...MiddlewareFunc) {}
 
 // IPExtractorFunc is the extractor an Echo instance uses to resolve the

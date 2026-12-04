@@ -90,6 +90,8 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 			return runBench(args[1:], stdout, stderr)
 		case "golden":
 			return runGolden(args[1:], stdout, stderr)
+		case "vet-compare":
+			return runVetCompare(args[1:], stdout, stderr)
 		case "analyze":
 			args = args[1:]
 		}
@@ -276,12 +278,16 @@ func printUsage(w io.Writer) {
   golem analyze [options]
   golem bench [options]
   golem golden [options]
+  golem vet-compare [options]
   golem version
 
 Commands:
   analyze   Run static analysis on a Go project
   bench     Measure the annotated corpus and pinned upstream fixtures
   golden    Generate or verify report digests for the golden fixtures
+  vet-compare
+            Compare golem's memory-safety findings with go vet's analyzers
+            over the corpus and write testdata/arms/
 
 Exit codes: 0 success; 1 expectations failed (bench/golden gates);
   2 usage error; 3 runtime error.
@@ -344,5 +350,13 @@ bench Options:
 golden Options:
   --manifest, --corpus, --tier, --only, --cache-dir as above
   --dir <dir>              Golden digest directory (default: testdata/golden)
-  --update                 Write digests instead of comparing them`)
+  --update                 Write digests instead of comparing them
+
+vet-compare Options:
+  --corpus <dir>           Corpus root (default: testdata/corpus)
+  --out-dir <dir>          Directory for vet-comparison.json and
+                           vet-comparison.md (default: testdata/arms)
+  --all                    Compare every corpus case; the default selects the
+                           cases whose annotations expect findings
+  --only <names>           Comma-separated case names`)
 }
