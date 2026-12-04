@@ -1,0 +1,67 @@
+thirdparty/kosi/goldens/memsafe-ffm-endpoint.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-unsafe-security.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-unsafe-deps.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-buf-exported.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-buf-security.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-jna-endpoint.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-unsafe-resolved.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-kn-security.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-kn-resolved.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-jna-exported.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-jna-resolved.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-buf-resolved.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-ffm-resolved.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-ffm-deps.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-kn-endpoint.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-ffm-security.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-unsafe-exported.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-jna-security.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-ffm-exported.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-buf-deps.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-kn-deps.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-jna-deps.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-buf-endpoint.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-kn-exported.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+thirdparty/kosi/goldens/memsafe-unsafe-endpoint.json
+  s_ac19dcb21377e7::t_4171b17df61614 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e16b227fbb8758fbe573d0a48a7ac26dd37b5178",
+  "prompts": {},
+  "sessions": {
+    "s_ac19dcb21377e7": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_ebca1e6f-7b7d-4c78-a059-aef386c22eaf",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
