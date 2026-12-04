@@ -1,0 +1,28 @@
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  s_4910429060b3cc::t_a3f450d43233ca 810-818
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/wrapper_main.rs
+  s_4910429060b3cc::t_be906fa0642744 1-28
+thirdparty/rusi/crates/rusi-rustc-wrapper/build.rs
+  s_4910429060b3cc::t_9ba87f1c1f537c 143-146,157
+  s_4910429060b3cc::t_e8d4cab85dde0e 124-127
+thirdparty/rusi/README.md
+  s_4910429060b3cc::t_646bdf0e321cb5 147
+thirdparty/rusi/crates/rusi-rustc-wrapper/Cargo.toml
+  s_4910429060b3cc::t_b4999f16165fa7 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "21e8626006f68eab8a3786c93e0c0d5e87054757",
+  "prompts": {},
+  "sessions": {
+    "s_4910429060b3cc": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-75b6e98b-86ac-4014-bd40-c74bc43921d2-actor_1_2",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
