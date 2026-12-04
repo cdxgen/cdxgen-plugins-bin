@@ -113,6 +113,11 @@ export function resolveCheckout(entry, root) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     runGit(dir, ["init", "--quiet"]);
+    // Keep the checkout build deterministic: git's background maintenance
+    // would otherwise keep writing into the checkout after the fetch
+    // returns, behind this run's back.
+    runGit(dir, ["config", "gc.auto", "0"]);
+    runGit(dir, ["config", "gc.autoDetach", "false"]);
     runGit(dir, ["remote", "add", "origin", entry.repository]);
     let fetched;
     try {

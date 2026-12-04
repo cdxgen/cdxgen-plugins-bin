@@ -423,6 +423,25 @@ describe("the advisory corpus arm", () => {
     return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
   }
 
+  /** Remove a fixture directory. One attempt can fail with ENOTEMPTY on
+   * macOS when the desktop environment drops a .DS_Store into the tree, or
+   * when git's background maintenance is still writing, between rmSync
+   * listing the children and removing the parent; retry briefly rather
+   * than fail the gate on an outside writer. */
+  function removeFixture(dir) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        return;
+      } catch (err) {
+        if (attempt > 5 || !["ENOTEMPTY", "EBUSY", "EPERM"].includes(err.code)) {
+          throw err;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * attempt);
+      }
+    }
+  }
+
   /** Create a throwaway git repository holding one vulnerable commit and
    * one fix commit of real Rust lines, so the advisory arm's tests run
    * without a network. The kind picks the fix shape: "removal" replaces the
@@ -434,6 +453,10 @@ describe("the advisory corpus arm", () => {
     runGit(repo, ["init", "--quiet"]);
     runGit(repo, ["config", "user.email", "corpus@example.com"]);
     runGit(repo, ["config", "user.name", "Corpus Fixture"]);
+    // Same reason as in the generator: no background maintenance writing
+    // into the fixture after the commits land.
+    runGit(repo, ["config", "gc.auto", "0"]);
+    runGit(repo, ["config", "gc.autoDetach", "false"]);
     const vulnerable = [
       "pub fn find(v: &[u8], i: usize) -> u8 {",
       "    unsafe { *v.get_unchecked(i) }",
@@ -567,7 +590,7 @@ describe("the advisory corpus arm", () => {
         { file: "src/lib.rs", line: 2, advisory: "TEST-2024-0001" },
       ]);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
@@ -597,7 +620,7 @@ describe("the advisory corpus arm", () => {
         { file: "src/lib.rs", line: 6, advisory: "TEST-2024-0002" },
       ]);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
@@ -630,7 +653,7 @@ describe("the advisory corpus arm", () => {
       assert.equal(result.negativeControlHits, 1);
       assert.ok(evaluateGates(result, 1, 1).length > 0);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
@@ -665,7 +688,7 @@ describe("the advisory corpus arm", () => {
         "the CLI names the advisory and the unresolvable commit",
       );
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
@@ -691,7 +714,7 @@ describe("the advisory corpus arm", () => {
         broken.failures.some((f) => f.includes("no negative controls")),
       );
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
@@ -713,7 +736,7 @@ describe("the advisory corpus arm", () => {
       );
       assert.equal(advisoryMain(["--self-check", doctoredPath]), 1);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeFixture(fixture.dir);
     }
   });
 
