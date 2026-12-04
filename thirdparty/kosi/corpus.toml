@@ -27,7 +27,12 @@
 # negative-control arm may carry. The jdk-foreign arm pins 0: a
 # HIGH-confidence finding on clean-by-construction upstream sources is a
 # false-positive candidate, named by rule id and file in the bench failures
-# (modules/kosi-corpus NegativeControlGate). Absent = ungated.
+# (modules/kosi-corpus NegativeControlGate). Only HIGH counts: FFM-001
+# reports at medium confidence and FFM-002 at low, so the gate cannot see a
+# false positive from either. The ceiling is read from the RESOLVED slot
+# only. A gated row also fails when the run lowered no functions, or too few
+# against the callables parsed, because a ceiling of zero over unanalysed
+# sources measures nothing. Absent = ungated.
 
 [[fixtures]]
 slug = "nio-path-sinks"
@@ -1870,10 +1875,15 @@ tolerated_resolution_errors = []
 # `./gradlew jdkForeign`). No tolerated_resolution_errors, by the repo-tier
 # rule above: JDK sources under a partial classpath resolve legitimately
 # imperfectly, and gating those classes would ratchet the JDK's own
-# typechecking, not kosi. max_high_findings = 0 is the arm's assertion and
-# issue 187's done-when: the arm fails the run the moment a HIGH-confidence
-# memory-safety finding appears on these sources, naming the rule id and
-# file as a false-positive candidate.
+# typechecking, not kosi.
+#
+# KNOWN GAP: this arm fails today, by design. The memory-safety rules read
+# lowered KIR functions, and Java declarations never enter the KIR: the
+# pinned tree is 134 .java files and no .kt files, so nothing is lowered and
+# no rule can fire. The row fails on the zero-lowered-functions guard rather
+# than report a clean zero. The arm needs Java body lowering, or a Kotlin
+# negative-control corpus of correct FFM usage; a classpath does not help.
+# Until then max_high_findings = 0 asserts nothing about the JDK sources.
 
 [[fixtures]]
 slug = "jdk-foreign"
