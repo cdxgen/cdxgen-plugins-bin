@@ -4,6 +4,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
+ * The confidence ladder, loudest first: a finding is "at or above" a level
+ * when its confidence sits at the same index or a lower one (an earlier
+ * entry). Every reader ([CorpusEntry.minGatedConfidence], the
+ * negative-control gate) validates against this one list, so a level added
+ * to the schema has one place to land.
+ */
+val CONFIDENCE_LEVELS: List<String> = listOf("high", "medium", "low")
+
+/**
  * Minimal parser for corpus.toml — the subset of TOML the corpus uses:
  * `[[fixtures]]` array tables plus `key = "string"` / `key = [...]` string
  * arrays. No TOML library (the dependency allowlist is closed). Entry order
@@ -42,13 +51,26 @@ data class CorpusEntry(
      * whose sources are clean by construction and belong to upstream, so no
      * `kosi:want-not` annotation can be written into them. The jdk-foreign
      * arm (tier `jdk`, fetched by scripts/fetch-jdk-foreign.sh) pins 0: any
-     * HIGH-confidence memory-safety finding on the JDK foreign tests fails
-     * the row and names the rule id and file as a false-positive candidate
-     * (the enforcement is [NegativeControlGate], read by the bench runner).
-     * NULL = ungated, the shape of every tier where findings are EXPECTED
-     * (vuln, repos) rather than asserted absent.
+     * memory-safety finding at or above the gated confidence (see
+     * [minGatedConfidence]) on the JDK foreign tests fails the row and names
+     * the rule id and file as a false-positive candidate (the enforcement is
+     * [NegativeControlGate], read by the bench runner). NULL = ungated, the
+     * shape of every tier where findings are EXPECTED (vuln, repos) rather
+     * than asserted absent.
      */
     val maxHighFindings: Int? = null,
+    /**
+     * The LOWEST confidence [maxHighFindings] counts, one of high, medium,
+     * low, HIGH by default. The rule's own confidence decides: the FFM rules
+     * report FFM-001 at medium and FFM-002 at low, so the default high kept
+     * the jdk-foreign arm blind to a false positive from exactly the rules
+     * the arm is the negative control FOR. The arm pins medium, which puts
+     * FFM-001 and FFM-002 both inside the ceiling and leaves nothing below
+     * it; an arm guarding against a HIGH-confidence rule alone stays on the
+     * default. Wider means louder: a wider gate reports more candidates, so
+     * the value belongs to the arm's declaration, not to a global switch.
+     */
+    val minGatedConfidence: String = "high",
     /**
      * A per-entry override of `--deps-max-classes` for the deps slot.
      * AndroGoat's TRANSITIVE-warmed classpath (161 coordinates of AndroidX)
@@ -89,6 +111,12 @@ data class CorpusEntry(
         }
         if (maxHighFindings != null && maxHighFindings < 0) {
             throw IllegalArgumentException("corpus.toml entry $slug: max_high_findings must not be negative")
+        }
+        if (minGatedConfidence !in CONFIDENCE_LEVELS) {
+            throw IllegalArgumentException(
+                "corpus.toml entry $slug: min_gated_confidence must be one of " +
+                    CONFIDENCE_LEVELS.joinToString(", ") + ", got '$minGatedConfidence'",
+            )
         }
     }
 }
@@ -213,6 +241,7 @@ data class CorpusManifest(
                 classpathFile = str("classpath_file"),
                 minFindings = int("min_findings"),
                 maxHighFindings = int("max_high_findings"),
+                minGatedConfidence = str("min_gated_confidence") ?: "high",
                 depsMaxClasses = int("deps_max_classes"),
                 // NOT the `list()` helper: that coerces an absent key to
                 // emptyList, collapsing "ungated" into "declared clean" —

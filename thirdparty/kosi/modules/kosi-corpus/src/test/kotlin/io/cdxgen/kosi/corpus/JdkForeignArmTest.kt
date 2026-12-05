@@ -67,6 +67,9 @@ class JdkForeignArmManifestTest {
         assertTrue("memory-safety" in entry.capabilities, "the arm exists for the memory-safety negative control")
         assertTrue("ffm" in entry.capabilities, "the tree is the FFM rules' negative control")
         assertEquals(0, entry.maxHighFindings, "the arm's assertion is max_high_findings = 0")
+        // The widening that makes the assertion mean something: the rules
+        // the arm polices report below HIGH, so the gate must count medium.
+        assertEquals("medium", entry.minGatedConfidence, "the arm gates FFM's medium, not the HIGH default")
     }
 
     /**
@@ -133,6 +136,41 @@ class MaxHighFindingsManifestTest {
 }
 
 /**
+ * `min_gated_confidence` parses next to `max_high_findings`, defaults to
+ * HIGH, and rejects a level off the ladder: the widening that lets an arm
+ * count findings its rules actually report must not accept a typo as a
+ * level.
+ */
+class MinGatedConfidenceManifestTest {
+
+    private fun parse(confidenceEntry: String): CorpusEntry =
+        CorpusManifest.parse(
+            """
+            [[fixtures]]
+            slug = "jdk-foreign"
+            tier = "jdk"
+            repo = "https://github.com/openjdk/jdk"
+            sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
+            max_high_findings = 0
+            $confidenceEntry
+            """.trimIndent(),
+        ).entries.single()
+
+    @Test
+    fun theLadderLevelsParse() {
+        assertEquals("high", parse("").minGatedConfidence, "absent parses as the HIGH default")
+        assertEquals("medium", parse("min_gated_confidence = \"medium\"").minGatedConfidence)
+        assertEquals("low", parse("min_gated_confidence = \"low\"").minGatedConfidence)
+    }
+
+    @Test
+    fun aLevelOffTheLadderFails() {
+        val ex = assertFailsWith<IllegalArgumentException> { parse("min_gated_confidence = \"critical\"") }
+        assertTrue(ex.message!!.contains("min_gated_confidence"), ex.message)
+    }
+}
+
+/**
  * The negative-control gate's logic. The finding fixture carries the fields
  * the rendered violation names, so every test asserts on what a gate
  * failure would actually print.
@@ -183,7 +221,28 @@ class NegativeControlGateTest {
             ),
             0,
         )
-        assertEquals(emptyList(), violations, "the gate counts HIGH confidence only")
+        assertEquals(emptyList(), violations, "the default gate counts HIGH confidence only")
+    }
+
+    @Test
+    fun theGatedConfidenceIsAnArgumentAndMediumPullsTheFfmRulesIn() {
+        val findings = listOf(
+            finding("KOSI-MS-FFM-001", "medium", "a.java", 1),
+            finding("KOSI-MS-FFM-002", "low", "b.java", 2),
+        )
+        // The jdk-foreign arm's widening: medium puts FFM-001 inside the
+        // ceiling and leaves FFM-002 below it.
+        val medium = NegativeControlGate.violations(findings, 0, "medium")
+        assertEquals(1, medium.size, "$medium")
+        assertTrue("KOSI-MS-FFM-001" in medium.single() && "MEDIUM-confidence" in medium.single(), medium.single())
+        // The widest gate counts the ladder's floor too.
+        val low = NegativeControlGate.violations(findings, 0, "low")
+        assertEquals(2, low.size, "$low")
+        assertTrue("LOW-confidence" in low[1], low[1])
+        // A level off the ladder is a usage error, not a silent default.
+        assertFailsWith<IllegalArgumentException> {
+            NegativeControlGate.violations(findings, 0, "critical")
+        }
     }
 
     @Test

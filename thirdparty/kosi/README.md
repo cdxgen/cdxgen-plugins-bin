@@ -316,16 +316,17 @@ reporting a clean zero. A tree of declarations without bodies (interfaces and
 abstract classes) fails the same way, because a ceiling over declarations
 asserts nothing about behavior.
 
-The entry asserts `max_high_findings = 0`, and the gate counts
-HIGH-confidence findings only. FFM-001 reports at medium confidence and
-FFM-002 at low, so a false positive from either FFM rule cannot trip the gate
-even once the arm lowers code; only a HIGH finding from another memory-safety
-rule (for example KOSI-MS-UNSAFE-002) can. That threshold follows the literal
-wording of issue 187's done-when and is a maintainer decision; widening it to
-medium would be a change to `NegativeControlGate.GATED_CONFIDENCE`. The
-ceiling applies to every slot that runs the resolved backend (default,
-exported and deps), so a tier that runs several slots does not fail its
-syntax slots for findings those slots cannot produce.
+The entry asserts `max_high_findings = 0` with `min_gated_confidence = "medium"`:
+the gate counts every finding at or above the declared confidence, and the
+arm's medium pulls both FFM rules inside the ceiling. The gate's default
+stays HIGH, which is blind to exactly the rules this arm polices (FFM-001
+reports at medium, FFM-002 at low), so the confidence belongs to the arm's
+declaration: an entry guarding against a HIGH-confidence rule alone (for
+example KOSI-MS-UNSAFE-002) keeps the default, and widening is a reviewed
+line in corpus.toml, never a silent global. The ceiling applies to every
+slot that runs the resolved backend (default, exported and deps), so a tier
+that runs several slots does not fail its syntax slots for findings those
+slots cannot produce.
 
 The corpus is a two-way ratchet: a regressed expectation fails the build and
 a `known-fail` that starts passing fails the build (XPASS). Scoped markers

@@ -23,31 +23,47 @@ import io.cdxgen.kosi.schema.MemorySafetyFinding
 object NegativeControlGate {
 
     /**
-     * The confidence level the gate counts. Only HIGH counts, which follows
-     * the literal wording of issue 187's done-when: the FFM rules report
-     * FFM-001 at medium confidence and FFM-002 at low, so a false positive
-     * from either cannot trip this gate. Counting medium would be a
-     * maintainer decision.
+     * The confidence level the gate counts BY DEFAULT. An entry widens the
+     * gate with `min_gated_confidence` (the manifest field), because the
+     * default is blind to exactly the rules an arm may exist to police: the
+     * FFM rules report FFM-001 at medium and FFM-002 at low, so a ceiling at
+     * HIGH never sees a false positive from either. The jdk-foreign arm pins
+     * medium; the default stays high so widening is an arm's declaration,
+     * never a silent global.
      */
     const val GATED_CONFIDENCE = "high"
 
     /**
-     * The violation lines for HIGH-confidence findings when their count is
-     * past [maxHigh] (the entry's declared ceiling; the jdk-foreign arm pins
-     * 0). Every HIGH finding is listed once the ceiling is exceeded, because
-     * which of them is the false positive is not knowable from the count.
-     * Sorted by the finding comparator so the lines are stable across runs.
-     * Empty when the arm is within its ceiling, which is the pass condition.
+     * The violation lines for findings at or above [minConfidence] (one of
+     * [CONFIDENCE_LEVELS]) when their count is past [maxHigh] (the entry's
+     * declared ceiling; the jdk-foreign arm pins 0). Every counted finding
+     * is listed once the ceiling is exceeded, because which of them is the
+     * false positive is not knowable from the count. Sorted by the finding
+     * comparator so the lines are stable across runs. Empty when the arm is
+     * within its ceiling, which is the pass condition.
      */
-    fun violations(findings: List<MemorySafetyFinding>, maxHigh: Int): List<String> {
+    fun violations(
+        findings: List<MemorySafetyFinding>,
+        maxHigh: Int,
+        minConfidence: String = GATED_CONFIDENCE,
+    ): List<String> {
         require(maxHigh >= 0) { "max_high_findings must not be negative" }
-        val high = findings
-            .filter { it.confidence == GATED_CONFIDENCE }
+        val gate = CONFIDENCE_LEVELS.indexOf(minConfidence)
+        require(gate >= 0) { "min_gated_confidence must be one of ${CONFIDENCE_LEVELS.joinToString(", ")}" }
+        val counted = findings
+            .filter { finding ->
+                // A confidence off the ladder is a schema violation, not a
+                // gate level: it counts as below the gate, and the schema
+                // validators are where it fails.
+                val level = CONFIDENCE_LEVELS.indexOf(finding.confidence)
+                level >= 0 && level <= gate
+            }
             .sortedWith(MemorySafetyFinding.COMPARATOR)
-        if (high.size <= maxHigh) return emptyList()
-        return high
+        if (counted.size <= maxHigh) return emptyList()
+        return counted
             .map { finding ->
-                "HIGH-confidence memory-safety finding ${finding.ruleId} at ${finding.file}:${finding.line} " +
+                "${finding.confidence.uppercase()}-confidence memory-safety finding ${finding.ruleId} " +
+                    "at ${finding.file}:${finding.line} " +
                     "in ${finding.function} (false-positive candidate on clean-by-construction sources)"
             }
     }

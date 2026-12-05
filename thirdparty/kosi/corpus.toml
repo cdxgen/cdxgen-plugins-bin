@@ -27,9 +27,11 @@
 # negative-control arm may carry. The jdk-foreign arm pins 0: a
 # HIGH-confidence finding on clean-by-construction upstream sources is a
 # false-positive candidate, named by rule id and file in the bench failures
-# (modules/kosi-corpus NegativeControlGate). Only HIGH counts: FFM-001
-# reports at medium confidence and FFM-002 at low, so the gate cannot see a
-# false positive from either. The ceiling applies to every slot that runs
+# (modules/kosi-corpus NegativeControlGate). The default counts HIGH only;
+# min_gated_confidence widens the ceiling to a lower ladder step (medium
+# pulls FFM-001's medium and FFM-002's low inside it), because the rules an
+# arm polices often report below high and a ceiling they cannot see guards
+# nothing. The ceiling applies to every slot that runs
 # the resolved backend (default, exported, deps), not the syntax slots. A
 # gated row also fails when either language left most of its own parsed
 # callables unlowered, because a ceiling of zero over unread sources
@@ -1897,6 +1899,12 @@ tolerated_resolution_errors = []
 # each asked to lower most of its own parsed callables, so a tree of
 # declarations without bodies still fails the row rather than report a clean
 # zero; a ceiling over declarations asserts nothing about behavior.
+#
+# min_gated_confidence = medium: the gate's default counts HIGH only, and
+# the rules this arm is the negative control FOR report lower (FFM-001 at
+# medium, FFM-002 at low), so the default ceiling could never see a false
+# positive from either. At medium both sit inside the ceiling and nothing
+# sits below it.
 
 [[fixtures]]
 slug = "jdk-foreign"
@@ -1904,4 +1912,5 @@ tier = "jdk"
 repo = "https://github.com/openjdk/jdk"
 sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
 max_high_findings = 0
+min_gated_confidence = "medium"
 capabilities = ["memory-safety", "ffm", "java-interop", "jdk-tests"]

@@ -824,16 +824,16 @@ object BenchRunner {
         // The negative-control arms (corpus.toml's `max_high_findings`, the
         // jdk-foreign tier): an upstream tree that is clean by construction
         // carries no want-not annotations, so the gate reads the findings
-        // directly and every HIGH-confidence one past the ceiling fails the
-        // row, named by rule id and file as a false-positive candidate. The
-        // ceiling applies to every slot that runs the resolved backend (the
-        // default, exported and deps slots alike, which differ in roots and
-        // dependency lowering but all lower the KIR the memory-safety rules
-        // read); the syntax slots lower nothing and would fail the lowering
-        // guard below every time.
+        // directly and every one at or above the entry's gated confidence
+        // past the ceiling fails the row, named by rule id and file as a
+        // false-positive candidate. The ceiling applies to every slot that
+        // runs the resolved backend (the default, exported and deps slots
+        // alike, which differ in roots and dependency lowering but all lower
+        // the KIR the memory-safety rules read); the syntax slots lower
+        // nothing and would fail the lowering guard below every time.
         val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
         val negativeControlFailures = gateCeiling
-            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
+            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it, entry.minGatedConfidence) }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
         // A gated entry whose run lowered nothing, or whose lowering left
