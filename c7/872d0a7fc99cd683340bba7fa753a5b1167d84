@@ -1,0 +1,30 @@
+thirdparty/golem/testdata/corpus/mem-generic-method/main.go
+  s_84fa862ceb0164::t_955d21e2efefd6 1-26
+thirdparty/golem/internal/vetarm/vetarm_test.go
+  s_84fa862ceb0164::t_3dfc66e92413b9 54,66-67
+thirdparty/golem/internal/memsafe/inventory.go
+  s_84fa862ceb0164::t_188e2870dd7017 101-105,109-114
+thirdparty/golem/testdata/arms/vet-comparison.json
+  s_84fa862ceb0164::t_62d5dbb2568841 177-259,600-603,606
+  s_84fa862ceb0164::t_b26356a18b960b 176
+thirdparty/golem/testdata/arms/vet-comparison.md
+  s_84fa862ceb0164::t_62d5dbb2568841 17,30-31,51
+thirdparty/golem/testdata/corpus/mem-generic-method/go.mod
+  s_84fa862ceb0164::t_94920ce502f399 1-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c7872d0a7fc99cd683340bba7fa753a5b1167d84",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
