@@ -71,26 +71,6 @@
         "alternativeLine": 249,
         "alternativeLineText": "self.data.set_len(end);"
       }
-    },
-    {
-      "advisory": "RUSTSEC-2022-0079",
-      "package": "elf_rs",
-      "categories": [
-        "memory-corruption"
-      ],
-      "repository": "https://github.com/vincenthouyi/elf_rs",
-      "fixCommit": "3ec9935954bff0525b54b1ca4cbafbd6687f99a4",
-      "cwe": 415,
-      "rule": "RUSI-MS-PANIC-001",
-      "note": "ELF parsing builds the section-header view from the file's own offset fields without validating them, and a field read out of that memory goes through an unwrap that panics on whatever the unvalidated offset produced; the fix validates the magic, the header size and the ELF class before any header memory is read (the table carries CWE 415, the rule primary the findings report; the defect class itself is closest to 457, which the rule also carries)",
-      "groundTruth": {
-        "file": "src/section_header/section_header.rs",
-        "line": 31,
-        "fixedLine": 31,
-        "lineText": "let flags = unsafe { read_unaligned(&self.sh_flags).to_u64().unwrap() };",
-        "fixedLineText": "let flags = unsafe { read_unaligned(&self.sh_flags).into() };",
-        "reason": "The diff's first removed line is the example's parameter signature in examples/readelf.rs, which carries no defect. PANIC-001 reports in the section-header reader where bytes read through the unvalidated header pointer are unwrapped, and the fix removed the unwrap at the same line 31 of the same file, which is what makes the fixed checkout the negative control."
-      }
     }
   ]
 }

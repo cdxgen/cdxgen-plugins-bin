@@ -218,14 +218,13 @@ fixed checkout with ground truth that points at real lines.
 
 ### The seed
 
-The seed holds three rows: two an analyzer runs in CI, and the std row kept
-for the record with `runnable: false`.
+The seed holds two rows: the calamine row an analyzer runs in CI, and the std
+row kept for the record with `runnable: false`.
 
 | Advisory | Rule | Runnable | Ground truth |
 | --- | --- | --- | --- |
 | CVE-2020-36323 (std `join`) | `RUSI-MS-TRUST-002` | no | `result.set_len(len)` at line 179 of `library/alloc/src/str.rs`, `result.set_len(result_len)` at line 185 of the fixed file. |
 | RUSTSEC-2021-0015 (calamine `Sectors::get`) | `RUSI-MS-PANIC-001` | yes | the `Read` call at line 253 of `src/cfb.rs`, over the tail `set_len` claimed without memory (line 249, the alternative); the fixed tree keeps the same call at line 251 as the negative control. |
-| RUSTSEC-2022-0079 (elf_rs header parsing) | `RUSI-MS-PANIC-001` | yes | the flags read at line 31 of `src/section_header/section_header.rs`, whose `unwrap` the fix removes on the same line of the fixed file. |
 
 The std row uses an override. The fix opens by renaming the macro the
 soundness fix sits inside, and the lines after it are the macro's pattern, so
@@ -249,15 +248,27 @@ the manifest keeps its checkouts and its ground truth (a future analyzer
 turns the row on by flipping one field), but it contributes no expectation,
 because including one would drag every gate below 1.0 with nothing to run.
 
-The two runnable rows were verified end to end before being committed: a
+The calamine row was verified end to end before being committed: a
 `rusi memory-safety` run over the vulnerable checkout fires the row's rule
 exactly once at the recorded line, and the same run over the fixed checkout
-stays silent. Both fixes land in crates that build standalone, so the
-checkouts are scanned at the repository root and the ground-truth paths need
-no crate-directory handling. Both map to `RUSI-MS-PANIC-001`, whose registry
-entry carries CWE 415 and 457; the rows record 415, the primary the findings
-themselves report, and each note says the defect class is closest to 457,
-which the rule also carries.
+stays silent. The fix lands in a crate that builds standalone, so the
+checkout is scanned at the repository root and the ground-truth paths need
+no crate-directory handling. The row maps to `RUSI-MS-PANIC-001`, whose
+registry entry carries CWE 415 and 457. The row records 457, the class the
+defect belongs to (uninitialised memory read through the tail `set_len`
+left behind); the findings report the rule's primary, 415, and the scorer
+accepts a finding for any CWE its rule lists. The match is on the site, the
+read into the tail that `set_len` left uninitialised, and not on the
+unwinding mechanism that `RUSI-MS-PANIC-001` is named for: calamine's defect
+is reachable without a panic.
+
+RUSTSEC-2022-0079 (elf_rs) was in the seed and has been removed. Its row
+pinned `read_unaligned(&self.sh_flags).to_u64().unwrap()` at line 31 of
+`src/section_header/section_header.rs`, where `T: PrimInt + Into<u64>`, so
+the `unwrap` cannot panic and the `PANIC-001` hit there was a coincidence
+that scored as a true positive. The advisory's defect is the unchecked
+`as_ptr().add(sh_off)` in `src/elf/elf.rs`, which no `rusi` rule models, so
+the advisory belongs with the ones left out below.
 
 These advisories were considered and left out, because no `rusi` rule
 describes the defect:
@@ -299,6 +310,12 @@ describes the defect:
   on the fixed tree is the shape the beef entry was left out for, so the row
   waits until the rule compares each bound against the trait the impl
   declares.
+
+- RUSTSEC-2022-0079 (elf_rs, out-of-bounds read): the ELF parser built header
+  views from offsets in the file without validating them, in
+  `as_ptr().add(sh_off)` of `src/elf/elf.rs`. No rule models an unchecked
+  pointer offset from untrusted data. The row that stood here matched an
+  `unwrap` that cannot fail and is gone.
 
 No published advisory in the surveyed set maps to `RUSI-MS-SYS-001` through
 `RUSI-MS-SYS-003` (the raw syscall rules), no second `PANIC-001`-family
