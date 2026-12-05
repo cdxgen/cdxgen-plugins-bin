@@ -1,0 +1,72 @@
+thirdparty/kosi/modules/kosi-bench/src/test/resources/depth/depth-report.json
+  s_84fa862ceb0164::t_4ce0ab45c36fed 1
+thirdparty/kosi/fixtures/forwarded-headers/src/main/java/org/springframework/web/util/UriComponentsBuilder.java
+  s_84fa862ceb0164::t_91bbab930d3f01 3-10
+thirdparty/kosi/fixtures/memsafe-ffm-java/settings.gradle.kts
+  s_84fa862ceb0164::t_10f9481e32ba5f 1
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_84fa862ceb0164::t_b785655a1d3a71 839-846,851-865
+thirdparty/kosi/corpus.toml
+  s_84fa862ceb0164::t_b677c6a1aa4179 34-37
+  s_84fa862ceb0164::t_2b9e79bd57513e 420-424
+  s_84fa862ceb0164::t_ae3c5c48fee5d8 415-419,425
+  s_84fa862ceb0164::t_cd80fa99d0e72e 1894-1899
+  s_84fa862ceb0164::t_47ddd59a380d3c 414
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirDumper.kt
+  s_84fa862ceb0164::t_24b2a3820da5b5 81-96
+thirdparty/kosi/fixtures/memsafe-ffm-java/src/main/java/dev/memsafe/ffm/FfmSegments.java
+  s_84fa862ceb0164::t_3baf526b3dac9e 1-66
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/NegativeControlRowTest.kt
+  s_84fa862ceb0164::t_1019702da25457 13,15-16,47,55-66,111-124,126,128-131,135,137,140-144,148,155,158-162
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_84fa862ceb0164::t_ac9fde6df931e0 242
+  s_84fa862ceb0164::t_cc502ce094220e 220-221,232
+  s_84fa862ceb0164::t_85e5269ef38166 211-219,222,226-231,233-241,243-244
+thirdparty/kosi/fixtures/forwarded-headers/src/main/java/org/springframework/web/servlet/support/ServletUriComponentsBuilder.java
+  s_84fa862ceb0164::t_cbab226a4776fb 3-5
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_84fa862ceb0164::t_97536d0090fb61 597-617
+  s_84fa862ceb0164::t_408b1af0012105 854-856
+  s_84fa862ceb0164::t_38630d0788e1f4 618,623,625,633,659,693,771,1319-1320
+  s_84fa862ceb0164::t_000cf7fb86eaba 1321
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaKirLowering.kt
+  s_84fa862ceb0164::t_7697f3ad2d8664 609,772,916,1141,1201,1283,1290
+  s_84fa862ceb0164::t_f8583ad9e46a1a 305,323-324
+  s_84fa862ceb0164::t_fe11867fc70a60 53,90-91,97,102-107,115-118,122-126,142-143,145,147,151,159-167,169,180,203-205,213,221,225,260,263,297,300,371,403,407,489-490,501,506,508,511-512,521-522,535-545,576-578,582-586,591,598,617-618,624,661-662,670,672,696,699,707,721,734,737,756,760-763,765-768,773-779,781-782,785,802-806,810-811,831-834,861-864,866-872,898,918,933-934,937,942-943,945-946,954-955,957,970,974-987,989-996,998-1006,1014-1015,1024,1059-1066,1074-1075,1100,1105,1143,1182,1234-1236,1252-1257,1311-1312,1314-1316
+  s_84fa862ceb0164::t_d9ceeb8c20bc04 919-932
+  s_84fa862ceb0164::t_33438f0992b74f 1-52,54-89,96,98-101,119-121,127-141,144,146,148-150,153-158,168,171-179,182-202,206-212,214-220,223-224,226-227,229-231,233-249,252-259,262,265-267,269-285,288-296,299,301-304,306-322,325-370,373-402,404-406,408-455,462-488,491-500,502-505,507,509-510,513-520,523-534,546-575,579-581,587-590,592-597,599-606,610-616,619-621,623,625,628-639,641-649,653-660,663-668,671,673-675,677-695,697-698,700-706,708-720,722-733,735-736,738-740,744-754,757-759,764,769-771,780,783-784,786-799,801,807-809,812-813,815-830,836-840,842-860,865,873-897,899-915,917,935-936,938-941,944,947-953,956,958-969,971-973,988,997,1007-1013,1016-1023,1025-1058,1067-1073,1076-1082,1091-1099,1101-1103,1106-1107,1109-1140,1142,1144-1181,1183-1200,1202-1233,1237-1251,1258-1282,1284-1289,1291-1310,1313,1317-1326,1328-1369
+  s_84fa862ceb0164::t_e2294925c3710e 651,669,676
+  s_84fa862ceb0164::t_baa944bc52af3c 268,286-287
+  s_84fa862ceb0164::t_0abfabb74f488d 627,1083-1084,1086-1087,1090,1104
+  s_84fa862ceb0164::t_ebcc38b9267c80 152,170,181,222,228,261,264,298,372,607-608,622,626,640,650,652,741-743,755,800,814,835,841,1085,1088-1089,1108,1327
+  s_84fa862ceb0164::t_b1d121dbb911ea 232,250-251
+  s_84fa862ceb0164::t_b03b278c05e186 456-461
+  s_84fa862ceb0164::t_af80287e622c11 108-114
+  s_84fa862ceb0164::t_b8e9e82b55f004 92-95
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Stats.kt
+  s_84fa862ceb0164::t_000cf7fb86eaba 127
+  s_84fa862ceb0164::t_7b6d4b384c6e52 40-48
+thirdparty/kosi/fixtures/memsafe-ffm-java/build.gradle.kts
+  s_84fa862ceb0164::t_10f9481e32ba5f 1-4
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_84fa862ceb0164::t_9a857cd0f43282 17-21,56-62,64-68,71-75,77-87,89-94,96-110
+  s_84fa862ceb0164::t_ece6e910750952 95
+thirdparty/kosi/README.md
+  s_84fa862ceb0164::t_999b5536078196 308-317
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "745fbd0b1c0012dd71e66a704d694d0eed585886",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
