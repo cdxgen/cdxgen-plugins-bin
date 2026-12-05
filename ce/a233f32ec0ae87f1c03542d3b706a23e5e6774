@@ -1,0 +1,42 @@
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/CorpusManifest.kt
+  s_84fa862ceb0164::t_0962f68e20877e 115-120
+  s_84fa862ceb0164::t_607ed8a0c0ed4e 244
+  s_84fa862ceb0164::t_68160dd9a5a8e5 7-14
+  s_84fa862ceb0164::t_b3ed50fd287482 54-59,62-73
+  s_84fa862ceb0164::t_45f0dc4b9e6ef2 6
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_84fa862ceb0164::t_ee6c36d20eb9e9 139-172
+  s_84fa862ceb0164::t_52355ef91ba0b2 224-245
+  s_84fa862ceb0164::t_1eabcf39555a5f 70-72
+  s_84fa862ceb0164::t_090206ceb6c469 138
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/JdkForeignArmGateTest.kt
+  s_84fa862ceb0164::t_b9258df66a8147 22-24
+  s_84fa862ceb0164::t_21121369e2e3ee 84-94
+  s_84fa862ceb0164::t_7412b5e2769228 126-153
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_84fa862ceb0164::t_02cf665c266c58 54-60
+  s_84fa862ceb0164::t_c680fd431d5eae 26-32,37-43,45-49,51-53,62-63,65-66
+thirdparty/kosi/README.md
+  s_84fa862ceb0164::t_b49edcd2728d5d 319-329
+thirdparty/kosi/corpus.toml
+  s_84fa862ceb0164::t_8d2f5cc8c98881 1902-1907,1915
+  s_84fa862ceb0164::t_e29a7e4980b3aa 30-34
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_84fa862ceb0164::t_28c3332d6339e6 827-833,836
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cea233f32ec0ae87f1c03542d3b706a23e5e6774",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
