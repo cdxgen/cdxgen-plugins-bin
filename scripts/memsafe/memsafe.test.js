@@ -458,6 +458,24 @@ test("line tolerance matches findings reported a line away", () => {
   assert.equal(miss.falsePositives, 1);
 });
 
+test("an expectation may name any CWE the finding's rule lists", () => {
+  const rules = loadRules().rules;
+  const panic = rules.find((r) => r.id === "RUSI-MS-PANIC-001");
+  assert.deepEqual(panic.cwes, [415, 457]);
+  const manifest = (cwe) => ({
+    version: 1,
+    rules,
+    expected: [{ file: "a.rs", line: 5, rule: "RUSI-MS-PANIC-001", cwe }],
+    negatives: [],
+  });
+  const finding = { ruleId: "RUSI-MS-PANIC-001", cwe: 415, file: "a.rs", line: 5 };
+  assert.equal(score(manifest(457), loadFindings([finding])).truePositives, 1);
+  assert.equal(score(manifest(415), loadFindings([finding])).truePositives, 1);
+  const other = score(manifest(125), loadFindings([finding]));
+  assert.equal(other.truePositives, 0, "a CWE the rule does not list still misses");
+  assert.equal(other.falsePositives, 1);
+});
+
 test("an absolute findings path matches a fixture-relative expectation", () => {
   const manifest = {
     version: 1,
