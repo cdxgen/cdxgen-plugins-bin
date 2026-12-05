@@ -12,28 +12,29 @@
       "file": {
         "type": "string",
         "minLength": 1,
-        "pattern": "^[^\\\\]+$",
-        "description": "Relative to the analysed directory, forward slashes."
+        "pattern": "^[^\\\\/][^\\\\]*$",
+        "description": "Relative to the analysed directory, forward slashes. A call in a file outside that directory is left out of the inventory, so no record carries an absolute path."
       },
       "line": { "type": "integer", "minimum": 1 },
       "column": { "type": "integer", "minimum": 1 },
       "function": {
         "type": "string",
-        "maxLength": 300,
-        "description": "The qualified name of the function the call sits in. Empty for a call outside one."
+        "maxLength": 1000,
+        "description": "The qualified name of the function the call sits in. Empty for a call outside one. Longer names are cut at 1000 characters."
       },
       "api": {
         "type": "string",
         "minLength": 1,
-        "pattern": "^[a-z][a-z0-9-]*$",
-        "description": "The inventory entry the call matched, as the registry names it (`ptr-read`)."
+        "maxLength": 200,
+        "pattern": "^[^\\s\\\\]+$",
+        "description": "The inventory entry the call matched, as the registry names it (`ptr-read`, `slice-from_raw_parts`). The built-in names are lowercase words joined by `-` and `_`; an entry a configuration file adds may use other characters, but no whitespace or backslash."
       },
       "path": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 300,
+        "maxLength": 1000,
         "pattern": "^[^\\\\]+$",
-        "description": "The callee path as the source spells it (`std::ptr::read`). A backslash would mean a filesystem separator leaked into the callee text, so it is rejected the same way `file` is."
+        "description": "The callee path as the source spells it (`std::ptr::read`), cut at 1000 characters. A backslash would mean a filesystem separator leaked into the callee text, so it is rejected the same way `file` is."
       },
       "confidence": {
         "type": "string",

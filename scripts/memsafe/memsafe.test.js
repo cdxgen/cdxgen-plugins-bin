@@ -183,6 +183,32 @@ test("an api-inventory file validates against its schema", () => {
     bad((r) => (r[0].extra = 1)).length,
     "an unknown property must fail",
   );
+  const named = (api) => {
+    const copy = JSON.parse(JSON.stringify([record]));
+    copy[0].api = api;
+    return validateAgainstSchema(schema, copy, schema);
+  };
+  for (const api of [
+    "slice-from_raw_parts",
+    "string-from_utf8_unchecked",
+    "maybe-uninit-assume_init_read",
+  ]) {
+    assert.deepEqual(named(api), [], `${api} is a registry name`);
+  }
+  assert.ok(bad((r) => (r[0].api = "ptr read")).length, "a space must fail");
+  assert.deepEqual(
+    bad((r) => (r[0].function = "f".repeat(1000))),
+    [],
+    "a long generic function name is within the limit",
+  );
+  assert.ok(
+    bad((r) => (r[0].function = "f".repeat(1001))).length,
+    "a function name past the cut must fail",
+  );
+  assert.ok(
+    bad((r) => (r[0].file = "/abs/src/lib.rs")).length,
+    "an absolute file must fail",
+  );
   assert.equal(validateInventory({ not: "an array" }).ok, false);
 });
 

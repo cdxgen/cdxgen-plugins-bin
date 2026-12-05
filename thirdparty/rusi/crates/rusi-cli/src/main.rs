@@ -461,7 +461,7 @@ struct MemorySafetyArgs {
     memory_api_config: Option<PathBuf>,
     #[arg(
         long,
-        help = "Write the calls the stable arm's unsafe API inventory matched, as a JSON array of low-confidence records, to this file"
+        help = "Write the calls the stable arm's unsafe API inventory matched, as a JSON array of low-confidence records, to this file. Only the enclosing module's and block's `use` declarations resolve a call (not a parent module's, except through `use super::*`), and re-exports through another module's `pub use` are not followed"
     )]
     api_inventory: Option<PathBuf>,
     #[arg(long, default_value_t = false, help = "Include test sources/targets")]
@@ -561,8 +561,13 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         other => anyhow::bail!("unsupported format {other}; expected json or sarif"),
     }
     let inventory_count = if let Some(path) = args.api_inventory.as_ref() {
-        let records = api_inventory_records(&report);
+        let (records, outside_root) = api_inventory_records(&report);
         let count = records.len();
+        if outside_root > 0 {
+            eprintln!(
+                "{outside_root} inventory record(s) left out: the file lies outside the analysed directory"
+            );
+        }
         write_document_json(&records, Some(path), args.pretty)?;
         count
     } else {
@@ -587,45 +592,92 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
     Ok(())
 }
 
+/// The longest `function` or `path` text a record carries, in characters.
+/// A function name with generic receivers can run long; text past the limit
+/// is cut so the file stays within `api-inventory.schema.json`.
+const INVENTORY_TEXT_LIMIT: usize = 1000;
+
+/// The longest `api` name a record carries, in characters.
+const INVENTORY_API_LIMIT: usize = 200;
+
 /// One record of the `--api-inventory` file: a call the stable arm's unsafe
 /// API inventory matched. These records are not findings of the shared
 /// contract, so the file is the only place they reach.
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 struct ApiInventoryRecord {
-    /// Relative to the analysed directory.
+    /// Relative to the analysed directory, with forward slashes.
     file: String,
     line: usize,
     column: usize,
     /// The qualified name of the function the call sits in, empty for a
-    /// call outside one.
+    /// call outside one, cut to [`INVENTORY_TEXT_LIMIT`] characters.
     function: String,
     /// The inventory entry the call matched, as the registry names it
     /// (`ptr-read`).
     api: String,
-    /// The callee path as the source spells it (`std::ptr::read`).
+    /// The callee path as the source spells it (`std::ptr::read`), cut to
+    /// [`INVENTORY_TEXT_LIMIT`] characters.
     path: String,
     confidence: String,
 }
 
-/// The inventory records of one report, in file order. The signals the
-/// stable arm raised for inventory calls carry the entry name, the written
-/// callee path and the enclosing function as properties.
-fn api_inventory_records(report: &Report) -> Vec<ApiInventoryRecord> {
+fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// Whether a path as the analysis recorded it is absolute: it starts with a
+/// separator or a drive letter. The analysis records a file outside the
+/// analysed directory by its absolute path.
+fn is_absolute_display_path(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1).is_some_and(|second| *second == b':')
+}
+
+/// The inventory records of one report, in file order, and the number left
+/// out because their file lies outside the analysed directory (the schema
+/// requires a relative `file`). The signals the stable arm raised for
+/// inventory calls carry the entry name, the written callee path and the
+/// enclosing function as properties.
+fn api_inventory_records(report: &Report) -> (Vec<ApiInventoryRecord>, usize) {
+    let mut outside_root = 0;
     let mut records: Vec<ApiInventoryRecord> = report
         .security_signals
         .iter()
         .filter(|signal| signal.category == "unsafe-code" && signal.properties.contains_key("api"))
+        .filter(|signal| {
+            let absolute = is_absolute_display_path(&signal.file_path);
+            if absolute {
+                outside_root += 1;
+            }
+            !absolute
+        })
         .map(|signal| ApiInventoryRecord {
             file: signal.file_path.clone(),
             line: signal.position.line,
             column: signal.position.column,
-            function: signal
-                .properties
-                .get("function")
-                .cloned()
-                .unwrap_or_default(),
-            api: signal.properties.get("api").cloned().unwrap_or_default(),
-            path: signal.properties.get("path").cloned().unwrap_or_default(),
+            function: truncate_chars(
+                signal
+                    .properties
+                    .get("function")
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+                INVENTORY_TEXT_LIMIT,
+            ),
+            api: truncate_chars(
+                signal
+                    .properties
+                    .get("api")
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+                INVENTORY_API_LIMIT,
+            ),
+            path: truncate_chars(
+                signal
+                    .properties
+                    .get("path")
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+                INVENTORY_TEXT_LIMIT,
+            ),
             confidence: signal.confidence.clone(),
         })
         .collect();
@@ -638,7 +690,7 @@ fn api_inventory_records(report: &Report) -> Vec<ApiInventoryRecord> {
         ))
     });
     records.dedup();
-    records
+    (records, outside_root)
 }
 
 /// A directory as the `%SRCROOT%` URI base SARIF names artifact locations
@@ -852,8 +904,45 @@ mod tests {
     use rusi_schema::Report;
 
     use super::{
-        AnalysisArgs, AnalysisScope, ModelingArgs, run_analysis_command, write_report_json,
+        AnalysisArgs, AnalysisScope, ModelingArgs, api_inventory_records, run_analysis_command,
+        write_report_json,
     };
+
+    fn inventory_signal(file: &str, function: &str, path: &str) -> rusi_schema::SecuritySignal {
+        let mut signal = rusi_schema::SecuritySignal {
+            category: "unsafe-code".to_string(),
+            confidence: "low".to_string(),
+            file_path: file.to_string(),
+            ..Default::default()
+        };
+        signal.position.line = 1;
+        signal.position.column = 1;
+        signal.properties.insert("api".into(), "ptr-read".into());
+        signal.properties.insert("function".into(), function.into());
+        signal.properties.insert("path".into(), path.into());
+        signal
+    }
+
+    #[test]
+    fn inventory_records_cut_long_text_and_leave_out_files_outside_the_root() {
+        let long = "x".repeat(2500);
+        let report = Report {
+            security_signals: vec![
+                inventory_signal("src/lib.rs", &long, "std::ptr::read"),
+                inventory_signal("/abs/other/lib.rs", "f", "std::ptr::read"),
+                inventory_signal("C:/abs/lib.rs", "f", "std::ptr::read"),
+            ],
+            ..Default::default()
+        };
+        let (records, outside_root) = api_inventory_records(&report);
+        assert_eq!(outside_root, 2);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].function.chars().count(),
+            super::INVENTORY_TEXT_LIMIT
+        );
+        assert_eq!(records[0].file, "src/lib.rs");
+    }
 
     #[test]
     fn write_report_json_defaults_to_minified_and_round_trips() {
