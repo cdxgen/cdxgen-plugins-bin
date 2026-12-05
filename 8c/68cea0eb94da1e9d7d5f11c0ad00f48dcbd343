@@ -1,0 +1,21 @@
+scripts/memsafe/advisory-corpus.js
+  s_ea2459c53cb017::t_b80efe800f1237 28-31,547-549,572-592,670,776,785,811,821
+scripts/memsafe/memsafe.test.js
+  s_ea2459c53cb017::t_a0519783b51a9e 901-911,952-989
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c68cea0eb94da1e9d7d5f11c0ad00f48dcbd343",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
