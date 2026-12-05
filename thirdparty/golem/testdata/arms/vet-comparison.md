@@ -14,6 +14,7 @@ Both arms run with CGO_ENABLED=0, the value internal/bench pins every bench and 
 | mem-cgo-leak | 2 | 0 | 0 | 2 | 0 | unavailable |
 | mem-cgo-pointer | 2 | 0 | 0 | 2 | 0 | unavailable |
 | mem-finalizer-keepalive | 1 | 0 | 0 | 1 | 0 | unavailable |
+| mem-generic-method | 2 | 2 | 2 | 0 | 0 | ok |
 | mem-mmap-unmap | 2 | 0 | 0 | 2 | 0 | ok |
 | mem-ptr-offset | 2 | 0 | 0 | 2 | 0 | ok |
 | mem-ptr-roundtrip | 1 | 1 | 1 | 0 | 0 | ok |
@@ -26,6 +27,8 @@ Both arms run with CGO_ENABLED=0, the value internal/bench pins every bench and 
 
 Findings are matched on the enclosing function. A golem-only finding is one whose function carries no vet diagnostic; the reverse is a vet-only finding.
 
+- mem-generic-method: golem reports GOLEM-MS-PTR-001 and vet reports a diagnostic on function Box.Load (golem at main.go:13, vet's unsafeptr analyzer at main.go:13:44).
+- mem-generic-method: golem reports GOLEM-MS-PTR-001 and vet reports a diagnostic on function Plain.Load (golem at main.go:17, vet's unsafeptr analyzer at main.go:17:47).
 - mem-ptr-roundtrip: golem reports GOLEM-MS-PTR-001 and vet reports a diagnostic on function load (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:15).
 - mem-reflect-header: golem reports GOLEM-MS-HDR-001 and vet reports a diagnostic on function builtHeader (golem at main.go:11, vet's unsafeptr analyzer at main.go:12:32).
 - mem-reflect-pointer: golem reports GOLEM-MS-REFL-001 and vet reports a diagnostic on function slice (golem at main.go:19, vet's unsafeptr analyzer at main.go:19:27).
@@ -45,4 +48,4 @@ The golem-only findings are mostly rules that need information vet's analyzers d
 
 ## Totals
 
-11 cases: golem 19 findings, vet 3 diagnostics, 3 agreed functions, 16 golem-only, 0 vet-only. The vet arm ran on 7 cases, was unavailable on 4 (the cgo pin) and errored on 0. Golem version dev, vet toolchain go1.27.4, harness toolchain go1.27.4.
+12 cases: golem 21 findings, vet 5 diagnostics, 5 agreed functions, 16 golem-only, 0 vet-only. The vet arm ran on 8 cases, was unavailable on 4 (the cgo pin) and errored on 0. Golem version dev, vet toolchain go1.27.4, harness toolchain go1.27.4.

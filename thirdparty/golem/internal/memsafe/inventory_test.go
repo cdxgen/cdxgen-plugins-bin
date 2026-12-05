@@ -1,6 +1,7 @@
 package memsafe
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"testing"
@@ -397,4 +398,44 @@ func bad(b []byte) string {
 }
 `)
 	has(t, findings, "GOLEM-MS-STR-001", 8)
+}
+
+func TestCanonicalFuncNameDropsReceiverParentheses(t *testing.T) {
+	code := `package c
+
+type Plain struct{}
+type Box[T any] struct{ v T }
+
+func (p Plain) A()        {}
+func (p (Plain)) B()      {}
+func (p *Plain) C()       {}
+func (p (*Plain)) D()     {}
+func (p *(Plain)) E()     {}
+func (b ((*Box[T]))) F()  {}
+func (b *Box[T]) G()      {}
+func Free()               {}
+`
+	file, err := parser.ParseFile(token.NewFileSet(), "c.go", code, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parsing: %v", err)
+	}
+	want := map[string]string{
+		"A":    "example.com/c.Plain.A",
+		"B":    "example.com/c.Plain.B",
+		"C":    "example.com/c.(*Plain).C",
+		"D":    "example.com/c.(*Plain).D",
+		"E":    "example.com/c.(*Plain).E",
+		"F":    "example.com/c.(*Box[T]).F",
+		"G":    "example.com/c.(*Box[T]).G",
+		"Free": "example.com/c.Free",
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		if got := canonicalFuncName("example.com/c", fn); got != want[fn.Name.Name] {
+			t.Errorf("%s: got %q, want %q", fn.Name.Name, got, want[fn.Name.Name])
+		}
+	}
 }

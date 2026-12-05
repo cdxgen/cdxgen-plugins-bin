@@ -209,13 +209,7 @@ pub(crate) fn send_findings(
 /// The trait of the `unsafe-impl` step of a SEND finding, last path segment
 /// only (`Send` for both `Send` and `std::marker::Send`).
 fn impl_trait(finding: &MemorySafetyFinding) -> Option<&str> {
-    let note = &finding
-        .flow
-        .iter()
-        .find(|step| step.role == "unsafe-impl")?
-        .note;
-    let path = note.strip_prefix("unsafe impl ")?.split(" for ").next()?;
-    path.rsplit("::").next()
+    rusi_schema::memsafe::impl_trait_of(&finding.flow)
 }
 
 /// Add the stable findings to the ones the compiler backend reported. A
@@ -361,11 +355,12 @@ fn normalize_root(segment: &str) -> String {
 }
 
 /// The paths a written callee can stand for. The first segment is replaced
-/// by what a `use` declaration of the file binds it to; with no such
-/// declaration, each glob import (`use std::mem::*`) offers its prefix as a
-/// candidate. Empty for a path that starts in the crate's own modules, or
-/// that is not a plain path. `use` declarations are read for the whole file,
-/// not for the enclosing module.
+/// by what a `use` declaration binds it to; with no such declaration, each
+/// glob import (`use std::mem::*`) offers its prefix as a candidate. Empty
+/// for a path that starts in the crate's own modules, or that is not a
+/// plain path. The caller passes only the imports in scope at the call: the
+/// enclosing module's and its blocks', never a parent module's, so a `use`
+/// in one module never resolves a name in a sibling or a child.
 fn written_candidates(callee: &str, imports: &[ImportUsage]) -> Vec<WrittenPath> {
     let trimmed = callee.trim_start_matches(':').replace(' ', "");
     if trimmed.is_empty() || trimmed.contains(['<', '(', '.']) {

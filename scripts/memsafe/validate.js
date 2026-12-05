@@ -3,12 +3,14 @@
  *
  * Three checks, each usable from the CLI and from the tests:
  *
- *   findings  validate a findings file (a JSON array, or an object with a
- *             `memorySafetyFindings` array) against finding.schema.json
- *   sarif     validate a SARIF document against the official SARIF 2.1.0
- *             schema, vendored in this directory
- *   golden    normalise a SARIF document the way README.md defines and
- *             compare it with golden-sarif.json
+ *   findings   validate a findings file (a JSON array, or an object with a
+ *              `memorySafetyFindings` array) against finding.schema.json
+ *   sarif      validate a SARIF document against the official SARIF 2.1.0
+ *              schema, vendored in this directory
+ *   golden     normalise a SARIF document the way README.md defines and
+ *              compare it with golden-sarif.json
+ *   inventory  validate an `--api-inventory` file against
+ *              api-inventory.schema.json
  *
  * The JSON Schema support here is the subset both schemas need: type,
  * properties, required, additionalProperties, items, enum, minimum, maximum,
@@ -31,6 +33,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 export function loadFindingSchema() {
   return JSON.parse(readFileSync(join(here, "finding.schema.json"), "utf-8"));
+}
+
+export function loadInventorySchema() {
+  return JSON.parse(readFileSync(join(here, "api-inventory.schema.json"), "utf-8"));
 }
 
 export function loadSarifSchema() {
@@ -246,6 +252,19 @@ export function validateSarif(document) {
   return { ok: errors.length === 0, errors };
 }
 
+/** Validate an `--api-inventory` document: an array of inventory records. */
+export function validateInventory(document) {
+  if (!Array.isArray(document)) {
+    return {
+      ok: false,
+      errors: ["expected an array of inventory records"],
+    };
+  }
+  const schema = loadInventorySchema();
+  const errors = validateAgainstSchema(schema, document, schema);
+  return { ok: errors.length === 0, errors };
+}
+
 /**
  * Normalise a SARIF document for the golden comparison: the tool identity
  * (driver name, version, information URI) and the analysed root become fixed
@@ -348,7 +367,7 @@ function readJsonMaybe(path) {
 export function main(argv = process.argv.slice(2)) {
   const [check, file] = argv;
   if (!check || !file) {
-    console.error("usage: validate.js findings|sarif|golden <file>");
+    console.error("usage: validate.js findings|sarif|golden|inventory <file>");
     return 2;
   }
   const document = readJsonMaybe(file);
@@ -359,8 +378,10 @@ export function main(argv = process.argv.slice(2)) {
     result = validateSarif(document);
   } else if (check === "golden") {
     result = compareWithGolden(document);
+  } else if (check === "inventory") {
+    result = validateInventory(document);
   } else {
-    console.error("usage: validate.js findings|sarif|golden <file>");
+    console.error("usage: validate.js findings|sarif|golden|inventory <file>");
     return 2;
   }
   if (!result.ok) {

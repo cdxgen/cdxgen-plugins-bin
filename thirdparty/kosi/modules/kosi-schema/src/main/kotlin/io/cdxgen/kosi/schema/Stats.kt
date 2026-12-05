@@ -37,6 +37,24 @@ data class Stats(
      * travel together (the gate's rule for the lowering rate).
      */
     val functionsLowered: Int,
+    /**
+     * How many Java callables (methods and constructors that carry a body)
+     * the Java half of the lowering (see JavaKirLowering) lowered with no
+     * failure counted. It is not a share of [functionsLowered], which counts
+     * every body attempted, initializers included, whether or not it lowered
+     * in full. The negative-control bench splits the lowering coverage per
+     * language against that language's parsed callables, so a Java-only tree
+     * passes only when most of its Java callables were read in full, and a
+     * Kotlin function count can never stand in for Java bodies.
+     */
+    val functionsLoweredJava: Int = 0,
+    /**
+     * How many of [functionsLowered] the Java half attempted, with or
+     * without failures. [functionsLowered] minus this is the Kotlin half's
+     * attempt count, which the bench's coverage check compares with the
+     * Kotlin parsed callables.
+     */
+    val javaFunctionsAttempted: Int = 0,
     val fixpointCapHits: Int,
     /**
      * How many functions the taint engine's worklist actually ran over —
@@ -115,7 +133,9 @@ data class Stats(
         w.num("fixpointCapHits", fixpointCapHits)
         w.num("functionsAnalysed", functionsAnalysed)
         w.num("functionsLowered", functionsLowered)
+        w.num("functionsLoweredJava", functionsLoweredJava)
         w.num("importCount", importCount)
+        w.num("javaFunctionsAttempted", javaFunctionsAttempted)
         w.beginObject("loweringFailures")
         for (key in loweringFailures.keys.sorted()) {
             w.num(key, (loweringFailures[key] ?: 0).toLong())

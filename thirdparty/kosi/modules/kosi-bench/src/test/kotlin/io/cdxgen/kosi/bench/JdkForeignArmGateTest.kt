@@ -19,8 +19,9 @@ import kotlin.test.assertTrue
  *
  * The negative-control property (issue 187's done-when): the arm's
  * `max_high_findings = 0` passes over correct usages, and the same gate a
- * bench row enforces names the rule id and file when a HIGH-confidence
- * finding exists.
+ * bench row enforces names the rule id and file when a finding at or above
+ * the arm's gated confidence exists (the arm widens the gate to medium, so
+ * an FFM-rule false positive is counted too, not hidden below HIGH).
  */
 class JdkForeignArmGateTest {
 
@@ -80,11 +81,17 @@ class JdkForeignArmGateTest {
             // functions lowered, or the negative control proves nothing.
             assertTrue(report.stats.fileCount >= 1, "discovery must collect the fixture's sources")
             assertTrue(report.stats.functionsLowered > 0, "the resolved tier must lower the fixture's functions")
-            val violations = NegativeControlGate.violations(report.memorySafetyFindings, 0)
-            assertEquals(
-                emptyList(), violations,
-                "correct FFM usages must not trip the negative-control gate, got: $violations",
-            )
+            // BOTH gate widths must stay silent on correct usages: the HIGH
+            // default, and the medium gate the arm actually runs, which
+            // counts FFM-001 and FFM-002. A medium finding here would mean
+            // the mimic tree itself is a false positive.
+            for (confidence in listOf("high", "medium")) {
+                val violations = NegativeControlGate.violations(report.memorySafetyFindings, 0, confidence)
+                assertEquals(
+                    emptyList(), violations,
+                    "correct FFM usages must not trip the negative-control gate at $confidence, got: $violations",
+                )
+            }
         } finally {
             fixture.toFile().deleteRecursively()
         }
@@ -115,5 +122,33 @@ class JdkForeignArmGateTest {
         assertTrue("KOSI-MS-UNSAFE-002" in line, line)
         assertTrue("test/jdk/java/foreign/X.java:42" in line, line)
         assertTrue("false-positive candidate" in line, line)
+    }
+
+    @Test
+    fun aMediumConfidenceFindingFailsOnlyTheWidenedGate() {
+        // The shape the HIGH default hid: an FFM-rule false positive reports
+        // at medium, so the arm's min_gated_confidence = medium is what
+        // makes this finding a violation instead of an invisible one.
+        val finding = MemorySafetyFinding(
+            ruleId = "KOSI-MS-FFM-001",
+            cwe = 125,
+            kind = "unbounded-reinterpret",
+            severity = "medium",
+            confidence = "medium",
+            message = "message",
+            file = "test/jdk/java/foreign/Y.java",
+            line = 9,
+            column = 1,
+            function = "test.jdk.Y.widen",
+            purl = null,
+            flow = emptyList(),
+            fingerprint = "fingerprint",
+        )
+        assertEquals(emptyList(), NegativeControlGate.violations(listOf(finding), 0), "the HIGH default stays silent")
+        val widened = NegativeControlGate.violations(listOf(finding), 0, "medium")
+        assertEquals(1, widened.size)
+        val line = widened.single()
+        assertTrue("KOSI-MS-FFM-001" in line, line)
+        assertTrue("MEDIUM-confidence" in line, "the line must name the counted confidence: $line")
     }
 }

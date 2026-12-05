@@ -42,9 +42,11 @@ import {
   compareWithGolden,
   loadFindingSchema,
   loadGoldenSarif,
+  loadInventorySchema,
   loadRules,
   validateAgainstSchema,
   validateFindings,
+  validateInventory,
   validateSarif,
 } from "./validate.js";
 import { parseLine, scanRoot } from "./scan-markers.js";
@@ -143,6 +145,71 @@ test("validateFindings reads a hand-made findings file", () => {
   const bad = validateFindings([{ ruleId: "GOLEM-MS-PTR-001" }]);
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.length > 1);
+});
+
+test("an api-inventory file validates against its schema", () => {
+  const record = {
+    file: "src/lib.rs",
+    line: 3,
+    column: 14,
+    function: "inv::first",
+    api: "ptr-read",
+    path: "std::ptr::read",
+    confidence: "low",
+  };
+  const schema = loadInventorySchema();
+  assert.deepEqual(validateAgainstSchema(schema, [record], schema), []);
+  assert.deepEqual(
+    validateAgainstSchema(schema, [], schema),
+    [],
+    "an empty inventory is still an inventory",
+  );
+  const bad = (mutate) => {
+    const copy = JSON.parse(JSON.stringify([record]));
+    mutate(copy);
+    return validateAgainstSchema(schema, copy, schema);
+  };
+  assert.ok(bad((r) => delete r[0].api).length, "a missing api must fail");
+  assert.ok(
+    bad((r) => (r[0].confidence = "medium")).length,
+    "a record above low confidence must fail",
+  );
+  assert.ok(bad((r) => (r[0].line = 0)).length, "a zero line must fail");
+  assert.ok(
+    bad((r) => (r[0].path = String.raw`src\lib.rs`)).length,
+    "a backslash path must fail",
+  );
+  assert.ok(
+    bad((r) => (r[0].extra = 1)).length,
+    "an unknown property must fail",
+  );
+  const named = (api) => {
+    const copy = JSON.parse(JSON.stringify([record]));
+    copy[0].api = api;
+    return validateAgainstSchema(schema, copy, schema);
+  };
+  for (const api of [
+    "slice-from_raw_parts",
+    "string-from_utf8_unchecked",
+    "maybe-uninit-assume_init_read",
+  ]) {
+    assert.deepEqual(named(api), [], `${api} is a registry name`);
+  }
+  assert.ok(bad((r) => (r[0].api = "ptr read")).length, "a space must fail");
+  assert.deepEqual(
+    bad((r) => (r[0].function = "f".repeat(1000))),
+    [],
+    "a long generic function name is within the limit",
+  );
+  assert.ok(
+    bad((r) => (r[0].function = "f".repeat(1001))).length,
+    "a function name past the cut must fail",
+  );
+  assert.ok(
+    bad((r) => (r[0].file = "/abs/src/lib.rs")).length,
+    "an absolute file must fail",
+  );
+  assert.equal(validateInventory({ not: "an array" }).ok, false);
 });
 
 test("the golden SARIF validates against the official SARIF 2.1.0 schema", () => {
@@ -389,6 +456,24 @@ test("line tolerance matches findings reported a line away", () => {
   const miss = score(manifest, loadFindings([finding]), { lineTolerance: 0 });
   assert.equal(miss.truePositives, 0);
   assert.equal(miss.falsePositives, 1);
+});
+
+test("an expectation may name any CWE the finding's rule lists", () => {
+  const rules = loadRules().rules;
+  const panic = rules.find((r) => r.id === "RUSI-MS-PANIC-001");
+  assert.deepEqual(panic.cwes, [415, 457]);
+  const manifest = (cwe) => ({
+    version: 1,
+    rules,
+    expected: [{ file: "a.rs", line: 5, rule: "RUSI-MS-PANIC-001", cwe }],
+    negatives: [],
+  });
+  const finding = { ruleId: "RUSI-MS-PANIC-001", cwe: 415, file: "a.rs", line: 5 };
+  assert.equal(score(manifest(457), loadFindings([finding])).truePositives, 1);
+  assert.equal(score(manifest(415), loadFindings([finding])).truePositives, 1);
+  const other = score(manifest(125), loadFindings([finding]));
+  assert.equal(other.truePositives, 0, "a CWE the rule does not list still misses");
+  assert.equal(other.falsePositives, 1);
 });
 
 test("an absolute findings path matches a fixture-relative expectation", () => {
@@ -806,6 +891,22 @@ describe("the advisory corpus arm", () => {
       advisories.has("CVE-2020-36323"),
       "the join underflow family is in the seed",
     );
+    const runnable = table.entries.filter((e) => e.runnable !== false);
+    assert.ok(
+      runnable.length >= 1,
+      "the seed carries a row an analyzer runs: without one the arm scores nothing and the gates measure the empty set",
+    );
+  });
+
+  test("the runnable rows of the seed are exactly the ones the gates are built on", () => {
+    // Turning a row off (or dropping one) removes an expectation from the
+    // CI score without a failing run; this list makes that a visible edit.
+    const table = loadTable(join(here, "advisories.json"));
+    const runnable = table.entries
+      .filter((e) => e.runnable !== false)
+      .map((e) => e.advisory)
+      .sort();
+    assert.deepEqual(runnable, ["RUSTSEC-2021-0015"]);
   });
 
   test("a row naming a rule of another analyzer is rejected", () => {
@@ -818,6 +919,82 @@ describe("the advisory corpus arm", () => {
         () => loadTable(tablePath),
         /TEST-2024-0003.*KOSI-MS-KN-002 of kosi.*scanned by rusi/,
       );
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a row declared not runnable keeps its ground truth and carries the flag", () => {
+    // The std row: its checkout cannot be analysed, but the manifest must
+    // still document it, and the driver that runs the analyzer over every
+    // checkout needs the distinction on the entry, not in a comment. The
+    // expectation is withheld, because including one would drag every gate
+    // below 1.0 with nothing to run it against.
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0005", "RUSI-MS-SYS-002", 415);
+      table.entries[0].runnable = false;
+      const manifest = buildCorpus(table, { root: join(fixture.dir, "checkouts") });
+      assert.equal(manifest.entries[0].runnable, false);
+      assert.equal(manifest.entries[0].derived.file, "src/lib.rs", "the ground truth stays on the entry");
+      assert.deepEqual(manifest.expected, [], "a row nothing can run contributes no expectation");
+      assert.deepEqual(manifest.negatives, [], "and no negative control");
+
+      const defaultTable = fixtureTable(fixture, "TEST-2024-0006", "RUSI-MS-SYS-002", 415);
+      const defaultManifest = buildCorpus(defaultTable, { root: join(fixture.dir, "checkouts") });
+      assert.equal(defaultManifest.entries[0].runnable, true, "absent means the analyzer runs");
+      assert.equal(defaultManifest.expected.length, 1, "a runnable row is scored");
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("runnableOnly lists a non-runnable row without fetching it", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0007", "RUSI-MS-SYS-002", 415);
+      table.entries.push({
+        ...table.entries[0],
+        advisory: "TEST-2024-0008",
+        repository: join(fixture.dir, "does-not-exist"),
+        runnable: false,
+      });
+      const root = join(fixture.dir, "checkouts");
+      assert.throws(
+        () => buildCorpus(table, { root: join(fixture.dir, "full") }),
+        /TEST-2024-0008/,
+        "without the flag the unreachable row fails loudly",
+      );
+      const manifest = buildCorpus(table, { root, runnableOnly: true });
+      const skipped = manifest.entries.find((e) => e.advisory === "TEST-2024-0008");
+      assert.equal(skipped.runnable, false);
+      assert.equal(skipped.fetched, false);
+      assert.equal(existsSync(join(root, "TEST-2024-0008")), false, "nothing was fetched");
+      assert.equal(manifest.entries.find((e) => e.advisory === "TEST-2024-0007").fetched, true);
+      assert.equal(manifest.expected.length, 1, "only the runnable row is scored");
+      assert.ok(selfCheck(manifest).ok, "the self-check still holds");
+      // The command line takes the flag.
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      const out = join(fixture.dir, "manifest.json");
+      assert.equal(
+        advisoryMain(["--table", tablePath, "--root", join(fixture.dir, "cli"), "--out", out, "--runnable-only"]),
+        0,
+      );
+      assert.equal(JSON.parse(readFileSync(out, "utf-8")).entries.length, 2);
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a non-boolean runnable is rejected before any fetch", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0007", "RUSI-MS-SYS-002", 415);
+      table.entries[0].runnable = "no";
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      assert.throws(() => loadTable(tablePath), /runnable must be true or false/);
     } finally {
       removeFixture(fixture.dir);
     }

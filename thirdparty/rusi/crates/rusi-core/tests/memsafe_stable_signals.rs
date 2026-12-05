@@ -262,3 +262,45 @@ pub fn calls(v: Vec<u8>) {
         "a glob import of std::mem resolves forget"
     );
 }
+
+#[test]
+fn a_use_in_one_module_does_not_resolve_a_call_in_another() {
+    let source = r#"pub mod importer {
+    use std::ptr::read;
+    use std::slice::from_raw_parts as raw_parts;
+
+    pub fn direct(p: *const u32) -> u32 {
+        unsafe { read(p) }
+    }
+    pub fn slices(p: *const u8) -> &'static [u8] {
+        unsafe { raw_parts(p, 4) }
+    }
+}
+pub mod local {
+    pub fn read(p: *const u32) -> u32 {
+        unsafe { *p }
+    }
+    pub fn own(p: *const u32) -> u32 {
+        read(p)
+    }
+}
+"#;
+    let report = run(source, "memsafe-module-scope");
+    let line_of = |needle: &str| {
+        source
+            .lines()
+            .position(|line| line.contains(needle))
+            .expect("the needle is in the source")
+            + 1
+    };
+    assert_eq!(
+        api_lines(&report, "ptr-read"),
+        vec![line_of("unsafe { read(p) }")],
+        "the import of mod importer binds inside its module, not in mod local"
+    );
+    assert_eq!(
+        api_lines(&report, "slice-from_raw_parts"),
+        vec![line_of("raw_parts(p, 4)")],
+        "an alias still resolves inside the module that declares it"
+    );
+}

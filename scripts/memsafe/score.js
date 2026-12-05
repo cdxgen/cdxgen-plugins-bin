@@ -4,10 +4,11 @@
  * Reads a findings file and a manifest (the output of scan-markers.js) and
  * reports recall, precision and F1, in total and per rule, per CWE and per
  * capability. A finding matches an expectation on the same file and rule id,
- * within --line-tolerance lines, with the expectation's CWE. Findings that
- * match nothing are false positives, and a false positive on a @nofinding
- * line fails the run outright: the negative control is the shape a rule must
- * stay silent on, which no amount of recall buys back.
+ * within --line-tolerance lines, with the expectation's CWE or, when the
+ * manifest carries the rule registry, any CWE the rule's entry lists.
+ * Findings that match nothing are false positives, and a false positive on
+ * a @nofinding line fails the run outright: the negative control is the
+ * shape a rule must stay silent on, which no amount of recall buys back.
  *
  *   node score.js findings.json --manifest manifest.json \
  *     --min-recall 0.9 --min-precision 0.95 --json-out score.json
@@ -58,6 +59,13 @@ export function score(manifest, findings, options = {}) {
     manifest.negatives.map((n) => `${n.file}#${n.line}`),
   );
   const matchesRelative = normalizeFile();
+  // A finding carries the one CWE its rule reports as primary, while an
+  // expectation may name another CWE the rule's registry entry lists (the
+  // defect class the advisory belongs to). The match is on the rule, the
+  // file and the line, so any CWE the rule lists is accepted.
+  const rulesById = new Map((manifest.rules || []).map((r) => [r.id, r]));
+  const ruleReports = (ruleId, cwe) =>
+    Boolean(rulesById.get(ruleId)?.cwes?.includes(cwe));
 
   const unmatched = [...findings];
   const pairs = [];
@@ -71,7 +79,7 @@ export function score(manifest, findings, options = {}) {
       const lines = [exp.line];
       if (Number.isInteger(exp.alt_lines)) lines.push(exp.alt_lines);
       if (lines.every((ln) => Math.abs(cand.line - ln) > tolerance)) continue;
-      if (exp.cwe && cand.cwe && cand.cwe !== exp.cwe) continue;
+      if (exp.cwe && cand.cwe && cand.cwe !== exp.cwe && !ruleReports(cand.ruleId, exp.cwe)) continue;
       hitIndex = i;
       break;
     }
