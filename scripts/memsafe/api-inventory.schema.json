@@ -32,7 +32,8 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 300,
-        "description": "The callee path as the source spells it (`std::ptr::read`)."
+        "pattern": "^[^\\\\]+$",
+        "description": "The callee path as the source spells it (`std::ptr::read`). A backslash would mean a filesystem separator leaked into the callee text, so it is rejected the same way `file` is."
       },
       "confidence": {
         "type": "string",
