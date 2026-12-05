@@ -135,6 +135,15 @@ object KirLowering {
          * pipeline; never a silent gap.
          */
         val skippedFiles: List<SkippedFile> = emptyList(),
+        /**
+         * How many callables (methods and constructors that carry a body)
+         * lowered with no failure counted. The Java lowering fills it, so a
+         * coverage check can ask how many Java callables the rules can read
+         * in full, which [functionCount] (every body attempted, initializers
+         * included, some with gaps) cannot say. Defaults to [functionCount]
+         * for a lowering that does not count it separately.
+         */
+        val callablesLoweredClean: Int = functionCount,
     )
 
     /** A file the lowering did not walk, and the reason it was not. */

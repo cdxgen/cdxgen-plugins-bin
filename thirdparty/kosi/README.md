@@ -305,29 +305,50 @@ a pinned GA tag into `.corpus-cache/jdk-foreign` (the only place the bench
 looks), refusing cleanly when the pin cannot be resolved;
 `scripts/jdk-foreign-assert.sh` (or `./gradlew jdkForeign`) then runs the arm.
 
-The arm cannot pass today, and it is meant to fail until it can measure
-something. The memory-safety rules read lowered KIR functions, and Java
-declarations never enter the KIR: the pinned tree is 134 `.java` files and no
-`.kt` files, so no function is lowered and no rule can fire. The row therefore
-fails with the "negative-control gate" message (nothing lowered, or under a
-quarter of the parsed callables are Kotlin, since Java callables are never
-lowered and counting lowered KIR functions would let Kotlin property
-initializers stand in for them) instead of
-reporting a clean zero. Making the arm real needs one of two pieces of work:
-lowering Java method bodies into the KIR, or a Kotlin negative-control corpus
-of correct FFM usage. Giving the resolved backend a classpath does not change
-this, because the missing input is the lowering, not the type information.
+The arm measures real code now. The memory-safety rules read lowered KIR
+functions, and the KIR lowers BOTH languages' bodies: the pinned tree's 134
+`.java` files lower like Kotlin sources and the rules read their calls. The
+gate's vacuity check splits per language, each asked to lower most of its own
+parsed callables (`NegativeControlGate.vacuityReason`; the Java figure is
+`stats.functionsLoweredJava`, the callables that lowered with no counted
+failure, against `stats.javaFunctionsAttempted`), so a tree whose
+bodies never lowered, or whose Kotlin half covers for a Java half nobody
+read, fails the row with the "negative-control gate" message instead of
+reporting a clean zero. A tree of declarations without bodies (interfaces and
+abstract classes) fails the same way, because a ceiling over declarations
+asserts nothing about behavior.
 
-The entry asserts `max_high_findings = 0`, and the gate counts
-HIGH-confidence findings only. FFM-001 reports at medium confidence and
-FFM-002 at low, so a false positive from either FFM rule cannot trip the gate
-even once the arm lowers code; only a HIGH finding from another memory-safety
-rule (for example KOSI-MS-UNSAFE-002) can. That threshold follows the literal
-wording of issue 187's done-when and is a maintainer decision; widening it to
-medium would be a change to `NegativeControlGate.GATED_CONFIDENCE`. The
-ceiling applies to every slot that runs the resolved backend (default,
-exported and deps), so a tier that runs several slots does not fail its
-syntax slots for findings those slots cannot produce.
+Java lowering covers method, constructor and initializer bodies, local,
+anonymous and nested classes, lambdas that capture locals, `try`/`catch`/
+`finally` (including the finally on return, break and throw paths), `switch`
+statements and expressions in both arrow and colon form with fallthrough and a
+default in any position, labelled `break` and `continue`, `&&`, `||`, the
+conditional operator, compound assignment, static imports, enum constants and
+record components. Anything else calls `fail()` and is counted in
+`stats.loweringFailures{}`; method references are the main such construct, and
+annotations are not carried on Java functions. A catch block is reached from
+any point in the `try` body that may throw, with no narrowing by exception
+type, so every handler is treated as possibly running after every such point.
+
+Two findings are deliberate. TestArrays.testTooBigForArray and
+TestByteBuffer.testTooBigForByteBuffer call `reinterpret` with a size past
+Integer.MAX_VALUE to assert that the call throws, and FFM-001 is right to
+report them. The entry lists them under `known_findings` (rule, file, function
+and a required reason, matched without the line number). The gate subtracts
+them before the ceiling applies, fails the row if a listed finding stops
+firing, and the row JSON carries the number matched as `knownFindingsMatched`.
+
+The entry asserts `max_high_findings = 0` with `min_gated_confidence = "medium"`:
+the gate counts every finding at or above the declared confidence, and the
+arm's medium pulls both FFM rules inside the ceiling. The gate's default
+stays HIGH, which is blind to exactly the rules this arm polices (FFM-001
+reports at medium, FFM-002 at low), so the confidence belongs to the arm's
+declaration: an entry guarding against a HIGH-confidence rule alone (for
+example KOSI-MS-UNSAFE-002) keeps the default, and widening is a reviewed
+line in corpus.toml, never a silent global. The ceiling applies to every
+slot that runs the resolved backend (default, exported and deps), so a tier
+that runs several slots does not fail its syntax slots for findings those
+slots cannot produce.
 
 The corpus is a two-way ratchet: a regressed expectation fails the build and
 a `known-fail` that starts passing fails the build (XPASS). Scoped markers

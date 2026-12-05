@@ -27,13 +27,27 @@
 # negative-control arm may carry. The jdk-foreign arm pins 0: a
 # HIGH-confidence finding on clean-by-construction upstream sources is a
 # false-positive candidate, named by rule id and file in the bench failures
-# (modules/kosi-corpus NegativeControlGate). Only HIGH counts: FFM-001
-# reports at medium confidence and FFM-002 at low, so the gate cannot see a
-# false positive from either. The ceiling applies to every slot that runs
+# (modules/kosi-corpus NegativeControlGate). The default counts HIGH only;
+# min_gated_confidence widens the ceiling to a lower ladder step (medium
+# pulls FFM-001's medium and FFM-002's low inside it), because the rules an
+# arm polices often report below high and a ceiling they cannot see guards
+# nothing. The ceiling applies to every slot that runs
 # the resolved backend (default, exported, deps), not the syntax slots. A
-# gated row also fails when nothing was lowered, or when under a quarter of
-# the parsed callables are Kotlin (Java callables are never lowered), because
-# a ceiling of zero over unread sources measures nothing. Absent = ungated.
+# gated row also fails when either language left most of its own parsed
+# callables unlowered, because a ceiling of zero over unread sources
+# measures nothing; the split is per language, so one side's lowered count
+# never stands in for the other's. Absent = ungated.
+#
+# known_findings: findings the ceiling does not count because the arm's
+# upstream sources contain them on purpose (the JDK's negative tests call
+# reinterpret with an invalid size to assert that it throws). An array of
+# inline tables, each with rule, file, function and a non-empty reason; the
+# array may span lines, a table takes no other key, and the field needs
+# max_high_findings. A finding matches an entry by rule, file and function and
+# not by line. The gate subtracts the matches before it applies the ceiling,
+# and fails the row, naming the entry, when an entry no longer fires, so a
+# stale entry cannot hide a later finding. The row JSON carries the number
+# matched as knownFindingsMatched.
 
 [[fixtures]]
 slug = "nio-path-sinks"
@@ -409,6 +423,18 @@ capabilities = ["memory-safety", "ffm", "security-signals"]
 # named limitation: reinterpret lands unresolved and the rules read it
 # through its receiver), which is the spelling this fixture pins.
 tolerated_resolution_errors = ["ARGUMENT_TYPE_MISMATCH", "FUNCTION_CALL_EXPECTED"]
+
+[[fixtures]]
+slug = "memsafe-ffm-java"
+tier = "fixtures"
+path = "fixtures/memsafe-ffm-java"
+capabilities = ["memory-safety", "ffm", "security-signals", "java-interop"]
+# The JAVA twin of memsafe-ffm: the same six methods written in Java,
+# whose bodies lower into the same KIR the Kotlin bodies do. Java's own
+# resolution is stricter than Kotlin's here: all three reinterpret
+# overloads resolve against the platform, so the twin carries NO
+# resolution-error class and tolerates none.
+tolerated_resolution_errors = []
 
 [[fixtures]]
 slug = "memsafe-jna"
@@ -1878,13 +1904,20 @@ tolerated_resolution_errors = []
 # imperfectly, and gating those classes would ratchet the JDK's own
 # typechecking, not kosi.
 #
-# KNOWN GAP: this arm fails today, by design. The memory-safety rules read
-# lowered KIR functions, and Java declarations never enter the KIR: the
-# pinned tree is 134 .java files and no .kt files, so nothing is lowered and
-# no rule can fire. The row fails on the zero-lowered-functions guard rather
-# than report a clean zero. The arm needs Java body lowering, or a Kotlin
-# negative-control corpus of correct FFM usage; a classpath does not help.
-# Until then max_high_findings = 0 asserts nothing about the JDK sources.
+# The gap this arm waited on is closed: the KIR lowers both languages'
+# bodies, so the pinned tree's 134 .java files lower like Kotlin sources and
+# the rules read their calls. The gate's vacuity check splits per language,
+# each asked to lower most of its own parsed callables (the Java figure is
+# stats.functionsLoweredJava, the callables that lowered with no counted
+# failure, over stats.javaFunctionsAttempted), so a tree of
+# declarations without bodies still fails the row rather than report a clean
+# zero; a ceiling over declarations asserts nothing about behavior.
+#
+# min_gated_confidence = medium: the gate's default counts HIGH only, and
+# the rules this arm is the negative control FOR report lower (FFM-001 at
+# medium, FFM-002 at low), so the default ceiling could never see a false
+# positive from either. At medium both sit inside the ceiling and nothing
+# sits below it.
 
 [[fixtures]]
 slug = "jdk-foreign"
@@ -1892,4 +1925,9 @@ tier = "jdk"
 repo = "https://github.com/openjdk/jdk"
 sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
 max_high_findings = 0
+min_gated_confidence = "medium"
+known_findings = [
+  { rule = "KOSI-MS-FFM-001", file = "test/jdk/java/foreign/TestArrays.java", function = "TestArrays.testTooBigForArray", reason = "negative test: reinterpret past Integer.MAX_VALUE elements must throw IllegalStateException" },
+  { rule = "KOSI-MS-FFM-001", file = "test/jdk/java/foreign/TestByteBuffer.java", function = "TestByteBuffer.testTooBigForByteBuffer", reason = "negative test: reinterpret(Integer.MAX_VALUE + 10L) must fail to map to a ByteBuffer" },
+]
 capabilities = ["memory-safety", "ffm", "java-interop", "jdk-tests"]

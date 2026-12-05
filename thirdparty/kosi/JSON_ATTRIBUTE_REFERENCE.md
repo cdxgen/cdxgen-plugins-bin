@@ -268,9 +268,9 @@ there are no calls — with `callsTotal` and `callsResolved`, the denominator
 and numerator it was computed from, published beside it: a 0.0 over 0 calls
 and a 0.0 over 400 calls are the same number and opposite facts, so the ratio
 is never published alone (the same rule as `sliceCount` beside
-`connectivity`). Java sources contribute declarations but no calls, so the
-ratio measures Kotlin call sites — `callsTotal` says how many there were —
-plus `unknownCallPropagations` (resolved tier with `--dataflow` on: the calls
+`connectivity`). Java method bodies lower into the same KIR as Kotlin ones, so
+the ratio covers both languages' call sites — `callsTotal` says how many there
+were — plus `unknownCallPropagations` (resolved tier with `--dataflow` on: the calls
 the engine had no pack entry for and propagated anyway per the default
 `--unknown-call propagate` — counted per call where taint ACTUALLY moved, so
 the conservative default's precision cost is a number; with the engine off it
@@ -278,6 +278,14 @@ is the call sites that resolved to no callee),
 `loweringFailures{}` — itemised by
 construct, published beside `functionsLowered`, the function count it was
 computed over (a rate without its denominator is not a result) —
+`functionsLoweredJava` and `javaFunctionsAttempted` — the Java callables
+(methods, constructors and initializers) whose body lowered with no counted
+failure, and the Java callables the lowering tried. `functionsLowered` counts
+every function attempted in either language, so the Kotlin figure is
+`functionsLowered - javaFunctionsAttempted`; a Java callable that hit an
+unmodelled construct is in the attempted count and `loweringFailures{}` but not
+in `functionsLoweredJava`, which is what the negative-control gate's vacuity
+check reads —
 `fixpointCapHits` published beside `functionsAnalysed`, the function count the
 taint worklist actually ran over (the same denominator rule) —
 `sourceCount`/`sinkCount` are the source/sink SITES the model pack matched in

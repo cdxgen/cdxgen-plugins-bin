@@ -97,23 +97,46 @@ func usageScope(path string) string {
 	return "runtime"
 }
 
-// canonicalFuncName names the enclosing function the way golem's call graph
-// spells its nodes: package path, optional receiver type, function name.
+// canonicalFuncName names the enclosing function of a finding: the package
+// path, then the receiver type as written in the source, then the function
+// name, as in `example.com/fx.(*Box[T]).Load` or `example.com/fx.Plain.Load`.
+// Keeping the receiver's type parameters keeps a method of a generic type
+// distinct from a package-level function of the same name and from the
+// methods of other types. Parentheses around the receiver are dropped, so
+// `func (p (Plain)) X()` and `func (p Plain) X()` name the method the same
+// way. The type parameters keep the names the receiver gives them, which may
+// differ from the type declaration's own. This is not the spelling of golem's
+// call graph, which names instantiations with the package path inside the
+// parentheses (`(*example.com/fx.Box[int]).Load`).
 func canonicalFuncName(pkgPath string, fn *ast.FuncDecl) string {
 	name := fn.Name.Name
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
-		if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
-			if ident, ok := star.X.(*ast.Ident); ok {
-				name = "(*" + ident.Name + ")." + name
+		receiver := types.ExprString(unparenReceiver(fn.Recv.List[0].Type))
+		if receiver != "" {
+			if strings.HasPrefix(receiver, "*") {
+				name = "(" + receiver + ")." + name
+			} else {
+				name = receiver + "." + name
 			}
-		} else if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-			name = ident.Name + "." + name
 		}
 	}
 	if pkgPath != "" {
 		return pkgPath + "." + name
 	}
 	return name
+}
+
+// unparenReceiver removes the parentheses a receiver type may be written
+// with, both around the whole type and around the operand of a pointer.
+func unparenReceiver(expr ast.Expr) ast.Expr {
+	expr = ast.Unparen(expr)
+	if star, ok := expr.(*ast.StarExpr); ok {
+		inner := ast.Unparen(star.X)
+		if inner != star.X {
+			return &ast.StarExpr{Star: star.Star, X: inner}
+		}
+	}
+	return expr
 }
 
 // importPaths maps the file's local package names to import paths. It is the

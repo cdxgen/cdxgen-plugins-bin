@@ -67,6 +67,9 @@ class JdkForeignArmManifestTest {
         assertTrue("memory-safety" in entry.capabilities, "the arm exists for the memory-safety negative control")
         assertTrue("ffm" in entry.capabilities, "the tree is the FFM rules' negative control")
         assertEquals(0, entry.maxHighFindings, "the arm's assertion is max_high_findings = 0")
+        // The widening that makes the assertion mean something: the rules
+        // the arm polices report below HIGH, so the gate must count medium.
+        assertEquals("medium", entry.minGatedConfidence, "the arm gates FFM's medium, not the HIGH default")
     }
 
     /**
@@ -133,10 +136,114 @@ class MaxHighFindingsManifestTest {
 }
 
 /**
+ * `min_gated_confidence` parses next to `max_high_findings`, defaults to
+ * HIGH, and rejects a level off the ladder: the widening that lets an arm
+ * count findings its rules actually report must not accept a typo as a
+ * level.
+ */
+class MinGatedConfidenceManifestTest {
+
+    private fun parse(confidenceEntry: String): CorpusEntry =
+        CorpusManifest.parse(
+            """
+            [[fixtures]]
+            slug = "jdk-foreign"
+            tier = "jdk"
+            repo = "https://github.com/openjdk/jdk"
+            sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
+            max_high_findings = 0
+            $confidenceEntry
+            """.trimIndent(),
+        ).entries.single()
+
+    @Test
+    fun theLadderLevelsParse() {
+        assertEquals("high", parse("").minGatedConfidence, "absent parses as the HIGH default")
+        assertEquals("medium", parse("min_gated_confidence = \"medium\"").minGatedConfidence)
+        assertEquals("low", parse("min_gated_confidence = \"low\"").minGatedConfidence)
+    }
+
+    @Test
+    fun aLevelOffTheLadderFails() {
+        val ex = assertFailsWith<IllegalArgumentException> { parse("min_gated_confidence = \"critical\"") }
+        assertTrue(ex.message!!.contains("min_gated_confidence"), ex.message)
+    }
+
+    @Test
+    fun aNonStringValueFailsInsteadOfMeaningHigh() {
+        for (value in listOf("1", "[\"medium\"]")) {
+            val ex = assertFailsWith<IllegalArgumentException> { parse("min_gated_confidence = $value") }
+            assertTrue(ex.message!!.contains("quoted string"), "value $value: ${ex.message}")
+        }
+    }
+
+    @Test
+    fun theWideningNeedsTheCeilingItWidens() {
+        val ex = assertFailsWith<IllegalArgumentException> {
+            CorpusManifest.parse(
+                """
+                [[fixtures]]
+                slug = "no-ceiling"
+                tier = "fixtures"
+                path = "fixtures/x"
+                min_gated_confidence = "medium"
+                """.trimIndent(),
+            )
+        }
+        assertTrue(ex.message!!.contains("max_high_findings"), ex.message)
+    }
+}
+
+/**
  * The negative-control gate's logic. The finding fixture carries the fields
  * the rendered violation names, so every test asserts on what a gate
  * failure would actually print.
  */
+class KnownFindingsManifestTest {
+
+    private fun parse(extra: String, ceiling: Boolean = true): CorpusEntry =
+        CorpusManifest.parse(
+            """
+            [[fixtures]]
+            slug = "jdk-foreign"
+            tier = "jdk"
+            repo = "https://github.com/openjdk/jdk"
+            sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
+            ${if (ceiling) "max_high_findings = 0" else ""}
+            $extra
+            """.trimIndent(),
+        ).entries.single()
+
+    private val one = """known_findings = [{ rule = "R1", file = "a/A.java", function = "A.f", reason = "negative test" }]"""
+
+    @Test
+    fun anEntryParsesOnOneLineOrAcrossLines() {
+        assertEquals(KnownFinding("R1", "a/A.java", "A.f", "negative test"), parse(one).knownFindings.single())
+        val multi = parse(
+            "known_findings = [\n  { rule = \"R1\", file = \"a\", function = \"f\", reason = \"x\" }, # first\n" +
+                "  { rule = \"R2\", file = \"b\", function = \"g\", reason = \"y\" },\n]",
+        )
+        assertEquals(listOf("R1", "R2"), multi.knownFindings.map { it.rule })
+        assertEquals(emptyList(), parse("").knownFindings)
+    }
+
+    private fun rejects(extra: String, fragment: String, ceiling: Boolean = true) {
+        val error = assertFailsWith<IllegalArgumentException> { parse(extra, ceiling) }
+        assertTrue(fragment in (error.message ?: ""), "expected '$fragment' in: ${error.message}")
+    }
+
+    @Test
+    fun parsingIsStrict() {
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = "x", line = "3" }]""", "unknown key 'line'")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f" }]""", "non-empty reason")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = "  " }]""", "non-empty reason")
+        rejects("""known_findings = [{ rule = "R1", file = "a", reason = "x" }]""", "non-empty function")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = 3 }]""", "not a quoted string")
+        rejects("""known_findings = ["R1"]""", "inline tables")
+        rejects(one, "without max_high_findings", ceiling = false)
+    }
+}
+
 class NegativeControlGateTest {
 
     private fun finding(
@@ -183,7 +290,28 @@ class NegativeControlGateTest {
             ),
             0,
         )
-        assertEquals(emptyList(), violations, "the gate counts HIGH confidence only")
+        assertEquals(emptyList(), violations, "the default gate counts HIGH confidence only")
+    }
+
+    @Test
+    fun theGatedConfidenceIsAnArgumentAndMediumPullsTheFfmRulesIn() {
+        val findings = listOf(
+            finding("KOSI-MS-FFM-001", "medium", "a.java", 1),
+            finding("KOSI-MS-FFM-002", "low", "b.java", 2),
+        )
+        // The jdk-foreign arm's widening: medium puts FFM-001 inside the
+        // ceiling and leaves FFM-002 below it.
+        val medium = NegativeControlGate.violations(findings, 0, "medium")
+        assertEquals(1, medium.size, "$medium")
+        assertTrue("KOSI-MS-FFM-001" in medium.single() && "MEDIUM-confidence" in medium.single(), medium.single())
+        // The widest gate counts the ladder's floor too.
+        val low = NegativeControlGate.violations(findings, 0, "low")
+        assertEquals(2, low.size, "$low")
+        assertTrue("LOW-confidence" in low[1], low[1])
+        // A level off the ladder is a usage error, not a silent default.
+        assertFailsWith<IllegalArgumentException> {
+            NegativeControlGate.violations(findings, 0, "critical")
+        }
     }
 
     @Test
@@ -201,6 +329,33 @@ class NegativeControlGateTest {
         assertTrue("a.java:3" in over[0] && "b.java:7" in over[1], "the violation lines must be deterministic: $over")
     }
 
+    private val knownEntry = KnownFinding("R1", "a.java", "test.jdk.X.method", "deliberate misuse")
+
+    @Test
+    fun aKnownFindingIsSubtractedBeforeTheCeilingAndNotByLine() {
+        val findings = listOf(finding("R1", "medium", "a.java", 3), finding("R2", "medium", "b.java", 9))
+        assertEquals(1, NegativeControlGate.knownMatched(findings, "medium", listOf(knownEntry)))
+        // The R1 finding is known (whatever its line), the R2 one still counts.
+        val over = NegativeControlGate.violations(findings, 0, "medium", listOf(knownEntry))
+        assertEquals(1, over.size, "$over")
+        assertTrue("R2" in over[0], "$over")
+        val moved = listOf(finding("R1", "medium", "a.java", 400))
+        assertEquals(emptyList(), NegativeControlGate.violations(moved, 0, "medium", listOf(knownEntry)))
+        // A different function or file is not the known finding.
+        val other = listOf(finding("R1", "medium", "a.java", 3, function = "test.jdk.X.other"))
+        assertEquals(1, NegativeControlGate.violations(other, 0, "medium", listOf(knownEntry)).count { "R1" in it && "a.java:3" in it })
+    }
+
+    @Test
+    fun aKnownEntryThatNoLongerFiresFailsTheGateAndNamesItself() {
+        val stale = NegativeControlGate.violations(emptyList(), 0, "medium", listOf(knownEntry))
+        assertEquals(1, stale.size, "$stale")
+        assertTrue("stale" in stale[0] && "R1" in stale[0] && "a.java" in stale[0] && "test.jdk.X.method" in stale[0], "$stale")
+        // Below the gated confidence the finding does not fire either.
+        val low = listOf(finding("R1", "low", "a.java", 3))
+        assertEquals(1, NegativeControlGate.violations(low, 0, "medium", listOf(knownEntry)).size)
+    }
+
     @Test
     fun noFindingsMeansNoViolations() {
         assertEquals(emptyList(), NegativeControlGate.violations(emptyList(), 0))
@@ -208,16 +363,56 @@ class NegativeControlGateTest {
 
     @Test
     fun aRunThatLoweredNothingMeasuredNothing() {
-        assertTrue(NegativeControlGate.measuredNothing(0, 20, 0), "zero lowered functions means a vacuous ceiling")
-        assertTrue(NegativeControlGate.measuredNothing(5, 0, 0), "an empty parse measured nothing either")
-        assertFalse(NegativeControlGate.measuredNothing(5, 10, 0), "a Kotlin tree that lowered measured something")
+        assertTrue(
+            NegativeControlGate.vacuityReason(0, 0, 0, 20, 0) != null,
+            "zero lowered functions means a vacuous ceiling",
+        )
+        assertTrue(
+            NegativeControlGate.vacuityReason(5, 0, 0, 0, 0) != null,
+            "an empty parse measured nothing either",
+        )
+        assertFalse(
+            NegativeControlGate.vacuityReason(7, 0, 0, 10, 0) != null,
+            "a Kotlin tree that lowered most of its callables measured something",
+        )
     }
 
     @Test
-    fun javaCallablesAreNeverCoveredByLoweredKotlinFunctions() {
-        assertTrue(NegativeControlGate.measuredNothing(5000, 1, 134), "lowered counts must not redeem a Java tree")
-        assertFalse(NegativeControlGate.measuredNothing(1, 25, 75), "exactly the Kotlin floor counts as measured")
-        assertTrue(NegativeControlGate.measuredNothing(1, 24, 76), "just under the Kotlin floor measured nothing")
+    fun eachLanguageMustLowerMostOfItsOwnCallables() {
+        // Java bodies lower now, so an unlowered Java half is a real gap the
+        // reason names, not the structural absence the old share floor
+        // covered for.
+        val reason = NegativeControlGate.vacuityReason(5, 0, 0, 10, 40)
+        assertTrue(reason != null && "Java lowered 0 of 40" in reason, "$reason")
+        assertFalse(NegativeControlGate.vacuityReason(47, 40, 40, 10, 40) != null, "both halves covered")
+        // Most is strictly more than half: 20 of 40 misses, 21 of 40 passes.
+        assertTrue(NegativeControlGate.vacuityReason(21, 21, 20, 0, 40) != null, "half the Java tree is not most")
+        assertFalse(NegativeControlGate.vacuityReason(21, 21, 21, 0, 40) != null, "a majority passes")
+    }
+
+    @Test
+    fun loweredKotlinFunctionsNeverRedeemUnloweredJavaCallables() {
+        val reason = NegativeControlGate.vacuityReason(5000, 134, 1, 100, 134)
+        assertTrue(
+            reason != null && "Java lowered 1 of 134" in reason && "Kotlin lowered" !in reason!!,
+            "lowered Kotlin must not redeem a Java tree, and the reason must name only the short leg: $reason",
+        )
+    }
+
+    @Test
+    fun javaBodiesAttemptedButNotLoweredInFullDoNotCount() {
+        // 134 Java bodies attempted, 10 of them lowered with no failure: the
+        // attempt count would pass this tree, the clean count does not.
+        val reason = NegativeControlGate.vacuityReason(134, 134, 10, 0, 134)
+        assertTrue(reason != null && "Java lowered 10 of 134" in reason, "$reason")
+    }
+
+    @Test
+    fun theKotlinFigureExcludesEveryJavaBodyAttempted() {
+        // 20 functions in all, 15 of them Java attempts: the Kotlin half
+        // attempted 5 of its 10 parsed callables, however clean the Java was.
+        val reason = NegativeControlGate.vacuityReason(20, 15, 15, 10, 15)
+        assertTrue(reason != null && "Kotlin lowered 5 of 10" in reason, "$reason")
     }
 
     @Test

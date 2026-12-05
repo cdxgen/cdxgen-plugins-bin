@@ -20,11 +20,11 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Install Zig
@@ -45,7 +45,7 @@ jobs:
         make linux linuxmusl windows sbom
         popd
     - name: Upload Rusi Linux helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: rusi-build-linux
         path: thirdparty/rusi/build/
@@ -57,7 +57,7 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Build Rusi Darwin helper artifacts
@@ -72,7 +72,7 @@ jobs:
         make darwin
         popd
     - name: Upload Rusi Darwin helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: rusi-build-darwin
         path: |
@@ -85,11 +85,11 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Install Zig
@@ -110,7 +110,7 @@ jobs:
         make linux linuxmusl windows sbom
         popd
     - name: Upload cdxui Linux helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: cdxui-build-linux
         path: thirdparty/cdxui/build/
@@ -122,7 +122,7 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Build cdxui Darwin helper artifacts
@@ -137,7 +137,7 @@ jobs:
         make darwin
         popd
     - name: Upload cdxui Darwin helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: cdxui-build-darwin
         path: |
@@ -151,11 +151,11 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
         package-manager-cache: false
@@ -177,7 +177,7 @@ jobs:
         make linux linuxmusl windows sbom
         popd
     - name: Upload cdxrs Linux helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: cdxrs-build-linux
         path: thirdparty/cdxrs/build/
@@ -189,7 +189,7 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Build cdxrs Darwin helper artifacts
@@ -204,7 +204,7 @@ jobs:
         make darwin
         popd
     - name: Upload cdxrs Darwin helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: cdxrs-build-darwin
         path: |
@@ -223,16 +223,16 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v6.2.0
+    - uses: actions/setup-java@v6.2.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -307,7 +307,7 @@ jobs:
           grep -q "taint/untrusted-input-to-process-exec" /tmp/c.json
         '
     - name: Upload kosi Linux helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: kosi-build-linux
         path: |
@@ -320,16 +320,16 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v6.2.0
+    - uses: actions/setup-java@v6.2.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -361,7 +361,7 @@ jobs:
         ./kosi-linux-arm64 analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out /tmp/c.json
         grep -q 'taint/untrusted-input-to-process-exec' /tmp/c.json
     - name: Upload kosi Linux arm64 helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: kosi-build-linux-arm64
         path: |
@@ -374,16 +374,16 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v6.2.0
+    - uses: actions/setup-java@v6.2.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -415,7 +415,7 @@ jobs:
         ./kosi-darwin-arm64 analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out /tmp/c.json
         grep -q 'taint/untrusted-input-to-process-exec' /tmp/c.json
     - name: Upload kosi Darwin helper artifacts
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: kosi-build-darwin
         path: |
@@ -428,11 +428,11 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
     - name: Install Rust toolchains
@@ -457,15 +457,16 @@ jobs:
     - name: Scan the hand-written fixtures
       run: |
         cd thirdparty/rusi
-        for fixture in memsafe-send memsafe-trust memsafe-panic memsafe-sys; do
+        for fixture in memsafe-send memsafe-trust memsafe-panic memsafe-sys macro2; do
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format json --out "/tmp/findings-$fixture.json"
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format sarif --out "/tmp/findings-$fixture.sarif"
         done
+        ./target/debug/rusi memory-safety --dir fixtures/memsafe-trust --backend stable --format json --out /tmp/findings-inventory.json --api-inventory /tmp/api-inventory.json
     - name: Score the findings against the manifest
       run: |
         node - <<'NODE'
         const { readFileSync, writeFileSync } = require("node:fs");
-        const fixtures = ["memsafe-send", "memsafe-trust", "memsafe-panic", "memsafe-sys"];
+        const fixtures = ["memsafe-send", "memsafe-trust", "memsafe-panic", "memsafe-sys", "macro2"];
         const merged = [];
         for (const fixture of fixtures) {
           for (const finding of JSON.parse(readFileSync(`/tmp/findings-${fixture}.json`, "utf8"))) {
@@ -476,10 +477,73 @@ jobs:
         writeFileSync("/tmp/findings-all.json", JSON.stringify(merged, null, 1));
         NODE
         node scripts/memsafe/score.js /tmp/findings-all.json --manifest /tmp/memsafe-manifest.json --min-recall 1.0 --min-precision 1.0
-    - name: Validate the emitted findings and SARIF
+    - name: Restore the advisory checkouts
+      uses: actions/cache@v6.1.0
+      with:
+        # The advisory arm fetches every runnable row's fix commit with its
+        # parent and keeps both checkouts on disk; the key rides the seed
+        # table's hash, so a moved or added row refetches and nothing else
+        # does. There is no restore-keys fallback: a partial restore would
+        # carry the checkouts of a removed row forward.
+        path: .memsafe-advisory
+        key: memsafe-advisory-${{ hashFiles('scripts/memsafe/advisories.json') }}
+    - name: Build the advisory manifest
+      run: |
+        node scripts/memsafe/advisory-corpus.js --table scripts/memsafe/advisories.json \
+          --root .memsafe-advisory --out /tmp/advisory-corpus.json --runnable-only
+        node scripts/memsafe/advisory-corpus.js --self-check /tmp/advisory-corpus.json
+    - name: Scan the runnable advisory checkouts
+      env:
+        # Cargo's build output stays outside the checkouts that the cache
+        # step saves when the job ends.
+        CARGO_TARGET_DIR: ${{ runner.temp }}/memsafe-advisory-target
+      run: |
+        # Every checkout whose entry does not say runnable: false is scanned
+        # on both sides; the std row stays out (no analyzer can run it yet)
+        # and carries no expectation, so the score below is complete.
+        node - <<'NODE'
+        const { execFileSync } = require("node:child_process");
+        const { readFileSync, writeFileSync } = require("node:fs");
+        const manifest = JSON.parse(readFileSync("/tmp/advisory-corpus.json", "utf8"));
+        const merged = [];
+        for (const entry of manifest.entries) {
+          if (entry.runnable === false) continue;
+          for (const dir of [entry.vulnerableDir, entry.fixedDir]) {
+            const side = dir.endsWith("/fixed") ? "fixed" : "vulnerable";
+            const out = `/tmp/advisory-${entry.advisory}-${side}.json`;
+            execFileSync(
+              "thirdparty/rusi/target/debug/rusi",
+              ["memory-safety", "--dir", `.memsafe-advisory/${dir}`, "--format", "json", "--out", out],
+              { stdio: "inherit" },
+            );
+            for (const finding of JSON.parse(readFileSync(out, "utf8"))) {
+              finding.file = `${dir}/${finding.file}`;
+              merged.push(finding);
+            }
+          }
+        }
+        writeFileSync("/tmp/advisory-findings.json", JSON.stringify(merged, null, 1));
+        NODE
+    - name: Score the advisory arm
+      run: |
+        node scripts/memsafe/score.js /tmp/advisory-findings.json \
+          --manifest /tmp/advisory-corpus.json --min-recall 1.0 --min-precision 1.0
+    - name: Return the advisory checkouts to the fetched commits
+      if: always()
+      run: |
+        # The cache step saves .memsafe-advisory in its post step, after every
+        # step of the job. A scan can leave a Cargo.lock or a target directory
+        # in a checkout, which would freeze dependency resolution in the cache.
+        for checkout in .memsafe-advisory/*/vulnerable .memsafe-advisory/*/fixed; do
+          [ -e "$checkout/.git" ] || continue
+          git -C "$checkout" reset --hard --quiet
+          git -C "$checkout" clean -fdxq
+        done
+    - name: Validate the emitted findings, SARIF and inventory
       run: |
         node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json
         node scripts/memsafe/validate.js sarif /tmp/findings-memsafe-trust.sarif
+        node scripts/memsafe/validate.js inventory /tmp/api-inventory.json
   pkg:
     needs:
     - rusi_linux_prebuild
@@ -495,25 +559,25 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+    - uses: actions/setup-go@v7.0.0
       with:
         go-version: '^1.27.0'
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+    - uses: actions/setup-python@v7.1.0
       with:
         python-version: '3.13'
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      uses: docker/setup-qemu-action@v4.4.0
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-    - uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63  # v2.0.3
+      uses: docker/setup-buildx-action@v4.4.1
+    - uses: oras-project/setup-oras@v2.0.3
     - run: oras version
     - name: Trim CI agent
       run: |
@@ -530,47 +594,47 @@ jobs:
         bash ./scripts/root-package-publish.test.sh
         node --test ./scripts/generate-metadata.test.js ./scripts/dotnet-bundle-sbom.test.js ./scripts/prune-go-sbom.test.js ./scripts/thin-macho.test.js ./scripts/check-versions.test.js ./scripts/memsafe/memsafe.test.js ./scripts/maven-central-mirror.test.js
     - name: Download Rusi helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: rusi-build-linux
         path: thirdparty/rusi/build
     - name: Download Rusi Darwin helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: rusi-build-darwin
         path: thirdparty/rusi/build
     - name: Download cdxui Linux helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: cdxui-build-linux
         path: thirdparty/cdxui/build
     - name: Download cdxui Darwin helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: cdxui-build-darwin
         path: thirdparty/cdxui/build
     - name: Download cdxrs Linux helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: cdxrs-build-linux
         path: thirdparty/cdxrs/build
     - name: Download cdxrs Darwin helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: cdxrs-build-darwin
         path: thirdparty/cdxrs/build
     - name: Download kosi Linux helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: kosi-build-linux
         path: thirdparty/kosi/build
     - name: Download kosi Linux arm64 helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: kosi-build-linux-arm64
         path: thirdparty/kosi/build
     - name: Download kosi Darwin helper artifacts
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: kosi-build-darwin
         path: thirdparty/kosi/build
@@ -637,7 +701,7 @@ jobs:
       env:
         NODE_OPTIONS: --max_old_space_size=4096        
     - name: Upload packaged plugins
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: packaged-plugins
         path: packages/
@@ -666,12 +730,12 @@ jobs:
         - ppc64
     steps:
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
     - name: Download packaged plugins
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: packaged-plugins
         path: .
@@ -714,19 +778,19 @@ jobs:
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@v7.1.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+    - uses: actions/setup-go@v7.0.0
       with:
         go-version: '^1.27.0'
         cache: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+    - uses: actions/setup-python@v7.1.0
       with:
         python-version: '3.13'
     - name: Build

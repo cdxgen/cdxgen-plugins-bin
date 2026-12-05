@@ -75,14 +75,35 @@ impl MemorySafetyFinding {
         hex
     }
 
-    /// The stable identity two findings deduplicate on: the site and the
-    /// rule, the plan's dedup key.
+    /// The stable identity two findings deduplicate on: the rule, the site,
+    /// the impl's self type and trait. The site alone is not the identity of
+    /// a finding a macro expansion produced: every impl the expansion
+    /// generates reports at the invocation, so the self type (which the
+    /// SEND rule carries in `function`) and the trait tell the findings
+    /// apart. Rules that name an enclosing function keep one finding per
+    /// site, because one site belongs to one function.
     pub fn dedup_key(&self) -> String {
         format!(
-            "{}#{}:{}#{}",
-            self.rule_id, self.file, self.line, self.column
+            "{}#{}:{}#{}#{}#{}",
+            self.rule_id,
+            self.file,
+            self.line,
+            self.column,
+            self.function,
+            impl_trait_of(&self.flow).unwrap_or("-"),
         )
     }
+}
+
+/// The trait one `unsafe impl` flow step names: the last segment of the
+/// trait path in the step's note, so the compiler arm's
+/// `core::marker::Send` spelling and the stable arm's plain `Send` name the
+/// same trait. `None` for a finding whose flow carries no `unsafe-impl`
+/// step.
+pub fn impl_trait_of(flow: &[MemorySafetyFlowStep]) -> Option<&str> {
+    let note = &flow.iter().find(|step| step.role == "unsafe-impl")?.note;
+    let path = note.strip_prefix("unsafe impl ")?.split(" for ").next()?;
+    path.rsplit("::").next()
 }
 
 /// The JSON keys the report uses (`memory_safety_findings` and friends) stay

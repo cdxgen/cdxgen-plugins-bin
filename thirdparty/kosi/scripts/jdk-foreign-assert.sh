@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # jdk-foreign-assert.sh — run the jdk-foreign corpus arm and assert the
-# negative-control property: the run FAILS when any HIGH-confidence
-# memory-safety finding appears on the JDK foreign test sources, naming the
+# negative-control property: the run FAILS when any memory-safety finding at
+# or above the entry's `min_gated_confidence` (medium for this arm) appears
+# on the JDK foreign test sources, naming the
 # offending rule ids and files as false-positive candidates (issue 187's
-# done-when). The assertion itself lives in the corpus runner: the entry's
+# done-when). Findings the entry lists under `known_findings` (deliberate
+# misuse in the JDK's own negative tests) are not counted, and an entry that
+# no longer fires fails the run as stale. The assertion itself lives in the corpus runner: the entry's
 # `max_high_findings = 0` is enforced by the bench row (modules/kosi-corpus
 # NegativeControlGate, read in BenchRunner.runSlot), so this script is the
 # runner that drives it: it fetches the pin if the cache is missing, then
@@ -22,7 +25,7 @@
 # The bench reads the arm from <repo root>/.corpus-cache/jdk-foreign only, so
 # this script offers no way to point it elsewhere.
 #
-# Exit codes: 0 the arm carried no HIGH-confidence finding; 1 the bench
+# Exit codes: 0 the arm carried no finding at the gated confidence beyond its known findings; 1 the bench
 # failed (expectations, including the negative-control gate); 2 usage error
 # or refused; anything else the underlying gradle/bench exit code.
 set -euo pipefail
@@ -37,7 +40,9 @@ fetch=1
 usage() {
   cat <<'USAGE'
 jdk-foreign-assert.sh — run the jdk-foreign corpus arm and fail when any
-HIGH-confidence memory-safety finding appears on the JDK foreign tests.
+memory-safety finding at or above the entry's min_gated_confidence (medium)
+appears on the JDK foreign tests, apart from the entry's known_findings, and
+when a known finding stops firing.
 
 Usage:
   scripts/jdk-foreign-assert.sh [--no-fetch]
@@ -86,12 +91,12 @@ if [ ! -d "$cache/$sparse_dir" ]; then
   fi
 fi
 
-# The bench run is the assertion. A HIGH-confidence finding past the entry's
-# ceiling fails the row, and the bench fails the build, printing the gate's
+# The bench run is the assertion. A finding at or above the entry's gated
+# confidence, past the entry's ceiling, fails the row, and the bench fails the build, printing the gate's
 # lines: rule id, file, line.
 cd "$repo_root"
 if ./gradlew jdkForeign --console=plain; then
-  echo "jdk-foreign-assert.sh: PASS: no HIGH-confidence memory-safety finding on the jdk-foreign arm"
+  echo "jdk-foreign-assert.sh: PASS: no memory-safety finding at the gated confidence on the jdk-foreign arm"
 else
   status=$?
   echo "jdk-foreign-assert.sh: FAILED: the arm's bench exited $status (gate violations above name the rule ids and files)" >&2

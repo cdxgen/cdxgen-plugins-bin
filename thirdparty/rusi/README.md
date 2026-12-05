@@ -416,14 +416,40 @@ duplicate.
 
 The stable backend also matches calls against the unsafe API inventory and
 records each match as a low-confidence `unsafe-code` signal with `api`,
-`breaks` and `restores` properties. Those signals belong to the library
-report (`AnalyzeOptionsInput::memory_safety`): neither `memory-safety` nor
-`analyze` prints them, because the shared findings contract has no record for
-an inventory call. A free call matches by its written path after the file's
-`use` declarations resolve its first segment, with `std` and `alloc` read as
+`path`, `function`, `breaks` and `restores` properties. Those signals belong
+to the library report (`AnalyzeOptionsInput::memory_safety`); the shared
+findings contract has no record for an inventory call, so they reach no CLI
+output by default. `rusi memory-safety --api-inventory <file>` writes them
+as a JSON array of low-confidence records, each with the file (relative to
+the analysed directory, forward slashes), line, column, enclosing function,
+the inventory entry name, the callee path as the source spells it, and a
+`confidence` of `low`. A call in a file outside the analysed directory is
+left out, and `function` and `path` are cut at 1000 characters. The records are not findings: they join neither the findings array
+nor the SARIF output, and they validate against the `api-inventory.schema.json`
+schema the plugins repository ships next to the finding schema. The
+`analyze` command takes no such flag, because its runs keep the
+memory-safety pass off and the signals out of the report.
+
+A free call matches by its written path after the `use` declarations in
+scope resolve its first segment, with `std` and `alloc` read as
 `core`, so `ptr::read`, `std::ptr::read` and `read` after
-`use std::ptr::read` are one entry while `my_core::ptr::read` is none. A
-method call matches by its name, and an entry that needs a receiver type
+`use std::ptr::read` are one entry while `my_core::ptr::read` is none. The
+`use` declarations in scope are those of the exact enclosing module and of
+the blocks around the call, collected before any call is matched, so a `use`
+written below its first use still binds. A `use` does not carry from a
+parent module into its children, as in Rust itself: a `use std::ptr::read;`
+at the crate root does not make a call to a child module's own `fn read`
+match. A `use` inside a function body or block binds in that block only,
+and an inner `use` shadows an outer one. A few forms reach into another
+module written in the same file: `use super::*` and `use self::m::*` or
+`use crate::m::*` bring in that module's imports (private ones when the
+module is the current one or an ancestor, only `pub use` ones otherwise),
+and `use super::name` or `use crate::m::name` take the binding `name` has
+there. A module in another file is not known, so a glob or path into one
+resolves nothing, and a name another module re-exports through its own
+`pub use` is followed only through those forms, not through a bare
+`use other_module::name`. A method call matches by its name, and an entry that needs a
+receiver type
 (`Vec`, `MaybeUninit`, a raw pointer) matches only where the source wrote it:
 a parameter or `let` type for a bare local, or a chain of pointer-preserving
 calls on one. An entry that is a bare method name (`add`, `get_unchecked`)
@@ -431,9 +457,7 @@ never matches a free call, and the entries that name a C function (`setenv`,
 `exit`) never match a method and match a free call only when the path says
 libc (`libc::exit`, or a name `use libc::exit` brought in), so a crate's own
 `exit(0)` is not one. A glob import such as `use std::mem::*` resolves the
-bare names it brings in. `use` declarations are read for the whole file, not
-for the enclosing module, so a `use` in one module also resolves names in
-another.
+bare names it brings in, inside the module or block that wrote it.
 
 The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
 A configuration file adds or replaces entries by name, which covers project
@@ -444,13 +468,15 @@ rusi memory-safety --dir crates/my-crate --format json --out findings.json
 rusi memory-safety --dir crates/my-crate --format sarif --out findings.sarif
 rusi memory-safety --dir . --min-confidence medium
 rusi memory-safety --dir . --memory-api-config apis.json
+rusi memory-safety --dir . --api-inventory inventory.json
 rusi memory-safety --dir crates/my-crate --backend stable --format json --out findings.json
 ```
 
 The JSON output is an array of findings; `--format sarif` produces a SARIF
 2.1.0 document with the fingerprint in `partialFingerprints` and one rule
 per finding the run raised. Both validate against the schemas the plugins
-repository ships. `--tests` includes test targets in the scan.
+repository ships, as does the `--api-inventory` file. `--tests` includes
+test targets in the scan.
 
 The same findings also appear on the library's analysis report as the
 `memory_safety_findings` field when the analysis runs with memory safety

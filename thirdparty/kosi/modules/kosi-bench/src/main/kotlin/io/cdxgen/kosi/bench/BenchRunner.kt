@@ -191,11 +191,29 @@ object BenchRunner {
     /**
      * The entry's declared `max_high_findings` ceiling, carried across the
      * bench boundary beside [minFindings] so a consumer of the JSON can tell
-     * a row GATED for high-confidence findings (the jdk-foreign arm, ceiling
-     * 0) from a row that publishes findings without an assertion. Null on
+     * a row GATED for memory-safety findings (the jdk-foreign arm, ceiling
+     * 0) from a row that publishes findings without an assertion. The name
+     * is historical: the ceiling counts findings at or above
+     * [gatedConfidence], which is `high` unless the entry widens it. Null on
      * entries that declare none.
      */
     val maxHighFindings: Int? = null,
+    /**
+     * The lowest confidence [maxHighFindings] counted for this row (the
+     * entry's `min_gated_confidence`, `high` by default). It travels next to
+     * the ceiling because a ceiling of 0 means different things at `high`
+     * and at `medium`, and a consumer reading the JSON cannot tell which
+     * from the number alone. Null exactly when [maxHighFindings] is null.
+     */
+    val gatedConfidence: String? = null,
+    /**
+     * How many findings the entry's `known_findings` subtracted before the
+     * ceiling applied (the deliberate misuse in an arm's upstream negative
+     * tests). It travels next to the ceiling because a ceiling of 0 over four
+     * known findings is a different claim from a ceiling of 0 over none. Null
+     * exactly when [maxHighFindings] is null.
+     */
+    val knownFindingsMatched: Int? = null,
         /**
          * True when the entry DECLARES a `classpath_file` that is not on
          * disk: a warm-classpath step that never ran (the shape). The
@@ -265,6 +283,7 @@ object BenchRunner {
             w.num("flowTruePositives", flowTruePositives)
             functionsAnalysed?.let { w.num("functionsAnalysed", it) }
             functionsLowered?.let { w.num("functionsLowered", it) }
+            gatedConfidence?.let { w.str("gatedConfidence", it) }
             graphAlgorithm?.let { w.str("graphAlgorithm", it) }
             graphDependencyEdges?.let { w.num("graphDependencyEdges", it) }
             graphDependencyNodes?.let { w.num("graphDependencyNodes", it) }
@@ -277,6 +296,7 @@ object BenchRunner {
             graphSyntheticEdges?.let { w.num("graphSyntheticEdges", it) }
             graphSyntheticNodes?.let { w.num("graphSyntheticNodes", it) }
             w.num("integrityViolations", integrityViolations)
+            knownFindingsMatched?.let { w.num("knownFindingsMatched", it) }
             w.beginObject("loweringFailures")
             for (construct in loweringFailures.keys.sorted()) {
                 w.num(construct, (loweringFailures[construct] ?: 0).toLong())
@@ -536,6 +556,8 @@ object BenchRunner {
                         digest = Digests.FixtureDigest(r.str("slug") ?: "", r.str("slot") ?: "", emptyMap()),
                         minFindings = r.long("minFindings")?.toInt(),
                         maxHighFindings = r.long("maxHighFindings")?.toInt(),
+                        gatedConfidence = r.str("gatedConfidence"),
+                        knownFindingsMatched = r.long("knownFindingsMatched")?.toInt(),
                         classpathFileMissing = r.bool("classpathFileMissing"),
                     )
                 } ?: emptyList()
@@ -824,41 +846,57 @@ object BenchRunner {
         // The negative-control arms (corpus.toml's `max_high_findings`, the
         // jdk-foreign tier): an upstream tree that is clean by construction
         // carries no want-not annotations, so the gate reads the findings
-        // directly and every HIGH-confidence one past the ceiling fails the
-        // row, named by rule id and file as a false-positive candidate. The
-        // ceiling applies to every slot that runs the resolved backend (the
-        // default, exported and deps slots alike, which differ in roots and
-        // dependency lowering but all lower the KIR the memory-safety rules
-        // read); the syntax slots lower nothing and would fail the lowering
-        // guard below every time.
+        // directly and every one at or above the entry's gated confidence
+        // (`min_gated_confidence`, `high` unless widened) past the ceiling
+        // fails the row, named by rule id and file as a
+        // false-positive candidate. Findings the entry lists in
+        // `known_findings` are subtracted first, and a listed entry that no
+        // longer fires fails the row as stale. The ceiling applies to every slot that
+        // runs the resolved backend (the default, exported and deps slots
+        // alike, which differ in roots and dependency lowering but all lower
+        // the KIR the memory-safety rules read); the syntax slots lower
+        // nothing and would fail the lowering guard below every time.
         val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
         val negativeControlFailures = gateCeiling
-            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
+            ?.let {
+                NegativeControlGate.violations(
+                    report.memorySafetyFindings,
+                    it,
+                    entry.minGatedConfidence,
+                    entry.knownFindings,
+                )
+            }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
-        // A gated entry whose run lowered nothing, or whose callables are
-        // mostly Java, passes its ceiling for no reason, so the row fails
-        // instead. The memory-safety rules read lowered KIR and Java
-        // declarations never enter it, so the two languages are counted
-        // separately from the parse: Kotlin callables can be read, Java
-        // callables never are, and no number of lowered Kotlin initializers
-        // or accessors (which the KIR counts as functions) covers them.
+        // A gated entry whose run lowered nothing, or whose lowering left
+        // most of one language's callables unread, passes its ceiling for no
+        // reason, so the row fails instead. The memory-safety rules read
+        // lowered KIR functions, so coverage is per language, each against
+        // its own parsed callables: a Kotlin total says nothing about Java
+        // bodies (lowering counts accessors and initializers, which the KIR
+        // carries as functions), and Java bodies lower like Kotlin ones now,
+        // so an unlowered Java half is a real gap, not a structural absence.
         val callables = report.declarations.filter { it.kind in CALLABLE_KINDS }
         val javaCallables = callables.count { it.filePath.endsWith(".java") }
         val kotlinCallables = callables.size - javaCallables
         val vacuousNegativeControl =
-            if (
-                gateCeiling != null &&
-                NegativeControlGate.measuredNothing(report.stats.functionsLowered, kotlinCallables, javaCallables)
-            ) {
-                failureDetails.add(
-                    "${entry.slug}/${slot.label}: the negative-control gate ran over $kotlinCallables Kotlin and " +
-                        "$javaCallables Java parsed callable(s) with ${report.stats.functionsLowered} lowered " +
-                        "function(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
-                        "rules read lowered KIR and Java declarations never enter it, so the tree needs " +
-                        "Java body lowering or Kotlin sources before its zero can mean clean",
-                )
-                1
+            if (gateCeiling != null) {
+                NegativeControlGate.vacuityReason(
+                    report.stats.functionsLowered,
+                    report.stats.javaFunctionsAttempted,
+                    report.stats.functionsLoweredJava,
+                    kotlinCallables,
+                    javaCallables,
+                )?.let { reason ->
+                    failureDetails.add(
+                        "${entry.slug}/${slot.label}: the negative-control gate's $reason, so the " +
+                            "max_high_findings ceiling (counting ${entry.minGatedConfidence} and above) " +
+                            "passes vacuously; the memory-safety rules read lowered " +
+                            "KIR functions, and a tree whose bodies never lowered reports no findings from " +
+                            "a zero that means nothing",
+                    )
+                    1
+                } ?: 0
             } else {
                 0
             }
@@ -951,6 +989,10 @@ object BenchRunner {
             failures = failureDetails,
             minFindings = entry.minFindings,
             maxHighFindings = entry.maxHighFindings,
+            gatedConfidence = entry.minGatedConfidence.takeIf { entry.maxHighFindings != null },
+            knownFindingsMatched = gateCeiling?.let {
+                NegativeControlGate.knownMatched(report.memorySafetyFindings, entry.minGatedConfidence, entry.knownFindings)
+            },
             classpathFileMissing = classpathFileMissing.takeIf { it },
         )
     }
