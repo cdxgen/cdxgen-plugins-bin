@@ -209,13 +209,7 @@ pub(crate) fn send_findings(
 /// The trait of the `unsafe-impl` step of a SEND finding, last path segment
 /// only (`Send` for both `Send` and `std::marker::Send`).
 fn impl_trait(finding: &MemorySafetyFinding) -> Option<&str> {
-    let note = &finding
-        .flow
-        .iter()
-        .find(|step| step.role == "unsafe-impl")?
-        .note;
-    let path = note.strip_prefix("unsafe impl ")?.split(" for ").next()?;
-    path.rsplit("::").next()
+    rusi_schema::memsafe::impl_trait_of(&finding.flow)
 }
 
 /// Add the stable findings to the ones the compiler backend reported. A
