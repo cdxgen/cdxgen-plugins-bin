@@ -496,8 +496,13 @@ object JavaKirLowering {
             work.add(ordered.first().id)
             while (work.isNotEmpty()) {
                 val id = work.removeFirst()
+                // Existence before reachability: a branch naming a block
+                // that was never created must not enter the reachable set,
+                // or the rewrite below would keep it and the flow engine
+                // would follow the phantom into a missing key.
+                if (id !in byId) continue
                 if (!reachable.add(id)) continue
-                val block = byId[id] ?: continue
+                val block = byId.getValue(id)
                 var terminatesBlock = false
                 for (ins in block.instructions) {
                     if (ins is KirBranch) {
@@ -760,7 +765,7 @@ object JavaKirLowering {
             // exit, and the gap is documented on the object.
             var checkId: String? = null
             val arms = mutableListOf<Pair<PsiSwitchLabelStatement, String>>()
-            for (clause in labels) {
+            for ((labelIndex, clause) in labels.withIndex()) {
                 val bodyId = newId()
                 arms.add(clause to bodyId)
                 val hereId = checkId ?: newId()
@@ -777,9 +782,15 @@ object JavaKirLowering {
                         // the same shape.
                         last = binaryOf(operatorName(com.intellij.psi.JavaTokenType.EQEQ), last, lowerExpr(case), clause)
                     }
-                    val afterId = newId()
-                    emit(KirBranch(last, bodyId, afterId))
-                    checkId = afterId
+                    // The false arm of the LAST label falls out of the
+                    // switch: no later label exists to test, and a fresh
+                    // block here would hang off the branch with no
+                    // instructions and no lowerer that ever fills it, a
+                    // dangling target the flow engine trips over a whole
+                    // analysis later.
+                    val elseId = if (labelIndex == labels.lastIndex) exitId else newId()
+                    emit(KirBranch(last, bodyId, elseId))
+                    checkId = elseId.takeIf { it != exitId }
                 }
             }
             for ((clause, bodyId) in arms) {
