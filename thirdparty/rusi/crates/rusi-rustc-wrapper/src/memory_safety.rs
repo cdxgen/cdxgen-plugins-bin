@@ -198,16 +198,34 @@ pub fn run<'a>(
         rule_sys_002(fact, registry, &mut findings);
         rule_sys_003(fact, registry, &mut findings, has_spawn_calls);
     }
+    sort_and_dedup(&mut findings);
+    MemorySafetyRun { findings }
+}
+
+/// Order findings by site and rule, then by the rest of the deduplication
+/// key (function and impl trait), and drop the repeats. The sort covers the
+/// whole key, so two reports of one finding end up next to each other even
+/// when another finding shares their site.
+fn sort_and_dedup(findings: &mut Vec<MemorySafetyFinding>) {
     findings.sort_by(|left, right| {
-        (&left.file, left.line, left.column, &left.rule_id).cmp(&(
-            &right.file,
-            right.line,
-            right.column,
-            &right.rule_id,
-        ))
+        (
+            &left.file,
+            left.line,
+            left.column,
+            &left.rule_id,
+            &left.function,
+            rusi_schema::memsafe::impl_trait_of(&left.flow),
+        )
+            .cmp(&(
+                &right.file,
+                right.line,
+                right.column,
+                &right.rule_id,
+                &right.function,
+                rusi_schema::memsafe::impl_trait_of(&right.flow),
+            ))
     });
     findings.dedup_by(|left, right| left.dedup_key() == right.dedup_key());
-    MemorySafetyRun { findings }
 }
 
 impl<'a> FunctionFacts<'a> {
@@ -1925,6 +1943,22 @@ fn is_release_call(api: &str) -> bool {
 mod tests {
     use super::*;
     use crate::{AssignAction, CallArg, DropRecord, MirBlock, MirCall, MirOp, PlacePath};
+
+    #[test]
+    fn findings_sharing_a_site_still_collapse_when_they_repeat() {
+        let at_site = |function: &str| MemorySafetyFinding {
+            rule_id: "RUSI-MS-SYS-001".to_string(),
+            file: "src/lib.rs".to_string(),
+            line: 3,
+            column: 1,
+            function: function.to_string(),
+            ..Default::default()
+        };
+        let mut findings = vec![at_site("a"), at_site("b"), at_site("a"), at_site("b")];
+        sort_and_dedup(&mut findings);
+        let functions: Vec<&str> = findings.iter().map(|f| f.function.as_str()).collect();
+        assert_eq!(functions, vec!["a", "b"]);
+    }
 
     fn local_place(base: &str) -> PlacePath {
         PlacePath {
