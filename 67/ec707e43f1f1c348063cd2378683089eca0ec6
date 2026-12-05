@@ -1,0 +1,56 @@
+thirdparty/rusi/crates/rusi-schema/src/memsafe.rs
+  s_84fa862ceb0164::t_6f84a053dcc0a8 104
+thirdparty/rusi/crates/rusi-cli/src/main.rs
+  s_84fa862ceb0164::t_7e932dc176554b 563-570,572,577-578,584,590-592,594-626,628-642
+  s_84fa862ceb0164::t_6f84a053dcc0a8 579-583,627
+  s_84fa862ceb0164::t_99d6b3c1529987 593
+  s_84fa862ceb0164::t_5d4ee89d9c8c66 462-466
+  s_84fa862ceb0164::t_66155304f17c1e 643
+scripts/memsafe/api-inventory.schema.json
+  s_84fa862ceb0164::t_bf7f96b703807e 1-43
+thirdparty/rusi/README.md
+  s_84fa862ceb0164::t_701628656c8c2f 448-449,460,467-468
+  s_84fa862ceb0164::t_838b90dc1aa649 419-433,435-440
+.github/workflows/test.yml
+  s_84fa862ceb0164::t_3b6bac3fb0c6c2 460,464,469,480,484
+thirdparty/rusi/crates/rusi-rustc-wrapper/tests/memsafe_macro_site.rs
+  s_84fa862ceb0164::t_6f84a053dcc0a8 108-111,128-131,134-137
+scripts/memsafe/README.md
+  s_84fa862ceb0164::t_5edea378ba2343 17,22
+scripts/memsafe/validate.js
+  s_84fa862ceb0164::t_01fbc850650ea3 255-267
+  s_84fa862ceb0164::t_c32f3c21bbf2a1 38-41
+  s_84fa862ceb0164::t_6aeb3c7294f57c 6-13
+  s_84fa862ceb0164::t_1b45a3cc134a42 370,381-382,384
+scripts/memsafe/memsafe.test.js
+  s_84fa862ceb0164::t_350a4a00975df0 150-188
+  s_84fa862ceb0164::t_d6b309db3e7e58 45,49
+thirdparty/rusi/crates/rusi-core/src/memsafe_stable.rs
+  s_84fa862ceb0164::t_75280337f38215 358-363
+thirdparty/rusi/crates/rusi-core/tests/memsafe_stable_signals.rs
+  s_84fa862ceb0164::t_457ef3e49f7911 265-306
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_84fa862ceb0164::t_6f84a053dcc0a8 4686-4689,4732
+  s_84fa862ceb0164::t_c017bc28f674a5 4670-4685,4690-4691,4706,4716,4731
+  s_84fa862ceb0164::t_6ca57ef8098d02 4886
+  s_84fa862ceb0164::t_f33201813fc9ea 6049-6058
+  s_84fa862ceb0164::t_9556d2b1d724f5 4189-4193
+thirdparty/rusi/fixtures/macro2/Cargo.lock
+  s_84fa862ceb0164::t_576a572041c3b4 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67ec707e43f1f1c348063cd2378683089eca0ec6",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
