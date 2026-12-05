@@ -51,7 +51,7 @@ func vetArmCase(t *testing.T, document *Document, name string) Case {
 }
 
 // TestVetArmMemorySafetyCases runs both arms over the memory-safety corpus
-// and checks the comparison's shape: the eleven mem-* cases, a golem finding
+// and checks the comparison's shape: the twelve mem-* cases, a golem finding
 // behind each, an unavailable vet column exactly where the cgo pin removes
 // the files, and totals that agree with the per-case lists.
 func TestVetArmMemorySafetyCases(t *testing.T) {
@@ -63,8 +63,8 @@ func TestVetArmMemorySafetyCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vet comparison failed: %v", err)
 	}
-	if len(document.Cases) != 11 {
-		t.Fatalf("the comparison covered %d cases, want the 11 mem-* cases", len(document.Cases))
+	if len(document.Cases) != 12 {
+		t.Fatalf("the comparison covered %d cases, want the 12 mem-* cases", len(document.Cases))
 	}
 	for _, result := range document.Cases {
 		if !strings.HasPrefix(result.Name, "mem-") {

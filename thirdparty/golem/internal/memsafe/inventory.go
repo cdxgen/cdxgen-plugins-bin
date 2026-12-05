@@ -98,16 +98,21 @@ func usageScope(path string) string {
 }
 
 // canonicalFuncName names the enclosing function the way golem's call graph
-// spells its nodes: package path, optional receiver type, function name.
+// spells its nodes: package path, optional receiver type, function name. The
+// receiver is the type expression as written, so a method of a generic type
+// keeps its type parameters (`(*Box[T]).Load`) and stays distinct from a
+// package-level function of the same name and from every other generic
+// type's method, matching how go/types prints the generic origin.
 func canonicalFuncName(pkgPath string, fn *ast.FuncDecl) string {
 	name := fn.Name.Name
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
-		if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
-			if ident, ok := star.X.(*ast.Ident); ok {
-				name = "(*" + ident.Name + ")." + name
+		receiver := types.ExprString(fn.Recv.List[0].Type)
+		if receiver != "" {
+			if strings.HasPrefix(receiver, "*") {
+				name = "(" + receiver + ")." + name
+			} else {
+				name = receiver + "." + name
 			}
-		} else if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-			name = ident.Name + "." + name
 		}
 	}
 	if pkgPath != "" {
