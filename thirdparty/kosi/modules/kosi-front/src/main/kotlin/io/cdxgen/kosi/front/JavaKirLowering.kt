@@ -16,6 +16,7 @@ import com.intellij.psi.PsiCodeBlock
 import com.intellij.psi.PsiConditionalExpression
 import com.intellij.psi.PsiContinueStatement
 import com.intellij.psi.PsiDeclarationStatement
+import com.intellij.psi.PsiDefaultCaseLabelElement
 import com.intellij.psi.PsiDoWhileStatement
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiEmptyStatement
@@ -44,6 +45,7 @@ import com.intellij.psi.PsiParenthesizedExpression
 import com.intellij.psi.PsiPattern
 import com.intellij.psi.PsiPolyadicExpression
 import com.intellij.psi.PsiPostfixExpression
+import com.intellij.psi.PsiPrefixExpression
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiRecordComponent
 import com.intellij.psi.PsiReferenceExpression
@@ -207,6 +209,9 @@ object JavaKirLowering {
         val lambdas: Lambdas,
         val counters: Counters,
     ) {
+        /** Classes whose members already lowered: a finally block is lowered once per exit, its classes once. */
+        val loweredClasses = HashSet<PsiClass>()
+
         fun failureTotal(): Int = failures.values.sum()
     }
 
@@ -230,6 +235,14 @@ object JavaKirLowering {
                 } catch (_: StackOverflowError) {
                     failures["stack-overflow"] = (failures["stack-overflow"] ?: 0) + 1
                     skippedFiles.add(KirLowering.SkippedFile(file.virtualFile?.path ?: file.name, "stack-overflow"))
+                } catch (e: Exception) {
+                    // One file the PSI could not walk is a counted gap in that
+                    // file, not the end of the Java half of the run.
+                    if (e is java.util.concurrent.CancellationException) throw e
+                    failures["lowering-exception"] = (failures["lowering-exception"] ?: 0) + 1
+                    skippedFiles.add(
+                        KirLowering.SkippedFile(file.virtualFile?.path ?: file.name, "lowering-exception:${e::class.simpleName}"),
+                    )
                 }
             }
         }
@@ -290,6 +303,7 @@ object JavaKirLowering {
         ctx: FileContext,
         parentScope: Scope?,
         functions: MutableList<KirFunction>,
+        countsAsMember: Boolean = true,
     ) {
         val classChain = classCanonicalChain(klass)
         val owner = ownerFacts(klass)
@@ -303,8 +317,18 @@ object JavaKirLowering {
             val canonical = qualify(ctx.packageName, classChain, name)
             val before = ctx.failureTotal()
             lowerMethod(member, canonical, classChain, klass, owner, ctx, parentScope, functions)
-            if (ctx.failureTotal() == before) ctx.counters.cleanCallables++
+            // Only the callables of member classes are counted as clean: the
+            // parsed callables the coverage check divides by are the member
+            // classes' own, so a local or anonymous class's methods in the
+            // numerator would let them stand in for a member nobody read.
+            if (countsAsMember && ctx.failureTotal() == before) ctx.counters.cleanCallables++
         }
+        // Instance initializers and field initializers lower as functions of
+        // their own, the way the Kotlin lowering keeps init blocks and
+        // property initializers, and are not copied into each constructor
+        // as javac does. Copying would mint one function per constructor for
+        // a single body, and the memory-safety and taint rules read each
+        // initializer once, from its own function.
         val initializers = klass.initializers
         for (initializer in initializers) {
             ctx.counters.attempted++
@@ -376,7 +400,7 @@ object JavaKirLowering {
         functions: MutableList<KirFunction>,
     ) {
         val bodyPsi = method.body ?: return
-        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0)
+        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0, classBody = true)
         val params = signatureParams(method, classChain)
         lower.bindParameters(params)
         lower.lowerStatements(bodyPsi)
@@ -417,7 +441,9 @@ object JavaKirLowering {
         parentScope: Scope?,
         functions: MutableList<KirFunction>,
     ) {
-        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0)
+        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0, classBody = true)
+        val params = receiverParams(initializer.hasModifierProperty("static"), classChain)
+        lower.bindParameters(params)
         lower.lowerStatements(initializer.body)
         lower.returnIfOpen()
         val body = lower.finish()
@@ -430,7 +456,7 @@ object JavaKirLowering {
                 file = ctx.file.virtualFile?.path ?: "<memory>",
                 line = lineOf(initializer),
                 column = columnOf(initializer),
-                params = emptyList(),
+                params = params,
                 returnType = null,
                 modifiers = modifiersOf(initializer),
                 visibility = visibilityOf(initializer),
@@ -457,7 +483,9 @@ object JavaKirLowering {
         parentScope: Scope?,
         functions: MutableList<KirFunction>,
     ) {
-        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0)
+        val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0, classBody = true)
+        val params = receiverParams(field.hasModifierProperty("static"), classChain)
+        lower.bindParameters(params)
         lower.returnExpression(initializer)
         val body = lower.finish()
         functions.addAll(lower.functions)
@@ -469,7 +497,7 @@ object JavaKirLowering {
                 file = ctx.file.virtualFile?.path ?: "<memory>",
                 line = lineOf(field),
                 column = columnOf(field),
-                params = emptyList(),
+                params = params,
                 returnType = field.type.canonicalText,
                 modifiers = modifiersOf(field),
                 visibility = visibilityOf(field),
@@ -501,6 +529,10 @@ object JavaKirLowering {
     ) {
         val canonical = qualify(ctx.packageName, classChain, constant.name)
         val lower = BodyLower(ctx, canonical, classChain, klass, null, emptySet(), 0)
+        // Like every declaration inside a class in the Kotlin lowering, the
+        // constant's function takes the dispatch receiver.
+        val params = receiverParams(false, classChain)
+        lower.bindParameters(params)
         lower.returnEnumConstruction(constant)
         val body = lower.finish()
         functions.addAll(lower.functions)
@@ -512,7 +544,7 @@ object JavaKirLowering {
                 file = ctx.file.virtualFile?.path ?: "<memory>",
                 line = lineOf(constant),
                 column = columnOf(constant),
-                params = emptyList(),
+                params = params,
                 returnType = constant.type.canonicalText,
                 modifiers = modifiersOf(constant),
                 visibility = visibilityOf(constant),
@@ -527,6 +559,10 @@ object JavaKirLowering {
             ),
         )
     }
+
+    /** The dispatch receiver an initializer takes: `this` unless it is static, as a method's is. */
+    private fun receiverParams(isStatic: Boolean, classChain: String): List<KirParam> =
+        if (!isStatic && classChain.isNotEmpty()) listOf(KirParam("%0", "this", null, receiver = true)) else emptyList()
 
     private fun signatureParams(method: PsiMethod, classChain: String): List<KirParam> {
         val params = mutableListOf<KirParam>()
@@ -581,9 +617,12 @@ object JavaKirLowering {
             else -> null
         }
         is PsiArrayType -> descriptorOf(erased.componentType)?.let { "[$it" }
-        is PsiClassType -> erased.resolve()
-            ?.let { ClassUtil.getJVMClassName(it) ?: classFqn(it) }
-            ?.let { "L${it.replace('.', '/')};" }
+        // A class that does not resolve keeps the name as written, so two
+        // overloads over different unresolved types stay two functions.
+        is PsiClassType -> (
+            erased.resolve()?.let { ClassUtil.getJVMClassName(it) ?: classFqn(it) }
+                ?: erased.canonicalText.substringBefore('<')
+            ).let { "L${it.replace('.', '/')};" }
         else -> null
     }
 
@@ -647,8 +686,11 @@ object JavaKirLowering {
      * anonymous class or local class starts its chain at the scope it was
      * written in, so the locals it reads are found.
      */
-    private class Scope(val parent: Scope? = null) {
+    private class Scope(val parent: Scope? = null, private val classBoundary: PsiClass? = null) {
         private val names = HashMap<String, String>()
+
+        /** The names bound directly in this scope. */
+        fun bindings(): Map<String, String> = names
 
         fun declare(name: String, register: String) {
             names[name] = register
@@ -658,10 +700,24 @@ object JavaKirLowering {
             var scope: Scope? = this
             while (scope != null) {
                 scope.names[name]?.let { return it }
+                // The root scope of a member of a local or anonymous class:
+                // a field of that class, or one it inherits, hides a local of
+                // the enclosing method with the same name.
+                val klass = scope.classBoundary
+                if (klass != null && declaresField(klass, name)) return null
                 scope = scope.parent
             }
             return null
         }
+    }
+
+    private fun declaresField(klass: PsiClass, name: String): Boolean {
+        var current: PsiClass? = klass
+        while (current != null) {
+            if (current.fields.any { it.name == name }) return true
+            current = current.superClass
+        }
+        return false
     }
 
     /**
@@ -682,6 +738,8 @@ object JavaKirLowering {
         private val visibleFromOuter: Set<String>,
         /** First temporary index: an extracted body starts above its enclosing body's counter. */
         tempStart: Int,
+        /** True for a member of a class (not a lambda): its root scope hides enclosing locals its class has fields for. */
+        classBody: Boolean = false,
     ) {
 
         private val failures = ctx.failures
@@ -693,7 +751,7 @@ object JavaKirLowering {
         private val blocks = LinkedHashMap<String, MutableList<KirIns>>()
         private var currentId = "b0"
         private val definedRegisters = mutableSetOf<String>()
-        private var scope = Scope(parentScope)
+        private var scope = Scope(parentScope, if (classBody && parentScope != null) ownerClass else null)
         val functions = mutableListOf<KirFunction>()
 
         // ---- jump targets ------------------------------------------------------------
@@ -746,9 +804,20 @@ object JavaKirLowering {
          * front of a jump sees the catch frames the jump's source saw, never
          * the ones of the try it belongs to.
          */
-        private class ExitAction(val tryDepth: Int, val run: () -> Unit)
+        private class ExitAction(
+            val tryDepth: Int,
+            /** The scope the block was written in: its names, not the jump site's. */
+            val scope: Scope,
+            /** How many jump and yield frames were open where it was written. */
+            val jumpDepth: Int,
+            val yieldDepth: Int,
+            val run: () -> Unit,
+        )
 
         private val exitActions = ArrayDeque<ExitAction>()
+
+        private fun exitAction(within: Scope, run: () -> Unit): ExitAction =
+            ExitAction(tryFrames.size, within, jumpFrames.size, yieldFrames.size, run)
 
         /** Registers defined by the throw expression currently lowering, or null. */
         private var throwArgRegs: MutableSet<String>? = null
@@ -979,6 +1048,13 @@ object JavaKirLowering {
                     emit(KirReturn(value))
                 }
                 is PsiIfStatement -> {
+                    // A pattern variable the condition binds is in scope in the
+                    // branches and, by flow scoping, after the statement only
+                    // when the condition is a negation and the then branch
+                    // cannot complete normally.
+                    val outer = scope
+                    val conditionScope = Scope(outer)
+                    scope = conditionScope
                     val condition = statement.condition?.let { lowerExpr(it) } ?: run {
                         fail("expression:null")
                         unknown(null)
@@ -994,6 +1070,11 @@ object JavaKirLowering {
                     statement.elseBranch?.let { lowerNested(it) }
                     goto(joinId)
                     startBlock(joinId)
+                    scope = outer
+                    val negated = (skipParentheses(statement.condition) as? PsiPrefixExpression)?.operationTokenType == JavaTokenType.EXCL
+                    if (negated && statement.elseBranch == null && cannotCompleteNormally(statement.thenBranch)) {
+                        for ((name, register) in conditionScope.bindings()) outer.declare(name, register)
+                    }
                 }
                 is PsiWhileStatement -> lowerWhile(statement)
                 is PsiDoWhileStatement -> lowerDoWhile(statement)
@@ -1030,6 +1111,13 @@ object JavaKirLowering {
             }
         }
 
+        /** Whether a statement ends in a jump, so nothing after it in the same branch runs. */
+        private fun cannotCompleteNormally(statement: PsiStatement?): Boolean {
+            val last = if (statement is PsiBlockStatement) statement.codeBlock.statements.lastOrNull() else statement
+            return last is PsiReturnStatement || last is PsiThrowStatement || last is PsiBreakStatement ||
+                last is PsiContinueStatement || last is PsiYieldStatement
+        }
+
         /** A branch body that may be a block (its own scope) or a single statement. */
         private fun lowerNested(statement: PsiStatement) {
             if (statement is PsiBlockStatement) {
@@ -1041,9 +1129,10 @@ object JavaKirLowering {
 
         /** A local, anonymous or enum-constant class: its members lower as functions, reading this scope. */
         private fun lowerLocalClass(klass: PsiClass) {
+            if (!ctx.loweredClasses.add(klass)) return
             val all = mutableListOf<PsiClass>()
             collectClass(klass, all)
-            for (declared in all) lowerClassMembers(declared, ctx, scope, functions)
+            for (declared in all) lowerClassMembers(declared, ctx, scope, functions, countsAsMember = false)
         }
 
         // ---- jumps -----------------------------------------------------------------
@@ -1057,17 +1146,32 @@ object JavaKirLowering {
             if (exitActions.size <= downTo) return
             val savedExits = exitActions.toList()
             val savedTry = tryFrames.toList()
+            val savedJumps = jumpFrames.toList()
+            val savedYields = yieldFrames.toList()
+            val savedScope = scope
             try {
                 for (index in savedExits.lastIndex downTo downTo) {
+                    val action = savedExits[index]
                     while (exitActions.size > index) exitActions.removeLast()
-                    while (tryFrames.size > savedExits[index].tryDepth) tryFrames.removeLast()
-                    savedExits[index].run()
+                    while (tryFrames.size > action.tryDepth) tryFrames.removeLast()
+                    // A `break` or `continue` written in the block targets the
+                    // loops around the block, not the ones around the jump
+                    // that runs it.
+                    while (jumpFrames.size > action.jumpDepth) jumpFrames.removeLast()
+                    while (yieldFrames.size > action.yieldDepth) yieldFrames.removeLast()
+                    scope = action.scope
+                    action.run()
                 }
             } finally {
+                scope = savedScope
                 exitActions.clear()
                 exitActions.addAll(savedExits)
                 tryFrames.clear()
                 tryFrames.addAll(savedTry)
+                jumpFrames.clear()
+                jumpFrames.addAll(savedJumps)
+                yieldFrames.clear()
+                yieldFrames.addAll(savedYields)
             }
         }
 
@@ -1226,8 +1330,8 @@ object JavaKirLowering {
                     arms.lastOrNull()?.statements?.add(statement) ?: fail("switch-statement-before-label")
                 }
             }
-            val defaultArm = arms.firstOrNull { it.label.isDefaultCase }
-            val tested = arms.filter { !it.label.isDefaultCase }
+            val defaultArm = arms.firstOrNull { isDefaultLabel(it.label) }
+            val tested = arms.filter { !isDefaultLabel(it.label) }
             // Every constant is tested first, in source order, and the arm
             // the `default` label heads is the fall-back wherever it sits.
             // Without one a switch statement leaves; a switch expression
@@ -1273,6 +1377,14 @@ object JavaKirLowering {
             emit(KirPhi(result, yields.inputs.toMap()))
             return result
         }
+
+        /**
+         * `default`, and `case null, default`: the arm every subject no other
+         * constant matches enters. A null subject enters it too, so the label
+         * needs no test of its own.
+         */
+        private fun isDefaultLabel(label: PsiSwitchLabelStatementBase): Boolean =
+            label.isDefaultCase || label.caseLabelElementList?.elements.orEmpty().any { it is PsiDefaultCaseLabelElement }
 
         /** The condition register for one label: the subject equals one of its constants. */
         private fun labelMatches(label: PsiSwitchLabelStatementBase, subject: String): String {
@@ -1386,9 +1498,9 @@ object JavaKirLowering {
                 fork(bodyId, dispatchId)
                 startBlock(bodyId)
             }
-            val finallyAction = finallyBlock?.let { block -> ExitAction(tryFrames.size) { lowerBlock(block) } }
+            val finallyAction = finallyBlock?.let { block -> exitAction(outer) { lowerBlock(block) } }
             finallyAction?.let { exitActions.addLast(it) }
-            val resourceAction = if (resources.isNotEmpty()) ExitAction(tryFrames.size) { closeResources() } else null
+            val resourceAction = if (resources.isNotEmpty()) exitAction(scope) { closeResources() } else null
             resourceAction?.let { exitActions.addLast(it) }
             val frame = if (catches.isNotEmpty() && dispatchId != null) {
                 TryFrame(dispatchId, catches.mapNotNull { it.parameter?.name }.distinct())
@@ -1399,6 +1511,7 @@ object JavaKirLowering {
             lowerBlock(statement.tryBlock)
             frame?.let { tryFrames.removeLast() }
             resourceAction?.let { exitActions.removeLast() }
+            finallyAction?.let { exitActions.removeLast() }
             // END fork, only when the body's last block is still open: the
             // normal completion, or a throw at the last call.
             if (!terminates()) {
@@ -1456,6 +1569,9 @@ object JavaKirLowering {
                     }
                 }
             }
+            // The finally block is written outside the try: the resources and
+            // anything the body declared are not in scope there.
+            scope = outer
             if (excFinallyId != null && finallyBlock != null) {
                 startBlock(excFinallyId)
                 lowerBlock(finallyBlock)
@@ -1463,7 +1579,6 @@ object JavaKirLowering {
             }
             startBlock(joinId)
             finallyBlock?.let { lowerBlock(it) }
-            scope = outer
         }
 
         /** Propagates the exception a dispatch chain did not take. */
@@ -1664,7 +1779,11 @@ object JavaKirLowering {
 
         /** `this`, or `Outer.this` through the enclosing instances. */
         private fun thisInstance(expression: PsiThisExpression): String {
-            val named = expression.qualifier?.resolve() as? PsiClass ?: return "vthis"
+            val qualifier = expression.qualifier ?: return "vthis"
+            val named = qualifier.resolve() as? PsiClass ?: run {
+                fail("outer-instance-field")
+                return unknown(expression)
+            }
             return instanceOf(named) ?: run {
                 fail("outer-instance-field")
                 unknown(expression)
@@ -1738,11 +1857,14 @@ object JavaKirLowering {
                 val args = expression.argumentList.expressions.map { lowerExpr(it) }
                 val owner = resolved.containingClass
                 val result = t()
+                // The constructor runs on the object under construction: a
+                // call on `this` that names the constructor, not a second
+                // allocation.
                 emit(
                     KirCall(
                         result,
-                        KirCallee(owner?.let { classFqn(it) } ?: referenceName, methodDescriptor(resolved), CallKind.CONSTRUCTOR),
-                        null,
+                        KirCallee("${owner?.let { classFqn(it) } ?: referenceName}.<init>", methodDescriptor(resolved), CallKind.VIRTUAL),
+                        "vthis",
                         args,
                         line = line,
                     ),
@@ -1956,16 +2078,19 @@ object JavaKirLowering {
                 return value
             }
             val operator = compoundBase(token)?.let { operatorName(it) }
+            // The target is read before the right side runs: `x += f()`
+            // adds f()'s value to what x held when the statement began.
+            val before = if (operator != null) place?.read() else null
             val value = lowerExpr(expression.rExpression)
             if (operator == null) {
                 fail("operator:$token")
                 return value
             }
-            if (place == null) {
+            if (place == null || before == null) {
                 fail("assignment-unresolved")
                 return value
             }
-            val combined = binaryOf(operator, place.read(), value, expression)
+            val combined = binaryOf(operator, before, value, expression)
             place.write(combined)
             return combined
         }
@@ -2081,12 +2206,30 @@ object JavaKirLowering {
                 // A postfix expression's value is the old one.
                 return if (expression is PsiPostfixExpression) old else updated
             }
+            // A negated numeric literal is one constant, as `-1` is in the
+            // source: it must not read as the binary `minus` the arithmetic
+            // rules look for.
+            if (token == JavaTokenType.MINUS) {
+                val literal = skipParentheses(expression.operand) as? PsiLiteralExpression
+                val folded: KirConstant? = when (val value = literal?.value) {
+                    is Int -> KirConstant.IntConst(-value.toLong())
+                    is Long -> KirConstant.IntConst(-value)
+                    is Float -> KirConstant.FloatConst(-value.toDouble())
+                    is Double -> KirConstant.FloatConst(-value)
+                    else -> null
+                }
+                if (folded != null) {
+                    val register = t()
+                    emit(KirLoad(register, folded))
+                    return register
+                }
+            }
             val operand = lowerExpr(expression.operand)
             val name = when (token) {
                 JavaTokenType.EXCL -> "not"
-                JavaTokenType.MINUS -> "minus"
+                JavaTokenType.MINUS -> "unaryMinus"
                 JavaTokenType.TILDE -> "inv"
-                JavaTokenType.PLUS -> return operand
+                JavaTokenType.PLUS -> "unaryPlus"
                 else -> {
                     fail("unary:$token")
                     return operand

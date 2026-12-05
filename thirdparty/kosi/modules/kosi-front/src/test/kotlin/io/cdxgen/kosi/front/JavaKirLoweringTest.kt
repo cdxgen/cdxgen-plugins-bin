@@ -584,11 +584,18 @@ class JavaKirLoweringTest {
         assertEquals(CallKind.CONSTRUCTOR, ctor.callee.kind)
         assertEquals("dev.t.T", ctor.callee.fqn)
         assertEquals("(Ljava/lang/String;)V", ctor.callee.descriptor)
-        // `this("x")` names the constructor it delegates to the same way.
+        // `this("x")` runs the other constructor on the object under
+        // construction: a call on `this` that names it, never a second allocation.
         val delegating = lowered.fn("dev.t.T.<init>", "()V").blocks().flatMap { it.instructions }
-            .filterIsInstance<KirCall>().single { it.callee.kind == CallKind.CONSTRUCTOR }
-        assertEquals("dev.t.T", delegating.callee.fqn)
+            .filterIsInstance<KirCall>().single { it.callee.fqn == "dev.t.T.<init>" }
+        assertEquals(CallKind.VIRTUAL, delegating.callee.kind)
+        assertEquals("vthis", delegating.receiver)
         assertEquals("(Ljava/lang/String;)V", delegating.callee.descriptor)
+        assertTrue(
+            lowered.fn("dev.t.T.<init>", "()V").blocks().flatMap { it.instructions }
+                .none { it is KirCall && it.callee.kind == CallKind.CONSTRUCTOR },
+            "no allocation inside a delegating constructor",
+        )
     }
 
     // ---- gaps that used to be silent ------------------------------------------------
@@ -701,6 +708,232 @@ class JavaKirLoweringTest {
     }
 
     // ---- the whole module validates -------------------------------------------------
+
+    // ---- second-review defects ------------------------------------------------------
+
+    private fun KirFunction.instructions(): List<KirIns> = blocks().flatMap { it.instructions }
+
+    private fun KirFunction.callsNamed(fqn: String): List<KirCall> =
+        instructions().filterIsInstance<KirCall>().filter { it.callee.fqn == fqn }
+
+    @Test
+    fun aNegativeLiteralIsOneConstantAndNotAMinusCall() {
+        val lowered = lowerOne(
+            """
+            long f() { return -1; }
+            double g() { return -(2.5); }
+            int h(int x) { return -x; }
+            """.trimIndent(),
+        )
+        assertEquals(0, lowered.fn("dev.t.T.f").callsNamed("kotlin.minus").size, lowered.fn("dev.t.T.f").dumpShape())
+        assertTrue(lowered.fn("dev.t.T.f").instructions().any { it is io.cdxgen.kosi.kir.KirLoad && "-1" in it.constant.toString() })
+        assertEquals(0, lowered.fn("dev.t.T.g").callsNamed("kotlin.minus").size)
+        // A negated value is the unary operator, as Kotlin names it; `minus` stays the binary one.
+        assertEquals(1, lowered.fn("dev.t.T.h").callsNamed("kotlin.unaryMinus").size)
+        assertEquals(0, lowered.fn("dev.t.T.h").callsNamed("kotlin.minus").size)
+    }
+
+    @Test
+    fun aFinallyCopyReadsTheNamesOfTheTryItBelongsTo() {
+        val lowered = lowerOne(
+            """
+            int count;
+            void f() { try { int count = 5; return; } finally { count++; } }
+            """.trimIndent(),
+        )
+        val f = lowered.fn("dev.t.T.f")
+        val localStores = f.instructions().filterIsInstance<io.cdxgen.kosi.kir.KirStore>().count { it.target == "vcount" }
+        assertEquals(1, localStores, "only `int count = 5` writes the local; the finally writes the field: ${f.dumpShape()}")
+        assertTrue(f.instructions().any { it is io.cdxgen.kosi.kir.KirFieldSet && it.receiver == "vthis" }, f.dumpShape())
+    }
+
+    @Test
+    fun aContinueInAFinallyTargetsTheLoopAroundTheTry() {
+        val lowered = lowerOne(
+            """
+            static boolean ca() { return true; }
+            static boolean cb() { return true; }
+            static boolean cc() { return true; }
+            static void f() {
+                while (ca()) {
+                    try {
+                        while (cb()) { return; }
+                    } finally {
+                        if (cc()) continue;
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val f = lowered.fn("dev.t.T.f")
+        val outerCondition = f.callBlock(".ca")
+        val finallyTests = f.callBlocks(".cc")
+        assertTrue(finallyTests.size >= 2, "the finally runs on several exits: ${f.dumpShape()}")
+        for (test in finallyTests) {
+            val branch = f.blocks().first { it.id == test }.instructions.last() as KirBranch
+            assertEquals(
+                listOf(outerCondition),
+                f.successors(branch.thenBlock),
+                "every copy's continue leaves for the outer loop's condition: ${f.dumpShape()}",
+            )
+        }
+    }
+
+    @Test
+    fun anAnonymousClassInAFinallyIsLoweredOnce() {
+        val lowered = lowerOne(
+            """
+            Object f() {
+                try { return 1; } finally { new Thread(new Runnable() { public void run() {} }); }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(1, lowered.functions.count { it.canonicalName.contains("<object@") && it.canonicalName.endsWith(".run") })
+    }
+
+    @Test
+    fun initializersAndEnumConstantsTakeTheDispatchReceiver() {
+        val lowered = lower(
+            project(
+                mapOf(
+                    "src/main/java/dev/t/T.java" to "package dev.t;\npublic class T {\n int x = 1;\n static int s = 2;\n { x = 3; }\n static { s = 4; }\n}\n",
+                    "src/main/java/dev/t/E.java" to "package dev.t;\npublic enum E { A, B(1); E() {} E(int v) {} }\n",
+                ),
+            ),
+        )
+        fun receivers(fn: KirFunction) = fn.params.count { it.receiver }
+        assertEquals(1, receivers(lowered.fn("dev.t.T.x")), "an instance field initializer runs on an object")
+        assertEquals(0, receivers(lowered.fn("dev.t.T.s")), "a static one does not")
+        assertEquals(1, receivers(lowered.functions.single { it.canonicalName == "dev.t.T.<init>" && it.jvmDescriptor == null }))
+        assertEquals(0, receivers(lowered.fn("dev.t.T.<clinit>")))
+        assertEquals(1, receivers(lowered.fn("dev.t.E.A")), "an enum constant takes the receiver every class member does")
+    }
+
+    @Test
+    fun theCleanCountIsOverTheCallablesTheDenominatorCounts() {
+        val root = project(
+            mapOf(
+                "src/main/java/dev/t/T.java" to """
+                package dev.t;
+
+                public class T {
+                    Object gap() {
+                        java.util.function.Supplier<Object> s = Object::new;
+                        Object a = new Object() { public String toString() { return "a"; } };
+                        Object b = new Object() { public String toString() { return "b"; } };
+                        return s;
+                    }
+                }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val report = io.cdxgen.kosi.front.Analyzer.analyze(root, AnalyzeOptions(backend = Backend.RESOLVED), commit = "test")
+        assertEquals(0, report.stats.functionsLoweredJava, "the anonymous classes' methods are not parsed callables of a member class")
+        assertEquals(3, report.stats.javaFunctionsAttempted, "every body is still attempted")
+    }
+
+    @Test
+    fun overloadsOverUnresolvedTypesStayDistinct() {
+        val lowered = lowerOne(
+            """
+            void f(Foo a) {}
+            void f(Bar a) {}
+            """.trimIndent(),
+        )
+        val descriptors = lowered.functions.filter { it.canonicalName == "dev.t.T.f" }.map { it.jvmDescriptor }.sortedBy { it ?: "" }
+        assertEquals(listOf("(LBar;)V", "(LFoo;)V"), descriptors)
+    }
+
+    @Test
+    fun aPatternVariableLeavesScopeWithItsIf() {
+        val lowered = lowerOne(
+            """
+            Object f;
+            void sink(Object o) {}
+            void g(Object o) {
+                if (o instanceof String f) { sink(f); }
+                sink(f);
+            }
+            void h(Object o) {
+                if (!(o instanceof String s)) { return; }
+                sink(s);
+            }
+            """.trimIndent(),
+        )
+        val g = lowered.fn("dev.t.T.g")
+        assertTrue(g.instructions().any { it is KirFieldGet && it.receiver == "vthis" }, "after the if, f is the field: ${g.dumpShape()}")
+        assertFalse("unresolved" in lowered.failures, lowered.failures)
+        // The negated test with a leaving branch keeps the binding in scope after it.
+        assertTrue(lowered.fn("dev.t.T.h").instructions().none { it is KirFieldGet }, lowered.fn("dev.t.T.h").dumpShape())
+    }
+
+    @Test
+    fun aFieldOfAnAnonymousClassHidesTheEnclosingLocal() {
+        val lowered = lowerOne(
+            """
+            Object m() {
+                int v = 1;
+                return new Object() { int v = 2; int get() { return v; } };
+            }
+            """.trimIndent(),
+        )
+        val get = lowered.functions.single { it.canonicalName.endsWith(".get") }
+        assertTrue(get.instructions().any { it is KirFieldGet && it.receiver == "vthis" }, get.dumpShape())
+        // A lambda in the same method still sees the local, which hides the class's field.
+        val lambdaLowered = lowerOne(
+            """
+            int v;
+            java.util.function.IntSupplier m() { int v = 1; return () -> v; }
+            """.trimIndent(),
+        )
+        assertTrue(
+            lambdaLowered.functions.filter { it.canonicalName.contains("lambda") }.all { fn -> fn.instructions().none { it is KirFieldGet } },
+            "a local captured by a lambda hides the field",
+        )
+    }
+
+    @Test
+    fun aNullAndDefaultLabelIsTheFallBack() {
+        val lowered = lowerOne(
+            """
+            static void cs() {}
+            static void cx() {}
+            static void f(Object o) {
+                switch (o) {
+                    case String s -> cs();
+                    case null, default -> cx();
+                }
+            }
+            """.trimIndent(),
+        )
+        val f = lowered.fn("dev.t.T.f")
+        val fallBack = f.callBlock(".cx")
+        assertTrue(
+            f.blocks().any { block -> (block.instructions.lastOrNull() as? KirBranch)?.elseBlock == fallBack },
+            "a subject no constant matches enters the null/default arm: ${f.dumpShape()}",
+        )
+    }
+
+    @Test
+    fun anUnresolvedQualifiedThisIsACountedGap() {
+        val lowered = lowerOne("Object f() { return Missing.this; }")
+        assertTrue("outer-instance-field" in lowered.failures, lowered.failures)
+    }
+
+    @Test
+    fun aCompoundAssignmentReadsItsTargetBeforeTheRightSide() {
+        val lowered = lowerOne(
+            """
+            int n;
+            int g() { return 1; }
+            void f() { n += g(); }
+            """.trimIndent(),
+        )
+        val order = lowered.fn("dev.t.T.f").instructions()
+        val read = order.indexOfFirst { it is KirFieldGet }
+        val call = order.indexOfFirst { it is KirCall && it.callee.fqn.endsWith(".g") || it is KirDynamicCall && it.name == "g" }
+        assertTrue(read in 0 until call, "n is read before g() runs: ${lowered.fn("dev.t.T.f").dumpShape()}")
+    }
 
     private fun repoRoot(): Path {
         var dir = Path.of("").toAbsolutePath()
