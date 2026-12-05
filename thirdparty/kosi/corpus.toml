@@ -1896,7 +1896,9 @@ tolerated_resolution_errors = []
 # The gap this arm waited on is closed: the KIR lowers both languages'
 # bodies, so the pinned tree's 134 .java files lower like Kotlin sources and
 # the rules read their calls. The gate's vacuity check splits per language,
-# each asked to lower most of its own parsed callables, so a tree of
+# each asked to lower most of its own parsed callables (the Java figure is
+# stats.functionsLoweredJava, the callables that lowered with no counted
+# failure, over stats.javaFunctionsAttempted), so a tree of
 # declarations without bodies still fails the row rather than report a clean
 # zero; a ceiling over declarations asserts nothing about behavior.
 #

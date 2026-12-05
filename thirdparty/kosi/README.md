@@ -309,12 +309,26 @@ The arm measures real code now. The memory-safety rules read lowered KIR
 functions, and the KIR lowers BOTH languages' bodies: the pinned tree's 134
 `.java` files lower like Kotlin sources and the rules read their calls. The
 gate's vacuity check splits per language, each asked to lower most of its own
-parsed callables (`NegativeControlGate.vacuityReason`), so a tree whose
+parsed callables (`NegativeControlGate.vacuityReason`; the Java figure is
+`stats.functionsLoweredJava`, the callables that lowered with no counted
+failure, against `stats.javaFunctionsAttempted`), so a tree whose
 bodies never lowered, or whose Kotlin half covers for a Java half nobody
 read, fails the row with the "negative-control gate" message instead of
 reporting a clean zero. A tree of declarations without bodies (interfaces and
 abstract classes) fails the same way, because a ceiling over declarations
 asserts nothing about behavior.
+
+Java lowering covers method, constructor and initializer bodies, local,
+anonymous and nested classes, lambdas that capture locals, `try`/`catch`/
+`finally` (including the finally on return, break and throw paths), `switch`
+statements and expressions in both arrow and colon form with fallthrough and a
+default in any position, labelled `break` and `continue`, `&&`, `||`, the
+conditional operator, compound assignment, static imports, enum constants and
+record components. Anything else calls `fail()` and is counted in
+`stats.loweringFailures{}`; method references are the main such construct, and
+annotations are not carried on Java functions. A catch block is reached from
+any point in the `try` body that may throw, with no narrowing by exception
+type, so every handler is treated as possibly running after every such point.
 
 The entry asserts `max_high_findings = 0` with `min_gated_confidence = "medium"`:
 the gate counts every finding at or above the declared confidence, and the
