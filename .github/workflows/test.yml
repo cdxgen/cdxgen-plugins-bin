@@ -457,15 +457,16 @@ jobs:
     - name: Scan the hand-written fixtures
       run: |
         cd thirdparty/rusi
-        for fixture in memsafe-send memsafe-trust memsafe-panic memsafe-sys; do
+        for fixture in memsafe-send memsafe-trust memsafe-panic memsafe-sys macro2; do
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format json --out "/tmp/findings-$fixture.json"
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format sarif --out "/tmp/findings-$fixture.sarif"
         done
+        ./target/debug/rusi memory-safety --dir fixtures/memsafe-send --format json --out /tmp/findings-inventory.json --api-inventory /tmp/api-inventory.json
     - name: Score the findings against the manifest
       run: |
         node - <<'NODE'
         const { readFileSync, writeFileSync } = require("node:fs");
-        const fixtures = ["memsafe-send", "memsafe-trust", "memsafe-panic", "memsafe-sys"];
+        const fixtures = ["memsafe-send", "memsafe-trust", "memsafe-panic", "memsafe-sys", "macro2"];
         const merged = [];
         for (const fixture of fixtures) {
           for (const finding of JSON.parse(readFileSync(`/tmp/findings-${fixture}.json`, "utf8"))) {
@@ -476,10 +477,11 @@ jobs:
         writeFileSync("/tmp/findings-all.json", JSON.stringify(merged, null, 1));
         NODE
         node scripts/memsafe/score.js /tmp/findings-all.json --manifest /tmp/memsafe-manifest.json --min-recall 1.0 --min-precision 1.0
-    - name: Validate the emitted findings and SARIF
+    - name: Validate the emitted findings, SARIF and inventory
       run: |
         node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json
         node scripts/memsafe/validate.js sarif /tmp/findings-memsafe-trust.sarif
+        node scripts/memsafe/validate.js inventory /tmp/api-inventory.json
   pkg:
     needs:
     - rusi_linux_prebuild

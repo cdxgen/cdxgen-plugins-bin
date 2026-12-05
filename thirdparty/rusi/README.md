@@ -416,14 +416,28 @@ duplicate.
 
 The stable backend also matches calls against the unsafe API inventory and
 records each match as a low-confidence `unsafe-code` signal with `api`,
-`breaks` and `restores` properties. Those signals belong to the library
-report (`AnalyzeOptionsInput::memory_safety`): neither `memory-safety` nor
-`analyze` prints them, because the shared findings contract has no record for
-an inventory call. A free call matches by its written path after the file's
-`use` declarations resolve its first segment, with `std` and `alloc` read as
+`path`, `function`, `breaks` and `restores` properties. Those signals belong
+to the library report (`AnalyzeOptionsInput::memory_safety`); the shared
+findings contract has no record for an inventory call, so they reach no CLI
+output by default. `rusi memory-safety --api-inventory <file>` writes them
+as a JSON array of low-confidence records, each with the file (relative to
+the analysed directory), line, column, enclosing function, the inventory
+entry name, the callee path as the source spells it, and a `confidence` of
+`low`. The records are not findings: they join neither the findings array
+nor the SARIF output, and they validate against the `api-inventory.schema.json`
+schema the plugins repository ships next to the finding schema. The
+`analyze` command takes no such flag, because its runs keep the
+memory-safety pass off and the signals out of the report.
+
+A free call matches by its written path after the `use` declarations in
+scope resolve its first segment, with `std` and `alloc` read as
 `core`, so `ptr::read`, `std::ptr::read` and `read` after
-`use std::ptr::read` are one entry while `my_core::ptr::read` is none. A
-method call matches by its name, and an entry that needs a receiver type
+`use std::ptr::read` are one entry while `my_core::ptr::read` is none. The
+`use` declarations in scope are the enclosing module's and its ancestors',
+so a `use std::ptr::read;` in one module does not make a call to a local
+`fn read` in a sibling module match, and an inner module's `use` shadows an
+outer one. A method call matches by its name, and an entry that needs a
+receiver type
 (`Vec`, `MaybeUninit`, a raw pointer) matches only where the source wrote it:
 a parameter or `let` type for a bare local, or a chain of pointer-preserving
 calls on one. An entry that is a bare method name (`add`, `get_unchecked`)
@@ -431,9 +445,8 @@ never matches a free call, and the entries that name a C function (`setenv`,
 `exit`) never match a method and match a free call only when the path says
 libc (`libc::exit`, or a name `use libc::exit` brought in), so a crate's own
 `exit(0)` is not one. A glob import such as `use std::mem::*` resolves the
-bare names it brings in. `use` declarations are read for the whole file, not
-for the enclosing module, so a `use` in one module also resolves names in
-another.
+bare names it brings in, and a glob of an outer module stays in scope
+inside nested ones.
 
 The unsafe API inventory lives in `rusi-schema`, compiled into the binary.
 A configuration file adds or replaces entries by name, which covers project
@@ -444,13 +457,15 @@ rusi memory-safety --dir crates/my-crate --format json --out findings.json
 rusi memory-safety --dir crates/my-crate --format sarif --out findings.sarif
 rusi memory-safety --dir . --min-confidence medium
 rusi memory-safety --dir . --memory-api-config apis.json
+rusi memory-safety --dir . --api-inventory inventory.json
 rusi memory-safety --dir crates/my-crate --backend stable --format json --out findings.json
 ```
 
 The JSON output is an array of findings; `--format sarif` produces a SARIF
 2.1.0 document with the fingerprint in `partialFingerprints` and one rule
 per finding the run raised. Both validate against the schemas the plugins
-repository ships. `--tests` includes test targets in the scan.
+repository ships, as does the `--api-inventory` file. `--tests` includes
+test targets in the scan.
 
 The same findings also appear on the library's analysis report as the
 `memory_safety_findings` field when the analysis runs with memory safety

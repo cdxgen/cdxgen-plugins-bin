@@ -105,7 +105,10 @@ fn each_impl_of_a_macro_expansion_gets_its_own_send_finding() {
         .iter()
         .filter(|finding| finding.rule_id == "RUSI-MS-SEND-001")
         .collect::<Vec<_>>();
-    let mut functions: Vec<&str> = send.iter().map(|finding| finding.function.as_str()).collect();
+    let mut functions: Vec<&str> = send
+        .iter()
+        .map(|finding| finding.function.as_str())
+        .collect();
     functions.sort_unstable();
     assert_eq!(
         functions,
@@ -122,10 +125,16 @@ fn each_impl_of_a_macro_expansion_gets_its_own_send_finding() {
             "the finding sits at the invocation"
         );
     }
-    let fingerprints: Vec<&str> = send.iter().map(|finding| finding.fingerprint.as_str()).collect();
+    let fingerprints: Vec<&str> = send
+        .iter()
+        .map(|finding| finding.fingerprint.as_str())
+        .collect();
     assert_eq!(
         fingerprints.len(),
-        fingerprints.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        fingerprints
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
         "the two findings carry distinct fingerprints: {fingerprints:?}"
     );
     let _ = fs::remove_dir_all(&root);

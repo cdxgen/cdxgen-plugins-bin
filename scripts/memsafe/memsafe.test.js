@@ -42,9 +42,11 @@ import {
   compareWithGolden,
   loadFindingSchema,
   loadGoldenSarif,
+  loadInventorySchema,
   loadRules,
   validateAgainstSchema,
   validateFindings,
+  validateInventory,
   validateSarif,
 } from "./validate.js";
 import { parseLine, scanRoot } from "./scan-markers.js";
@@ -143,6 +145,45 @@ test("validateFindings reads a hand-made findings file", () => {
   const bad = validateFindings([{ ruleId: "GOLEM-MS-PTR-001" }]);
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.length > 1);
+});
+
+test("an api-inventory file validates against its schema", () => {
+  const record = {
+    file: "src/lib.rs",
+    line: 3,
+    column: 14,
+    function: "inv::first",
+    api: "ptr-read",
+    path: "std::ptr::read",
+    confidence: "low",
+  };
+  const schema = loadInventorySchema();
+  assert.deepEqual(validateAgainstSchema(schema, [record], schema), []);
+  assert.deepEqual(
+    validateAgainstSchema(schema, [], schema),
+    [],
+    "an empty inventory is still an inventory",
+  );
+  const bad = (mutate) => {
+    const copy = JSON.parse(JSON.stringify([record]));
+    mutate(copy);
+    return validateAgainstSchema(schema, copy, schema);
+  };
+  assert.ok(bad((r) => delete r[0].api).length, "a missing api must fail");
+  assert.ok(
+    bad((r) => (r[0].confidence = "medium")).length,
+    "a record above low confidence must fail",
+  );
+  assert.ok(bad((r) => (r[0].line = 0)).length, "a zero line must fail");
+  assert.ok(
+    bad((r) => (r[0].path = String.raw`src\lib.rs`)).length,
+    "a backslash path must fail",
+  );
+  assert.ok(
+    bad((r) => (r[0].extra = 1)).length,
+    "an unknown property must fail",
+  );
+  assert.equal(validateInventory({ not: "an array" }).ok, false);
 });
 
 test("the golden SARIF validates against the official SARIF 2.1.0 schema", () => {

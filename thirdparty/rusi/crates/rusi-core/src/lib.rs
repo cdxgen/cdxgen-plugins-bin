@@ -4186,6 +4186,11 @@ pub(crate) fn module_path_for_file(package_ctx: &PackageContext, file_path: &Pat
 struct SourceCollector {
     file_ctx: FileContext,
     imports: Vec<ImportUsage>,
+    /// Every `use` of the file with the module path it was written in,
+    /// parallel to `imports`. The unsafe API inventory matcher reads only
+    /// the entries whose module contains the call, so a `use` in one module
+    /// does not resolve a name in a sibling.
+    module_imports: Vec<(Vec<String>, ImportUsage)>,
     declarations: Vec<Declaration>,
     usages: Vec<LibraryUsage>,
     security_signals: Vec<SecuritySignal>,
@@ -4662,6 +4667,28 @@ impl SourceCollector {
             .cloned()
     }
 
+    /// The `use` declarations in scope for a call at the collector's
+    /// current position: every import of the enclosing module and its
+    /// ancestors, outer modules first and each module in file order, so the
+    /// matcher reading the list back to front finds the nearest binding
+    /// first and an inner module's `use` shadows an outer one.
+    fn imports_in_scope(&self) -> Vec<ImportUsage> {
+        let here = &self.file_ctx.module_path;
+        let mut scoped: Vec<&(Vec<String>, ImportUsage)> = self
+            .module_imports
+            .iter()
+            .filter(|(module_path, _)| {
+                module_path.len() <= here.len()
+                    && module_path.iter().zip(here.iter()).all(|(a, b)| a == b)
+            })
+            .collect();
+        scoped.sort_by_key(|(module_path, _)| module_path.len());
+        scoped
+            .into_iter()
+            .map(|(_, import)| import.clone())
+            .collect()
+    }
+
     /// The low-confidence signal for one call the unsafe API inventory
     /// matched. The compiler backend's memory-safety passes read the same
     /// call from MIR; the stable backend's record says only that a call
@@ -4676,6 +4703,7 @@ impl SourceCollector {
         site_key: String,
     ) {
         let receiver_type = self.receiver_type_text(call.receiver_text.as_deref());
+        let imports = self.imports_in_scope();
         // The entry's data is copied out before the mutable borrows below:
         // the matcher's borrow of the inventory would otherwise hold across
         // the id computation.
@@ -4685,7 +4713,7 @@ impl SourceCollector {
                 &call.callee_text,
                 receiver_type.as_deref(),
                 call.method_name.is_some(),
-                &self.imports,
+                &imports,
             ) else {
                 return;
             };
@@ -4700,6 +4728,8 @@ impl SourceCollector {
         let description = format!("unsafe standard-library API {} called", api_name);
         let mut properties = IndexMap::new();
         properties.insert("api".to_string(), api_name);
+        properties.insert("path".to_string(), call.callee_text.clone());
+        properties.insert("function".to_string(), self.current_function_name());
         if let Some(breaks) = breaks {
             properties.insert("breaks".to_string(), breaks);
         }
@@ -4853,6 +4883,7 @@ impl SourceCollector {
             current_impl_trait: None,
             cfg_gates: Vec::new(),
             imports: Vec::new(),
+            module_imports: Vec::new(),
             declarations: Vec::new(),
             usages: Vec::new(),
             security_signals: Vec::new(),
@@ -6014,6 +6045,16 @@ impl<'ast> Visit<'ast> for SourceCollector {
             &self.file_ctx.relative_file_path,
             item_use.span(),
             &mut self.imports,
+        );
+        // The flattened entries carry no module of their own, so the
+        // enclosing module path is recorded next to each one while the
+        // visitor stands inside it.
+        let module_path = self.file_ctx.module_path.clone();
+        self.module_imports.extend(
+            self.imports[before..]
+                .iter()
+                .cloned()
+                .map(|import| (module_path.clone(), import)),
         );
         let imported_paths = self.imports[before..]
             .iter()

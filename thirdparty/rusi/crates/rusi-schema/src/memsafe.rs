@@ -101,10 +101,7 @@ impl MemorySafetyFinding {
 /// same trait. `None` for a finding whose flow carries no `unsafe-impl`
 /// step.
 pub fn impl_trait_of(flow: &[MemorySafetyFlowStep]) -> Option<&str> {
-    let note = &flow
-        .iter()
-        .find(|step| step.role == "unsafe-impl")?
-        .note;
+    let note = &flow.iter().find(|step| step.role == "unsafe-impl")?.note;
     let path = note.strip_prefix("unsafe impl ")?.split(" for ").next()?;
     path.rsplit("::").next()
 }

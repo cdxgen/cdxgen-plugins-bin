@@ -355,11 +355,12 @@ fn normalize_root(segment: &str) -> String {
 }
 
 /// The paths a written callee can stand for. The first segment is replaced
-/// by what a `use` declaration of the file binds it to; with no such
-/// declaration, each glob import (`use std::mem::*`) offers its prefix as a
-/// candidate. Empty for a path that starts in the crate's own modules, or
-/// that is not a plain path. `use` declarations are read for the whole file,
-/// not for the enclosing module.
+/// by what a `use` declaration binds it to; with no such declaration, each
+/// glob import (`use std::mem::*`) offers its prefix as a candidate. Empty
+/// for a path that starts in the crate's own modules, or that is not a
+/// plain path. The caller passes only the imports of the enclosing module
+/// and its ancestors, so a `use` in one module never resolves a name in a
+/// sibling.
 fn written_candidates(callee: &str, imports: &[ImportUsage]) -> Vec<WrittenPath> {
     let trimmed = callee.trim_start_matches(':').replace(' ', "");
     if trimmed.is_empty() || trimmed.contains(['<', '(', '.']) {

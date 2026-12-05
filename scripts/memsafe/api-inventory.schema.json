@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cdxgen.github.io/cdxgen-plugins-bin/schemas/memsafe-api-inventory-v1.json",
+  "title": "Unsafe API inventory",
+  "description": "One array of the calls an analyzer matched against the shared unsafe API inventory, as the `--api-inventory` file of rusi memory-safety writes it. A record is a low-confidence signal that a call spelled like an inventory API happened, not a finding of the shared contract. See scripts/memsafe/README.md for what each field means.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["file", "line", "column", "function", "api", "path", "confidence"],
+    "additionalProperties": false,
+    "properties": {
+      "file": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\\\]+$",
+        "description": "Relative to the analysed directory, forward slashes."
+      },
+      "line": { "type": "integer", "minimum": 1 },
+      "column": { "type": "integer", "minimum": 1 },
+      "function": {
+        "type": "string",
+        "maxLength": 300,
+        "description": "The qualified name of the function the call sits in. Empty for a call outside one."
+      },
+      "api": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "description": "The inventory entry the call matched, as the registry names it (`ptr-read`)."
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "The callee path as the source spells it (`std::ptr::read`)."
+      },
+      "confidence": {
+        "type": "string",
+        "enum": ["low"]
+      }
+    }
+  }
+}

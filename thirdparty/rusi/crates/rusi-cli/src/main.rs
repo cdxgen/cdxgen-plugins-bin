@@ -459,6 +459,11 @@ struct MemorySafetyArgs {
         help = "JSON file whose entries add or replace unsafe API inventory entries by name"
     )]
     memory_api_config: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Write the calls the stable arm's unsafe API inventory matched, as a JSON array of low-confidence records, to this file"
+    )]
+    api_inventory: Option<PathBuf>,
     #[arg(long, default_value_t = false, help = "Include test sources/targets")]
     tests: bool,
     #[arg(
@@ -555,15 +560,85 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         }
         other => anyhow::bail!("unsupported format {other}; expected json or sarif"),
     }
+    let inventory_count = if let Some(path) = args.api_inventory.as_ref() {
+        let records = api_inventory_records(&report);
+        let count = records.len();
+        write_document_json(&records, Some(path), args.pretty)?;
+        count
+    } else {
+        0
+    };
     eprintln!(
-        "memory-safety analysis complete. {} finding(s) written{}",
+        "memory-safety analysis complete. {} finding(s) written{}{}",
         findings.len(),
         match args.out.as_ref() {
             Some(path) => format!(" to {}", path.display()),
             None => String::new(),
+        },
+        match args.api_inventory.as_ref() {
+            Some(path) => format!(
+                ", {} inventory record(s) to {}",
+                inventory_count,
+                path.display()
+            ),
+            None => String::new(),
         }
     );
     Ok(())
+}
+
+/// One record of the `--api-inventory` file: a call the stable arm's unsafe
+/// API inventory matched. These records are not findings of the shared
+/// contract, so the file is the only place they reach.
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+struct ApiInventoryRecord {
+    /// Relative to the analysed directory.
+    file: String,
+    line: usize,
+    column: usize,
+    /// The qualified name of the function the call sits in, empty for a
+    /// call outside one.
+    function: String,
+    /// The inventory entry the call matched, as the registry names it
+    /// (`ptr-read`).
+    api: String,
+    /// The callee path as the source spells it (`std::ptr::read`).
+    path: String,
+    confidence: String,
+}
+
+/// The inventory records of one report, in file order. The signals the
+/// stable arm raised for inventory calls carry the entry name, the written
+/// callee path and the enclosing function as properties.
+fn api_inventory_records(report: &Report) -> Vec<ApiInventoryRecord> {
+    let mut records: Vec<ApiInventoryRecord> = report
+        .security_signals
+        .iter()
+        .filter(|signal| signal.category == "unsafe-code" && signal.properties.contains_key("api"))
+        .map(|signal| ApiInventoryRecord {
+            file: signal.file_path.clone(),
+            line: signal.position.line,
+            column: signal.position.column,
+            function: signal
+                .properties
+                .get("function")
+                .cloned()
+                .unwrap_or_default(),
+            api: signal.properties.get("api").cloned().unwrap_or_default(),
+            path: signal.properties.get("path").cloned().unwrap_or_default(),
+            confidence: signal.confidence.clone(),
+        })
+        .collect();
+    records.sort_by(|left, right| {
+        (&left.file, left.line, left.column, &left.api).cmp(&(
+            &right.file,
+            right.line,
+            right.column,
+            &right.api,
+        ))
+    });
+    records.dedup();
+    records
 }
 
 /// A directory as the `%SRCROOT%` URI base SARIF names artifact locations

@@ -14,11 +14,12 @@ Files:
 | File | What it is |
 | --- | --- |
 | `finding.schema.json` | JSON Schema (draft-07) for one finding. The analyzers embed it and validate their own output in tests. |
+| `api-inventory.schema.json` | JSON Schema (draft-07) for the `--api-inventory` file of `rusi memory-safety`: the low-confidence records of the calls the stable arm matched against the unsafe API inventory. Not findings of the shared contract. |
 | `rules.json` | The rule registry: every rule id of the three analyzers with its CWEs, kind, severity, default confidence, capabilities and message template. The analyzers compile this in; the scorer slices by it. |
 | `golden-finding.json` | One canonical finding every analyzer must be able to render. |
 | `golden-sarif.json` | The SARIF 2.1.0 document for that finding. An analyzer's SARIF output, with the tool identity normalised, must equal this. |
 | `sarif-2.1.0-schema.json` | The official SARIF 2.1.0 schema, vendored so the tests need no network. |
-| `validate.js` | A small draft-04 subset validator, plus the three checks below. |
+| `validate.js` | A small draft-04 subset validator, plus the checks below. |
 | `scan-markers.js` | The manifest scanner: reads `@expect` and `@nofinding` markers out of fixture sources and writes a manifest. |
 | `score.js` | The scorer: findings in, recall, precision and F1 out, with CI gates. |
 | `advisories.json` | The advisory-arm seed: real RustSec entries in the memory-corruption and memory-exposure categories with the upstream fix commit, the CWE and the rule each one exercises, and an optional ground-truth override. |
