@@ -69,6 +69,8 @@ data class CorpusEntry(
      * it; an arm guarding against a HIGH-confidence rule alone stays on the
      * default. Wider means louder: a wider gate reports more candidates, so
      * the value belongs to the arm's declaration, not to a global switch.
+     * The manifest rejects the key with a non-string value, and on an entry
+     * that declares no [maxHighFindings] (it would widen nothing).
      */
     val minGatedConfidence: String = "high",
     /**
@@ -229,6 +231,25 @@ data class CorpusManifest(
             fun int(key: String): Int? = table[key] as? Int
             @Suppress("UNCHECKED_CAST")
             fun list(key: String): List<String> = (table[key] as? List<String>) ?: emptyList()
+            val slugForErrors = str("slug") ?: "<no slug>"
+            // `min_gated_confidence` is a quoted ladder step. An integer or
+            // an array parses as a different type and `str()` would read it
+            // as absent, which silently means the HIGH default; a key that
+            // is present with the wrong type is a manifest error instead.
+            if (table.containsKey("min_gated_confidence")) {
+                if (table["min_gated_confidence"] !is String) {
+                    throw IllegalArgumentException(
+                        "corpus.toml entry $slugForErrors: min_gated_confidence must be a quoted string " +
+                            "(one of ${CONFIDENCE_LEVELS.joinToString(", ")}), got ${table["min_gated_confidence"]}",
+                    )
+                }
+                if (table["max_high_findings"] == null) {
+                    throw IllegalArgumentException(
+                        "corpus.toml entry $slugForErrors: min_gated_confidence has no effect without " +
+                            "max_high_findings; declare the ceiling it widens",
+                    )
+                }
+            }
             return CorpusEntry(
                 slug = str("slug") ?: throw IllegalArgumentException("corpus.toml entry missing slug"),
                 tier = str("tier") ?: throw IllegalArgumentException("corpus.toml entry ${str("slug")} missing tier"),

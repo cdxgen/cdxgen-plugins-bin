@@ -191,11 +191,21 @@ object BenchRunner {
     /**
      * The entry's declared `max_high_findings` ceiling, carried across the
      * bench boundary beside [minFindings] so a consumer of the JSON can tell
-     * a row GATED for high-confidence findings (the jdk-foreign arm, ceiling
-     * 0) from a row that publishes findings without an assertion. Null on
+     * a row GATED for memory-safety findings (the jdk-foreign arm, ceiling
+     * 0) from a row that publishes findings without an assertion. The name
+     * is historical: the ceiling counts findings at or above
+     * [gatedConfidence], which is `high` unless the entry widens it. Null on
      * entries that declare none.
      */
     val maxHighFindings: Int? = null,
+    /**
+     * The lowest confidence [maxHighFindings] counted for this row (the
+     * entry's `min_gated_confidence`, `high` by default). It travels next to
+     * the ceiling because a ceiling of 0 means different things at `high`
+     * and at `medium`, and a consumer reading the JSON cannot tell which
+     * from the number alone. Null exactly when [maxHighFindings] is null.
+     */
+    val gatedConfidence: String? = null,
         /**
          * True when the entry DECLARES a `classpath_file` that is not on
          * disk: a warm-classpath step that never ran (the shape). The
@@ -265,6 +275,7 @@ object BenchRunner {
             w.num("flowTruePositives", flowTruePositives)
             functionsAnalysed?.let { w.num("functionsAnalysed", it) }
             functionsLowered?.let { w.num("functionsLowered", it) }
+            gatedConfidence?.let { w.str("gatedConfidence", it) }
             graphAlgorithm?.let { w.str("graphAlgorithm", it) }
             graphDependencyEdges?.let { w.num("graphDependencyEdges", it) }
             graphDependencyNodes?.let { w.num("graphDependencyNodes", it) }
@@ -536,6 +547,7 @@ object BenchRunner {
                         digest = Digests.FixtureDigest(r.str("slug") ?: "", r.str("slot") ?: "", emptyMap()),
                         minFindings = r.long("minFindings")?.toInt(),
                         maxHighFindings = r.long("maxHighFindings")?.toInt(),
+                        gatedConfidence = r.str("gatedConfidence"),
                         classpathFileMissing = r.bool("classpathFileMissing"),
                     )
                 } ?: emptyList()
@@ -825,7 +837,8 @@ object BenchRunner {
         // jdk-foreign tier): an upstream tree that is clean by construction
         // carries no want-not annotations, so the gate reads the findings
         // directly and every one at or above the entry's gated confidence
-        // past the ceiling fails the row, named by rule id and file as a
+        // (`min_gated_confidence`, `high` unless widened) past the ceiling
+        // fails the row, named by rule id and file as a
         // false-positive candidate. The ceiling applies to every slot that
         // runs the resolved backend (the default, exported and deps slots
         // alike, which differ in roots and dependency lowering but all lower
@@ -857,7 +870,8 @@ object BenchRunner {
                 )?.let { reason ->
                     failureDetails.add(
                         "${entry.slug}/${slot.label}: the negative-control gate's $reason, so the " +
-                            "max_high_findings ceiling passes vacuously; the memory-safety rules read lowered " +
+                            "max_high_findings ceiling (counting ${entry.minGatedConfidence} and above) " +
+                            "passes vacuously; the memory-safety rules read lowered " +
                             "KIR functions, and a tree whose bodies never lowered reports no findings from " +
                             "a zero that means nothing",
                     )
@@ -955,6 +969,7 @@ object BenchRunner {
             failures = failureDetails,
             minFindings = entry.minFindings,
             maxHighFindings = entry.maxHighFindings,
+            gatedConfidence = entry.minGatedConfidence.takeIf { entry.maxHighFindings != null },
             classpathFileMissing = classpathFileMissing.takeIf { it },
         )
     }

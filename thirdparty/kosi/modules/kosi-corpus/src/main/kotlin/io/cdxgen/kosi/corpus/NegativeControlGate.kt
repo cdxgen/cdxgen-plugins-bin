@@ -8,10 +8,12 @@ import io.cdxgen.kosi.schema.MemorySafetyFinding
  * `test/jdk/java/foreign` suite, pinned by the FFM rules' plan section as the
  * negative control) cannot carry `kosi:want-not` annotations, because the
  * sources belong to upstream and not to this corpus. The gate takes the
- * findings themselves instead: a HIGH-confidence memory-safety finding on
- * such a tree is a false-positive candidate by definition, and the violation
- * line names the rule id and the file so the candidate can be reduced
- * without re-running the arm.
+ * findings themselves instead: a memory-safety finding at or above the
+ * entry's gated confidence on such a tree is a false-positive candidate by
+ * definition, and the violation line names the rule id and the file so the
+ * candidate can be reduced without re-running the arm. The gated confidence
+ * is `high` unless the entry declares `min_gated_confidence`; the field is
+ * only valid next to `max_high_findings`, the ceiling it widens.
  *
  * The gate only means something once the arm lowers code. The rules read
  * lowered KIR functions, so the gate compares each language's lowered

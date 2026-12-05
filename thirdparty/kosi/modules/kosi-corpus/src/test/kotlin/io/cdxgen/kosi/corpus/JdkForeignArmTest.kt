@@ -168,6 +168,30 @@ class MinGatedConfidenceManifestTest {
         val ex = assertFailsWith<IllegalArgumentException> { parse("min_gated_confidence = \"critical\"") }
         assertTrue(ex.message!!.contains("min_gated_confidence"), ex.message)
     }
+
+    @Test
+    fun aNonStringValueFailsInsteadOfMeaningHigh() {
+        for (value in listOf("1", "[\"medium\"]")) {
+            val ex = assertFailsWith<IllegalArgumentException> { parse("min_gated_confidence = $value") }
+            assertTrue(ex.message!!.contains("quoted string"), "value $value: ${ex.message}")
+        }
+    }
+
+    @Test
+    fun theWideningNeedsTheCeilingItWidens() {
+        val ex = assertFailsWith<IllegalArgumentException> {
+            CorpusManifest.parse(
+                """
+                [[fixtures]]
+                slug = "no-ceiling"
+                tier = "fixtures"
+                path = "fixtures/x"
+                min_gated_confidence = "medium"
+                """.trimIndent(),
+            )
+        }
+        assertTrue(ex.message!!.contains("max_high_findings"), ex.message)
+    }
 }
 
 /**
