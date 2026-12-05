@@ -480,19 +480,23 @@ jobs:
     - name: Restore the advisory checkouts
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809  # v4.2.4
       with:
-        # The advisory arm fetches every fix commit with its parent and keeps
-        # both checkouts on disk; the key rides the seed table's hash, so a
-        # moved or added row refetches and nothing else does.
+        # The advisory arm fetches every runnable row's fix commit with its
+        # parent and keeps both checkouts on disk; the key rides the seed
+        # table's hash, so a moved or added row refetches and nothing else
+        # does. There is no restore-keys fallback: a partial restore would
+        # carry the checkouts of a removed row forward.
         path: .memsafe-advisory
         key: memsafe-advisory-${{ hashFiles('scripts/memsafe/advisories.json') }}
-        restore-keys: |
-          memsafe-advisory-
     - name: Build the advisory manifest
       run: |
         node scripts/memsafe/advisory-corpus.js --table scripts/memsafe/advisories.json \
-          --root .memsafe-advisory --out /tmp/advisory-corpus.json
+          --root .memsafe-advisory --out /tmp/advisory-corpus.json --runnable-only
         node scripts/memsafe/advisory-corpus.js --self-check /tmp/advisory-corpus.json
     - name: Scan the runnable advisory checkouts
+      env:
+        # Cargo's build output stays outside the checkouts that the cache
+        # step saves when the job ends.
+        CARGO_TARGET_DIR: ${{ runner.temp }}/memsafe-advisory-target
       run: |
         # Every checkout whose entry does not say runnable: false is scanned
         # on both sides; the std row stays out (no analyzer can run it yet)
@@ -524,6 +528,17 @@ jobs:
       run: |
         node scripts/memsafe/score.js /tmp/advisory-findings.json \
           --manifest /tmp/advisory-corpus.json --min-recall 1.0 --min-precision 1.0
+    - name: Return the advisory checkouts to the fetched commits
+      if: always()
+      run: |
+        # The cache step saves .memsafe-advisory in its post step, after every
+        # step of the job. A scan can leave a Cargo.lock or a target directory
+        # in a checkout, which would freeze dependency resolution in the cache.
+        for checkout in .memsafe-advisory/*/vulnerable .memsafe-advisory/*/fixed; do
+          [ -e "$checkout/.git" ] || continue
+          git -C "$checkout" reset --hard --quiet
+          git -C "$checkout" clean -fdxq
+        done
     - name: Validate the emitted findings, SARIF and inventory
       run: |
         node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json
