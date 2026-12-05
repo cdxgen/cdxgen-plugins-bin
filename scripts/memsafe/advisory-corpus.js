@@ -25,6 +25,10 @@
  *     --root target/memsafe-advisory --out corpus-manifest.json
  *   node advisory-corpus.js --self-check corpus-manifest.json
  *
+ * `--runnable-only` leaves the commits of `runnable: false` rows unfetched
+ * and lists them in the manifest with `fetched: false`; CI uses it so the
+ * std checkout is never downloaded for a row nothing scans.
+ *
  * The self-check is the local gate for this arm. It scores a run where the
  * analyzer finds every expectation on the vulnerable checkouts and nothing
  * on the fixed ones, then plants a false positive on the fixed checkout and
@@ -540,7 +544,9 @@ function verifyOnDisk(advisory, derived, checkout) {
 }
 
 /**
- * Build the corpus manifest for the whole table. Fails loudly on the first
+ * Build the corpus manifest for the whole table. With `runnableOnly`, a row
+ * marked `runnable: false` is listed in the manifest (`fetched: false`) but
+ * its commits are not fetched. Fails loudly on the first
  * row that cannot be turned into a vulnerable and a fixed checkout with
  * ground truth that points at real lines; the manifest is only written when
  * every row did.
@@ -562,6 +568,27 @@ export function buildCorpus(table, options = {}) {
     const cwe = Number(entry.cwe);
     if (!rule.cwes.includes(cwe)) {
       throw new Error(`${entry.advisory}: rule ${rule.id} does not report CWE-${cwe}`);
+    }
+    if (entry.runnable === false && options.runnableOnly) {
+      // The row stays in the manifest as documentation, but its checkouts
+      // are neither fetched nor verified: nothing runs on them, and the
+      // std row alone is hundreds of megabytes. Its ground truth is the
+      // override as the table wrote it, unchecked against any tree.
+      entries.push({
+        advisory: entry.advisory,
+        package: entry.package || "",
+        categories: entry.categories || [],
+        repository: entry.repository,
+        fixCommit: entry.fixCommit,
+        rule: rule.id,
+        cwe,
+        runnable: false,
+        fetched: false,
+        vulnerableDir: `${entry.advisory}/vulnerable`,
+        fixedDir: `${entry.advisory}/fixed`,
+        derived: entry.groundTruth ? { kind: "override", ...entry.groundTruth } : null,
+      });
+      continue;
     }
     const checkout = resolveCheckout(entry, root);
     let derived;
@@ -640,6 +667,7 @@ export function buildCorpus(table, options = {}) {
       rule: rule.id,
       cwe,
       runnable: entry.runnable !== false,
+      fetched: true,
       vulnerableDir: `${entry.advisory}/vulnerable`,
       fixedDir: `${entry.advisory}/fixed`,
       derived,
@@ -745,6 +773,7 @@ export function main(argv = process.argv.slice(2)) {
   let selfCheckPath;
   let minRecall = 1;
   let minPrecision = 1;
+  let runnableOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--table") tablePath = argv[++i];
@@ -753,6 +782,7 @@ export function main(argv = process.argv.slice(2)) {
     else if (arg === "--self-check") selfCheckPath = argv[++i];
     else if (arg === "--min-recall") minRecall = Number(argv[++i]);
     else if (arg === "--min-precision") minPrecision = Number(argv[++i]);
+    else if (arg === "--runnable-only") runnableOnly = true;
     else if (!arg.startsWith("--") && !tablePath) tablePath = arg;
   }
   if (selfCheckPath) {
@@ -778,7 +808,7 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (!tablePath || !root) {
     console.error(
-      "usage: advisory-corpus.js --table <advisories.json> --root <checkouts dir> [--out corpus.json]",
+      "usage: advisory-corpus.js --table <advisories.json> --root <checkouts dir> [--out corpus.json] [--runnable-only]",
     );
     console.error(
       "       advisory-corpus.js --self-check <corpus.json> [--min-recall r] [--min-precision p]",
@@ -788,7 +818,7 @@ export function main(argv = process.argv.slice(2)) {
   let manifest;
   try {
     const table = loadTable(tablePath);
-    manifest = buildCorpus(table, { root });
+    manifest = buildCorpus(table, { root, runnableOnly });
   } catch (err) {
     console.error(err.message);
     return 2;

@@ -898,6 +898,17 @@ describe("the advisory corpus arm", () => {
     );
   });
 
+  test("the runnable rows of the seed are exactly the ones the gates are built on", () => {
+    // Turning a row off (or dropping one) removes an expectation from the
+    // CI score without a failing run; this list makes that a visible edit.
+    const table = loadTable(join(here, "advisories.json"));
+    const runnable = table.entries
+      .filter((e) => e.runnable !== false)
+      .map((e) => e.advisory)
+      .sort();
+    assert.deepEqual(runnable, ["RUSTSEC-2021-0015"]);
+  });
+
   test("a row naming a rule of another analyzer is rejected", () => {
     const fixture = advisoryRepo("removal");
     try {
@@ -933,6 +944,44 @@ describe("the advisory corpus arm", () => {
       const defaultManifest = buildCorpus(defaultTable, { root: join(fixture.dir, "checkouts") });
       assert.equal(defaultManifest.entries[0].runnable, true, "absent means the analyzer runs");
       assert.equal(defaultManifest.expected.length, 1, "a runnable row is scored");
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("runnableOnly lists a non-runnable row without fetching it", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0007", "RUSI-MS-SYS-002", 415);
+      table.entries.push({
+        ...table.entries[0],
+        advisory: "TEST-2024-0008",
+        repository: join(fixture.dir, "does-not-exist"),
+        runnable: false,
+      });
+      const root = join(fixture.dir, "checkouts");
+      assert.throws(
+        () => buildCorpus(table, { root: join(fixture.dir, "full") }),
+        /TEST-2024-0008/,
+        "without the flag the unreachable row fails loudly",
+      );
+      const manifest = buildCorpus(table, { root, runnableOnly: true });
+      const skipped = manifest.entries.find((e) => e.advisory === "TEST-2024-0008");
+      assert.equal(skipped.runnable, false);
+      assert.equal(skipped.fetched, false);
+      assert.equal(existsSync(join(root, "TEST-2024-0008")), false, "nothing was fetched");
+      assert.equal(manifest.entries.find((e) => e.advisory === "TEST-2024-0007").fetched, true);
+      assert.equal(manifest.expected.length, 1, "only the runnable row is scored");
+      assert.ok(selfCheck(manifest).ok, "the self-check still holds");
+      // The command line takes the flag.
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      const out = join(fixture.dir, "manifest.json");
+      assert.equal(
+        advisoryMain(["--table", tablePath, "--root", join(fixture.dir, "cli"), "--out", out, "--runnable-only"]),
+        0,
+      );
+      assert.equal(JSON.parse(readFileSync(out, "utf-8")).entries.length, 2);
     } finally {
       removeFixture(fixture.dir);
     }
