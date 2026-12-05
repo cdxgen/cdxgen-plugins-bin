@@ -207,6 +207,11 @@
       "tier": "quick"
     },
     {
+      "name": "mem-generic-method",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
       "name": "mem-mmap-unmap",
       "type": "corpus",
       "tier": "quick"

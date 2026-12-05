@@ -113,6 +113,7 @@ test/obj
 .vscode/
 sbom-go-postbuild.cdx.json
 thirdparty/golem/build
+thirdparty/golem/golem
 thirdparty/trustinspector/build
 thirdparty/trustinspector/trustinspector
 
