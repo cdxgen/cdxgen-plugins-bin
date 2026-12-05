@@ -4183,14 +4183,236 @@ pub(crate) fn module_path_for_file(package_ctx: &PackageContext, file_path: &Pat
     segments
 }
 
+/// One `use` binding together with the scope it was written in.
+struct ScopedImport {
+    /// The module the `use` sits in, from the crate root.
+    module: Vec<String>,
+    /// The blocks between the module and the `use`, outermost first. Empty
+    /// for a module-level `use`.
+    blocks: Vec<String>,
+    /// Whether the declaration is `pub` (or `pub(crate)` and the like), so a
+    /// glob or path from outside the module can reach the binding.
+    public: bool,
+    import: ImportUsage,
+}
+
+/// The name of a block within its module: the position of its opening brace.
+fn block_scope_id(block: &syn::Block) -> String {
+    let start = block.brace_token.span.open().start();
+    format!("{}:{}", start.line, start.column)
+}
+
+struct ImportScanner<'a> {
+    evaluator: &'a CfgEvaluator,
+    module: Vec<String>,
+    blocks: Vec<String>,
+    package_path: &'a str,
+    file_path: &'a str,
+    found: Vec<ScopedImport>,
+}
+
+impl<'ast> Visit<'ast> for ImportScanner<'_> {
+    fn visit_item(&mut self, node: &'ast Item) {
+        if !self
+            .evaluator
+            .is_enabled(&CfgExpr::from_attrs(item_attrs(node)))
+        {
+            return;
+        }
+        syn::visit::visit_item(self, node);
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        let Some(_) = &node.content else {
+            return;
+        };
+        self.module.push(node.ident.to_string());
+        let outer_blocks = std::mem::take(&mut self.blocks);
+        syn::visit::visit_item_mod(self, node);
+        self.blocks = outer_blocks;
+        self.module.pop();
+    }
+
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        self.blocks.push(block_scope_id(node));
+        syn::visit::visit_block(self, node);
+        self.blocks.pop();
+    }
+
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        let mut flat = Vec::new();
+        flatten_use_tree(
+            &node.tree,
+            String::new(),
+            self.package_path,
+            self.file_path,
+            node.span(),
+            &mut flat,
+        );
+        let public = !matches!(node.vis, syn::Visibility::Inherited);
+        for import in flat {
+            self.found.push(ScopedImport {
+                module: self.module.clone(),
+                blocks: self.blocks.clone(),
+                public,
+                import,
+            });
+        }
+    }
+}
+
+/// Every `use` in a file with the module and block it was written in, in
+/// source order, collected ahead of call matching.
+fn collect_scoped_imports(
+    file: &syn::File,
+    evaluator: &CfgEvaluator,
+    module_path: &[String],
+    package_path: &str,
+    file_path: &str,
+) -> Vec<ScopedImport> {
+    let mut scanner = ImportScanner {
+        evaluator,
+        module: module_path.to_vec(),
+        blocks: Vec::new(),
+        package_path,
+        file_path,
+        found: Vec::new(),
+    };
+    scanner.visit_file(file);
+    scanner.found
+}
+
+/// The module a `self::`, `super::` or `crate::` path starts in, with the
+/// remaining segments. `None` when `super` climbs past the crate root.
+fn absolutize_module_path(segments: &[&str], module: &[String]) -> Option<(Vec<String>, usize)> {
+    let mut base: Vec<String> = match segments.first().copied() {
+        Some("crate") => Vec::new(),
+        Some("self" | "super") => module.to_vec(),
+        _ => return None,
+    };
+    let mut consumed = 1;
+    if segments[0] == "super" {
+        base.pop()?;
+        while segments.get(consumed).copied() == Some("super") {
+            base.pop()?;
+            consumed += 1;
+        }
+    }
+    Some((base, consumed))
+}
+
+/// The `use` bindings visible to a call in `module` inside `blocks`.
+///
+/// Rust does not carry a parent module's `use` into its children: only the
+/// exact enclosing module's declarations apply, plus those of the blocks
+/// around the call (a `use` in a function body binds in that block only).
+/// Three forms reach into another module of the same file:
+///
+/// - `use super::*` and `use self::m::*` bring in that module's imports,
+///   private ones too when the module is the current one or an ancestor, and
+///   its `pub use` imports otherwise;
+/// - `use super::name` and `use crate::m::name` take the binding `name` has
+///   in that module the same way.
+///
+/// A module in another file is not known, and a name re-exported by another
+/// module's `pub use` is followed only through these forms, so a path that
+/// leaves them stays unresolved and matches nothing.
+fn resolve_scoped_imports(
+    all: &[ScopedImport],
+    module: &[String],
+    blocks: &[String],
+) -> Vec<ImportUsage> {
+    resolve_in_module(all, module, Some(blocks), module, &mut Vec::new())
+}
+
+fn resolve_in_module(
+    all: &[ScopedImport],
+    module: &[String],
+    blocks: Option<&[String]>,
+    viewer: &[String],
+    visiting: &mut Vec<Vec<String>>,
+) -> Vec<ImportUsage> {
+    if visiting.iter().any(|seen| seen == module) {
+        return Vec::new();
+    }
+    visiting.push(module.to_vec());
+    let reach_private = module.len() <= viewer.len() && viewer.starts_with(module);
+    let mut direct: Vec<&ScopedImport> = all
+        .iter()
+        .filter(|entry| {
+            entry.module == module
+                && match blocks {
+                    Some(blocks) => {
+                        entry.blocks.len() <= blocks.len() && blocks.starts_with(&entry.blocks)
+                    }
+                    None => entry.blocks.is_empty() && (reach_private || entry.public),
+                }
+        })
+        .collect();
+    direct.sort_by_key(|entry| entry.blocks.len());
+    let mut resolved = Vec::new();
+    for entry in direct {
+        let path = entry.import.path.as_str();
+        let segments: Vec<&str> = path.split("::").collect();
+        let Some((target, consumed)) = absolutize_module_path(&segments, module) else {
+            resolved.push(entry.import.clone());
+            continue;
+        };
+        if segments.last().copied() == Some("*") {
+            let mut target = target;
+            target.extend(
+                segments[consumed..segments.len() - 1]
+                    .iter()
+                    .map(|segment| segment.to_string()),
+            );
+            resolved.extend(resolve_in_module(all, &target, None, viewer, visiting));
+            continue;
+        }
+        let Some((name, between)) = segments[consumed..].split_last() else {
+            resolved.push(entry.import.clone());
+            continue;
+        };
+        let mut target = target;
+        target.extend(between.iter().map(|segment| segment.to_string()));
+        let binding = entry
+            .import
+            .alias
+            .clone()
+            .unwrap_or_else(|| name.to_string());
+        let found = resolve_in_module(all, &target, None, viewer, visiting)
+            .into_iter()
+            .rev()
+            .find(|candidate| {
+                candidate
+                    .alias
+                    .as_deref()
+                    .unwrap_or_else(|| candidate.path.rsplit("::").next().unwrap_or(""))
+                    == *name
+            });
+        match found {
+            Some(mut found) => {
+                found.alias = Some(binding);
+                resolved.push(found);
+            }
+            None => resolved.push(entry.import.clone()),
+        }
+    }
+    visiting.pop();
+    resolved
+}
+
 struct SourceCollector {
     file_ctx: FileContext,
     imports: Vec<ImportUsage>,
-    /// Every `use` of the file with the module path it was written in,
-    /// parallel to `imports`. The unsafe API inventory matcher reads only
-    /// the entries whose module contains the call, so a `use` in one module
-    /// does not resolve a name in a sibling.
-    module_imports: Vec<(Vec<String>, ImportUsage)>,
+    /// Every `use` of the file with the module and block it was written in,
+    /// collected before any call is matched so a `use` below the call that
+    /// needs it still binds. The unsafe API inventory matcher reads only
+    /// the entries that are in scope at the call: see
+    /// [`resolve_scoped_imports`].
+    scoped_imports: Vec<ScopedImport>,
+    /// The blocks the visitor is inside within the current module, outermost
+    /// first, each named by the position of its opening brace.
+    block_scopes: Vec<String>,
     declarations: Vec<Declaration>,
     usages: Vec<LibraryUsage>,
     security_signals: Vec<SecuritySignal>,
@@ -4668,25 +4890,16 @@ impl SourceCollector {
     }
 
     /// The `use` declarations in scope for a call at the collector's
-    /// current position: every import of the enclosing module and its
-    /// ancestors, outer modules first and each module in file order, so the
-    /// matcher reading the list back to front finds the nearest binding
-    /// first and an inner module's `use` shadows an outer one.
+    /// current position: the imports of the enclosing module and of the
+    /// blocks around the call, in the order the matcher reads back to front,
+    /// so the nearest binding is found first. An ancestor module's `use`
+    /// does not bind in a child module; see [`resolve_scoped_imports`].
     fn imports_in_scope(&self) -> Vec<ImportUsage> {
-        let here = &self.file_ctx.module_path;
-        let mut scoped: Vec<&(Vec<String>, ImportUsage)> = self
-            .module_imports
-            .iter()
-            .filter(|(module_path, _)| {
-                module_path.len() <= here.len()
-                    && module_path.iter().zip(here.iter()).all(|(a, b)| a == b)
-            })
-            .collect();
-        scoped.sort_by_key(|(module_path, _)| module_path.len());
-        scoped
-            .into_iter()
-            .map(|(_, import)| import.clone())
-            .collect()
+        resolve_scoped_imports(
+            &self.scoped_imports,
+            &self.file_ctx.module_path,
+            &self.block_scopes,
+        )
     }
 
     /// The low-confidence signal for one call the unsafe API inventory
@@ -4883,7 +5096,8 @@ impl SourceCollector {
             current_impl_trait: None,
             cfg_gates: Vec::new(),
             imports: Vec::new(),
-            module_imports: Vec::new(),
+            scoped_imports: Vec::new(),
+            block_scopes: Vec::new(),
             declarations: Vec::new(),
             usages: Vec::new(),
             security_signals: Vec::new(),
@@ -6031,8 +6245,21 @@ impl SourceCollector {
 
 impl<'ast> Visit<'ast> for SourceCollector {
     fn visit_file(&mut self, node: &'ast syn::File) {
+        self.scoped_imports = collect_scoped_imports(
+            node,
+            &self.evaluator,
+            &self.file_ctx.module_path,
+            &self.file_ctx.package_path,
+            &self.file_ctx.relative_file_path,
+        );
         self.record_local_type_names(&node.items);
         syn::visit::visit_file(self, node);
+    }
+
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        self.block_scopes.push(block_scope_id(node));
+        syn::visit::visit_block(self, node);
+        self.block_scopes.pop();
     }
 
     fn visit_item_use(&mut self, item_use: &'ast syn::ItemUse) {
@@ -6045,16 +6272,6 @@ impl<'ast> Visit<'ast> for SourceCollector {
             &self.file_ctx.relative_file_path,
             item_use.span(),
             &mut self.imports,
-        );
-        // The flattened entries carry no module of their own, so the
-        // enclosing module path is recorded next to each one while the
-        // visitor stands inside it.
-        let module_path = self.file_ctx.module_path.clone();
-        self.module_imports.extend(
-            self.imports[before..]
-                .iter()
-                .cloned()
-                .map(|import| (module_path.clone(), import)),
         );
         let imported_paths = self.imports[before..]
             .iter()
@@ -6118,7 +6335,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             global_writes: Vec::new(),
         });
         self.prescan_expression_macros(&node.block);
-        syn::visit::visit_block(self, &node.block);
+        self.visit_block(&node.block);
         let mut finished = self.current_function.take().expect("function frame exists");
         if let Some(tail_expr) = block_tail_expr(&node.block) {
             finished.operations.push(Operation::Return(tail_expr));
@@ -6296,7 +6513,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     global_writes: Vec::new(),
                 });
                 self.prescan_expression_macros(&method.block);
-                syn::visit::visit_block(self, &method.block);
+                self.visit_block(&method.block);
                 let mut finished = self.current_function.take().expect("method frame exists");
                 if let Some(tail_expr) = block_tail_expr(&method.block) {
                     finished.operations.push(Operation::Return(tail_expr));
@@ -6386,8 +6603,10 @@ impl<'ast> Visit<'ast> for SourceCollector {
         // are qualified as if they sat at file level.
         if let Some((_, items)) = &node.content {
             self.file_ctx.module_path.push(node.ident.to_string());
+            let outer_blocks = std::mem::take(&mut self.block_scopes);
             self.record_local_type_names(items);
             syn::visit::visit_item_mod(self, node);
+            self.block_scopes = outer_blocks;
             self.file_ctx.module_path.pop();
         } else {
             syn::visit::visit_item_mod(self, node);
@@ -7517,8 +7736,8 @@ fn closure_symbol_name(span: Span) -> String {
 
 fn visit_callable_body<'ast, V: Visit<'ast>>(visitor: &mut V, body: &'ast Expr) {
     match body {
-        Expr::Block(ExprBlock { block, .. }) => syn::visit::visit_block(visitor, block),
-        Expr::Async(ExprAsync { block, .. }) => syn::visit::visit_block(visitor, block),
+        Expr::Block(ExprBlock { block, .. }) => visitor.visit_block(block),
+        Expr::Async(ExprAsync { block, .. }) => visitor.visit_block(block),
         other => syn::visit::visit_expr(visitor, other),
     }
 }
@@ -29493,5 +29712,114 @@ pub fn feed(states: &mut Vec<DecoderState>, out: &mut Vec<u32>) {
         let second_text = serde_json::to_string(&second).expect("second report serializes");
         assert_eq!(first_text, second_text);
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// Which `use` declarations bind a call for the unsafe API inventory matcher:
+/// the exact enclosing module and block, whatever the source order.
+#[cfg(test)]
+mod import_scope_tests {
+    use syn::visit::Visit;
+
+    use super::{CfgEvaluator, FileContext, SourceCollector};
+    use crate::macro_expand;
+
+    /// The functions a call matched an inventory entry in, sorted.
+    fn matched_in(source: &str) -> Vec<String> {
+        let syntax = syn::parse_str::<syn::File>(source).expect("snippet parses");
+        let file_ctx = FileContext {
+            package_name: "probe".to_string(),
+            package_path: "probe".to_string(),
+            crate_path: "probe".to_string(),
+            relative_file_path: "src/lib.rs".to_string(),
+            module_path: Vec::new(),
+        };
+        let mut collector = SourceCollector::new(
+            file_ctx,
+            std::sync::Arc::new(CfgEvaluator::permissive()),
+            true,
+            std::sync::Arc::new(macro_expand::MacroScopeTable::default()),
+            macro_expand::ExpansionScope::Workspace,
+            std::sync::Arc::new(rusi_schema::memsafe::MemoryApiInventory::builtin()),
+        );
+        collector.visit_file(&syntax);
+        let mut names: Vec<String> = collector
+            .memory_api_signals
+            .iter()
+            .filter_map(|signal| signal.properties.get("function").cloned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_parent_modules_use_does_not_bind_in_a_child() {
+        let found = matched_in(
+            "use std::ptr::read;
+             fn top(p: *const u8) -> u8 { unsafe { read(p) } }
+             mod child {
+                 fn read(_p: *const u8) -> u8 { 0 }
+                 fn own(p: *const u8) { read(p); }
+             }",
+        );
+        assert_eq!(found, vec!["probe::top".to_string()]);
+    }
+
+    #[test]
+    fn a_use_in_a_function_body_binds_in_that_block_only() {
+        let found = matched_in(
+            "fn a(v: Vec<u8>) { use std::mem::forget; forget(v) }
+             fn forget<T>(_: T) {}
+             fn b(v: Vec<u8>) { forget(v) }",
+        );
+        assert_eq!(found, vec!["probe::a".to_string()]);
+    }
+
+    #[test]
+    fn a_use_below_the_call_still_binds() {
+        let found = matched_in(
+            "pub fn early(v: Vec<u8>) { forget(v) }
+             use std::mem::forget;",
+        );
+        assert_eq!(found, vec!["probe::early".to_string()]);
+    }
+
+    #[test]
+    fn a_glob_of_the_parent_brings_the_parents_imports_into_the_child() {
+        let found = matched_in(
+            "use std::ptr::read;
+             mod child {
+                 use super::*;
+                 fn via_glob(p: *const u8) -> u8 { unsafe { read(p) } }
+             }
+             mod other {
+                 fn without(p: *const u8) -> u8 { unsafe { read(p) } }
+             }",
+        );
+        assert_eq!(found, vec!["probe::child::via_glob".to_string()]);
+    }
+
+    #[test]
+    fn a_named_use_through_super_takes_the_parents_binding() {
+        let found = matched_in(
+            "use std::ptr::read;
+             mod child {
+                 use super::read as rd;
+                 fn named(p: *const u8) -> u8 { unsafe { rd(p) } }
+             }",
+        );
+        assert_eq!(found, vec!["probe::child::named".to_string()]);
+    }
+
+    #[test]
+    fn a_crate_path_glob_reaches_a_public_import_of_a_sibling() {
+        let found = matched_in(
+            "mod prelude { pub use std::ptr::read; use std::mem::forget; }
+             mod user {
+                 use crate::prelude::*;
+                 fn uses(p: *const u8, v: Vec<u8>) { unsafe { read(p) }; forget(v); }
+             }",
+        );
+        assert_eq!(found, vec!["probe::user::uses".to_string()]);
     }
 }

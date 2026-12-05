@@ -358,9 +358,9 @@ fn normalize_root(segment: &str) -> String {
 /// by what a `use` declaration binds it to; with no such declaration, each
 /// glob import (`use std::mem::*`) offers its prefix as a candidate. Empty
 /// for a path that starts in the crate's own modules, or that is not a
-/// plain path. The caller passes only the imports of the enclosing module
-/// and its ancestors, so a `use` in one module never resolves a name in a
-/// sibling.
+/// plain path. The caller passes only the imports in scope at the call: the
+/// enclosing module's and its blocks', never a parent module's, so a `use`
+/// in one module never resolves a name in a sibling or a child.
 fn written_candidates(callee: &str, imports: &[ImportUsage]) -> Vec<WrittenPath> {
     let trimmed = callee.trim_start_matches(':').replace(' ', "");
     if trimmed.is_empty() || trimmed.contains(['<', '(', '.']) {
