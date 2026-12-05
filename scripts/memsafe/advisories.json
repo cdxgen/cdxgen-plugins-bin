@@ -58,9 +58,9 @@
       ],
       "repository": "https://github.com/tafia/calamine",
       "fixCommit": "e88c6ff22e0d1a7b0733d9b90fadc4722763d7d5",
-      "cwe": 415,
+      "cwe": 457,
       "rule": "RUSI-MS-PANIC-001",
-      "note": "Sectors::get extends its buffer with Vec::set_len past the length any memory was claimed for and then hands the unclaimed tail to the user-provided Read, so a read can observe and expose uninitialised bytes; the fix replaces the set_len with resize(end, 0) (the table carries CWE 415, the rule primary the findings report; the defect class itself is closest to 457, which the rule also carries)",
+      "note": "Sectors::get extends its buffer with Vec::set_len past the length any memory was claimed for and then hands the unclaimed tail to the user-provided Read, so a read can observe and expose uninitialised bytes; the fix replaces the set_len with resize(end, 0). The row records CWE 457, the class of the defect; findings report the rule's primary 415 and the scorer accepts any CWE the rule lists. The match is on the site (the read into the tail that set_len left uninitialised), not on the unwinding mechanism PANIC-001 is named for.",
       "groundTruth": {
         "file": "src/cfb.rs",
         "line": 253,
