@@ -461,7 +461,7 @@ jobs:
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format json --out "/tmp/findings-$fixture.json"
           ./target/debug/rusi memory-safety --dir fixtures/$fixture --format sarif --out "/tmp/findings-$fixture.sarif"
         done
-        ./target/debug/rusi memory-safety --dir fixtures/memsafe-send --format json --out /tmp/findings-inventory.json --api-inventory /tmp/api-inventory.json
+        ./target/debug/rusi memory-safety --dir fixtures/memsafe-trust --backend stable --format json --out /tmp/findings-inventory.json --api-inventory /tmp/api-inventory.json
     - name: Score the findings against the manifest
       run: |
         node - <<'NODE'
