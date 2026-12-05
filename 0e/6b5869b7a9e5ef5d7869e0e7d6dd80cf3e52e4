@@ -1,0 +1,33 @@
+thirdparty/kosi/README.md
+  s_ea2459c53cb017::t_353bd4d4fb726b 333-340
+thirdparty/kosi/corpus.toml
+  s_ea2459c53cb017::t_1d13bc0793cc1a 40-50,1929-1932
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_ea2459c53cb017::t_6792b77016670f 209-216,299,560,852-854,861-868,993-995
+thirdparty/kosi/modules/kosi-bench/src/test/kotlin/io/cdxgen/kosi/bench/FixtureResultJsonTest.kt
+  s_ea2459c53cb017::t_03adb2f9a87425 91
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/CorpusManifest.kt
+  s_ea2459c53cb017::t_4d09a17056143b 76-85,127-132,142-155,218-219,221-229,231-242,260-262,281-339,366-367,381
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_ea2459c53cb017::t_853392973de986 16-19,49-54,60,65,74-82,90-109
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_ea2459c53cb017::t_dd02014d07d13a 202-246,332-358
+thirdparty/kosi/scripts/jdk-foreign-assert.sh
+  s_ea2459c53cb017::t_96767d0473d1f9 7-9,28,44-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0e6b5869b7a9e5ef5d7869e0e7d6dd80cf3e52e4",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

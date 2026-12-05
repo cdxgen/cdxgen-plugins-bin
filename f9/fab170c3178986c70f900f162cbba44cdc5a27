@@ -1,0 +1,31 @@
+thirdparty/kosi/modules/kosi-bench/src/main/kotlin/io/cdxgen/kosi/bench/BenchRunner.kt
+  s_ea2459c53cb017::t_867a7d1e701d9e 867
+thirdparty/kosi/modules/kosi-corpus/src/main/kotlin/io/cdxgen/kosi/corpus/NegativeControlGate.kt
+  s_ea2459c53cb017::t_dc6b5626f0c118 20,22-25,99-112,116,126,131
+thirdparty/kosi/modules/kosi-corpus/src/test/kotlin/io/cdxgen/kosi/corpus/JdkForeignArmTest.kt
+  s_ea2459c53cb017::t_099b47c62915d0 295,299,303,313,315,317-318,323,330-345
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_ea2459c53cb017::t_8a53b08fa9bcf9 615,1321-1322
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirDumper.kt
+  s_ea2459c53cb017::t_f0d64cf68b114d 95
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirLowering.kt
+  s_ea2459c53cb017::t_fe35c1835c8cc7 138-146
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Stats.kt
+  s_ea2459c53cb017::t_1b4815e09104df 41-48,51-57,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f9fab170c3178986c70f900f162cbba44cdc5a27",
+  "prompts": {},
+  "sessions": {
+    "s_ea2459c53cb017": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16d99ea5-9bc0-4d35-8340-5bfd5d65da4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
