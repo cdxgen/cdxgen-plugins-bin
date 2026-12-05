@@ -1,0 +1,36 @@
+scripts/memsafe/advisory-corpus.js
+  s_84fa862ceb0164::t_5e337319242df3 606-618,620-623,625-631
+  s_84fa862ceb0164::t_a0f0ee1fe68f81 145-147
+  s_84fa862ceb0164::t_5c217b6790baf2 642
+  s_84fa862ceb0164::t_abe70088852ea8 13-17
+scripts/memsafe/README.md
+  s_84fa862ceb0164::t_cae673c047ae24 243,247-260
+  s_84fa862ceb0164::t_e17f34898b31fd 288-308
+  s_84fa862ceb0164::t_47defa847da34c 221-222,224-228
+.github/workflows/test.yml
+  s_84fa862ceb0164::t_e99ff27486a4ce 480-526
+scripts/memsafe/memsafe.test.js
+  s_84fa862ceb0164::t_3fc144e33fa6e0 872-874,878-883,887-890,892-909
+  s_84fa862ceb0164::t_74c07ba6472783 850-854
+  s_84fa862ceb0164::t_5e3c2009fa9232 875-877,884-886,891
+scripts/memsafe/advisories.json
+  s_84fa862ceb0164::t_55e2d9407a919c 87
+  s_84fa862ceb0164::t_afca4f5227bf92 15-17,19-22,32-34,39,51-86
+  s_84fa862ceb0164::t_d368fb5efdc5f6 88-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd66fcb14ccfc527b35b6f2c2bcb9ed6dfadb1c2",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
