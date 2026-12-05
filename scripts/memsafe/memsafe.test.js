@@ -847,6 +847,11 @@ describe("the advisory corpus arm", () => {
       advisories.has("CVE-2020-36323"),
       "the join underflow family is in the seed",
     );
+    const runnable = table.entries.filter((e) => e.runnable !== false);
+    assert.ok(
+      runnable.length >= 1,
+      "the seed carries a row an analyzer runs: without one the arm scores nothing and the gates measure the empty set",
+    );
   });
 
   test("a row naming a rule of another analyzer is rejected", () => {
@@ -859,6 +864,44 @@ describe("the advisory corpus arm", () => {
         () => loadTable(tablePath),
         /TEST-2024-0003.*KOSI-MS-KN-002 of kosi.*scanned by rusi/,
       );
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a row declared not runnable keeps its ground truth and carries the flag", () => {
+    // The std row: its checkout cannot be analysed, but the manifest must
+    // still document it, and the driver that runs the analyzer over every
+    // checkout needs the distinction on the entry, not in a comment. The
+    // expectation is withheld, because including one would drag every gate
+    // below 1.0 with nothing to run it against.
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0005", "RUSI-MS-SYS-002", 415);
+      table.entries[0].runnable = false;
+      const manifest = buildCorpus(table, { root: join(fixture.dir, "checkouts") });
+      assert.equal(manifest.entries[0].runnable, false);
+      assert.equal(manifest.entries[0].derived.file, "src/lib.rs", "the ground truth stays on the entry");
+      assert.deepEqual(manifest.expected, [], "a row nothing can run contributes no expectation");
+      assert.deepEqual(manifest.negatives, [], "and no negative control");
+
+      const defaultTable = fixtureTable(fixture, "TEST-2024-0006", "RUSI-MS-SYS-002", 415);
+      const defaultManifest = buildCorpus(defaultTable, { root: join(fixture.dir, "checkouts") });
+      assert.equal(defaultManifest.entries[0].runnable, true, "absent means the analyzer runs");
+      assert.equal(defaultManifest.expected.length, 1, "a runnable row is scored");
+    } finally {
+      removeFixture(fixture.dir);
+    }
+  });
+
+  test("a non-boolean runnable is rejected before any fetch", () => {
+    const fixture = advisoryRepo("removal");
+    try {
+      const table = fixtureTable(fixture, "TEST-2024-0007", "RUSI-MS-SYS-002", 415);
+      table.entries[0].runnable = "no";
+      const tablePath = join(fixture.dir, "table.json");
+      writeFileSync(tablePath, `${JSON.stringify(table)}\n`);
+      assert.throws(() => loadTable(tablePath), /runnable must be true or false/);
     } finally {
       removeFixture(fixture.dir);
     }

@@ -218,11 +218,14 @@ fixed checkout with ground truth that points at real lines.
 
 ### The seed
 
-The seed holds one row.
+The seed holds three rows: two an analyzer runs in CI, and the std row kept
+for the record with `runnable: false`.
 
-| Advisory | Rule | Ground truth |
-| --- | --- | --- |
-| CVE-2020-36323 (std `join`) | `RUSI-MS-TRUST-002` | `result.set_len(len)` at line 179 of `library/alloc/src/str.rs`, `result.set_len(result_len)` at line 185 of the fixed file. |
+| Advisory | Rule | Runnable | Ground truth |
+| --- | --- | --- | --- |
+| CVE-2020-36323 (std `join`) | `RUSI-MS-TRUST-002` | no | `result.set_len(len)` at line 179 of `library/alloc/src/str.rs`, `result.set_len(result_len)` at line 185 of the fixed file. |
+| RUSTSEC-2021-0015 (calamine `Sectors::get`) | `RUSI-MS-PANIC-001` | yes | the `Read` call at line 253 of `src/cfb.rs`, over the tail `set_len` claimed without memory (line 249, the alternative); the fixed tree keeps the same call at line 251 as the negative control. |
+| RUSTSEC-2022-0079 (elf_rs header parsing) | `RUSI-MS-PANIC-001` | yes | the flags read at line 31 of `src/section_header/section_header.rs`, whose `unwrap` the fix removes on the same line of the fixed file. |
 
 The std row uses an override. The fix opens by renaming the macro the
 soundness fix sits inside, and the lines after it are the macro's pattern, so
@@ -237,12 +240,24 @@ sit in a macro invoked at line 177, and the only unsafe API call after them is
 `result.set_len(len)` at line 179, so the row expects line 179 with 177 as
 the alternative (`alt_lines`).
 
-No analyzer can run this row today. `rusi` cannot analyze the std tree: the
+No analyzer can run the std row today. `rusi` cannot analyze the std tree: the
 std workspace needs submodules that the two-commit fetch does not bring, and
 `RUSI-MS-TRUST-002` needs the compiler backend. The row has not been seen to
 fire, and the two borrows are in different bodies (one in a closure), so it
-may not fire when the tree can be built. The advisory arm therefore has no row
-an analyzer can score at the moment, and a run against it measures nothing yet.
+may not fire when the tree can be built. The row carries `runnable: false`:
+the manifest keeps its checkouts and its ground truth (a future analyzer
+turns the row on by flipping one field), but it contributes no expectation,
+because including one would drag every gate below 1.0 with nothing to run.
+
+The two runnable rows were verified end to end before being committed: a
+`rusi memory-safety` run over the vulnerable checkout fires the row's rule
+exactly once at the recorded line, and the same run over the fixed checkout
+stays silent. Both fixes land in crates that build standalone, so the
+checkouts are scanned at the repository root and the ground-truth paths need
+no crate-directory handling. Both map to `RUSI-MS-PANIC-001`, whose registry
+entry carries CWE 415 and 457; the rows record 415, the primary the findings
+themselves report, and each note says the defect class is closest to 457,
+which the rule also carries.
 
 These advisories were considered and left out, because no `rusi` rule
 describes the defect:
@@ -270,6 +285,27 @@ describes the defect:
   bound; the commit that isolates the defect is `8e970aa` (parent `0b46851`),
   with the `Send` line at 531 of `src/generic.rs`. A row can come back if the
   rule learns to compare the bound against the trait the type needs.
+- RUSTSEC-2020-0070 (lock_api, `Send`/`Sync` for guards over data that is not
+  `Send`/`Sync`): the rule DOES find the defect the advisory's pull request
+  fixes. On the parent of fix `7de94f95`, `RUSI-MS-SEND-001` fires at line
+  604 of `lock_api/src/mutex.rs`, where `Send for MappedMutexGuard<'a, R, T>`
+  carries no bound on `T`. But the same run fires sixteen times over the
+  workspace, and after the fix six of those remain: the rule also flags the
+  `Sync` impls for `RwLockUpgradableReadGuard`, `MappedRwLockReadGuard` and
+  `MappedRwLockWriteGuard`, whose `T` carries the `Sync` bound and whose `R`
+  does not, and the fix leaves those impls as they are. Whether an `R`
+  without `Sync` under a guard's `Sync` impl is unsound depends on the lock
+  type's own `Sync` impls, which the rule cannot see. A run that keeps firing
+  on the fixed tree is the shape the beef entry was left out for, so the row
+  waits until the rule compares each bound against the trait the impl
+  declares.
+
+No published advisory in the surveyed set maps to `RUSI-MS-SYS-001` through
+`RUSI-MS-SYS-003` (the raw syscall rules), no second `PANIC-001`-family
+defect beyond calamine carries an upstream fix commit, and
+`RUSI-MS-TRUST-003` (a stale length passed beside a pointer) has no advisory
+whose fix isolates the defect; the nix entry above is the closest defect and
+no rule reads its shape.
 
 The self-check is the local gate for this arm, and needs the generated
 manifest only, so the workflow can run it without re-cloning anything. It

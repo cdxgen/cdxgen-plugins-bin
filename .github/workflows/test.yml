@@ -477,6 +477,53 @@ jobs:
         writeFileSync("/tmp/findings-all.json", JSON.stringify(merged, null, 1));
         NODE
         node scripts/memsafe/score.js /tmp/findings-all.json --manifest /tmp/memsafe-manifest.json --min-recall 1.0 --min-precision 1.0
+    - name: Restore the advisory checkouts
+      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809  # v4.2.4
+      with:
+        # The advisory arm fetches every fix commit with its parent and keeps
+        # both checkouts on disk; the key rides the seed table's hash, so a
+        # moved or added row refetches and nothing else does.
+        path: .memsafe-advisory
+        key: memsafe-advisory-${{ hashFiles('scripts/memsafe/advisories.json') }}
+        restore-keys: |
+          memsafe-advisory-
+    - name: Build the advisory manifest
+      run: |
+        node scripts/memsafe/advisory-corpus.js --table scripts/memsafe/advisories.json \
+          --root .memsafe-advisory --out /tmp/advisory-corpus.json
+        node scripts/memsafe/advisory-corpus.js --self-check /tmp/advisory-corpus.json
+    - name: Scan the runnable advisory checkouts
+      run: |
+        # Every checkout whose entry does not say runnable: false is scanned
+        # on both sides; the std row stays out (no analyzer can run it yet)
+        # and carries no expectation, so the score below is complete.
+        node - <<'NODE'
+        const { execFileSync } = require("node:child_process");
+        const { readFileSync, writeFileSync } = require("node:fs");
+        const manifest = JSON.parse(readFileSync("/tmp/advisory-corpus.json", "utf8"));
+        const merged = [];
+        for (const entry of manifest.entries) {
+          if (entry.runnable === false) continue;
+          for (const dir of [entry.vulnerableDir, entry.fixedDir]) {
+            const side = dir.endsWith("/fixed") ? "fixed" : "vulnerable";
+            const out = `/tmp/advisory-${entry.advisory}-${side}.json`;
+            execFileSync(
+              "thirdparty/rusi/target/debug/rusi",
+              ["memory-safety", "--dir", `.memsafe-advisory/${dir}`, "--format", "json", "--out", out],
+              { stdio: "inherit" },
+            );
+            for (const finding of JSON.parse(readFileSync(out, "utf8"))) {
+              finding.file = `${dir}/${finding.file}`;
+              merged.push(finding);
+            }
+          }
+        }
+        writeFileSync("/tmp/advisory-findings.json", JSON.stringify(merged, null, 1));
+        NODE
+    - name: Score the advisory arm
+      run: |
+        node scripts/memsafe/score.js /tmp/advisory-findings.json \
+          --manifest /tmp/advisory-corpus.json --min-recall 1.0 --min-precision 1.0
     - name: Validate the emitted findings, SARIF and inventory
       run: |
         node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json

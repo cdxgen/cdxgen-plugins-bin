@@ -12,9 +12,14 @@
     "A row may carry a groundTruth override (file, line, fixedLine, lineText,",
     "fixedLineText, reason) when the first removed code line of the fix diff is",
     "not the defect. The generator checks the override against both checkouts.",
+    "A row may carry runnable: false when the checkout cannot be analysed (see",
+    "the std row): the manifest still documents the row, and the CI driver",
+    "runs the analyzer over every checkout whose entry does not say false.",
     "Every row was verified before being committed here: the fix commit",
-    "fetches from its repository, and the ground truth points at the defect on",
-    "the vulnerable side and at its fix on the fixed side.",
+    "fetches from its repository, the ground truth points at the defect on",
+    "the vulnerable side and at its fix on the fixed side, and a rusi run",
+    "over both checkouts fires the row's rule on the vulnerable side and",
+    "stays silent on the fixed one.",
     "The arm regenerates from this table and fails loudly when a row stops",
     "resolving, so a moved repository cannot quietly shrink the corpus.",
     "Only rows a rusi rule describes belong here. The README lists the",
@@ -24,11 +29,14 @@
     {
       "advisory": "CVE-2020-36323",
       "package": "std",
-      "categories": ["memory-exposure"],
+      "categories": [
+        "memory-exposure"
+      ],
       "repository": "https://github.com/rust-lang/rust",
       "fixCommit": "6d43225bfb08ec91f7476b76c7fec632c4a096ef",
       "cwe": 367,
       "rule": "RUSI-MS-TRUST-002",
+      "runnable": false,
       "note": "join for [Borrow<str>] borrows each string once for the length calculation and again for the copy, so a Borrow impl returning a second, longer result exposes uninitialized bytes",
       "groundTruth": {
         "file": "library/alloc/src/str.rs",
@@ -39,6 +47,49 @@
         "reason": "The finding rusi reports for RUSI-MS-TRUST-002 sits at the first inventory sink after the second untrusted call (the call position is only the fallback), and positions are taken at the macro call site. In the vulnerable file the copy-side borrow() calls sit in a macro invoked at line 177 and the only sink after them is result.set_len(len) at line 179, which the fix replaces with the length the copy actually filled; line 177 is accepted as well for the fallback. The first removed code line of the diff is the macro pattern, which is not the defect.",
         "alternativeLine": 177,
         "alternativeLineText": "spezialize_for_lengths!(sep, target, iter; 0, 1, 2, 3, 4);"
+      }
+    },
+    {
+      "advisory": "RUSTSEC-2021-0015",
+      "package": "calamine",
+      "categories": [
+        "memory-corruption",
+        "memory-exposure"
+      ],
+      "repository": "https://github.com/tafia/calamine",
+      "fixCommit": "e88c6ff22e0d1a7b0733d9b90fadc4722763d7d5",
+      "cwe": 415,
+      "rule": "RUSI-MS-PANIC-001",
+      "note": "Sectors::get extends its buffer with Vec::set_len past the length any memory was claimed for and then hands the unclaimed tail to the user-provided Read, so a read can observe and expose uninitialised bytes; the fix replaces the set_len with resize(end, 0) (the table carries CWE 415, the rule primary the findings report; the defect class itself is closest to 457, which the rule also carries)",
+      "groundTruth": {
+        "file": "src/cfb.rs",
+        "line": 253,
+        "fixedLine": 251,
+        "lineText": "let read = r.read(&mut self.data[len..end]).map_err(CfbError::Io)?;",
+        "fixedLineText": "let read = r.read(&mut self.data[len..end]).map_err(CfbError::Io)?;",
+        "reason": "The diff's first removed line is the unsafe block opener at line 248, which carries no defect by itself. PANIC-001 reports where the unclaimed tail is handed to the user-provided Read at line 253, with the set_len that broke the length invariant as the flow step behind it (line 249, kept as the alternative). The fixed tree keeps the same read at line 251 as the negative control: resize claims the bytes first, so a rusi run over the fixed checkout stays silent.",
+        "alternativeLine": 249,
+        "alternativeLineText": "self.data.set_len(end);"
+      }
+    },
+    {
+      "advisory": "RUSTSEC-2022-0079",
+      "package": "elf_rs",
+      "categories": [
+        "memory-corruption"
+      ],
+      "repository": "https://github.com/vincenthouyi/elf_rs",
+      "fixCommit": "3ec9935954bff0525b54b1ca4cbafbd6687f99a4",
+      "cwe": 415,
+      "rule": "RUSI-MS-PANIC-001",
+      "note": "ELF parsing builds the section-header view from the file's own offset fields without validating them, and a field read out of that memory goes through an unwrap that panics on whatever the unvalidated offset produced; the fix validates the magic, the header size and the ELF class before any header memory is read (the table carries CWE 415, the rule primary the findings report; the defect class itself is closest to 457, which the rule also carries)",
+      "groundTruth": {
+        "file": "src/section_header/section_header.rs",
+        "line": 31,
+        "fixedLine": 31,
+        "lineText": "let flags = unsafe { read_unaligned(&self.sh_flags).to_u64().unwrap() };",
+        "fixedLineText": "let flags = unsafe { read_unaligned(&self.sh_flags).into() };",
+        "reason": "The diff's first removed line is the example's parameter signature in examples/readelf.rs, which carries no defect. PANIC-001 reports in the section-header reader where bytes read through the unvalidated header pointer are unwrapped, and the fix removed the unwrap at the same line 31 of the same file, which is what makes the fixed checkout the negative control."
       }
     }
   ]

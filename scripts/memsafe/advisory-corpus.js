@@ -10,9 +10,11 @@
  * is code (not a comment, a blank line or a rename), or for a pure addition
  * the statement at the insertion point. A row whose defect that heuristic
  * cannot find carries an explicit `groundTruth` override, which the
- * generator checks against both checkouts. A commit that no longer resolves
- * fails the run loudly, naming the advisory, instead of quietly shrinking
- * the corpus.
+ * generator checks against both checkouts. A row marked `runnable: false`
+ * keeps its checkouts and its ground truth but contributes no expectation,
+ * because no analyzer can be held to it today. A commit that no longer
+ * resolves fails the run loudly, naming the advisory, instead of quietly
+ * shrinking the corpus.
  *
  * The manifest is portable: every path in it is relative to the corpus
  * root, and expectations and negative controls carry their advisory's
@@ -139,6 +141,9 @@ export function loadTable(path, rules = loadRules()) {
     }
     if (entry.groundTruth !== undefined) {
       assertGroundTruthOverride(entry.groundTruth, `${path}: ${name}`);
+    }
+    if (entry.runnable !== undefined && typeof entry.runnable !== "boolean") {
+      throw new Error(`${path}: ${name}: runnable must be true or false when present`);
     }
   }
   return table;
@@ -598,24 +603,32 @@ export function buildCorpus(table, options = {}) {
       );
     }
     verifyOnDisk(entry.advisory, derived, checkout);
-    const vulnerableFile = `${entry.advisory}/vulnerable/${derived.file}`;
-    expected.push({
-      file: vulnerableFile,
-      line: derived.line,
-      rule: rule.id,
-      cwe,
-      advisory: entry.advisory,
-      package: entry.package || "",
-      ...(derived.alternativeLine === undefined
-        ? {}
-        : { alt_lines: derived.alternativeLine }),
-    });
-    if (derived.fixedFile) {
-      negatives.push({
-        file: `${entry.advisory}/fixed/${derived.fixedFile}`,
-        line: derived.fixedLine,
+    // The expectation and the negative control are the SCORABLE sets: they
+    // exist only where an analyzer can be held to them. A row marked
+    // `runnable: false` keeps its entry, its checkouts and its ground truth
+    // (the record is the documentation, and a future analyzer turns the row
+    // on by flipping one field), but contributes no expectation, because
+    // including one would drag every gate below 1.0 with nothing to run.
+    if (entry.runnable !== false) {
+      const vulnerableFile = `${entry.advisory}/vulnerable/${derived.file}`;
+      expected.push({
+        file: vulnerableFile,
+        line: derived.line,
+        rule: rule.id,
+        cwe,
         advisory: entry.advisory,
+        package: entry.package || "",
+        ...(derived.alternativeLine === undefined
+          ? {}
+          : { alt_lines: derived.alternativeLine }),
       });
+      if (derived.fixedFile) {
+        negatives.push({
+          file: `${entry.advisory}/fixed/${derived.fixedFile}`,
+          line: derived.fixedLine,
+          advisory: entry.advisory,
+        });
+      }
     }
     entries.push({
       advisory: entry.advisory,
@@ -626,6 +639,7 @@ export function buildCorpus(table, options = {}) {
       vulnerableCommit: checkout.vulnerableCommit,
       rule: rule.id,
       cwe,
+      runnable: entry.runnable !== false,
       vulnerableDir: `${entry.advisory}/vulnerable`,
       fixedDir: `${entry.advisory}/fixed`,
       derived,
