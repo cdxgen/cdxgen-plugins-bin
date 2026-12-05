@@ -864,6 +864,7 @@ object BenchRunner {
             if (gateCeiling != null) {
                 NegativeControlGate.vacuityReason(
                     report.stats.functionsLowered,
+                    report.stats.javaFunctionsAttempted,
                     report.stats.functionsLoweredJava,
                     kotlinCallables,
                     javaCallables,

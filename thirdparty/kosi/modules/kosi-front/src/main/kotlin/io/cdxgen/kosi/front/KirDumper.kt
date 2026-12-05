@@ -92,7 +92,7 @@ object KirDumper {
                     failures = combinedFailures,
                     functionCount = kir.functionCount + javaKir.functionCount,
                     symbolFactFailures = kir.symbolFactFailures,
-                    skippedFiles = kir.skippedFiles,
+                    skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
                 )
                 val module = KirModule(lowered.functions.sortedBy { it.canonicalName })
                 val findings = KirValidator.validate(module)

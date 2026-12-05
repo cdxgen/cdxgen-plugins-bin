@@ -612,7 +612,7 @@ object Analyzer {
                 failures = combinedFailures,
                 functionCount = kir.functionCount + javaKir.functionCount,
                 symbolFactFailures = kir.symbolFactFailures,
-                skippedFiles = kir.skippedFiles,
+                skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
             )
             val kirDiagnostic = if (lowered.failures.isNotEmpty()) {
                 val breakdown = lowered.failures.entries.sortedWith(compareBy({ it.key }, { it.value })).joinToString(", ") { "${it.key}=${it.value}" }
@@ -1318,7 +1318,8 @@ object Analyzer {
                     // their own breakdown and their own count.
                     loweringFailures = lowered.failures,
                     functionsLowered = lowered.functionCount,
-                    functionsLoweredJava = javaKir.functionCount,
+                    functionsLoweredJava = javaKir.callablesLoweredClean,
+                    javaFunctionsAttempted = javaKir.functionCount,
                     fixpointCapHits = flowResult?.fixpointCapHits ?: 0,
                     functionsAnalysed = flowResult?.functionsAnalysed ?: 0,
                     unnameableInvokes = flowResult?.unnameableInvokes ?: 0,

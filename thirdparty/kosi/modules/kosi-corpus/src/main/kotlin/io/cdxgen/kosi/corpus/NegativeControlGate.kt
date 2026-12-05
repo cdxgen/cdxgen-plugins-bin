@@ -17,10 +17,12 @@ import io.cdxgen.kosi.schema.MemorySafetyFinding
  *
  * The gate only means something once the arm lowers code. The rules read
  * lowered KIR functions, so the gate compares each language's lowered
- * functions with that language's parsed callables in [vacuityReason]: a
+ * callables with that language's parsed callables in [vacuityReason]: a
  * tree whose bodies never lowered yields no findings by construction, and
- * that green build measures nothing. The bench row fails on the reason
- * instead of passing.
+ * that green build measures nothing. A Java callable counts as lowered only
+ * when its whole body lowered with no construct counted as a failure, so a
+ * tree whose bodies lowered into placeholders does not pass either. The
+ * bench row fails on the reason instead of passing.
  */
 object NegativeControlGate {
 
@@ -94,18 +96,24 @@ object NegativeControlGate {
      *
      * The memory-safety rules read lowered KIR functions, so coverage is
      * checked PER LANGUAGE against that language's parsed callables, each
-     * language asked to lower most of what it declares: [functionsLowered]
-     * minus [functionsLoweredJava] for Kotlin, [functionsLoweredJava] for
-     * Java. A total is never a numerator here. Lowering counts property
-     * accessors, initializers and init blocks as functions, so a Kotlin
-     * total can dwarf a Java denominator, and before the split a few hundred
-     * top-level Kotlin properties stood in for a tree of Java bodies nobody
-     * read. A language with zero parsed callables imposes no requirement;
-     * a language whose callables went half-unlowered names itself in the
-     * reason, so the bench row says which half of the tree was never read.
+     * language asked to lower most of what it declares. The Kotlin figure is
+     * the functions the Kotlin half attempted: [functionsLowered] (every body
+     * attempted, both languages) minus [javaFunctionsAttempted]. The Java
+     * figure is [functionsLoweredJava], the Java methods and constructors
+     * whose body lowered with no failure counted; it is not a share of the
+     * attempted count, because a body that lowered into placeholders for the
+     * constructs it could not perform gives the rules nothing to read. A
+     * total is never a numerator here. Lowering counts property accessors,
+     * initializers and init blocks as functions, so a Kotlin total can dwarf
+     * a Java denominator, and before the split a few hundred top-level Kotlin
+     * properties stood in for a tree of Java bodies nobody read. A language
+     * with zero parsed callables imposes no requirement; a language whose
+     * callables went half-unlowered names itself in the reason, so the bench
+     * row says which half of the tree was never read.
      */
     fun vacuityReason(
         functionsLowered: Int,
+        javaFunctionsAttempted: Int,
         functionsLoweredJava: Int,
         kotlinCallables: Int,
         javaCallables: Int,
@@ -115,12 +123,12 @@ object NegativeControlGate {
                 "$kotlinCallables Kotlin and $javaCallables Java parsed callable(s)"
         }
         val short = buildList {
-            val kotlinLowered = functionsLowered - functionsLoweredJava
+            val kotlinLowered = functionsLowered - javaFunctionsAttempted
             if (!loweredMost(kotlinLowered, kotlinCallables)) {
                 add("Kotlin lowered $kotlinLowered of $kotlinCallables parsed callable(s)")
             }
             if (!loweredMost(functionsLoweredJava, javaCallables)) {
-                add("Java lowered $functionsLoweredJava of $javaCallables parsed callable(s)")
+                add("Java lowered $functionsLoweredJava of $javaCallables parsed callable(s) with no construct failing")
             }
         }
         if (short.isEmpty()) return null
