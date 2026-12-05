@@ -62,6 +62,11 @@ fn compiler_findings(root: &Path) -> Vec<rusi_schema::memsafe::MemorySafetyFindi
         .current_dir(&root)
         .arg("check")
         .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_rusi-rustc-wrapper"))
+        // The staged directory sits outside this repository, so cargo picks
+        // the rustup default instead of the pinned toolchain, and the
+        // wrapper's rustc_private use needs the bootstrap unlock the driver
+        // sets for its own spawns.
+        .env("RUSTC_BOOTSTRAP", "1")
         .env("RUSI_EMIT_DIR", &emit_dir)
         .env("RUSI_ANALYSIS_ROOT", &root)
         .env("RUSI_MEMORY_SAFETY", "1")
