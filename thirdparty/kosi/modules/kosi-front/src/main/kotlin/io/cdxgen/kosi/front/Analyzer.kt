@@ -594,15 +594,35 @@ object Analyzer {
             // itemised breakdown; the function count is what it was computed
             // over — neither travels without the other.
             val kir = KirLowering.lower(env, workspace)
-            val kirDiagnostic = if (kir.failures.isNotEmpty()) {
-                val breakdown = kir.failures.entries.sortedWith(compareBy({ it.key }, { it.value })).joinToString(", ") { "${it.key}=${it.value}" }
+            // The Java bodies lower into the SAME KIR over the SAME session:
+            // declarations were all Java carried, and a Java caller of the
+            // native-boundary APIs produced no findings because no rule
+            // could read its calls. The two lowerings merge into one module;
+            // the per-language split travels in stats so the bench's
+            // vacuity guard can compare each language's lowering coverage
+            // with that language's parsed callables.
+            val javaKir = JavaKirLowering.lower(env, workspace)
+            val combinedFailures = LinkedHashMap<String, Int>()
+            for ((construct, count) in kir.failures) combinedFailures[construct] = count
+            for ((construct, count) in javaKir.failures) {
+                combinedFailures[construct] = (combinedFailures[construct] ?: 0) + count
+            }
+            val lowered = KirLowering.Result(
+                functions = (kir.functions + javaKir.functions).sortedBy { it.canonicalName },
+                failures = combinedFailures,
+                functionCount = kir.functionCount + javaKir.functionCount,
+                symbolFactFailures = kir.symbolFactFailures,
+                skippedFiles = kir.skippedFiles,
+            )
+            val kirDiagnostic = if (lowered.failures.isNotEmpty()) {
+                val breakdown = lowered.failures.entries.sortedWith(compareBy({ it.key }, { it.value })).joinToString(", ") { "${it.key}=${it.value}" }
                 Diagnostic(
                     code = DiagnosticCodes.LOWERING_FAILED,
                     severity = Severity.WARNING,
                     message = "lowering could not perform $breakdown " +
-                        "(${kir.failures.values.sum()} of ${kir.functionCount} functions)",
+                        "(${lowered.failures.values.sum()} of ${lowered.functionCount} functions)",
                     position = Position(".", 1, 1),
-                    count = kir.failures.values.sum(),
+                    count = lowered.failures.values.sum(),
                 )
             } else {
                 null
@@ -610,7 +630,7 @@ object Analyzer {
             // Files whose lowering was skipped whole (walk budget or
             // stack overflow), each named, with the relative path the report
             // contract requires.
-            val kirSkippedDiagnostics = kir.skippedFiles.map { skip ->
+            val kirSkippedDiagnostics = lowered.skippedFiles.map { skip ->
                 val rel = fileRelPathByAbsolute[skip.file]?.first ?: skip.file
                 if (skip.reason == "psi-depth") {
                     Diagnostic(
@@ -636,7 +656,7 @@ object Analyzer {
             // Dispatch facts (visibility/modality/overrides/supertypes) that
             // could not be read join the resolution-failure count: the graph
             // treats them as open and non-exported, and the report says why.
-            val kirSymbolFailures = kir.symbolFactFailures
+            val kirSymbolFailures = lowered.symbolFactFailures
 
 
             val imports = mutableListOf<ImportUsage>()
@@ -670,7 +690,7 @@ object Analyzer {
                 } else {
                     try {
                         io.cdxgen.kosi.graph.CallGraphBuilder.build(
-                            io.cdxgen.kosi.kir.KirModule(kir.functions),
+                            io.cdxgen.kosi.kir.KirModule(lowered.functions),
                             io.cdxgen.kosi.graph.GraphOptions(
                                 mode = options.callgraph,
                                 roots = io.cdxgen.kosi.graph.GraphOptions.rootsOf(options.roots),
@@ -748,7 +768,7 @@ object Analyzer {
             // resolved from the lowered module plus the declaration
             // annotations' values; and the crypto/CBOM evidence. Both live
             // in their own modules; the pipeline only wires them.
-            val kirModule = io.cdxgen.kosi.kir.KirModule(kir.functions)
+            val kirModule = io.cdxgen.kosi.kir.KirModule(lowered.functions)
             val sourceTexts = collected.associate { source ->
                 source.relativePath to (io.cdxgen.kosi.schema.SafeFiles.readString(source.absolutePath) ?: "")
             }
@@ -831,9 +851,9 @@ object Analyzer {
                 dependencyCoordinates = resolvedDependencyCoordinates,
                 // Every declaration this run READ, both languages.
                 // A manifest component's substantiation is decided against
-                // this set, and the KIR cannot stand in for it — Java
-                // declarations never enter the KIR, so a Java-only Android
-                // module answered "did not look" about classes it had read.
+                // this set and not against the lowered module: a construct
+                // the lowering could not perform must not read as
+                // "did not look" about a class the session resolved.
                 analysedDeclarations = drafts.mapTo(HashSet()) { it.canonicalName },
                 foldStats = capture.foldStats,
                 typeDeclarations = capture.typeDeclarations,
@@ -1296,8 +1316,9 @@ object Analyzer {
                     // (empty on every fixture slot). The tier's misses are
                     // carried by the BYTECODE_UNLOWERED diagnostic, with
                     // their own breakdown and their own count.
-                    loweringFailures = kir.failures,
-                    functionsLowered = kir.functionCount,
+                    loweringFailures = lowered.failures,
+                    functionsLowered = lowered.functionCount,
+                    functionsLoweredJava = javaKir.functionCount,
                     fixpointCapHits = flowResult?.fixpointCapHits ?: 0,
                     functionsAnalysed = flowResult?.functionsAnalysed ?: 0,
                     unnameableInvokes = flowResult?.unnameableInvokes ?: 0,

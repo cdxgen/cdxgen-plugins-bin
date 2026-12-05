@@ -208,16 +208,40 @@ class NegativeControlGateTest {
 
     @Test
     fun aRunThatLoweredNothingMeasuredNothing() {
-        assertTrue(NegativeControlGate.measuredNothing(0, 20, 0), "zero lowered functions means a vacuous ceiling")
-        assertTrue(NegativeControlGate.measuredNothing(5, 0, 0), "an empty parse measured nothing either")
-        assertFalse(NegativeControlGate.measuredNothing(5, 10, 0), "a Kotlin tree that lowered measured something")
+        assertTrue(
+            NegativeControlGate.vacuityReason(0, 0, 20, 0) != null,
+            "zero lowered functions means a vacuous ceiling",
+        )
+        assertTrue(
+            NegativeControlGate.vacuityReason(5, 0, 0, 0) != null,
+            "an empty parse measured nothing either",
+        )
+        assertFalse(
+            NegativeControlGate.vacuityReason(7, 0, 10, 0) != null,
+            "a Kotlin tree that lowered most of its callables measured something",
+        )
     }
 
     @Test
-    fun javaCallablesAreNeverCoveredByLoweredKotlinFunctions() {
-        assertTrue(NegativeControlGate.measuredNothing(5000, 1, 134), "lowered counts must not redeem a Java tree")
-        assertFalse(NegativeControlGate.measuredNothing(1, 25, 75), "exactly the Kotlin floor counts as measured")
-        assertTrue(NegativeControlGate.measuredNothing(1, 24, 76), "just under the Kotlin floor measured nothing")
+    fun eachLanguageMustLowerMostOfItsOwnCallables() {
+        // Java bodies lower now, so an unlowered Java half is a real gap the
+        // reason names, not the structural absence the old share floor
+        // covered for.
+        val reason = NegativeControlGate.vacuityReason(5, 0, 10, 40)
+        assertTrue(reason != null && "Java lowered 0 of 40" in reason, "$reason")
+        assertFalse(NegativeControlGate.vacuityReason(47, 40, 10, 40) != null, "both halves covered")
+        // Most is strictly more than half: 20 of 40 misses, 21 of 40 passes.
+        assertTrue(NegativeControlGate.vacuityReason(21, 20, 0, 40) != null, "half the Java tree is not most")
+        assertFalse(NegativeControlGate.vacuityReason(21, 21, 0, 40) != null, "a majority passes")
+    }
+
+    @Test
+    fun loweredKotlinFunctionsNeverRedeemUnloweredJavaCallables() {
+        val reason = NegativeControlGate.vacuityReason(5000, 1, 100, 134)
+        assertTrue(
+            reason != null && "Java lowered 1 of 134" in reason && "Kotlin lowered" !in reason!!,
+            "lowered Kotlin must not redeem a Java tree, and the reason must name only the short leg: $reason",
+        )
     }
 
     @Test

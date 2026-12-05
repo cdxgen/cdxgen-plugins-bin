@@ -305,18 +305,16 @@ a pinned GA tag into `.corpus-cache/jdk-foreign` (the only place the bench
 looks), refusing cleanly when the pin cannot be resolved;
 `scripts/jdk-foreign-assert.sh` (or `./gradlew jdkForeign`) then runs the arm.
 
-The arm cannot pass today, and it is meant to fail until it can measure
-something. The memory-safety rules read lowered KIR functions, and Java
-declarations never enter the KIR: the pinned tree is 134 `.java` files and no
-`.kt` files, so no function is lowered and no rule can fire. The row therefore
-fails with the "negative-control gate" message (nothing lowered, or under a
-quarter of the parsed callables are Kotlin, since Java callables are never
-lowered and counting lowered KIR functions would let Kotlin property
-initializers stand in for them) instead of
-reporting a clean zero. Making the arm real needs one of two pieces of work:
-lowering Java method bodies into the KIR, or a Kotlin negative-control corpus
-of correct FFM usage. Giving the resolved backend a classpath does not change
-this, because the missing input is the lowering, not the type information.
+The arm measures real code now. The memory-safety rules read lowered KIR
+functions, and the KIR lowers BOTH languages' bodies: the pinned tree's 134
+`.java` files lower like Kotlin sources and the rules read their calls. The
+gate's vacuity check splits per language, each asked to lower most of its own
+parsed callables (`NegativeControlGate.vacuityReason`), so a tree whose
+bodies never lowered, or whose Kotlin half covers for a Java half nobody
+read, fails the row with the "negative-control gate" message instead of
+reporting a clean zero. A tree of declarations without bodies (interfaces and
+abstract classes) fails the same way, because a ceiling over declarations
+asserts nothing about behavior.
 
 The entry asserts `max_high_findings = 0`, and the gate counts
 HIGH-confidence findings only. FFM-001 reports at medium confidence and

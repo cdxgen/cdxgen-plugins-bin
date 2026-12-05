@@ -1,6 +1,8 @@
 // Java, as Spring declares it: the factories are static methods of the class,
 // so the callee FQN is ServletUriComponentsBuilder.fromCurrentRequest, not a
-// Kotlin companion's.
+// Kotlin companion's. The factories keep their bodies: the pack births the
+// source at the CALL SITE and a call whose pack row matched never falls
+// through to the callee's summary, so the bodies cannot mute them.
 package org.springframework.web.servlet.support;
 
 import org.springframework.web.util.UriComponentsBuilder;

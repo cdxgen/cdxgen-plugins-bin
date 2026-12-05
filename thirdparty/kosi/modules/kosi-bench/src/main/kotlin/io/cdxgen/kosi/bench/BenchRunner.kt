@@ -836,29 +836,33 @@ object BenchRunner {
             ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it) }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
-        // A gated entry whose run lowered nothing, or whose callables are
-        // mostly Java, passes its ceiling for no reason, so the row fails
-        // instead. The memory-safety rules read lowered KIR and Java
-        // declarations never enter it, so the two languages are counted
-        // separately from the parse: Kotlin callables can be read, Java
-        // callables never are, and no number of lowered Kotlin initializers
-        // or accessors (which the KIR counts as functions) covers them.
+        // A gated entry whose run lowered nothing, or whose lowering left
+        // most of one language's callables unread, passes its ceiling for no
+        // reason, so the row fails instead. The memory-safety rules read
+        // lowered KIR functions, so coverage is per language, each against
+        // its own parsed callables: a Kotlin total says nothing about Java
+        // bodies (lowering counts accessors and initializers, which the KIR
+        // carries as functions), and Java bodies lower like Kotlin ones now,
+        // so an unlowered Java half is a real gap, not a structural absence.
         val callables = report.declarations.filter { it.kind in CALLABLE_KINDS }
         val javaCallables = callables.count { it.filePath.endsWith(".java") }
         val kotlinCallables = callables.size - javaCallables
         val vacuousNegativeControl =
-            if (
-                gateCeiling != null &&
-                NegativeControlGate.measuredNothing(report.stats.functionsLowered, kotlinCallables, javaCallables)
-            ) {
-                failureDetails.add(
-                    "${entry.slug}/${slot.label}: the negative-control gate ran over $kotlinCallables Kotlin and " +
-                        "$javaCallables Java parsed callable(s) with ${report.stats.functionsLowered} lowered " +
-                        "function(s), so the max_high_findings ceiling passes vacuously; the memory-safety " +
-                        "rules read lowered KIR and Java declarations never enter it, so the tree needs " +
-                        "Java body lowering or Kotlin sources before its zero can mean clean",
-                )
-                1
+            if (gateCeiling != null) {
+                NegativeControlGate.vacuityReason(
+                    report.stats.functionsLowered,
+                    report.stats.functionsLoweredJava,
+                    kotlinCallables,
+                    javaCallables,
+                )?.let { reason ->
+                    failureDetails.add(
+                        "${entry.slug}/${slot.label}: the negative-control gate's $reason, so the " +
+                            "max_high_findings ceiling passes vacuously; the memory-safety rules read lowered " +
+                            "KIR functions, and a tree whose bodies never lowered reports no findings from " +
+                            "a zero that means nothing",
+                    )
+                    1
+                } ?: 0
             } else {
                 0
             }

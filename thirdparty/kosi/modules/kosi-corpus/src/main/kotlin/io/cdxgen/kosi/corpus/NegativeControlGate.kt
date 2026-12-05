@@ -14,10 +14,11 @@ import io.cdxgen.kosi.schema.MemorySafetyFinding
  * without re-running the arm.
  *
  * The gate only means something once the arm lowers code. The rules read
- * lowered KIR functions and Java declarations never enter the KIR, so the
- * pinned JDK tree (Java only) yields no findings by construction; the bench
- * row fails on [measuredNothing] instead of passing. The arm needs Java body
- * lowering or a Kotlin negative-control corpus.
+ * lowered KIR functions, so the gate compares each language's lowered
+ * functions with that language's parsed callables in [vacuityReason]: a
+ * tree whose bodies never lowered yields no findings by construction, and
+ * that green build measures nothing. The bench row fails on the reason
+ * instead of passing.
  */
 object NegativeControlGate {
 
@@ -52,29 +53,59 @@ object NegativeControlGate {
     }
 
     /**
-     * The smallest Kotlin share of the parsed callables for a gated run to
-     * count as having measured the tree.
+     * "Most" of a language's parsed callables, as [vacuityReason] reads it:
+     * strictly more than half. A language is not asked to lower every
+     * callable it parses, because the parse counts declarations the KIR has
+     * no body for (abstract and native methods among them) and the lowering
+     * counts functions the parse does not (accessors, initializers, lambdas);
+     * the two populations overlap without coinciding, and a majority bound
+     * is the tightest the mismatch allows.
      */
-    const val MIN_KOTLIN_SHARE = 0.25
+    const val MIN_LANGUAGE_SHARE = 0.5
+
+    /** Whether one language's lowering covered most of its parsed callables. */
+    private fun loweredMost(lowered: Int, callables: Int): Boolean =
+        callables == 0 || lowered.toDouble() > callables * MIN_LANGUAGE_SHARE
 
     /**
-     * Whether a gated run measured (almost) nothing. A ceiling of zero passes
-     * trivially when the analysis read no function bodies, because there are
-     * no findings to count; that green build measures nothing, the shape the
-     * warmed-classpath guard covers for the vuln tier.
+     * Why a gated run measured (almost) nothing, or null when it measured
+     * something. A ceiling of zero passes trivially when the analysis read
+     * no function bodies, because there are no findings to count; that green
+     * build measures nothing, the shape the warmed-classpath guard covers
+     * for the vuln tier.
      *
-     * The memory-safety rules read lowered KIR functions, and Java
-     * declarations never enter the KIR, so the tree's callables are counted
-     * per language from the parse: [kotlinCallables] can be read and
-     * [javaCallables] cannot. [functionsLowered] is only a check that the
-     * lowering ran at all, never a numerator: the KIR also counts property
-     * accessors, initializers and init blocks as functions, so comparing it
-     * with parsed callables would let a few Kotlin properties cover a Java
-     * tree. The run measured something when the Kotlin share of the callables
-     * reaches [MIN_KOTLIN_SHARE].
+     * The memory-safety rules read lowered KIR functions, so coverage is
+     * checked PER LANGUAGE against that language's parsed callables, each
+     * language asked to lower most of what it declares: [functionsLowered]
+     * minus [functionsLoweredJava] for Kotlin, [functionsLoweredJava] for
+     * Java. A total is never a numerator here. Lowering counts property
+     * accessors, initializers and init blocks as functions, so a Kotlin
+     * total can dwarf a Java denominator, and before the split a few hundred
+     * top-level Kotlin properties stood in for a tree of Java bodies nobody
+     * read. A language with zero parsed callables imposes no requirement;
+     * a language whose callables went half-unlowered names itself in the
+     * reason, so the bench row says which half of the tree was never read.
      */
-    fun measuredNothing(functionsLowered: Int, kotlinCallables: Int, javaCallables: Int): Boolean =
-        functionsLowered == 0 ||
-            kotlinCallables == 0 ||
-            kotlinCallables.toDouble() < (kotlinCallables + javaCallables) * MIN_KOTLIN_SHARE
+    fun vacuityReason(
+        functionsLowered: Int,
+        functionsLoweredJava: Int,
+        kotlinCallables: Int,
+        javaCallables: Int,
+    ): String? {
+        if (kotlinCallables + javaCallables == 0) {
+            return "the run lowered $functionsLowered function(s) over " +
+                "$kotlinCallables Kotlin and $javaCallables Java parsed callable(s)"
+        }
+        val short = buildList {
+            val kotlinLowered = functionsLowered - functionsLoweredJava
+            if (!loweredMost(kotlinLowered, kotlinCallables)) {
+                add("Kotlin lowered $kotlinLowered of $kotlinCallables parsed callable(s)")
+            }
+            if (!loweredMost(functionsLoweredJava, javaCallables)) {
+                add("Java lowered $functionsLoweredJava of $javaCallables parsed callable(s)")
+            }
+        }
+        if (short.isEmpty()) return null
+        return "most callables went unlowered: " + short.joinToString("; ")
+    }
 }

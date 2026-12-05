@@ -10,9 +10,10 @@ import kotlin.test.assertTrue
 /**
  * `max_high_findings` as the bench runner enforces it, row by row, over a
  * temporary repository root: a HIGH-confidence finding fails the row, a run
- * that lowered (almost) none of the tree's functions fails the row, and an
+ * that left most of one language's callables unlowered fails the row, and an
  * analysis that throws fails the row. The jdk-foreign arm carries no
- * `kosi:` annotations, so none of these rows can lean on an expectation count.
+ * `kosi:` annotations, so none of these rows can lean on an expectation
+ * count.
  */
 class NegativeControlRowTest {
 
@@ -43,11 +44,23 @@ class NegativeControlRowTest {
         }
     """.trimIndent() + "\n"
 
-    /** A Java tree with many callables; the KIR never carries Java declarations. */
+    /** A Java tree of concrete bodies; both lowerings carry these into the KIR. */
     private fun javaMethods(count: Int): String =
         buildString {
             append("package dev.memsafe.java;\n\npublic class Many {\n")
             for (i in 0 until count) append("    public int m$i(int x) { return x + $i; }\n")
+            append("}\n")
+        }
+
+    /**
+     * A Java tree of DECLARATIONS without bodies: every method is an
+     * interface signature the parse counts and no lowering can attempt. The
+     * shape a tree of stubs presents: findings none, measurement none.
+     */
+    private fun javaSignatures(count: Int): String =
+        buildString {
+            append("package dev.memsafe.java;\n\npublic interface Stubs {\n")
+            for (i in 0 until count) append("    int m$i(int x);\n")
             append("}\n")
         }
 
@@ -95,35 +108,58 @@ class NegativeControlRowTest {
     }
 
     @Test
-    fun aTreeWithNoLoweredFunctionsFailsTheRow() = withRoot("jdk", mapOf("java/Many.java" to javaMethods(20))) { root ->
+    fun aCleanJavaTreePassesTheRow() = withRoot("jdk", mapOf("java/Many.java" to javaMethods(20))) { root ->
+        // The A4 contract: Java bodies lower into the KIR, so a Java-only
+        // arm can pass its ceiling on its merits. Before the Java lowering
+        // this row failed on the vacuity guard, because no rule could read
+        // the tree's bodies at all.
         val row = rows(root, "jdk").single()
-        assertTrue(row.fail > 0, "a gated run that lowered nothing must fail the row: $row")
-        assertTrue(row.failures.any { "negative-control gate" in it }, "the failure must say why: ${row.failures}")
+        assertEquals(0, row.fail, "a clean lowered Java tree must pass: ${row.failures}")
     }
 
     @Test
-    fun oneLoweredKotlinFunctionDoesNotRedeemAMostlyJavaTree() = withRoot(
+    fun aParsedButUnloweredTreeFailsTheRow() = withRoot("jdk", mapOf("java/Stubs.java" to javaSignatures(20))) { root ->
+        // Declarations the parse counts and no lowering attempted: a ceiling
+        // of zero over this tree means nothing, so the row fails and says
+        // which language was never read.
+        val row = rows(root, "jdk").single()
+        assertTrue(row.fail > 0, "a gated run that lowered none of the parsed callables must fail the row: $row")
+        assertTrue(row.failures.any { "negative-control gate" in it }, "the failure must say why: ${row.failures}")
+        assertTrue(
+            row.failures.any { "Java lowered 0 of 20" in it },
+            "the failure must name the short language: ${row.failures}",
+        )
+    }
+
+    @Test
+    fun loweredKotlinDoesNotRedeemAnUnloweredJavaTree() = withRoot(
         "jdk",
-        mapOf("kotlin/Clean.kt" to cleanKotlin, "java/Many.java" to javaMethods(40)),
+        mapOf("kotlin/Clean.kt" to cleanKotlin, "java/Stubs.java" to javaSignatures(40)),
     ) { root ->
         val row = rows(root, "jdk").single()
-        assertTrue(row.fail > 0, "one lowered function among forty Java callables must not pass: $row")
-        assertTrue(row.failures.any { "negative-control gate" in it }, "the failure must say why: ${row.failures}")
+        assertTrue(row.fail > 0, "one lowered Kotlin function must not cover forty unread Java signatures: $row")
+        assertTrue(
+            row.failures.any { "negative-control gate" in it && "Java lowered 0 of 40" in it },
+            "the failure must name the Java leg: ${row.failures}",
+        )
     }
 
     @Test
-    fun topLevelKotlinPropertiesDoNotRedeemAJavaTree() {
+    fun loweredKotlinPropertiesDoNotRedeemAnUnloweredJavaTree() {
         val properties = buildString {
             append("package dev.memsafe.props\n\n")
             for (i in 0 until 200) append("val p$i = $i + 1\n")
         }
         withRoot(
             "jdk",
-            mapOf("kotlin/Props.kt" to properties, "kotlin/Clean.kt" to cleanKotlin, "java/Many.java" to javaMethods(40)),
+            mapOf("kotlin/Props.kt" to properties, "kotlin/Clean.kt" to cleanKotlin, "java/Stubs.java" to javaSignatures(40)),
         ) { root ->
             val row = rows(root, "jdk").single()
-            assertTrue(row.fail > 0, "lowered initializers must not cover forty Java callables: $row")
-            assertTrue(row.failures.any { "negative-control gate" in it }, "the failure must say why: ${row.failures}")
+            assertTrue(row.fail > 0, "two hundred lowered Kotlin functions must not cover unread Java signatures: $row")
+            assertTrue(
+                row.failures.any { "negative-control gate" in it && "Java lowered 0 of 40" in it },
+                "the failure must name the Java leg: ${row.failures}",
+            )
         }
     }
 

@@ -78,7 +78,22 @@ object KirDumper {
                 val workspace = env.session.modulesWithFiles.keys
                     .filterIsInstance<org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule>()
                     .firstOrNull() ?: throw Analyzer.AnalysisException("kir dump: session built no workspace module")
-                val lowered = KirLowering.lower(env, workspace)
+                // The same merge Analyzer runs: the dump must show the module
+                // the analysis reads, and Java bodies are part of it now.
+                val kir = KirLowering.lower(env, workspace)
+                val javaKir = JavaKirLowering.lower(env, workspace)
+                val combinedFailures = LinkedHashMap<String, Int>()
+                for ((construct, count) in kir.failures) combinedFailures[construct] = count
+                for ((construct, count) in javaKir.failures) {
+                    combinedFailures[construct] = (combinedFailures[construct] ?: 0) + count
+                }
+                val lowered = KirLowering.Result(
+                    functions = (kir.functions + javaKir.functions).sortedBy { it.canonicalName },
+                    failures = combinedFailures,
+                    functionCount = kir.functionCount + javaKir.functionCount,
+                    symbolFactFailures = kir.symbolFactFailures,
+                    skippedFiles = kir.skippedFiles,
+                )
                 val module = KirModule(lowered.functions.sortedBy { it.canonicalName })
                 val findings = KirValidator.validate(module)
                 if (findings.isNotEmpty()) {
