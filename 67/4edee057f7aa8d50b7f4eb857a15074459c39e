@@ -1,0 +1,31 @@
+thirdparty/rusi/fixtures/macro2/Cargo.toml
+  s_84fa862ceb0164::t_a6588c68442885 1-6
+thirdparty/rusi/fixtures/macro2/src/lib.rs
+  s_84fa862ceb0164::t_bc77f7deaa9611 1-15
+thirdparty/rusi/crates/rusi-schema/src/memsafe.rs
+  s_84fa862ceb0164::t_a605c2eef7fd4f 78-84,87-93,98-109
+  s_84fa862ceb0164::t_1dab92e91df934 110-111
+thirdparty/rusi/crates/rusi-rustc-wrapper/tests/memsafe_macro_site.rs
+  s_84fa862ceb0164::t_7f3840dc5f0dac 54-57,62,66
+  s_84fa862ceb0164::t_9f0c90965ee802 98-103,120-123
+  s_84fa862ceb0164::t_a7aff200a97c19 50-52,58,60
+  s_84fa862ceb0164::t_6e7758f8db8505 1-49,53,59,61,63-65,67-97,104-119,124-132
+thirdparty/rusi/crates/rusi-core/src/memsafe_stable.rs
+  s_84fa862ceb0164::t_0859653d8b97c6 212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "674edee057f7aa8d50b7f4eb857a15074459c39e",
+  "prompts": {},
+  "sessions": {
+    "s_84fa862ceb0164": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0646c9d9-c5e2-4db1-b2b9-1b08b8d7f23d",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
