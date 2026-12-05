@@ -88,6 +88,7 @@ class FixtureResultJsonTest {
         minFindings = 17,
         maxHighFindings = 2,
         gatedConfidence = "medium",
+        knownFindingsMatched = 4,
         classpathFileMissing = true,
         peakRssBytes = 123456789L,
         endpointRecallByFramework = linkedMapOf("ktor" to listOf(4, 5), "spring-mvc" to listOf(6, 6)),

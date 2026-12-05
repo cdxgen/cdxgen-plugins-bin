@@ -37,6 +37,17 @@
 # callables unlowered, because a ceiling of zero over unread sources
 # measures nothing; the split is per language, so one side's lowered count
 # never stands in for the other's. Absent = ungated.
+#
+# known_findings: findings the ceiling does not count because the arm's
+# upstream sources contain them on purpose (the JDK's negative tests call
+# reinterpret with an invalid size to assert that it throws). An array of
+# inline tables, each with rule, file, function and a non-empty reason; the
+# array may span lines, a table takes no other key, and the field needs
+# max_high_findings. A finding matches an entry by rule, file and function and
+# not by line. The gate subtracts the matches before it applies the ceiling,
+# and fails the row, naming the entry, when an entry no longer fires, so a
+# stale entry cannot hide a later finding. The row JSON carries the number
+# matched as knownFindingsMatched.
 
 [[fixtures]]
 slug = "nio-path-sinks"
@@ -1915,4 +1926,8 @@ repo = "https://github.com/openjdk/jdk"
 sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
 max_high_findings = 0
 min_gated_confidence = "medium"
+known_findings = [
+  { rule = "KOSI-MS-FFM-001", file = "test/jdk/java/foreign/TestArrays.java", function = "TestArrays.testTooBigForArray", reason = "negative test: reinterpret past Integer.MAX_VALUE elements must throw IllegalStateException" },
+  { rule = "KOSI-MS-FFM-001", file = "test/jdk/java/foreign/TestByteBuffer.java", function = "TestByteBuffer.testTooBigForByteBuffer", reason = "negative test: reinterpret(Integer.MAX_VALUE + 10L) must fail to map to a ByteBuffer" },
+]
 capabilities = ["memory-safety", "ffm", "java-interop", "jdk-tests"]

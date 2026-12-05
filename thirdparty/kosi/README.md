@@ -330,6 +330,14 @@ annotations are not carried on Java functions. A catch block is reached from
 any point in the `try` body that may throw, with no narrowing by exception
 type, so every handler is treated as possibly running after every such point.
 
+Two findings are deliberate. TestArrays.testTooBigForArray and
+TestByteBuffer.testTooBigForByteBuffer call `reinterpret` with a size past
+Integer.MAX_VALUE to assert that the call throws, and FFM-001 is right to
+report them. The entry lists them under `known_findings` (rule, file, function
+and a required reason, matched without the line number). The gate subtracts
+them before the ceiling applies, fails the row if a listed finding stops
+firing, and the row JSON carries the number matched as `knownFindingsMatched`.
+
 The entry asserts `max_high_findings = 0` with `min_gated_confidence = "medium"`:
 the gate counts every finding at or above the declared confidence, and the
 arm's medium pulls both FFM rules inside the ceiling. The gate's default

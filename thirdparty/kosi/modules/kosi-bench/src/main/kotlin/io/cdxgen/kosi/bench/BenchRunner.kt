@@ -206,6 +206,14 @@ object BenchRunner {
      * from the number alone. Null exactly when [maxHighFindings] is null.
      */
     val gatedConfidence: String? = null,
+    /**
+     * How many findings the entry's `known_findings` subtracted before the
+     * ceiling applied (the deliberate misuse in an arm's upstream negative
+     * tests). It travels next to the ceiling because a ceiling of 0 over four
+     * known findings is a different claim from a ceiling of 0 over none. Null
+     * exactly when [maxHighFindings] is null.
+     */
+    val knownFindingsMatched: Int? = null,
         /**
          * True when the entry DECLARES a `classpath_file` that is not on
          * disk: a warm-classpath step that never ran (the shape). The
@@ -288,6 +296,7 @@ object BenchRunner {
             graphSyntheticEdges?.let { w.num("graphSyntheticEdges", it) }
             graphSyntheticNodes?.let { w.num("graphSyntheticNodes", it) }
             w.num("integrityViolations", integrityViolations)
+            knownFindingsMatched?.let { w.num("knownFindingsMatched", it) }
             w.beginObject("loweringFailures")
             for (construct in loweringFailures.keys.sorted()) {
                 w.num(construct, (loweringFailures[construct] ?: 0).toLong())
@@ -548,6 +557,7 @@ object BenchRunner {
                         minFindings = r.long("minFindings")?.toInt(),
                         maxHighFindings = r.long("maxHighFindings")?.toInt(),
                         gatedConfidence = r.str("gatedConfidence"),
+                        knownFindingsMatched = r.long("knownFindingsMatched")?.toInt(),
                         classpathFileMissing = r.bool("classpathFileMissing"),
                     )
                 } ?: emptyList()
@@ -839,14 +849,23 @@ object BenchRunner {
         // directly and every one at or above the entry's gated confidence
         // (`min_gated_confidence`, `high` unless widened) past the ceiling
         // fails the row, named by rule id and file as a
-        // false-positive candidate. The ceiling applies to every slot that
+        // false-positive candidate. Findings the entry lists in
+        // `known_findings` are subtracted first, and a listed entry that no
+        // longer fires fails the row as stale. The ceiling applies to every slot that
         // runs the resolved backend (the default, exported and deps slots
         // alike, which differ in roots and dependency lowering but all lower
         // the KIR the memory-safety rules read); the syntax slots lower
         // nothing and would fail the lowering guard below every time.
         val gateCeiling = entry.maxHighFindings?.takeIf { options.backend.id == "resolved" }
         val negativeControlFailures = gateCeiling
-            ?.let { NegativeControlGate.violations(report.memorySafetyFindings, it, entry.minGatedConfidence) }
+            ?.let {
+                NegativeControlGate.violations(
+                    report.memorySafetyFindings,
+                    it,
+                    entry.minGatedConfidence,
+                    entry.knownFindings,
+                )
+            }
             ?: emptyList()
         failureDetails.addAll(negativeControlFailures)
         // A gated entry whose run lowered nothing, or whose lowering left
@@ -971,6 +990,9 @@ object BenchRunner {
             minFindings = entry.minFindings,
             maxHighFindings = entry.maxHighFindings,
             gatedConfidence = entry.minGatedConfidence.takeIf { entry.maxHighFindings != null },
+            knownFindingsMatched = gateCeiling?.let {
+                NegativeControlGate.knownMatched(report.memorySafetyFindings, entry.minGatedConfidence, entry.knownFindings)
+            },
             classpathFileMissing = classpathFileMissing.takeIf { it },
         )
     }

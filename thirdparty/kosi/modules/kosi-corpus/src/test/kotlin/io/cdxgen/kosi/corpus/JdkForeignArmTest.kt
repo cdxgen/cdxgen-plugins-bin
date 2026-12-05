@@ -199,6 +199,51 @@ class MinGatedConfidenceManifestTest {
  * the rendered violation names, so every test asserts on what a gate
  * failure would actually print.
  */
+class KnownFindingsManifestTest {
+
+    private fun parse(extra: String, ceiling: Boolean = true): CorpusEntry =
+        CorpusManifest.parse(
+            """
+            [[fixtures]]
+            slug = "jdk-foreign"
+            tier = "jdk"
+            repo = "https://github.com/openjdk/jdk"
+            sha = "6c48f4ed707bf0b15f9b6098de30db8aae6fa40f"
+            ${if (ceiling) "max_high_findings = 0" else ""}
+            $extra
+            """.trimIndent(),
+        ).entries.single()
+
+    private val one = """known_findings = [{ rule = "R1", file = "a/A.java", function = "A.f", reason = "negative test" }]"""
+
+    @Test
+    fun anEntryParsesOnOneLineOrAcrossLines() {
+        assertEquals(KnownFinding("R1", "a/A.java", "A.f", "negative test"), parse(one).knownFindings.single())
+        val multi = parse(
+            "known_findings = [\n  { rule = \"R1\", file = \"a\", function = \"f\", reason = \"x\" }, # first\n" +
+                "  { rule = \"R2\", file = \"b\", function = \"g\", reason = \"y\" },\n]",
+        )
+        assertEquals(listOf("R1", "R2"), multi.knownFindings.map { it.rule })
+        assertEquals(emptyList(), parse("").knownFindings)
+    }
+
+    private fun rejects(extra: String, fragment: String, ceiling: Boolean = true) {
+        val error = assertFailsWith<IllegalArgumentException> { parse(extra, ceiling) }
+        assertTrue(fragment in (error.message ?: ""), "expected '$fragment' in: ${error.message}")
+    }
+
+    @Test
+    fun parsingIsStrict() {
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = "x", line = "3" }]""", "unknown key 'line'")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f" }]""", "non-empty reason")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = "  " }]""", "non-empty reason")
+        rejects("""known_findings = [{ rule = "R1", file = "a", reason = "x" }]""", "non-empty function")
+        rejects("""known_findings = [{ rule = "R1", file = "a", function = "f", reason = 3 }]""", "not a quoted string")
+        rejects("""known_findings = ["R1"]""", "inline tables")
+        rejects(one, "without max_high_findings", ceiling = false)
+    }
+}
+
 class NegativeControlGateTest {
 
     private fun finding(
@@ -282,6 +327,33 @@ class NegativeControlGateTest {
         // deterministic across runs and none of the candidates is hidden.
         assertEquals(2, over.size, "$over")
         assertTrue("a.java:3" in over[0] && "b.java:7" in over[1], "the violation lines must be deterministic: $over")
+    }
+
+    private val knownEntry = KnownFinding("R1", "a.java", "test.jdk.X.method", "deliberate misuse")
+
+    @Test
+    fun aKnownFindingIsSubtractedBeforeTheCeilingAndNotByLine() {
+        val findings = listOf(finding("R1", "medium", "a.java", 3), finding("R2", "medium", "b.java", 9))
+        assertEquals(1, NegativeControlGate.knownMatched(findings, "medium", listOf(knownEntry)))
+        // The R1 finding is known (whatever its line), the R2 one still counts.
+        val over = NegativeControlGate.violations(findings, 0, "medium", listOf(knownEntry))
+        assertEquals(1, over.size, "$over")
+        assertTrue("R2" in over[0], "$over")
+        val moved = listOf(finding("R1", "medium", "a.java", 400))
+        assertEquals(emptyList(), NegativeControlGate.violations(moved, 0, "medium", listOf(knownEntry)))
+        // A different function or file is not the known finding.
+        val other = listOf(finding("R1", "medium", "a.java", 3, function = "test.jdk.X.other"))
+        assertEquals(1, NegativeControlGate.violations(other, 0, "medium", listOf(knownEntry)).count { "R1" in it && "a.java:3" in it })
+    }
+
+    @Test
+    fun aKnownEntryThatNoLongerFiresFailsTheGateAndNamesItself() {
+        val stale = NegativeControlGate.violations(emptyList(), 0, "medium", listOf(knownEntry))
+        assertEquals(1, stale.size, "$stale")
+        assertTrue("stale" in stale[0] && "R1" in stale[0] && "a.java" in stale[0] && "test.jdk.X.method" in stale[0], "$stale")
+        // Below the gated confidence the finding does not fire either.
+        val low = listOf(finding("R1", "low", "a.java", 3))
+        assertEquals(1, NegativeControlGate.violations(low, 0, "medium", listOf(knownEntry)).size)
     }
 
     @Test

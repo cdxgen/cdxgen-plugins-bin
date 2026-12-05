@@ -13,7 +13,10 @@ import io.cdxgen.kosi.schema.MemorySafetyFinding
  * definition, and the violation line names the rule id and the file so the
  * candidate can be reduced without re-running the arm. The gated confidence
  * is `high` unless the entry declares `min_gated_confidence`; the field is
- * only valid next to `max_high_findings`, the ceiling it widens.
+ * only valid next to `max_high_findings`, the ceiling it widens. An arm whose
+ * upstream tests misuse an API on purpose lists those findings in
+ * `known_findings`; the gate does not count them, and fails an entry that no
+ * longer fires.
  *
  * The gate only means something once the arm lowers code. The rules read
  * lowered KIR functions, so the gate compares each language's lowered
@@ -43,18 +46,23 @@ object NegativeControlGate {
      * declared ceiling; the jdk-foreign arm pins 0). Every counted finding
      * is listed once the ceiling is exceeded, because which of them is the
      * false positive is not knowable from the count. Sorted by the finding
-     * comparator so the lines are stable across runs. Empty when the arm is
-     * within its ceiling, which is the pass condition.
+     * comparator so the lines are stable across runs. A finding matching a
+     * [known] entry (same rule, file and function) is subtracted before the
+     * ceiling applies, and a [known] entry that matches no gated finding is
+     * reported as stale whether or not the ceiling is exceeded. Empty when
+     * the arm is within its ceiling and every entry still fires, which is
+     * the pass condition.
      */
     fun violations(
         findings: List<MemorySafetyFinding>,
         maxHigh: Int,
         minConfidence: String = GATED_CONFIDENCE,
+        known: List<KnownFinding> = emptyList(),
     ): List<String> {
         require(maxHigh >= 0) { "max_high_findings must not be negative" }
         val gate = CONFIDENCE_LEVELS.indexOf(minConfidence)
         require(gate >= 0) { "min_gated_confidence must be one of ${CONFIDENCE_LEVELS.joinToString(", ")}" }
-        val counted = findings
+        val gated = findings
             .filter { finding ->
                 // A confidence off the ladder is a schema violation, not a
                 // gate level: it counts as below the gate, and the schema
@@ -63,14 +71,41 @@ object NegativeControlGate {
                 level >= 0 && level <= gate
             }
             .sortedWith(MemorySafetyFinding.COMPARATOR)
-        if (counted.size <= maxHigh) return emptyList()
-        return counted
+        val stale = known
+            .filter { entry -> gated.none { entry.matches(it) } }
+            .map { entry ->
+                "stale known_findings entry ${entry.rule} in ${entry.file} (${entry.function}) no longer fires; " +
+                    "remove it from corpus.toml"
+            }
+        val counted = gated.filter { finding -> known.none { it.matches(finding) } }
+        if (counted.size <= maxHigh) return stale
+        return stale + counted
             .map { finding ->
                 "${finding.confidence.uppercase()}-confidence memory-safety finding ${finding.ruleId} " +
                     "at ${finding.file}:${finding.line} " +
                     "in ${finding.function} (false-positive candidate on clean-by-construction sources)"
             }
     }
+
+    /**
+     * How many gated findings the [known] entries account for, the number
+     * the bench row publishes next to the ceiling.
+     */
+    fun knownMatched(
+        findings: List<MemorySafetyFinding>,
+        minConfidence: String,
+        known: List<KnownFinding>,
+    ): Int {
+        val gate = CONFIDENCE_LEVELS.indexOf(minConfidence)
+        return findings.count { finding ->
+            val level = CONFIDENCE_LEVELS.indexOf(finding.confidence)
+            level >= 0 && level <= gate && known.any { it.matches(finding) }
+        }
+    }
+
+    /** Rule, file and function, not line: an upstream edit that moves the statement keeps the entry valid. */
+    private fun KnownFinding.matches(finding: MemorySafetyFinding): Boolean =
+        rule == finding.ruleId && file == finding.file && function == finding.function
 
     /**
      * "Most" of a language's parsed callables, as [vacuityReason] reads it:

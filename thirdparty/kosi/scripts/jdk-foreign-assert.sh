@@ -4,7 +4,9 @@
 # or above the entry's `min_gated_confidence` (medium for this arm) appears
 # on the JDK foreign test sources, naming the
 # offending rule ids and files as false-positive candidates (issue 187's
-# done-when). The assertion itself lives in the corpus runner: the entry's
+# done-when). Findings the entry lists under `known_findings` (deliberate
+# misuse in the JDK's own negative tests) are not counted, and an entry that
+# no longer fires fails the run as stale. The assertion itself lives in the corpus runner: the entry's
 # `max_high_findings = 0` is enforced by the bench row (modules/kosi-corpus
 # NegativeControlGate, read in BenchRunner.runSlot), so this script is the
 # runner that drives it: it fetches the pin if the cache is missing, then
@@ -23,7 +25,7 @@
 # The bench reads the arm from <repo root>/.corpus-cache/jdk-foreign only, so
 # this script offers no way to point it elsewhere.
 #
-# Exit codes: 0 the arm carried no finding at the gated confidence; 1 the bench
+# Exit codes: 0 the arm carried no finding at the gated confidence beyond its known findings; 1 the bench
 # failed (expectations, including the negative-control gate); 2 usage error
 # or refused; anything else the underlying gradle/bench exit code.
 set -euo pipefail
@@ -39,7 +41,8 @@ usage() {
   cat <<'USAGE'
 jdk-foreign-assert.sh — run the jdk-foreign corpus arm and fail when any
 memory-safety finding at or above the entry's min_gated_confidence (medium)
-appears on the JDK foreign tests.
+appears on the JDK foreign tests, apart from the entry's known_findings, and
+when a known finding stops firing.
 
 Usage:
   scripts/jdk-foreign-assert.sh [--no-fetch]

@@ -74,6 +74,16 @@ data class CorpusEntry(
      */
     val minGatedConfidence: String = "high",
     /**
+     * The findings [maxHighFindings] does not count because the arm's upstream
+     * sources contain them on purpose (the JDK's negative tests call
+     * `reinterpret` with an invalid size to assert that it throws). The gate
+     * subtracts a finding that matches an entry before it applies the
+     * ceiling, and fails when an entry matches nothing, so a listed finding
+     * that stopped firing is removed rather than left to hide a later one.
+     * Valid only next to [maxHighFindings], the ceiling it adjusts.
+     */
+    val knownFindings: List<KnownFinding> = emptyList(),
+    /**
      * A per-entry override of `--deps-max-classes` for the deps slot.
      * AndroGoat's TRANSITIVE-warmed classpath (161 coordinates of AndroidX)
      * makes the default 500-class lowering fill any heap the corpus JVM can
@@ -114,6 +124,12 @@ data class CorpusEntry(
         if (maxHighFindings != null && maxHighFindings < 0) {
             throw IllegalArgumentException("corpus.toml entry $slug: max_high_findings must not be negative")
         }
+        if (knownFindings.isNotEmpty() && maxHighFindings == null) {
+            throw IllegalArgumentException(
+                "corpus.toml entry $slug: known_findings has no effect without max_high_findings; " +
+                    "declare the ceiling it adjusts",
+            )
+        }
         if (minGatedConfidence !in CONFIDENCE_LEVELS) {
             throw IllegalArgumentException(
                 "corpus.toml entry $slug: min_gated_confidence must be one of " +
@@ -122,6 +138,20 @@ data class CorpusEntry(
         }
     }
 }
+
+/**
+ * One finding a negative-control arm knowingly produces: the source is
+ * deliberate misuse in upstream's own negative tests, and the rule is right to
+ * report it. It matches a finding by [rule], [file] and [function] and not by
+ * line, so an upstream edit that moves the statement does not break the
+ * entry. [reason] is required and says why the finding is expected.
+ */
+data class KnownFinding(
+    val rule: String,
+    val file: String,
+    val function: String,
+    val reason: String,
+)
 
 data class CorpusManifest(
     val entries: List<CorpusEntry>,
@@ -185,9 +215,31 @@ data class CorpusManifest(
         fun parse(text: String): CorpusManifest {
             val tables = mutableListOf<LinkedHashMap<String, Any?>>()
             var current: LinkedHashMap<String, Any?>? = null
+            var continuationDepth = 0
+            val pending = StringBuilder()
             text.lines().forEachIndexed { index, rawLine ->
+                if (continuationDepth > 0) {
+                    // The body of a multi-line `known_findings` array: comments
+                    // are stripped line by line, and the pieces join into the
+                    // line the key started.
+                    val piece = rawLine.substringBefore('#').trim()
+                    pending.append(' ').append(piece)
+                    continuationDepth += piece.count { it == '[' } - piece.count { it == ']' }
+                    if (continuationDepth > 0) return@forEachIndexed
+                }
                 val lineNo = index + 1
-                val line = rawLine.substringBefore('#').trim()
+                var line = rawLine.substringBefore('#').trim()
+                if (continuationDepth == 0 && pending.isNotEmpty()) {
+                    line = pending.toString().trim()
+                    pending.setLength(0)
+                } else if (line.startsWith("known_findings")) {
+                    val depth = line.count { it == '[' } - line.count { it == ']' }
+                    if (depth > 0) {
+                        pending.append(line)
+                        continuationDepth = depth
+                        return@forEachIndexed
+                    }
+                }
                 if (line.isEmpty()) return@forEachIndexed
                 Regex("""^\[\[fixtures]]$""").matchEntire(line)?.let {
                     current = linkedMapOf()
@@ -205,7 +257,9 @@ data class CorpusManifest(
                 val kv = Regex("""^([a-zA-Z_]+)\s*=\s*(.+)$""").find(line)
                     ?: throw IllegalArgumentException("corpus.toml:$lineNo: cannot parse '$rawLine'")
                 val (key, value) = kv.destructured
-                val parsed: Any = if (value.startsWith("[")) {
+                val parsed: Any = if (key == "known_findings") {
+                    parseKnownFindings(value, lineNo)
+                } else if (value.startsWith("[")) {
                     Regex(""""([^"]*)"""").findAll(value).map { it.groupValues[1] }.toList()
                 } else if (value.startsWith("\"")) {
                     value.removeSurrounding("\"")
@@ -222,6 +276,65 @@ data class CorpusManifest(
             val entries = tables.map { table -> entryFrom(table) }
             entries.forEach { it.validate() }
             return CorpusManifest(entries)
+        }
+
+        private val KNOWN_FINDING_KEYS = setOf("rule", "file", "function", "reason")
+
+        /**
+         * `known_findings = [{ rule = "...", file = "...", function = "...",
+         * reason = "..." }, ...]`: an array of inline tables whose values are
+         * all quoted strings. An unknown key, a value that is not a quoted
+         * string, a missing key and an empty reason are manifest errors.
+         */
+        private fun parseKnownFindings(value: String, lineNo: Int): List<KnownFinding> {
+            val text = value.trim()
+            if (!text.startsWith("[") || !text.endsWith("]")) {
+                throw IllegalArgumentException("corpus.toml:$lineNo: known_findings must be an array of inline tables")
+            }
+            var rest = text.removePrefix("[").removeSuffix("]").trim()
+            val found = mutableListOf<KnownFinding>()
+            while (rest.isNotEmpty()) {
+                val open = rest.startsWith("{")
+                val close = if (open) rest.indexOf('}') else -1
+                if (!open || close < 0) {
+                    throw IllegalArgumentException("corpus.toml:$lineNo: known_findings entries must be inline tables { rule = \"..\", ... }")
+                }
+                found.add(knownFindingFrom(rest.substring(1, close), lineNo))
+                rest = rest.substring(close + 1).trim().removePrefix(",").trim()
+            }
+            return found
+        }
+
+        private fun knownFindingFrom(body: String, lineNo: Int): KnownFinding {
+            val values = linkedMapOf<String, String>()
+            var rest = body.trim()
+            val pair = Regex("""^([a-z_]+)\s*=\s*"([^"]*)"\s*(,|$)""")
+            while (rest.isNotEmpty()) {
+                val m = pair.find(rest)
+                    ?: throw IllegalArgumentException(
+                        "corpus.toml:$lineNo: known_findings entry has a value that is not a quoted string near '$rest'",
+                    )
+                val key = m.groupValues[1]
+                if (key !in KNOWN_FINDING_KEYS) {
+                    throw IllegalArgumentException(
+                        "corpus.toml:$lineNo: known_findings entry has unknown key '$key' " +
+                            "(allowed: ${KNOWN_FINDING_KEYS.joinToString(", ")})",
+                    )
+                }
+                if (values.put(key, m.groupValues[2]) != null) {
+                    throw IllegalArgumentException("corpus.toml:$lineNo: known_findings entry repeats key '$key'")
+                }
+                rest = rest.substring(m.value.length).trim()
+            }
+            for (key in KNOWN_FINDING_KEYS) {
+                if (values[key].isNullOrBlank()) {
+                    throw IllegalArgumentException(
+                        "corpus.toml:$lineNo: known_findings entry needs a non-empty $key" +
+                            if (key == "reason") " (why the finding is expected)" else "",
+                    )
+                }
+            }
+            return KnownFinding(values.getValue("rule"), values.getValue("file"), values.getValue("function"), values.getValue("reason"))
         }
 
         fun load(file: Path): CorpusManifest = parse(Files.readString(file))
@@ -250,6 +363,8 @@ data class CorpusManifest(
                     )
                 }
             }
+            @Suppress("UNCHECKED_CAST")
+            val knownFindings = (table["known_findings"] as? List<KnownFinding>) ?: emptyList()
             return CorpusEntry(
                 slug = str("slug") ?: throw IllegalArgumentException("corpus.toml entry missing slug"),
                 tier = str("tier") ?: throw IllegalArgumentException("corpus.toml entry ${str("slug")} missing tier"),
@@ -263,6 +378,7 @@ data class CorpusManifest(
                 minFindings = int("min_findings"),
                 maxHighFindings = int("max_high_findings"),
                 minGatedConfidence = str("min_gated_confidence") ?: "high",
+                knownFindings = knownFindings,
                 depsMaxClasses = int("deps_max_classes"),
                 // NOT the `list()` helper: that coerces an absent key to
                 // emptyList, collapsing "ungated" into "declared clean" —
