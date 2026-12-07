@@ -36,7 +36,6 @@ func TestGraphExportsEscapeXML(t *testing.T) {
 // fails when the model gains a member this fixture leaves at its zero value.
 func fullyPopulatedReport() *model.Report {
 	return &model.Report{
-		SchemaVersion: "schemaVersion <&>",
 		Tool: model.ToolInfo{
 			Name:        "name <&>",
 			Version:     "version <&>",
@@ -463,7 +462,7 @@ func TestJSONStreamMatchesEncoderOnEdgeCases(t *testing.T) {
 
 func TestWriteJSONIsMinifiedByDefault(t *testing.T) {
 	var out bytes.Buffer
-	report := &model.Report{SchemaVersion: "test", Tool: model.ToolInfo{Name: "golem", Version: "test"}, Runtime: model.RuntimeInfo{}, Options: model.AnalysisOptions{}, Stats: model.Stats{}}
+	report := &model.Report{Tool: model.ToolInfo{Name: "golem", Version: "test"}, Runtime: model.RuntimeInfo{}, Options: model.AnalysisOptions{}, Stats: model.Stats{}}
 	if err := Write(&out, report, FormatJSON, false); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +477,7 @@ func TestWriteJSONIsMinifiedByDefault(t *testing.T) {
 
 func TestWriteJSONPrettyIndents(t *testing.T) {
 	var out bytes.Buffer
-	report := &model.Report{SchemaVersion: "test", Tool: model.ToolInfo{Name: "golem", Version: "test"}, Runtime: model.RuntimeInfo{}, Options: model.AnalysisOptions{}, Stats: model.Stats{}}
+	report := &model.Report{Tool: model.ToolInfo{Name: "golem", Version: "test"}, Runtime: model.RuntimeInfo{}, Options: model.AnalysisOptions{}, Stats: model.Stats{}}
 	if err := Write(&out, report, FormatJSON, true); err != nil {
 		t.Fatal(err)
 	}

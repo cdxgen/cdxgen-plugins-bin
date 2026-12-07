@@ -26,10 +26,9 @@ import (
 // identifiers, and a bounded sample of fully spelled-out flows — so the
 // comparison can be exact rather than a spot check of a handful of integers.
 type Digest struct {
-	Fixture       string `json:"fixture"`
-	Commit        string `json:"commit,omitempty"`
-	Config        string `json:"config"`
-	SchemaVersion string `json:"schemaVersion"`
+	Fixture string `json:"fixture"`
+	Commit  string `json:"commit,omitempty"`
+	Config  string `json:"config"`
 	// CgoMode is the cgo mode the load ran with, "enabled" or "disabled". It
 	// changes which packages load at all, so a digest states it.
 	CgoMode string `json:"cgoMode,omitempty"`
@@ -94,11 +93,10 @@ const digestSampleFlows = 25
 // the result does not depend on where the fixture was checked out.
 func BuildDigest(fixture, commit, config, root string, report *model.Report) *Digest {
 	digest := &Digest{
-		Fixture:       fixture,
-		Commit:        commit,
-		Config:        config,
-		SchemaVersion: report.SchemaVersion,
-		CgoMode:       cgoModeOf(report),
+		Fixture: fixture,
+		Commit:  commit,
+		Config:  config,
+		CgoMode: cgoModeOf(report),
 		Counts: map[string]int{
 			"packages":        report.Stats.PackageCount,
 			"files":           report.Stats.FileCount,

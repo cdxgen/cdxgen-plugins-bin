@@ -884,7 +884,6 @@ type SupplyChainEvidence struct {
 	Properties             map[string]string  `json:"properties,omitempty"`
 }
 type Report struct {
-	SchemaVersion    string            `json:"schemaVersion"`
 	Tool             ToolInfo          `json:"tool"`
 	Runtime          RuntimeInfo       `json:"runtime"`
 	Options          AnalysisOptions   `json:"options"`

@@ -26,9 +26,10 @@ Golem always emits a report envelope and core source evidence. Call graph and da
 
 The top-level `Report` carries metadata plus optional analysis sections.
 
+The report carries no schema version. Its shape is not final, so a consumer reads the fields that are present and treats a missing field as absent; `tool.version` names the golem build that wrote it.
+
 | JSON path                                                | Type                       | Purpose                                         | Typical use case                                 |
 | -------------------------------------------------------- | -------------------------- | ----------------------------------------------- | ------------------------------------------------ |
-| `schemaVersion`                                          | string                     | Versioned schema URL for compatibility checks.  | Contract gating in ingestion pipelines.          |
 | `tool.name`                                              | string                     | Producer tool name.                             | Multi-tool provenance in merged evidence.        |
 | `tool.version`                                           | string                     | Producer version string.                        | Drift analysis and reproducibility.              |
 | `runtime.*`                                              | object                     | Host/runtime context used during analysis.      | Explain platform-specific evidence differences.  |

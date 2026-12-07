@@ -749,7 +749,6 @@ object Main {
         w.str("description", Analyzer.TOOL_DESCRIPTION)
         w.str("host", Analyzer.hostId())
         w.bool("nativeImage", Analyzer.isNativeImage())
-        w.str("schemaVersion", io.cdxgen.kosi.schema.KosiReport.SCHEMA_VERSION)
         w.str("version", Analyzer.TOOL_VERSION)
         w.endObject()
         println(w.render())

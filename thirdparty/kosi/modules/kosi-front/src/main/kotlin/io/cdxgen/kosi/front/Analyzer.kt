@@ -1901,7 +1901,6 @@ object Analyzer {
         }.sortedWith(Diagnostic.COMPARATOR)
 
         return KosiReport(
-            schemaVersion = KosiReport.SCHEMA_VERSION,
             tool = ToolInfo(TOOL_NAME, TOOL_VERSION, TOOL_DESCRIPTION, commit),
             runtime = RuntimeInfo(
                 kotlinVersion = CompilerInfo.compilerVersion(),

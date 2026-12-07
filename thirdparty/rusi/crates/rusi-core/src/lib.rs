@@ -56,7 +56,6 @@ use memsafe_stable::{inventory_match, send_findings};
 pub use modeling::{AnalysisScope, load_custom_pattern_set};
 use modeling::{crypto_only_pattern_set, merge_pattern_sets, retain_crypto_focus};
 
-const SCHEMA_VERSION: &str = "https://appthreat.github.io/rusi/schema/report-0.1";
 const TOOL_NAME: &str = "rusi";
 const TOOL_DESCRIPTION: &str = "Rust source analysis inspector";
 
@@ -1500,7 +1499,6 @@ fn analyze_on_this_thread(
         .map(|ctx| ctx.crate_name.clone())
         .collect();
     let mut report = Report {
-        schema_version: SCHEMA_VERSION.to_string(),
         tool: ToolInfo {
             name: TOOL_NAME.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),

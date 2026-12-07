@@ -160,7 +160,6 @@ func Analyze(options Options) (*model.Report, error) {
 	}
 
 	report := &model.Report{
-		SchemaVersion: SchemaVersion,
 		Tool: model.ToolInfo{
 			Name:        "golem",
 			Version:     options.ToolVersion,

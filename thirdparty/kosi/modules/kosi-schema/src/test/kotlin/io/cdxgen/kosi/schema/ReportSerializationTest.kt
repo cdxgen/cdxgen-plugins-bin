@@ -56,8 +56,7 @@ class ReportSerializationTest {
         val w = JsonWriter()
         emptyReport().writeJson(w)
         val json = JsonReader.parse(w.render()).asObject()
-        // Instance members only: `Companion` and the `SCHEMA_VERSION`
-        // constant are statics on the same class and are not envelope keys.
+        // Instance members only: statics on the class are not envelope keys.
         val missing = KosiReport::class.java.declaredFields
             .filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) || it.isSynthetic }
             .map { it.name }
@@ -70,7 +69,6 @@ class ReportSerializationTest {
     }
 
     private fun emptyReport() = KosiReport(
-        schemaVersion = "kosi/1",
         tool = ToolInfo(name = "kosi", version = "0.0.0", description = "test", commit = "0000000"),
         runtime = RuntimeInfo(
             kotlinVersion = "2.4.0",

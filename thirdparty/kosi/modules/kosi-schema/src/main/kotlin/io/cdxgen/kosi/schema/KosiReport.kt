@@ -1,8 +1,8 @@
 package io.cdxgen.kosi.schema
 
 /**
- * The v1 kosi report (03-SCHEMA.md). `schemaVersion` is `kosi/1`; after the
- * first cdxgen release the shape is additive-only.
+ * The kosi report (03-SCHEMA.md). It carries no schema version: the shape is
+ * not final, so a consumer reads the fields that are present.
  */
 data class ToolInfo(
     val name: String,
@@ -61,7 +61,6 @@ data class LanguageVersionRange(
 }
 
 data class KosiReport(
-    val schemaVersion: String,
     val tool: ToolInfo,
     val runtime: RuntimeInfo,
     val options: AnalyzeOptions,
@@ -126,7 +125,6 @@ data class KosiReport(
         // kotlinVersion` had never once been emitted and no report could
         // say which compiler band produced it.
         runtime.writeJson(w, "runtime")
-        w.str("schemaVersion", schemaVersion)
         w.beginArray("securitySignals")
         for (s in securitySignals.sortedWith(SecuritySignal.COMPARATOR)) s.writeJson(w)
         w.endArray()
@@ -159,9 +157,5 @@ data class KosiReport(
         val w = JsonWriter(pretty, sink)
         writeJson(w)
         w.finish()
-    }
-
-    companion object {
-        const val SCHEMA_VERSION = "kosi/1"
     }
 }
