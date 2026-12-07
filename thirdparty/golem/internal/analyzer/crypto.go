@@ -6,7 +6,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -61,11 +63,18 @@ var cryptoImportFamilies = map[string]string{
 	"golang.org/x/crypto/pbkdf2":     "kdf",
 	"golang.org/x/crypto/curve25519": "key-agreement",
 }
+
+// cryptoSymbolCatalog classifies one stdlib symbol. Every OID in the table
+// is a registered assignment, cited per row in the registry list at the top
+// of crypto_oid_test.go: an algorithm the registries only identify per hash
+// or per parameter set (HMAC, the constructors of crypto/mldsa) carries no
+// OID here and takes one, when the code states the choice, from
+// hmacHashClasses and mldsaParameterSets.
 var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/md5.New":                   {assetType: "algorithm", name: "md5", primitive: "hash", strength: "weak", oid: "1.2.840.113549.2.5", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-MD5", severity: "high", summary: "MD5 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless this is explicitly non-security checksum logic."},
 	"crypto/md5.Sum":                   {assetType: "algorithm", name: "md5", primitive: "hash", strength: "weak", oid: "1.2.840.113549.2.5", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-MD5", severity: "high", summary: "MD5 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless this is explicitly non-security checksum logic."},
-	"crypto/sha1.New":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "2.16.840.1.113719.1.2.8.82", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
-	"crypto/sha1.Sum":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "2.16.840.1.113719.1.2.8.82", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
+	"crypto/sha1.New":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "1.3.14.3.2.26", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
+	"crypto/sha1.Sum":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "1.3.14.3.2.26", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
 	"crypto/sha256.New":                {assetType: "algorithm", name: "sha-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.1", operationType: "hash"},
 	"crypto/sha256.Sum256":             {assetType: "algorithm", name: "sha-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.1", operationType: "hash"},
 	"crypto/sha512.Sum512":             {assetType: "algorithm", name: "sha-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.3", operationType: "hash"},
@@ -73,35 +82,129 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/des.NewCipher":             {assetType: "algorithm", name: "des", primitive: "block-cipher", strength: "weak", oid: "1.3.36.3.1.1", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-DES", severity: "high", summary: "DES cryptographic primitive detected.", recommendation: "Use AES-GCM or another modern authenticated encryption mode."},
 	"crypto/rsa.GenerateKey":           {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "key-generation", materialType: "private-key"},
 	"crypto/ed25519.Sign":              {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "sign", materialType: "private-key"},
-	"crypto/hmac.New":                  {assetType: "algorithm", name: "hmacSHA", primitive: "mac", strength: "strong", oid: "1.3.6.1.5.5.8.1.2", operationType: "mac"},
+	"crypto/hmac.New":                  {assetType: "algorithm", name: "HMAC", primitive: "mac", strength: "strong", operationType: "mac"},
 	"crypto/rand.Read":                 {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
 	"crypto/x509.ParseCertificate":     {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
 	"crypto/x509.ParsePKCS1PrivateKey": {assetType: "related-crypto-material", name: "PKCS#1 private key", operationType: "parse", materialType: "private-key"},
 	"crypto/tls.LoadX509KeyPair":       {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "load-certificate-key-pair", materialType: "private-key"},
 	"crypto/sha3.New256":               {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
 	"crypto/sha3.Sum256":               {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
-	"crypto/ecdsa.SignASN1":            {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.4.3.2", operationType: "sign", materialType: "private-key"},
-	"crypto/ecdsa.GenerateKey":         {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
-	"crypto/ecdh.X25519":               {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
-	"crypto/hkdf.Key":                  {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
-	"crypto/pbkdf2.Key":                {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
+	// ECDSA signs the digest the caller hashed, so the signature-operation
+	// row carries the EC key OID rather than an ecdsa-with-SHA* OID that
+	// would claim a hash the code never named.
+	"crypto/ecdsa.SignASN1":    {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "sign", materialType: "private-key"},
+	"crypto/ecdsa.GenerateKey": {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
+	"crypto/ecdh.X25519":       {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+	"crypto/hkdf.Key":          {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	// Post-quantum: crypto/mlkem shipped in Go 1.24, crypto/mldsa in Go 1.27.
 	// A CBOM consumer needs these to tell a quantum-ready build from a
 	// classical one, so they are catalogued per parameter set.
-	"crypto/mlkem.GenerateKey768":           {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "key-generation", materialType: "private-key"},
-	"crypto/mlkem.GenerateKey1024":          {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "key-generation", materialType: "private-key"},
-	"crypto/mlkem.NewEncapsulationKey768":   {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "public-key"},
-	"crypto/mlkem.NewEncapsulationKey1024":  {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "public-key"},
-	"crypto/mldsa.GenerateKey":              {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.GenerateKey768":          {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.GenerateKey1024":         {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.NewEncapsulationKey768":  {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "public-key"},
+	"crypto/mlkem.NewEncapsulationKey1024": {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "public-key"},
+	// The crypto/mldsa constructors take the parameter set as an argument,
+	// so their OID, when the code states one, comes from mldsaParameterSets;
+	// with the set unstated the asset stays family-level without an OID,
+	// because the registries identify ML-DSA per parameter set only.
+	"crypto/mldsa.GenerateKey":              {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", operationType: "key-generation", materialType: "private-key"},
 	"crypto/mldsa.NewPrivateKey":            {assetType: "related-crypto-material", name: "ML-DSA private key", standard: "FIPS 204", operationType: "parse", materialType: "private-key"},
 	"crypto/mldsa.NewPublicKey":             {assetType: "related-crypto-material", name: "ML-DSA public key", standard: "FIPS 204", operationType: "parse", materialType: "public-key"},
-	"crypto/mldsa.Verify":                   {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "verify", materialType: "public-key"},
+	"crypto/mldsa.Verify":                   {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", operationType: "verify", materialType: "public-key"},
 	"crypto/mldsa.MLDSA44":                  {assetType: "algorithm", name: "ML-DSA-44", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.17", operationType: "parameter-set"},
 	"crypto/mldsa.MLDSA65":                  {assetType: "algorithm", name: "ML-DSA-65", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "parameter-set"},
 	"crypto/mldsa.MLDSA87":                  {assetType: "algorithm", name: "ML-DSA-87", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.19", operationType: "parameter-set"},
 	"crypto/rc4.NewCipher":                  {assetType: "algorithm", name: "rc4", primitive: "stream-cipher", strength: "weak", oid: "1.2.840.113549.3.4", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-RC4", severity: "high", summary: "RC4 cryptographic primitive detected.", recommendation: "Use AES-GCM or ChaCha20-Poly1305 instead."},
 	"golang.org/x/crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	"golang.org/x/crypto/curve25519.X25519": {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+}
+
+// hmacHashClasses names the HMAC each standard hash constructor builds, with
+// the registered OID for that pairing (RFC 8018 appendix B.1 and RFC 4231
+// section 3.1; HMAC-MD5 from the RSA Data Security digestAlgorithm arc).
+// A hash outside the table (a SHA-3 hash, which crypto/sha3 does not offer
+// as a func() hash.Hash, or a third-party constructor) leaves the asset a
+// plain HMAC without an OID.
+var hmacHashClasses = map[string]cryptoHashClass{
+	"crypto/md5.New":           {name: "HMAC-MD5", oid: "1.2.840.113549.2.6"},
+	"crypto/sha1.New":          {name: "HMAC-SHA-1", oid: "1.2.840.113549.2.7"},
+	"crypto/sha256.New224":     {name: "HMAC-SHA-224", oid: "1.2.840.113549.2.8"},
+	"crypto/sha256.New":        {name: "HMAC-SHA-256", oid: "1.2.840.113549.2.9"},
+	"crypto/sha512.New384":     {name: "HMAC-SHA-384", oid: "1.2.840.113549.2.10"},
+	"crypto/sha512.New":        {name: "HMAC-SHA-512", oid: "1.2.840.113549.2.11"},
+	"crypto/sha512.New512_224": {name: "HMAC-SHA-512/224", oid: "1.2.840.113549.2.12"},
+	"crypto/sha512.New512_256": {name: "HMAC-SHA-512/256", oid: "1.2.840.113549.2.13"},
+}
+
+type cryptoHashClass struct {
+	name string
+	oid  string
+}
+
+// mldsaParameterSets names the parameter set each crypto/mldsa constructor
+// argument states, with the NIST CSOR OID for that set (FIPS 204).
+var mldsaParameterSets = map[string]cryptoHashClass{
+	"crypto/mldsa.MLDSA44": {name: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+	"crypto/mldsa.MLDSA65": {name: "ML-DSA-65", oid: "2.16.840.1.101.3.4.3.18"},
+	"crypto/mldsa.MLDSA87": {name: "ML-DSA-87", oid: "2.16.840.1.101.3.4.3.19"},
+}
+
+// cryptoCallArguments indexes a file's calls by the selector they call, so a
+// classification that reads an argument can find its call.
+func cryptoCallArguments(file *ast.File) map[*ast.SelectorExpr]*ast.CallExpr {
+	calls := map[*ast.SelectorExpr]*ast.CallExpr{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				calls[sel] = call
+			}
+		}
+		return true
+	})
+	return calls
+}
+
+// cryptoArgumentSymbol names the object an argument refers to, through
+// parentheses and a call: sha256.New names itself, mldsa.MLDSA44() names its
+// callee. Anything else names nothing.
+func cryptoArgumentSymbol(pkg *packages.Package, expr ast.Expr) string {
+	if expr = ast.Unparen(expr); expr == nil {
+		return ""
+	}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		expr = ast.Unparen(call.Fun)
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if obj := pkg.TypesInfo.Uses[sel.Sel]; obj != nil && obj.Pkg() != nil {
+			return obj.Pkg().Path() + "." + obj.Name()
+		}
+	}
+	return ""
+}
+
+// refineCryptoClassification fills in what a catalog row leaves to the call:
+// the hash behind hmac.New and the parameter set of the crypto/mldsa
+// constructors. A choice the code does not state stays unstated.
+func refineCryptoClassification(pkg *packages.Package, symbol string, call *ast.CallExpr, class cryptoClassification) cryptoClassification {
+	if call == nil || pkg.TypesInfo == nil || len(call.Args) == 0 {
+		return class
+	}
+	switch symbol {
+	case "crypto/hmac.New":
+		if entry, ok := hmacHashClasses[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.name, class.oid = entry.name, entry.oid
+		}
+	case "crypto/mldsa.GenerateKey":
+		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.name, class.oid = entry.name, entry.oid
+		}
+	case "crypto/mldsa.NewPrivateKey", "crypto/mldsa.NewPublicKey":
+		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.oid = entry.oid
+		}
+	}
+	return class
 }
 
 func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) *model.CryptoEvidence {
@@ -120,21 +223,59 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 			appendCryptoLibrary(crypto, seenLibraries, lib)
 		}
 	}
+	calls := cryptoCallArguments(file)
+	initIndices := cryptoInitIndices(pkg)
+	var functions []cryptoFunctionScope
+	rangeBodies := map[*ast.BlockStmt]bool{}
+	packageLiterals := cryptoPackageLiterals(pkg)
 	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		// Frames the walk has left: a node that starts at or after a
+		// frame's end sits outside it, and the frames still open are the
+		// ones it nests in.
+		for len(functions) > 0 && functions[len(functions)-1].end <= n.Pos() {
+			functions = functions[:len(functions)-1]
+		}
+		// Code outside every function runs in the package initializer, which
+		// the call graph names pkg/path.init.
+		function := pkg.PkgPath + ".init"
+		if len(functions) > 0 {
+			function = functions[len(functions)-1].symbol
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			functions = append(functions, cryptoAnonymousScope(pkg, functions, x, packageLiterals, x.End()))
+			return true
+		case *ast.RangeStmt:
+			if rangeOverFunc(pkg, x.X) && x.Body != nil {
+				rangeBodies[x.Body] = true
+			}
+		case *ast.BlockStmt:
+			// The body of a range-over-func loop is compiled into its own
+			// function, numbered like a literal at the point the loop starts.
+			if rangeBodies[x] {
+				functions = append(functions, cryptoAnonymousScope(pkg, functions, nil, packageLiterals, x.End()))
+				return true
+			}
+		}
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
-			if class, ok := a.cryptoClassificationForSelector(pkg, x); ok {
-				a.addCryptoClassification(crypto, pkg, x, class, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+			if class, ok := a.cryptoClassificationForSelector(pkg, x, calls); ok {
+				a.addCryptoClassification(crypto, pkg, x, class, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 			}
 		case *ast.KeyValueExpr:
 			if ident, ok := x.Key.(*ast.Ident); ok && ident.Name == "InsecureSkipVerify" && insecureValue(pkg, x.Value) {
-				a.addCryptoClassification(crypto, pkg, x, insecureSkipVerifyClass, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+				a.addCryptoClassification(crypto, pkg, x, insecureSkipVerifyClass, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 			}
 		case *ast.CompositeLit:
 			a.addTrustCustomisationFindings(crypto, pkg, x, seenFindings)
+			a.addTLSConfigSiteEvidence(crypto, pkg, x, seenProtocols, seenFindings)
 		case *ast.CallExpr:
 			a.addEmbeddedPoolFinding(crypto, pkg, x, seenFindings)
 		case *ast.FuncDecl:
+			functions = append(functions, cryptoFunctionScope{symbol: cryptoDeclSymbol(pkg, x, initIndices[x]), end: x.End()})
 			if x.Body != nil {
 				a.addTrustAssignmentFindings(crypto, pkg, x.Body, seenFindings)
 			}
@@ -146,11 +287,12 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 				for i, lhs := range x.Lhs {
 					if selector, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && selector.Sel.Name == "InsecureSkipVerify" && insecureValue(pkg, x.Rhs[i]) {
 						if typePath, ok := fieldOwnerTypePath(pkg, selector); ok && typePath == "crypto/tls.Config" {
-							a.addCryptoClassification(crypto, pkg, x, insecureSkipVerifyClass, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+							a.addCryptoClassification(crypto, pkg, x, insecureSkipVerifyClass, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 						}
 					}
 				}
 			}
+			a.addTLSConfigAssignmentEvidence(crypto, pkg, x, seenProtocols, seenFindings)
 			names := []*ast.Ident{}
 			for _, lhs := range x.Lhs {
 				if ident, ok := lhs.(*ast.Ident); ok {
@@ -458,6 +600,443 @@ func isTrustNeutral(pkg *packages.Package, expr ast.Expr, field string) bool {
 	return false
 }
 
+// TLS configuration sites: what one crypto/tls.Config literal or one field
+// assignment sets for protocol versions, key-exchange groups and cipher
+// suites. Since Go 1.24 the default groups start with the hybrid
+// X25519MLKEM768, so an explicit CurvePreferences list is the fact a
+// post-quantum review turns on: a program that turns the hybrid group off
+// must say so in its report, not look post-quantum by default. Values are
+// read by their constant value when the type checker folded them; anything
+// else is reported as unknown, never guessed from a name.
+
+// tlsSetting is one resolved field value: the name (a version, a group, a
+// cipher suite, or the decimal value when the registries name none), where
+// it came from (constant, literal, mixed, unknown), and the numeric value
+// the constant folding produced for the comparisons the finding needs.
+type tlsSetting struct {
+	value   string
+	source  string
+	numeric uint64
+}
+
+// tlsConfigSettings is what one configuration site sets. A field the site
+// does not mention stays unset and produces no property.
+type tlsConfigSettings struct {
+	minVersion, maxVersion                tlsSetting
+	curves, ciphers                       []tlsSetting
+	hasMin, hasMax, hasCurves, hasCiphers bool
+}
+
+// tlsVersionNames resolves the crypto/tls version constants, including the
+// deprecated VersionSSL30. 0 is the package default and counts as unset,
+// not as a version.
+var tlsVersionNames = map[uint64]string{
+	0x0300: "ssl3.0",
+	0x0301: "1.0",
+	0x0302: "1.1",
+	0x0303: "1.2",
+	0x0304: "1.3",
+}
+
+// tlsCurveNames resolves crypto/tls.CurveID values to the group names
+// cdxgen's own default-groups property spells (secp256r1, x25519,
+// X25519MLKEM768), so a configured list and the library default join by
+// name. A value outside the table is reported as its decimal value.
+var tlsCurveNames = map[uint64]string{
+	23:   "secp256r1",
+	24:   "secp384r1",
+	25:   "secp521r1",
+	29:   "x25519",
+	512:  "MLKEM512",
+	513:  "MLKEM768",
+	514:  "MLKEM1024",
+	4587: "SecP256r1MLKEM768",
+	4588: "X25519MLKEM768",
+	4589: "SecP384r1MLKEM1024",
+}
+
+// tlsConfigFields are the crypto/tls.Config fields a site reports.
+var tlsConfigFields = map[string]bool{"MinVersion": true, "MaxVersion": true, "CurvePreferences": true, "CipherSuites": true}
+
+// resolveTLSValue folds expr to its constant value and names it. source is
+// constant when a named constant resolved, literal when a plain numeric
+// literal was given, and unknown with value "unknown" when nothing folded.
+func resolveTLSValue(pkg *packages.Package, expr ast.Expr, names map[uint64]string) tlsSetting {
+	setting := tlsSetting{value: "unknown", source: "unknown"}
+	if pkg.TypesInfo == nil {
+		return setting
+	}
+	tv, ok := pkg.TypesInfo.Types[expr]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
+		return setting
+	}
+	setting.numeric, _ = constant.Uint64Val(tv.Value)
+	if name, ok := names[setting.numeric]; ok {
+		setting.value = name
+	} else {
+		setting.value = tv.Value.String()
+	}
+	setting.source = "literal"
+	if _, ok := ast.Unparen(expr).(*ast.BasicLit); !ok {
+		setting.source = "constant"
+	}
+	return setting
+}
+
+// resolveTLSList resolves a field whose value is a list of crypto/tls
+// constants: a composite literal resolves element by element, an unknown
+// expression resolves as one unknown. name resolves the numeric values
+// (nil names a value by the constant object's own name, which is how the
+// cipher suites read).
+func resolveTLSList(pkg *packages.Package, expr ast.Expr, names map[uint64]string) []tlsSetting {
+	lit, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok || pkg.TypesInfo == nil {
+		return []tlsSetting{{value: "unknown", source: "unknown"}}
+	}
+	settings := make([]tlsSetting, 0, len(lit.Elts))
+	for _, elt := range lit.Elts {
+		if names == nil {
+			if symbol := tlsConstantName(pkg, elt); symbol != "" {
+				settings = append(settings, tlsSetting{value: symbol, source: "constant"})
+				continue
+			}
+			settings = append(settings, resolveTLSValue(pkg, elt, nil))
+			continue
+		}
+		settings = append(settings, resolveTLSValue(pkg, elt, names))
+	}
+	return settings
+}
+
+// tlsConstantName names a constant the type checker folded, by the object
+// it came from: the cipher suites are named by their Go constants, which
+// carry the IANA names.
+func tlsConstantName(pkg *packages.Package, expr ast.Expr) string {
+	switch named := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if _, ok := pkg.TypesInfo.Uses[named].(*types.Const); ok {
+			return named.Name
+		}
+	case *ast.SelectorExpr:
+		if object, ok := pkg.TypesInfo.Uses[named.Sel].(*types.Const); ok {
+			return object.Name()
+		}
+	}
+	return ""
+}
+
+// listSource names where a resolved list came from.
+func listSource(settings []tlsSetting) string {
+	constant, literal := 0, 0
+	for _, setting := range settings {
+		switch setting.source {
+		case "constant":
+			constant++
+		case "literal":
+			literal++
+		default:
+			return "unknown"
+		}
+	}
+	switch {
+	case constant != 0 && literal != 0:
+		return "mixed"
+	case literal != 0:
+		return "literal"
+	default:
+		return "constant"
+	}
+}
+
+func (s *tlsConfigSettings) apply(pkg *packages.Package, field string, value ast.Expr) {
+	switch field {
+	case "MinVersion":
+		setting := resolveTLSValue(pkg, value, tlsVersionNames)
+		// 0 is the package default and counts as unset; an expression the
+		// checker could not fold is reported as unknown.
+		if setting.source == "unknown" || setting.numeric != 0 {
+			s.minVersion, s.hasMin = setting, true
+		}
+	case "MaxVersion":
+		setting := resolveTLSValue(pkg, value, tlsVersionNames)
+		if setting.source == "unknown" || setting.numeric != 0 {
+			s.maxVersion, s.hasMax = setting, true
+		}
+	case "CurvePreferences":
+		if curves := resolveTLSList(pkg, value, tlsCurveNames); len(curves) > 0 {
+			s.curves, s.hasCurves = curves, true
+		}
+	case "CipherSuites":
+		if ciphers := resolveTLSList(pkg, value, nil); len(ciphers) > 0 {
+			s.ciphers, s.hasCiphers = ciphers, true
+		}
+	}
+}
+
+// properties lays the site out for the report. A field the site does not
+// mention has no key; an unknown expression is the value "unknown" with a
+// source of "unknown".
+func (s *tlsConfigSettings) properties() map[string]string {
+	properties := map[string]string{}
+	if s.hasMin {
+		properties["minVersion"], properties["minVersionSource"] = s.minVersion.value, s.minVersion.source
+	}
+	if s.hasMax {
+		properties["maxVersion"], properties["maxVersionSource"] = s.maxVersion.value, s.maxVersion.source
+	}
+	if s.hasCurves {
+		properties["curvePreferences"] = tlsSettingValues(s.curves)
+		properties["curvePreferencesSource"] = listSource(s.curves)
+	}
+	if s.hasCiphers {
+		properties["cipherSuites"] = tlsSettingValues(s.ciphers)
+		properties["cipherSuitesSource"] = listSource(s.ciphers)
+	}
+	return properties
+}
+
+func tlsSettingValues(settings []tlsSetting) string {
+	values := make([]string, len(settings))
+	for i, setting := range settings {
+		values[i] = setting.value
+	}
+	return strings.Join(values, ",")
+}
+
+func (s *tlsConfigSettings) empty() bool {
+	return !s.hasMin && !s.hasMax && !s.hasCurves && !s.hasCiphers
+}
+
+// addTLSConfigSiteEvidence reports the crypto/tls.Config fields one literal
+// sets, at the literal's position.
+func (a *Analyzer) addTLSConfigSiteEvidence(crypto *model.CryptoEvidence, pkg *packages.Package, lit *ast.CompositeLit, seenProtocols map[string]bool, seenFindings map[string]bool) {
+	if typePath, ok := compositeLiteralTypePath(pkg, lit); !ok || typePath != "crypto/tls.Config" {
+		return
+	}
+	settings := &tlsConfigSettings{}
+	for _, elt := range lit.Elts {
+		keyValue, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			// Unkeyed composite literals cannot be attributed to a field.
+			return
+		}
+		ident, ok := keyValue.Key.(*ast.Ident)
+		if !ok {
+			return
+		}
+		if !tlsConfigFields[ident.Name] {
+			continue
+		}
+		settings.apply(pkg, ident.Name, keyValue.Value)
+	}
+	a.addTLSConfigRecord(crypto, pkg, lit, settings, seenProtocols, seenFindings)
+}
+
+// addTLSConfigAssignmentEvidence reports a field set after construction:
+// cfg.MinVersion = tls.VersionTLS10 and friends.
+func (a *Analyzer) addTLSConfigAssignmentEvidence(crypto *model.CryptoEvidence, pkg *packages.Package, stmt *ast.AssignStmt, seenProtocols map[string]bool, seenFindings map[string]bool) {
+	if pkg.TypesInfo == nil || len(stmt.Lhs) != len(stmt.Rhs) {
+		return
+	}
+	for i, lhs := range stmt.Lhs {
+		selector, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
+		if !ok || !tlsConfigFields[selector.Sel.Name] {
+			continue
+		}
+		typePath, ok := fieldOwnerTypePath(pkg, selector)
+		if !ok || typePath != "crypto/tls.Config" {
+			continue
+		}
+		if compositeLiteralOf(stmt.Rhs[i]) != nil {
+			// A whole configuration assigned in one literal is reported at
+			// the literal by addTLSConfigSiteEvidence.
+			continue
+		}
+		settings := &tlsConfigSettings{}
+		settings.apply(pkg, selector.Sel.Name, stmt.Rhs[i])
+		a.addTLSConfigRecord(crypto, pkg, stmt, settings, seenProtocols, seenFindings)
+	}
+}
+
+// addTLSConfigRecord emits one protocol record per configuration site and
+// the legacy-version finding when the site lets TLS below 1.2 through.
+func (a *Analyzer) addTLSConfigRecord(crypto *model.CryptoEvidence, pkg *packages.Package, node ast.Node, settings *tlsConfigSettings, seenProtocols map[string]bool, seenFindings map[string]bool) {
+	if settings.empty() {
+		return
+	}
+	r := a.nodeRange(node)
+	usageScope := fileRole(r.Start.Filename)
+	protocol := model.CryptoProtocol{ID: stableID("crypto-protocol", "tls", "config", r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Name: "TLS", Type: "tls", PackagePath: pkg.PkgPath, Symbol: "crypto/tls.Config", UsageScope: usageScope, Range: r, Properties: settings.properties()}
+	appendCryptoProtocol(crypto, seenProtocols, protocol)
+	// RFC 8996 deprecates everything below TLS 1.2: a minimum below it lets
+	// a legacy version through, and a maximum below it allows nothing else.
+	if settings.hasMin && legacyTLSVersion(settings.minVersion) {
+		a.addLegacyTLSVersionFinding(crypto, pkg, r, usageScope, "MinVersion", settings.minVersion.value, seenFindings)
+	}
+	if settings.hasMax && legacyTLSVersion(settings.maxVersion) {
+		a.addLegacyTLSVersionFinding(crypto, pkg, r, usageScope, "MaxVersion", settings.maxVersion.value, seenFindings)
+	}
+}
+
+// legacyTLSVersion reports whether a resolved version is below TLS 1.2. An
+// unknown value is not a version and raises nothing.
+func legacyTLSVersion(setting tlsSetting) bool {
+	return setting.source != "unknown" && setting.numeric != 0 && setting.numeric < 0x0303
+}
+
+func (a *Analyzer) addLegacyTLSVersionFinding(crypto *model.CryptoEvidence, pkg *packages.Package, r model.Range, usageScope, field, version string, seenFindings map[string]bool) {
+	finding := model.CryptoFinding{ID: stableID(pkg.ID, "GOLEM-CRYPTO-TLS-LEGACY-VERSION", field, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: "GOLEM-CRYPTO-TLS-LEGACY-VERSION", Severity: "high", Confidence: "type-resolved", Summary: "TLS is configured to accept a deprecated protocol version (" + version + ").", Recommendation: "Set MinVersion to tls.VersionTLS12 or higher and leave MaxVersion unset or at TLS 1.2 or higher; RFC 8996 deprecates TLS 1.0 and 1.1.", PackagePath: pkg.PkgPath, UsageScope: usageScope, Range: r, Properties: map[string]string{"field": field, "type": "crypto/tls.Config", "version": version}}
+	appendCryptoFinding(crypto, seenFindings, finding)
+}
+
+// The post-quantum TLS GODEBUG settings: Go 1.24 turns the hybrid
+// X25519MLKEM768 key exchange on by default and tlsmlkem=0 turns it off;
+// Go 1.26 adds SecP256r1MLKEM768 and SecP384r1MLKEM1024 to the defaults and
+// tlssecpmlkem=0 turns those off. Either applies to the whole process,
+// whatever the code configures. Go reads them from the main module's go.mod
+// godebug lines and from //go:debug directives in the main package; the
+// godebug lines of a dependency's go.mod have no effect and are not read.
+// Each setting is reported with the file and line that states it, on the
+// crypto evidence's properties, because no configuration site owns it.
+var cryptoGodebugSettings = map[string]bool{"tlsmlkem": true, "tlssecpmlkem": true}
+
+type godebugEntry struct {
+	name, value string
+	line        int
+}
+
+// goModGodebugEntries reads the name=value settings of a go.mod's godebug
+// lines, in the single-line and the block form. A file that cannot be read
+// yields nothing: the setting is reported only where it can be read.
+func goModGodebugEntries(path string) []godebugEntry {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var entries []godebugEntry
+	inBlock := false
+	for i, line := range strings.Split(string(data), "\n") {
+		if comment := strings.Index(line, "//"); comment >= 0 {
+			line = line[:comment]
+		}
+		line = strings.TrimSpace(line)
+		switch {
+		case !inBlock && strings.HasPrefix(line, "godebug") && strings.TrimSpace(strings.TrimPrefix(line, "godebug")) == "(":
+			inBlock = true
+		case inBlock && line == ")":
+			inBlock = false
+		case inBlock:
+			if name, value, ok := godebugPair(line); ok {
+				entries = append(entries, godebugEntry{name, value, i + 1})
+			}
+		case strings.HasPrefix(line, "godebug ") || strings.HasPrefix(line, "godebug\t"):
+			if name, value, ok := godebugPair(strings.TrimSpace(strings.TrimPrefix(line, "godebug"))); ok {
+				entries = append(entries, godebugEntry{name, value, i + 1})
+			}
+		}
+	}
+	return entries
+}
+
+func godebugPair(text string) (string, string, bool) {
+	name, value, found := strings.Cut(text, "=")
+	if !found {
+		return "", "", false
+	}
+	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+	if name == "" || value == "" || strings.ContainsAny(value, " \t") {
+		return "", "", false
+	}
+	return name, value, true
+}
+
+// goDebugDirectiveEntries reads a //go:debug directive comment, which may
+// carry several comma-separated name=value settings.
+func goDebugDirectiveEntries(text string) [][2]string {
+	if !strings.HasPrefix(text, "//go:debug ") && !strings.HasPrefix(text, "//go:debug\t") {
+		return nil
+	}
+	var pairs [][2]string
+	for _, part := range strings.Split(strings.TrimSpace(strings.TrimPrefix(text, "//go:debug")), ",") {
+		if name, value, ok := godebugPair(part); ok {
+			pairs = append(pairs, [2]string{name, value})
+		}
+	}
+	return pairs
+}
+
+// applyCryptoGodebugSettings records the post-quantum TLS GODEBUG settings
+// the main modules set, in their go.mod godebug lines and in the //go:debug
+// directives of their main packages. A module that sets none adds nothing.
+func (a *Analyzer) applyCryptoGodebugSettings(report *model.Report) {
+	if report.Crypto == nil {
+		return
+	}
+	values := map[string]map[string]bool{}
+	sources := map[string]map[string]bool{}
+	record := func(name, value, source string) {
+		if !cryptoGodebugSettings[name] {
+			return
+		}
+		if values[name] == nil {
+			values[name], sources[name] = map[string]bool{}, map[string]bool{}
+		}
+		values[name][value] = true
+		sources[name][source] = true
+	}
+	mainGoMods := map[string]bool{}
+	for _, module := range report.Modules {
+		if !module.Main || module.GoMod == "" {
+			continue
+		}
+		mainGoMods[module.GoMod] = true
+		for _, entry := range goModGodebugEntries(module.GoMod) {
+			record(entry.name, entry.value, fmt.Sprintf("%s:%d", module.GoMod, entry.line))
+		}
+	}
+	for _, pkg := range a.packageByPath {
+		if pkg.Module == nil || !mainGoMods[pkg.Module.GoMod] || pkg.Name != "main" {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			if file == nil {
+				continue
+			}
+			for _, group := range file.Comments {
+				// Go reads //go:debug directives only before the package
+				// clause.
+				if group.Pos() >= file.Package {
+					continue
+				}
+				for _, comment := range group.List {
+					for _, pair := range goDebugDirectiveEntries(comment.Text) {
+						p := a.fset.Position(comment.Pos())
+						record(pair[0], pair[1], fmt.Sprintf("%s:%d", p.Filename, p.Line))
+					}
+				}
+			}
+		}
+	}
+	if len(values) == 0 {
+		return
+	}
+	if report.Crypto.Properties == nil {
+		report.Crypto.Properties = map[string]string{}
+	}
+	for name := range values {
+		report.Crypto.Properties["godebug:"+name] = strings.Join(sortedStrings(keysOf(values[name])), ",")
+		report.Crypto.Properties["godebug:"+name+":sources"] = strings.Join(sortedStrings(keysOf(sources[name])), ";")
+	}
+}
+
+func keysOf[V any](set map[string]V) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
 // addEmbeddedPoolFinding flags (*crypto/x509.CertPool).AppendCertsFromPEM
 // calls whose argument is a package-level variable carrying a //go:embed
 // directive (a []byte, or a string converted with []byte(...)), in this
@@ -645,14 +1224,137 @@ func commentGroupHasGoEmbed(group *ast.CommentGroup) bool {
 	return false
 }
 
-func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr) (cryptoClassification, bool) {
+// cryptoFunctionScope is a function enclosing the position the walk is at:
+// a declared function, a function literal, or the body of a range-over-func
+// loop. symbol is the name the call graph gives that function, which is the
+// anchor a consumer joins by, and is empty when it cannot be derived. end is
+// the position just past the function, and anonymous counts the literals
+// numbered inside it so far.
+type cryptoFunctionScope struct {
+	symbol    string
+	end       token.Pos
+	anonymous int
+}
+
+// cryptoAnonymousScope opens the scope of an anonymous function. The call
+// graph names it after the function that holds it, parent$N with N counting
+// that parent's anonymous functions in source order, nested ones as
+// parent$N$M. A literal outside every declared function belongs to the
+// package initializer and takes its number from packageLiterals, because
+// the initializer numbers its literals in the package's initialization
+// order across files, not in one file's source order.
+func cryptoAnonymousScope(pkg *packages.Package, functions []cryptoFunctionScope, lit *ast.FuncLit, packageLiterals map[*ast.FuncLit]int, end token.Pos) cryptoFunctionScope {
+	if len(functions) == 0 {
+		if index := packageLiterals[lit]; index > 0 {
+			return cryptoFunctionScope{symbol: pkg.PkgPath + ".init$" + strconv.Itoa(index), end: end}
+		}
+		return cryptoFunctionScope{end: end}
+	}
+	parent := &functions[len(functions)-1]
+	if parent.symbol == "" {
+		return cryptoFunctionScope{end: end}
+	}
+	parent.anonymous++
+	return cryptoFunctionScope{symbol: parent.symbol + "$" + strconv.Itoa(parent.anonymous), end: end}
+}
+
+// cryptoPackageLiterals numbers the function literals of the package-level
+// variable initializers the way the package initializer does: in the type
+// checker's initialization order, and within one initializer in source
+// order. Literals nested in another literal are numbered under that one.
+func cryptoPackageLiterals(pkg *packages.Package) map[*ast.FuncLit]int {
+	literals := map[*ast.FuncLit]int{}
+	if pkg == nil || pkg.TypesInfo == nil {
+		return literals
+	}
+	count := 0
+	for _, initializer := range pkg.TypesInfo.InitOrder {
+		ast.Inspect(initializer.Rhs, func(n ast.Node) bool {
+			lit, ok := n.(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			count++
+			literals[lit] = count
+			return false
+		})
+	}
+	return literals
+}
+
+// rangeOverFunc reports whether a range statement iterates a function, whose
+// loop body Go compiles into an anonymous function.
+func rangeOverFunc(pkg *packages.Package, expr ast.Expr) bool {
+	if pkg.TypesInfo == nil || expr == nil {
+		return false
+	}
+	t := pkg.TypesInfo.TypeOf(expr)
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}
+
+// cryptoInitIndices numbers the package's declared init functions the way
+// the call graph names them: init#N across the package's files in file
+// order.
+func cryptoInitIndices(pkg *packages.Package) map[*ast.FuncDecl]int {
+	indices := map[*ast.FuncDecl]int{}
+	if pkg == nil {
+		return indices
+	}
+	count := 0
+	for _, file := range pkg.Syntax {
+		if file == nil {
+			continue
+		}
+		for _, decl := range file.Decls {
+			funcDecl, ok := decl.(*ast.FuncDecl)
+			if !ok || funcDecl.Recv != nil || funcDecl.Name == nil || funcDecl.Name.Name != "init" {
+				continue
+			}
+			count++
+			indices[funcDecl] = count
+		}
+	}
+	return indices
+}
+
+// cryptoDeclSymbol names a declared function the way the call graph names
+// its nodes: pkg/path.Name for a function, (pkg/path.Type).Name for a
+// method with the receiver rendered across packages and no package prefix
+// of its own, and pkg/path.init#N for a declared init function.
+func cryptoDeclSymbol(pkg *packages.Package, decl *ast.FuncDecl, initIndex int) string {
+	if decl == nil || decl.Name == nil {
+		return ""
+	}
+	name := decl.Name.Name
+	if decl.Recv != nil && len(decl.Recv.List) > 0 {
+		recvType := decl.Recv.List[0].Type
+		if pkg.TypesInfo != nil {
+			if recv := pkg.TypesInfo.TypeOf(recvType); recv != nil {
+				return "(" + types.TypeString(recv, types.RelativeTo(nil)) + ")." + name
+			}
+		}
+		if text := types.ExprString(recvType); text != "" {
+			return "(" + text + ")." + name
+		}
+	}
+	if name == "init" && initIndex > 0 {
+		return pkg.PkgPath + ".init#" + strconv.Itoa(initIndex)
+	}
+	return pkg.PkgPath + "." + name
+}
+
+func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr, calls map[*ast.SelectorExpr]*ast.CallExpr) (cryptoClassification, bool) {
 	obj := pkg.TypesInfo.Uses[sel.Sel]
 	if obj == nil || obj.Pkg() == nil {
 		return cryptoClassification{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
 	if class, ok := cryptoSymbolCatalog[symbol]; ok {
-		return class, true
+		return refineCryptoClassification(pkg, symbol, calls[sel], class), true
 	}
 	pkgPath := obj.Pkg().Path()
 	if strings.HasPrefix(pkgPath, "crypto/tls") {
@@ -663,7 +1365,7 @@ func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *a
 	}
 	return cryptoClassification{}, false
 }
-func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *packages.Package, node ast.Node, class cryptoClassification, seenAssets map[string]bool, seenOperations map[string]bool, seenMaterials map[string]bool, seenProtocols map[string]bool, seenFindings map[string]bool) {
+func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *packages.Package, node ast.Node, class cryptoClassification, function string, seenAssets map[string]bool, seenOperations map[string]bool, seenMaterials map[string]bool, seenProtocols map[string]bool, seenFindings map[string]bool) {
 	r := a.nodeRange(node)
 	usageScope := fileRole(r.Start.Filename)
 	symbol := cryptoNodeSymbol(pkg, node)
@@ -671,11 +1373,14 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 	operationID := ""
 	materialID := ""
 	if class.assetType == "algorithm" && class.name != "" {
-		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: usageScope, Range: r}
+		// The asset is one record per algorithm per enclosing function, so
+		// a consumer joins every use to the call graph at function grain;
+		// cdxgen merges the records back into one component.
+		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid, function), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r}
 		appendCryptoAsset(crypto, seenAssets, asset)
 		assetID = asset.ID
 	} else if class.assetType == "certificate" {
-		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name), Name: class.name, AssetType: class.assetType, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: usageScope, Range: r}
+		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, function), Name: class.name, AssetType: class.assetType, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r}
 		appendCryptoAsset(crypto, seenAssets, asset)
 		assetID = asset.ID
 	} else if class.assetType == "related-crypto-material" && class.materialType != "" {
@@ -686,7 +1391,7 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		appendCryptoProtocol(crypto, seenProtocols, protocol)
 	}
 	if class.operationType != "" {
-		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: usageScope, Range: r}
+		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r}
 		appendCryptoOperation(crypto, seenOperations, op)
 		operationID = op.ID
 	}
@@ -848,7 +1553,37 @@ func mergeCryptoEvidence(dst *model.CryptoEvidence, src *model.CryptoEvidence) *
 	for _, value := range src.Findings {
 		appendCryptoFinding(dst, findings, value)
 	}
+	if len(src.Properties) > 0 || len(dst.Properties) > 0 {
+		properties := map[string]string{}
+		for key, value := range dst.Properties {
+			properties[key] = value
+		}
+		for key, value := range src.Properties {
+			if existing, ok := properties[key]; ok && existing != value {
+				properties[key] = mergePropertyValues(existing, value, key)
+				continue
+			}
+			properties[key] = value
+		}
+		dst.Properties = properties
+	}
 	return dst
+}
+
+// mergePropertyValues joins two reports' values for one property key. The
+// :sources lists join with ";", every other property with ","; duplicates
+// go, and the order is sorted so the result does not depend on the merge
+// order.
+func mergePropertyValues(existing, value, key string) string {
+	separator := ","
+	if strings.HasSuffix(key, ":sources") {
+		separator = ";"
+	}
+	seen := map[string]bool{}
+	for _, part := range append(strings.Split(existing, separator), strings.Split(value, separator)...) {
+		seen[part] = true
+	}
+	return strings.Join(sortedStrings(keysOf(seen)), separator)
 }
 func sortCryptoEvidence(crypto *model.CryptoEvidence) {
 	if crypto == nil {

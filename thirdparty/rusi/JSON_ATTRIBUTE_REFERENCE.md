@@ -16,9 +16,10 @@ This document describes the report emitted by `rusi`. Field names map directly t
 
 ## Top-level report
 
+The report carries no schema version. Its shape is not final, so a consumer reads the fields that are present and treats a missing field as absent; `tool.version` names the rusi build that wrote it.
+
 | Field              | Type                       | Meaning                                                                                                          |
 | ------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `schema_version`   | `string`                   | Schema identifier for the report format.                                                                         |
 | `tool`             | object                     | Information about the analyzer binary that produced the report.                                                  |
 | `runtime`          | object                     | Toolchain/runtime metadata for the analysis environment.                                                         |
 | `options`          | object                     | Effective analysis options used for the run.                                                                     |

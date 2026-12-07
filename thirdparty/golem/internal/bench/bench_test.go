@@ -247,9 +247,8 @@ func TestBaselineRoundTripIsDeterministic(t *testing.T) {
 
 func TestDigestDiffAndSize(t *testing.T) {
 	report := &model.Report{
-		SchemaVersion: "v1",
-		Options:       model.AnalysisOptions{Directory: "/tmp/fixture"},
-		Stats:         model.Stats{PackageCount: 2, FileCount: 5},
+		Options: model.AnalysisOptions{Directory: "/tmp/fixture"},
+		Stats:   model.Stats{PackageCount: 2, FileCount: 5},
 		CallGraph: &model.CallGraph{Algorithm: "rta",
 			Nodes: []model.CallGraphNode{{ID: "pkg.main", Kind: "function"}, {ID: "pkg.helper", Kind: "function", Synthetic: true}},
 			Edges: []model.CallGraphEdge{{ID: "e", SourceID: "pkg.main", TargetID: "pkg.helper", CallType: "static"}},

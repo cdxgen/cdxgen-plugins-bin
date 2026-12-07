@@ -960,7 +960,6 @@ pub struct Stats {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Report {
-    pub schema_version: String,
     pub tool: ToolInfo,
     pub runtime: RuntimeInfo,
     pub options: AnalysisOptions,

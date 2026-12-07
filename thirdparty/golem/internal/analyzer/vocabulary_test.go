@@ -286,7 +286,7 @@ func TestEnginesAgreeOnCategoryForSharedSymbols(t *testing.T) {
 	if len(problems) > 0 {
 		t.Errorf("the two engines file the same symbol under different categories, so a consumer's\n"+
 			"category filter depends on which engine produced the report. Pick one value,\n"+
-			"change both sides, and bump SchemaVersion; or record the difference in\n"+
+			"and change both sides; or record the difference in\n"+
 			"categoryDisagreementAllowlist with the reason:\n  %s", strings.Join(problems, "\n  "))
 	}
 }

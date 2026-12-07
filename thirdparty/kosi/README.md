@@ -21,7 +21,7 @@ sibling of `golem` (Go) and `rusi` (Rust). It answers, for a Kotlin project:
   crypto-flow slices
 - which packages/purls the evidence attaches to
 
-Two analysis tiers share one report contract (`schemaVersion: kosi/1`):
+Two analysis tiers share one report contract:
 
 - **syntax** (`--backend syntax`) — PSI-only parsing via
   `kotlin-compiler-embeddable`, with **no classpath and no build execution**.

@@ -947,7 +947,6 @@ mod tests {
     #[test]
     fn write_report_json_defaults_to_minified_and_round_trips() {
         let mut report = Report {
-            schema_version: "rusi.report/test".to_string(),
             ..Default::default()
         };
         report.options.backend = "stable".to_string();
@@ -971,7 +970,6 @@ mod tests {
     #[test]
     fn write_report_json_pretty_flag_indents() {
         let report = Report {
-            schema_version: "rusi.report/test".to_string(),
             ..Default::default()
         };
 

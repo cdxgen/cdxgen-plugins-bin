@@ -18,9 +18,10 @@ any behaviour it describes. Conventions (03-SCHEMA.md):
 
 ## Report envelope
 
+The report carries no schema version. Its shape is not final, so a consumer reads the fields that are present and treats a missing field as absent; `tool.version` names the kosi build that wrote it.
+
 | JSON path | Type | Purpose | Typical use case |
 | --- | --- | --- | --- |
-| `schemaVersion` | string | `kosi/1` | contract check |
 | `tool` | object | name/version/commit | provenance |
 | `runtime` | object | compiler and JVM provenance | capability negotiation |
 | `options` | object | every effective option | reproduce a run |

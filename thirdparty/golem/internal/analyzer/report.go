@@ -160,7 +160,6 @@ func Analyze(options Options) (*model.Report, error) {
 	}
 
 	report := &model.Report{
-		SchemaVersion: SchemaVersion,
 		Tool: model.ToolInfo{
 			Name:        "golem",
 			Version:     options.ToolVersion,
@@ -271,6 +270,7 @@ func Analyze(options Options) (*model.Report, error) {
 	report.Services = servicesFromEndpointFacts(report.APIEndpoints, report.ExternalURLs)
 	report.RootModules = sortedModules(a.rootModules)
 	report.Modules = sortedModules(a.moduleByPath)
+	a.applyCryptoGodebugSettings(report)
 	report.SupplyChain = a.supplyChainEvidence(report.Modules)
 	report.Diagnostics = append(report.Diagnostics, languageVersionDiagnostics(report.Modules)...)
 	var ssaCtx *ssaContext
