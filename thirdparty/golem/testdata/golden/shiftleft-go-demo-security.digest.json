@@ -2,7 +2,7 @@
   "fixture": "shiftleft-go-demo",
   "commit": "da1198ad49be7940af11f0af9763dfa061a80f4d",
   "config": "security",
-  "schemaVersion": "https://cdxgen.github.io/cdxgen-plugins-bin/golem/schema/v7",
+  "schemaVersion": "https://cdxgen.github.io/cdxgen-plugins-bin/golem/schema/v8",
   "cgoMode": "disabled",
   "counts": {
     "apiEndpoints": 22,

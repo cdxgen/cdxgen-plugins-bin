@@ -2,7 +2,7 @@
   "fixture": "go-test-bench",
   "commit": "92445700823205281369911a72b7127f18c8c9ed",
   "config": "all",
-  "schemaVersion": "https://cdxgen.github.io/cdxgen-plugins-bin/golem/schema/v7",
+  "schemaVersion": "https://cdxgen.github.io/cdxgen-plugins-bin/golem/schema/v8",
   "cgoMode": "disabled",
   "counts": {
     "apiEndpoints": 8,

@@ -297,6 +297,7 @@ type CryptoAsset struct {
 	OID         string            `json:"oid,omitempty"`
 	PackagePath string            `json:"packagePath,omitempty"`
 	Symbol      string            `json:"symbol,omitempty"`
+	Function    string            `json:"function,omitempty"`
 	UsageScope  string            `json:"usageScope,omitempty"`
 	Range       Range             `json:"range"`
 	Properties  map[string]string `json:"properties,omitempty"`
@@ -308,6 +309,7 @@ type CryptoOperation struct {
 	AssetID       string            `json:"assetId,omitempty"`
 	PackagePath   string            `json:"packagePath,omitempty"`
 	Symbol        string            `json:"symbol,omitempty"`
+	Function      string            `json:"function,omitempty"`
 	UsageScope    string            `json:"usageScope,omitempty"`
 	Range         Range             `json:"range"`
 	Properties    map[string]string `json:"properties,omitempty"`

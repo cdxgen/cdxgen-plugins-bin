@@ -406,6 +406,7 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `standard`                            | string  | Referenced standard metadata.                 | Compliance reporting.                        |
 | `oid`                                 | string  | Algorithm or certificate OID when available.  | Accurate cryptographic normalization.        |
 | `packagePath`, `symbol`, `usageScope` | strings | Context metadata for source origin.           | Ownership and triage routing.                |
+| `function`                            | string  | The enclosing function, in the call graph's node-name form; absent outside any function. | Function-grain joins with the call graph. |
 | `range.*`                             | object  | Source range.                                 | Code navigation from findings.               |
 | `properties`                          | object  | Optional metadata map.                        | Context enrichment.                          |
 
@@ -418,6 +419,7 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `algorithm`                           | string  | Algorithm name if inferred.                     | Algorithm usage metrics.              |
 | `assetId`                             | string  | Linked `CryptoAsset` id.                        | Graphing operation-to-asset relation. |
 | `packagePath`, `symbol`, `usageScope` | strings | Code context metadata.                          | Team-level remediation routing.       |
+| `function`                            | string  | The enclosing function, in the call graph's node-name form; absent outside any function. | Function-grain joins with the call graph. |
 | `range.*`                             | object  | Source range.                                   | Source inspection from reports.       |
 | `properties`                          | object  | Optional metadata.                              | Pipeline-specific augmentation.       |
 
@@ -444,6 +446,21 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `range.*`                             | object  | Source range.                    | Jump-to-source workflow.       |
 | `properties`                          | object  | Optional metadata.               | Extended reporting.            |
 
+A `crypto/tls.Config` literal, or a field assignment to one, also produces one TLS record per configuration site, whose `range` names the literal or the assignment (file and line) and whose `symbol` is `crypto/tls.Config`. Because the id includes the position, two sites are two records; the generic TLS record stays as it is. The properties carry what the site sets:
+
+| Property key              | Meaning                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `minVersion`              | Resolved minimum protocol version: `1.0`, `1.1`, `1.2` or `1.3`. The key is absent when the field is unset; 0 is the package default and counts as unset.                  |
+| `minVersionSource`        | `constant` when a named constant resolved, `literal` when a plain numeric literal was given, `unknown` when the value is a runtime expression.                              |
+| `maxVersion`              | Resolved maximum protocol version, same values as `minVersion`. Absent when unset.                                                                                         |
+| `maxVersionSource`        | As `minVersionSource`.                                                                                                                                                     |
+| `curvePreferences`        | The key-exchange groups the site configures, in order, comma separated. Names follow the spelling of cdxgen's own default-groups property (`secp256r1`, `x25519`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM1024`); a constant outside that list is reported as its decimal value and an expression that does not resolve as `unknown`. Absent when the field is unset or the list is empty. |
+| `curvePreferencesSource`  | `constant`, `literal`, `mixed` (a list with both) or `unknown`.                                                                                                            |
+| `cipherSuites`            | The configured cipher suites, in order, comma separated, named by their Go constants (the IANA names); a plain literal is reported as its decimal value, an unresolvable expression as `unknown`. Absent when unset. |
+| `cipherSuitesSource`      | As `curvePreferencesSource`.                                                                                                                                               |
+
+Values are read by their constant value through the type checker, so import aliases resolve and a same-named field on another type is never read. An unknown expression is reported as `unknown`, never guessed from a name.
+
 ### `CryptoFinding` fields
 
 | Field                                  | Type    | Purpose                                | Typical use case                       |
@@ -458,7 +475,15 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `range.*`                              | object  | Source range.                          | Editor jump links.                     |
 | `properties`                           | object  | Optional metadata.                     | Extended pipeline integrations.        |
 
-Crypto finding rule identifiers: `GOLEM-CRYPTO-WEAK-MD5`, `GOLEM-CRYPTO-WEAK-SHA1`, `GOLEM-CRYPTO-WEAK-DES`, `GOLEM-CRYPTO-WEAK-RC4`, `GOLEM-CRYPTO-LITERAL-MATERIAL`, `GOLEM-CRYPTO-TLS-INSECURE-SKIP-VERIFY`, and the trust-customisation set `GOLEM-CRYPTO-TLS-CUSTOM-ROOTS` (low), `GOLEM-CRYPTO-TLS-CUSTOM-VERIFY` (medium), `GOLEM-CRYPTO-TLS-VERIFY-REPLACED` (high), and `GOLEM-CRYPTO-X509-EMBEDDED-POOL` (low). The trust-customisation findings resolve `crypto/tls.Config` and `crypto/x509.VerifyOptions` composite literals, field assignments to them, and `(*crypto/x509.CertPool).AppendCertsFromPEM` calls through type information; `properties` carries `field`, `type`, or `variable` details, and `package` when the embedded variable is in another package.
+Crypto finding rule identifiers: `GOLEM-CRYPTO-WEAK-MD5`, `GOLEM-CRYPTO-WEAK-SHA1`, `GOLEM-CRYPTO-WEAK-DES`, `GOLEM-CRYPTO-WEAK-RC4`, `GOLEM-CRYPTO-LITERAL-MATERIAL`, `GOLEM-CRYPTO-TLS-INSECURE-SKIP-VERIFY`, and the trust-customisation set `GOLEM-CRYPTO-TLS-CUSTOM-ROOTS` (low), `GOLEM-CRYPTO-TLS-CUSTOM-VERIFY` (medium), `GOLEM-CRYPTO-TLS-VERIFY-REPLACED` (high), `GOLEM-CRYPTO-X509-EMBEDDED-POOL` (low), and `GOLEM-CRYPTO-TLS-LEGACY-MINVERSION` (high). The trust-customisation findings resolve `crypto/tls.Config` and `crypto/x509.VerifyOptions` composite literals, field assignments to them, and `(*crypto/x509.CertPool).AppendCertsFromPEM` calls through type information; `properties` carries `field`, `type`, or `variable` details, and `package` when the embedded variable is in another package. `GOLEM-CRYPTO-TLS-LEGACY-MINVERSION` fires per `crypto/tls.Config` site whose `MinVersion` resolves to TLS 1.0 or 1.1, and its `properties` carry `field` (`MinVersion`), `type` (`crypto/tls.Config`) and `version`.
+
+The crypto section's `properties` also carry a module-level TLS setting no configuration site owns: `godebug:tlsmlkem` holds the value of the `tlsmlkem` GODEBUG setting when the analyzed modules set it (the go.mod `godebug` lines, and `//go:debug` directives in main-package files), and `godebug:tlsmlkem:sources` holds each source as `path:line`, semicolon separated and sorted. Distinct values across modules are joined with a comma in sorted order. Since Go 1.24 the hybrid `X25519MLKEM768` key exchange is on by default, and `tlsmlkem=0` turns it off for the process. A module that sets nothing adds no key, and a report with no crypto evidence stays without a crypto section.
+
+### Joining crypto uses to the call graph
+
+Assets and operations carry `function`, the enclosing function in the form the call graph's nodes use, so a consumer joins a crypto use to reachability by string equality. The forms are `pkg/path.FuncName` for a function, `(pkg/path.Type).Method` for a method (the receiver rendered with its package, no prefix on the method itself), and `pkg/path.init#N` for a declared init function, numbered across the package's files in file order. A use inside a function literal belongs to the declared function holding the literal, because the graph has no node for the literal itself. A use outside any function carries no `function` field.
+
+Because one algorithm can be used by several functions, an algorithm asset is one record per enclosing function: the record's `id` includes the function, and each record names the one function that uses it. A consumer that wants one component per algorithm merges the records (cdxgen does, by component reference); the operations stay one record per call site and carry the asset id of their function's record.
 
 ## API endpoint reference
 
