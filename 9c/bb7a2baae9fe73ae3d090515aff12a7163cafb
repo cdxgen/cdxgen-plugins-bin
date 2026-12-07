@@ -1,0 +1,91 @@
+thirdparty/golem/internal/analyzer/crypto.go
+  s_1df86a3a4e3636::t_17c38aef47257a 224-226
+  s_1df86a3a4e3636::t_5a5ec2f3ebb060 221-222,252
+  s_1df86a3a4e3636::t_f2a08e39da834b 1257-1260,1264
+  s_1df86a3a4e3636::t_2d3e1d74105557 248,269
+  s_1df86a3a4e3636::t_10c1a2a9f7308a 783
+  s_1df86a3a4e3636::t_698ff8167628f7 1444,1454-1459,1461,1463-1467
+  s_1df86a3a4e3636::t_3f53a52024a1ff 725-727,732
+  s_1df86a3a4e3636::t_36201c67c19c0c 850-967,971-982
+  s_1df86a3a4e3636::t_d5829f83815a58 227-236,240,244,264
+  s_1df86a3a4e3636::t_48b1b6799425fa 1206-1208,1218,1222
+  s_1df86a3a4e3636::t_fb4d8374a8b92e 11
+  s_1df86a3a4e3636::t_2150369b8c6f80 1249,1275
+  s_1df86a3a4e3636::t_78a7af271c439b 1437-1443,1445-1450,1453,1460,1462
+  s_1df86a3a4e3636::t_9c98bad7d23389 1170-1174,1176-1177
+  s_1df86a3a4e3636::t_83e62d47dce30d 9
+  s_1df86a3a4e3636::t_4f9f9a008fe349 577-724,728-731,733-782,784-849
+  s_1df86a3a4e3636::t_a0fc67c43e2842 1175,1178-1205,1209-1217,1219-1221,1223-1230,1468
+  s_1df86a3a4e3636::t_aeedebdbbfb949 968-970
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_1df86a3a4e3636::t_b7b63a607bf738 482-486
+  s_1df86a3a4e3636::t_e454e894902d20 478-480
+  s_1df86a3a4e3636::t_c0c7bf120c2070 409
+  s_1df86a3a4e3636::t_3881cd9f211661 449-463
+  s_1df86a3a4e3636::t_e8840b7af9e787 422
+  s_1df86a3a4e3636::t_5b130f31c1b3c1 481
+thirdparty/golem/testdata/tlsconfig/go.mod
+  s_1df86a3a4e3636::t_508aec9ca5ee91 1-5
+thirdparty/golem/internal/model/model.go
+  s_1df86a3a4e3636::t_b0b6be0789909a 300,312
+thirdparty/golem/testdata/tlsconfig/main.go
+  s_1df86a3a4e3636::t_119ffa0705a923 49-55
+  s_1df86a3a4e3636::t_2f641784d11fc2 71
+  s_1df86a3a4e3636::t_0df9c7b39f3194 1-48,56-69,72
+  s_1df86a3a4e3636::t_b3ee0a2ea671f3 70
+thirdparty/golem/internal/analyzer/report.go
+  s_1df86a3a4e3636::t_49d26440065dd9 274
+thirdparty/golem/internal/analyzer/options.go
+  s_1df86a3a4e3636::t_1c1c1784c432da 15
+thirdparty/golem/internal/analyzer/crypto_test.go
+  s_1df86a3a4e3636::t_30e111a939931d 129
+  s_1df86a3a4e3636::t_bfaa2c115091ba 28-29,31,33-35,37-41,43-49,52-70,83-84,86-87,89-94,96,98-99,102-103,109-128,130-131,133-191,193,195-196
+  s_1df86a3a4e3636::t_fe852f917dc2c6 132
+thirdparty/golem/testdata/crypto/main.go
+  s_1df86a3a4e3636::t_68036fd4d97963 41-42
+  s_1df86a3a4e3636::t_4afd709070e2dd 3-4,20-25,31-33,43-49,51
+thirdparty/golem/internal/analyzer/tlsconfig_test.go
+  s_1df86a3a4e3636::t_06a8d548867ad5 87
+  s_1df86a3a4e3636::t_3c20487f332c53 1-25,30-32,35-53,60-77,86,88-91,93,95-104,106-123,128,136-139
+  s_1df86a3a4e3636::t_44d4e5506ff5e8 92
+  s_1df86a3a4e3636::t_0b4ad4ccba4efd 94
+  s_1df86a3a4e3636::t_e224c93d75957f 105
+  s_1df86a3a4e3636::t_678798590bba7e 124-127,129-135
+  s_1df86a3a4e3636::t_bb3c5e8766f9f6 54-59
+  s_1df86a3a4e3636::t_e4d5af067a2f32 26-29
+  s_1df86a3a4e3636::t_ead02620efec1d 85
+  s_1df86a3a4e3636::t_9b08a491f6a671 78-84
+  s_1df86a3a4e3636::t_05613c5c177ef7 33-34
+thirdparty/golem/testdata/golden/go-chi-exported-roots.digest.json
+  s_1df86a3a4e3636::t_00e5cd401485cc 5
+thirdparty/golem/testdata/golden/go-chi-security.digest.json
+  s_1df86a3a4e3636::t_9e7e5525c3cbc7 5
+thirdparty/golem/testdata/golden/go-test-bench-all.digest.json
+  s_1df86a3a4e3636::t_8f62bcd35cfcb3 5
+thirdparty/golem/testdata/golden/go-test-bench-security.digest.json
+  s_1df86a3a4e3636::t_8dc1c76baede37 5
+thirdparty/golem/testdata/golden/gorilla-mux-exported-roots.digest.json
+  s_1df86a3a4e3636::t_fa50bf083363a5 5
+thirdparty/golem/testdata/golden/gorilla-mux-security.digest.json
+  s_1df86a3a4e3636::t_17ac80dbad0c1d 5
+thirdparty/golem/testdata/golden/shiftleft-go-demo-all.digest.json
+  s_1df86a3a4e3636::t_27218316f50586 5
+thirdparty/golem/testdata/golden/shiftleft-go-demo-security.digest.json
+  s_1df86a3a4e3636::t_5b940963b13cea 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9cbb7a2baae9fe73ae3d090515aff12a7163cafb",
+  "prompts": {},
+  "sessions": {
+    "s_1df86a3a4e3636": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_71ddb3d9-866f-45ab-b4f4-06f2c3cea8c7",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
