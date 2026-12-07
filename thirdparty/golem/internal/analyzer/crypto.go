@@ -61,11 +61,18 @@ var cryptoImportFamilies = map[string]string{
 	"golang.org/x/crypto/pbkdf2":     "kdf",
 	"golang.org/x/crypto/curve25519": "key-agreement",
 }
+
+// cryptoSymbolCatalog classifies one stdlib symbol. Every OID in the table
+// is a registered assignment, cited per row in the registry list at the top
+// of crypto_oid_test.go: an algorithm the registries only identify per hash
+// or per parameter set (HMAC, the constructors of crypto/mldsa) carries no
+// OID here and takes one, when the code states the choice, from
+// hmacHashClasses and mldsaParameterSets.
 var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/md5.New":                   {assetType: "algorithm", name: "md5", primitive: "hash", strength: "weak", oid: "1.2.840.113549.2.5", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-MD5", severity: "high", summary: "MD5 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless this is explicitly non-security checksum logic."},
 	"crypto/md5.Sum":                   {assetType: "algorithm", name: "md5", primitive: "hash", strength: "weak", oid: "1.2.840.113549.2.5", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-MD5", severity: "high", summary: "MD5 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless this is explicitly non-security checksum logic."},
-	"crypto/sha1.New":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "2.16.840.1.113719.1.2.8.82", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
-	"crypto/sha1.Sum":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "2.16.840.1.113719.1.2.8.82", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
+	"crypto/sha1.New":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "1.3.14.3.2.26", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
+	"crypto/sha1.Sum":                  {assetType: "algorithm", name: "sha-1", primitive: "hash", strength: "weak", oid: "1.3.14.3.2.26", operationType: "hash", ruleID: "GOLEM-CRYPTO-WEAK-SHA1", severity: "high", summary: "SHA-1 cryptographic primitive detected.", recommendation: "Use SHA-256 or stronger unless compatibility requires SHA-1."},
 	"crypto/sha256.New":                {assetType: "algorithm", name: "sha-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.1", operationType: "hash"},
 	"crypto/sha256.Sum256":             {assetType: "algorithm", name: "sha-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.1", operationType: "hash"},
 	"crypto/sha512.Sum512":             {assetType: "algorithm", name: "sha-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.3", operationType: "hash"},
@@ -73,35 +80,123 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/des.NewCipher":             {assetType: "algorithm", name: "des", primitive: "block-cipher", strength: "weak", oid: "1.3.36.3.1.1", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-DES", severity: "high", summary: "DES cryptographic primitive detected.", recommendation: "Use AES-GCM or another modern authenticated encryption mode."},
 	"crypto/rsa.GenerateKey":           {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "key-generation", materialType: "private-key"},
 	"crypto/ed25519.Sign":              {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "sign", materialType: "private-key"},
-	"crypto/hmac.New":                  {assetType: "algorithm", name: "hmacSHA", primitive: "mac", strength: "strong", oid: "1.3.6.1.5.5.8.1.2", operationType: "mac"},
+	"crypto/hmac.New":                  {assetType: "algorithm", name: "HMAC", primitive: "mac", strength: "strong", operationType: "mac"},
 	"crypto/rand.Read":                 {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
 	"crypto/x509.ParseCertificate":     {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
 	"crypto/x509.ParsePKCS1PrivateKey": {assetType: "related-crypto-material", name: "PKCS#1 private key", operationType: "parse", materialType: "private-key"},
 	"crypto/tls.LoadX509KeyPair":       {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "load-certificate-key-pair", materialType: "private-key"},
 	"crypto/sha3.New256":               {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
 	"crypto/sha3.Sum256":               {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
-	"crypto/ecdsa.SignASN1":            {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.4.3.2", operationType: "sign", materialType: "private-key"},
-	"crypto/ecdsa.GenerateKey":         {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
-	"crypto/ecdh.X25519":               {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
-	"crypto/hkdf.Key":                  {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
-	"crypto/pbkdf2.Key":                {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
+	// ECDSA signs the digest the caller hashed, so the signature-operation
+	// row carries the EC key OID rather than an ecdsa-with-SHA* OID that
+	// would claim a hash the code never named.
+	"crypto/ecdsa.SignASN1":    {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "sign", materialType: "private-key"},
+	"crypto/ecdsa.GenerateKey": {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
+	"crypto/ecdh.X25519":       {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+	"crypto/hkdf.Key":          {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	// Post-quantum: crypto/mlkem shipped in Go 1.24, crypto/mldsa in Go 1.27.
 	// A CBOM consumer needs these to tell a quantum-ready build from a
 	// classical one, so they are catalogued per parameter set.
-	"crypto/mlkem.GenerateKey768":           {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "key-generation", materialType: "private-key"},
-	"crypto/mlkem.GenerateKey1024":          {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "key-generation", materialType: "private-key"},
-	"crypto/mlkem.NewEncapsulationKey768":   {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "public-key"},
-	"crypto/mlkem.NewEncapsulationKey1024":  {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "public-key"},
-	"crypto/mldsa.GenerateKey":              {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.GenerateKey768":          {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.GenerateKey1024":         {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "key-generation", materialType: "private-key"},
+	"crypto/mlkem.NewEncapsulationKey768":  {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "public-key"},
+	"crypto/mlkem.NewEncapsulationKey1024": {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "public-key"},
+	// The crypto/mldsa constructors take the parameter set as an argument,
+	// so their OID, when the code states one, comes from mldsaParameterSets;
+	// with the set unstated the asset stays family-level without an OID,
+	// because the registries identify ML-DSA per parameter set only.
+	"crypto/mldsa.GenerateKey":              {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", operationType: "key-generation", materialType: "private-key"},
 	"crypto/mldsa.NewPrivateKey":            {assetType: "related-crypto-material", name: "ML-DSA private key", standard: "FIPS 204", operationType: "parse", materialType: "private-key"},
 	"crypto/mldsa.NewPublicKey":             {assetType: "related-crypto-material", name: "ML-DSA public key", standard: "FIPS 204", operationType: "parse", materialType: "public-key"},
-	"crypto/mldsa.Verify":                   {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "verify", materialType: "public-key"},
+	"crypto/mldsa.Verify":                   {assetType: "algorithm", name: "ML-DSA", primitive: "signature", strength: "strong", standard: "FIPS 204", operationType: "verify", materialType: "public-key"},
 	"crypto/mldsa.MLDSA44":                  {assetType: "algorithm", name: "ML-DSA-44", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.17", operationType: "parameter-set"},
 	"crypto/mldsa.MLDSA65":                  {assetType: "algorithm", name: "ML-DSA-65", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.18", operationType: "parameter-set"},
 	"crypto/mldsa.MLDSA87":                  {assetType: "algorithm", name: "ML-DSA-87", primitive: "signature", strength: "strong", standard: "FIPS 204", oid: "2.16.840.1.101.3.4.3.19", operationType: "parameter-set"},
 	"crypto/rc4.NewCipher":                  {assetType: "algorithm", name: "rc4", primitive: "stream-cipher", strength: "weak", oid: "1.2.840.113549.3.4", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-RC4", severity: "high", summary: "RC4 cryptographic primitive detected.", recommendation: "Use AES-GCM or ChaCha20-Poly1305 instead."},
 	"golang.org/x/crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	"golang.org/x/crypto/curve25519.X25519": {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+}
+
+// hmacHashClasses names the HMAC each standard hash constructor builds, with
+// the RFC 4231 OID for that hash. A hash outside the table (SHA-3, a
+// third-party constructor) leaves the asset a plain HMAC without an OID.
+var hmacHashClasses = map[string]cryptoHashClass{
+	"crypto/md5.New":       {name: "HMAC-MD5", oid: "1.2.840.113549.2.6"},
+	"crypto/sha1.New":      {name: "HMAC-SHA-1", oid: "1.2.840.113549.2.7"},
+	"crypto/sha256.New":    {name: "HMAC-SHA-256", oid: "1.2.840.113549.2.9"},
+	"crypto/sha512.New384": {name: "HMAC-SHA-384", oid: "1.2.840.113549.2.10"},
+	"crypto/sha512.New":    {name: "HMAC-SHA-512", oid: "1.2.840.113549.2.11"},
+}
+
+type cryptoHashClass struct {
+	name string
+	oid  string
+}
+
+// mldsaParameterSets names the parameter set each crypto/mldsa constructor
+// argument states, with the NIST CSOR OID for that set (FIPS 204).
+var mldsaParameterSets = map[string]cryptoHashClass{
+	"crypto/mldsa.MLDSA44": {name: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+	"crypto/mldsa.MLDSA65": {name: "ML-DSA-65", oid: "2.16.840.1.101.3.4.3.18"},
+	"crypto/mldsa.MLDSA87": {name: "ML-DSA-87", oid: "2.16.840.1.101.3.4.3.19"},
+}
+
+// cryptoCallArguments indexes a file's calls by the selector they call, so a
+// classification that reads an argument can find its call.
+func cryptoCallArguments(file *ast.File) map[*ast.SelectorExpr]*ast.CallExpr {
+	calls := map[*ast.SelectorExpr]*ast.CallExpr{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				calls[sel] = call
+			}
+		}
+		return true
+	})
+	return calls
+}
+
+// cryptoArgumentSymbol names the object an argument refers to, through
+// parentheses and a call: sha256.New names itself, mldsa.MLDSA44() names its
+// callee. Anything else names nothing.
+func cryptoArgumentSymbol(pkg *packages.Package, expr ast.Expr) string {
+	if expr = ast.Unparen(expr); expr == nil {
+		return ""
+	}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		expr = ast.Unparen(call.Fun)
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if obj := pkg.TypesInfo.Uses[sel.Sel]; obj != nil && obj.Pkg() != nil {
+			return obj.Pkg().Path() + "." + obj.Name()
+		}
+	}
+	return ""
+}
+
+// refineCryptoClassification fills in what a catalog row leaves to the call:
+// the hash behind hmac.New and the parameter set of the crypto/mldsa
+// constructors. A choice the code does not state stays unstated.
+func refineCryptoClassification(pkg *packages.Package, symbol string, call *ast.CallExpr, class cryptoClassification) cryptoClassification {
+	if call == nil || pkg.TypesInfo == nil || len(call.Args) == 0 {
+		return class
+	}
+	switch symbol {
+	case "crypto/hmac.New":
+		if entry, ok := hmacHashClasses[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.name, class.oid = entry.name, entry.oid
+		}
+	case "crypto/mldsa.GenerateKey":
+		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.name, class.oid = entry.name, entry.oid
+		}
+	case "crypto/mldsa.NewPrivateKey", "crypto/mldsa.NewPublicKey":
+		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
+			class.oid = entry.oid
+		}
+	}
+	return class
 }
 
 func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) *model.CryptoEvidence {
@@ -120,10 +215,11 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 			appendCryptoLibrary(crypto, seenLibraries, lib)
 		}
 	}
+	calls := cryptoCallArguments(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
-			if class, ok := a.cryptoClassificationForSelector(pkg, x); ok {
+			if class, ok := a.cryptoClassificationForSelector(pkg, x, calls); ok {
 				a.addCryptoClassification(crypto, pkg, x, class, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 			}
 		case *ast.KeyValueExpr:
@@ -645,14 +741,14 @@ func commentGroupHasGoEmbed(group *ast.CommentGroup) bool {
 	return false
 }
 
-func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr) (cryptoClassification, bool) {
+func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr, calls map[*ast.SelectorExpr]*ast.CallExpr) (cryptoClassification, bool) {
 	obj := pkg.TypesInfo.Uses[sel.Sel]
 	if obj == nil || obj.Pkg() == nil {
 		return cryptoClassification{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
 	if class, ok := cryptoSymbolCatalog[symbol]; ok {
-		return class, true
+		return refineCryptoClassification(pkg, symbol, calls[sel], class), true
 	}
 	pkgPath := obj.Pkg().Path()
 	if strings.HasPrefix(pkgPath, "crypto/tls") {
