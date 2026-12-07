@@ -121,14 +121,20 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 }
 
 // hmacHashClasses names the HMAC each standard hash constructor builds, with
-// the RFC 4231 OID for that hash. A hash outside the table (SHA-3, a
-// third-party constructor) leaves the asset a plain HMAC without an OID.
+// the registered OID for that pairing (RFC 8018 appendix B.1 and RFC 4231
+// section 3.1; HMAC-MD5 from the RSA Data Security digestAlgorithm arc).
+// A hash outside the table (a SHA-3 hash, which crypto/sha3 does not offer
+// as a func() hash.Hash, or a third-party constructor) leaves the asset a
+// plain HMAC without an OID.
 var hmacHashClasses = map[string]cryptoHashClass{
-	"crypto/md5.New":       {name: "HMAC-MD5", oid: "1.2.840.113549.2.6"},
-	"crypto/sha1.New":      {name: "HMAC-SHA-1", oid: "1.2.840.113549.2.7"},
-	"crypto/sha256.New":    {name: "HMAC-SHA-256", oid: "1.2.840.113549.2.9"},
-	"crypto/sha512.New384": {name: "HMAC-SHA-384", oid: "1.2.840.113549.2.10"},
-	"crypto/sha512.New":    {name: "HMAC-SHA-512", oid: "1.2.840.113549.2.11"},
+	"crypto/md5.New":           {name: "HMAC-MD5", oid: "1.2.840.113549.2.6"},
+	"crypto/sha1.New":          {name: "HMAC-SHA-1", oid: "1.2.840.113549.2.7"},
+	"crypto/sha256.New224":     {name: "HMAC-SHA-224", oid: "1.2.840.113549.2.8"},
+	"crypto/sha256.New":        {name: "HMAC-SHA-256", oid: "1.2.840.113549.2.9"},
+	"crypto/sha512.New384":     {name: "HMAC-SHA-384", oid: "1.2.840.113549.2.10"},
+	"crypto/sha512.New":        {name: "HMAC-SHA-512", oid: "1.2.840.113549.2.11"},
+	"crypto/sha512.New512_224": {name: "HMAC-SHA-512/224", oid: "1.2.840.113549.2.12"},
+	"crypto/sha512.New512_256": {name: "HMAC-SHA-512/256", oid: "1.2.840.113549.2.13"},
 }
 
 type cryptoHashClass struct {
@@ -220,6 +226,8 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 	calls := cryptoCallArguments(file)
 	initIndices := cryptoInitIndices(pkg)
 	var functions []cryptoFunctionScope
+	rangeBodies := map[*ast.BlockStmt]bool{}
+	packageLiterals := cryptoPackageLiterals(pkg)
 	ast.Inspect(file, func(n ast.Node) bool {
 		if n == nil {
 			return true
@@ -230,9 +238,27 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 		for len(functions) > 0 && functions[len(functions)-1].end <= n.Pos() {
 			functions = functions[:len(functions)-1]
 		}
-		function := ""
+		// Code outside every function runs in the package initializer, which
+		// the call graph names pkg/path.init.
+		function := pkg.PkgPath + ".init"
 		if len(functions) > 0 {
 			function = functions[len(functions)-1].symbol
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			functions = append(functions, cryptoAnonymousScope(pkg, functions, x, packageLiterals, x.End()))
+			return true
+		case *ast.RangeStmt:
+			if rangeOverFunc(pkg, x.X) && x.Body != nil {
+				rangeBodies[x.Body] = true
+			}
+		case *ast.BlockStmt:
+			// The body of a range-over-func loop is compiled into its own
+			// function, numbered like a literal at the point the loop starts.
+			if rangeBodies[x] {
+				functions = append(functions, cryptoAnonymousScope(pkg, functions, nil, packageLiterals, x.End()))
+				return true
+			}
 		}
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
@@ -601,9 +627,11 @@ type tlsConfigSettings struct {
 	hasMin, hasMax, hasCurves, hasCiphers bool
 }
 
-// tlsVersionNames resolves the crypto/tls version constants. 0 is the
-// package default and counts as unset, not as a version.
+// tlsVersionNames resolves the crypto/tls version constants, including the
+// deprecated VersionSSL30. 0 is the package default and counts as unset,
+// not as a version.
 var tlsVersionNames = map[uint64]string{
+	0x0300: "ssl3.0",
 	0x0301: "1.0",
 	0x0302: "1.1",
 	0x0303: "1.2",
@@ -619,6 +647,8 @@ var tlsCurveNames = map[uint64]string{
 	24:   "secp384r1",
 	25:   "secp521r1",
 	29:   "x25519",
+	512:  "MLKEM512",
+	513:  "MLKEM768",
 	514:  "MLKEM1024",
 	4587: "SecP256r1MLKEM768",
 	4588: "X25519MLKEM768",
@@ -838,21 +868,37 @@ func (a *Analyzer) addTLSConfigRecord(crypto *model.CryptoEvidence, pkg *package
 	usageScope := fileRole(r.Start.Filename)
 	protocol := model.CryptoProtocol{ID: stableID("crypto-protocol", "tls", "config", r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Name: "TLS", Type: "tls", PackagePath: pkg.PkgPath, Symbol: "crypto/tls.Config", UsageScope: usageScope, Range: r, Properties: settings.properties()}
 	appendCryptoProtocol(crypto, seenProtocols, protocol)
-	if !settings.hasMin {
-		return
+	// RFC 8996 deprecates everything below TLS 1.2: a minimum below it lets
+	// a legacy version through, and a maximum below it allows nothing else.
+	if settings.hasMin && legacyTLSVersion(settings.minVersion) {
+		a.addLegacyTLSVersionFinding(crypto, pkg, r, usageScope, "MinVersion", settings.minVersion.value, seenFindings)
 	}
-	if settings.minVersion.numeric == 0x0301 || settings.minVersion.numeric == 0x0302 {
-		finding := model.CryptoFinding{ID: stableID(pkg.ID, "GOLEM-CRYPTO-TLS-LEGACY-MINVERSION", r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: "GOLEM-CRYPTO-TLS-LEGACY-MINVERSION", Severity: "high", Confidence: "type-resolved", Summary: "TLS is configured to accept a deprecated protocol version (" + settings.minVersion.value + ").", Recommendation: "Set MinVersion to tls.VersionTLS12 or higher; TLS 1.0 and 1.1 are deprecated by RFC 8996.", PackagePath: pkg.PkgPath, UsageScope: usageScope, Range: r, Properties: map[string]string{"field": "MinVersion", "type": "crypto/tls.Config", "version": settings.minVersion.value}}
-		appendCryptoFinding(crypto, seenFindings, finding)
+	if settings.hasMax && legacyTLSVersion(settings.maxVersion) {
+		a.addLegacyTLSVersionFinding(crypto, pkg, r, usageScope, "MaxVersion", settings.maxVersion.value, seenFindings)
 	}
 }
 
-// The tlsmlkem GODEBUG setting: Go 1.24 turns the hybrid X25519MLKEM768 key
-// exchange on by default, and tlsmlkem=0 turns it off for the whole
-// process, whatever the code configures. A module sets it in its go.mod
-// godebug lines, or in a //go:debug directive in a main-package file. The
-// setting is reported at the line that states it, on the crypto evidence's
-// properties, because no configuration site in the code owns it.
+// legacyTLSVersion reports whether a resolved version is below TLS 1.2. An
+// unknown value is not a version and raises nothing.
+func legacyTLSVersion(setting tlsSetting) bool {
+	return setting.source != "unknown" && setting.numeric != 0 && setting.numeric < 0x0303
+}
+
+func (a *Analyzer) addLegacyTLSVersionFinding(crypto *model.CryptoEvidence, pkg *packages.Package, r model.Range, usageScope, field, version string, seenFindings map[string]bool) {
+	finding := model.CryptoFinding{ID: stableID(pkg.ID, "GOLEM-CRYPTO-TLS-LEGACY-VERSION", field, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: "GOLEM-CRYPTO-TLS-LEGACY-VERSION", Severity: "high", Confidence: "type-resolved", Summary: "TLS is configured to accept a deprecated protocol version (" + version + ").", Recommendation: "Set MinVersion to tls.VersionTLS12 or higher and leave MaxVersion unset or at TLS 1.2 or higher; RFC 8996 deprecates TLS 1.0 and 1.1.", PackagePath: pkg.PkgPath, UsageScope: usageScope, Range: r, Properties: map[string]string{"field": field, "type": "crypto/tls.Config", "version": version}}
+	appendCryptoFinding(crypto, seenFindings, finding)
+}
+
+// The post-quantum TLS GODEBUG settings: Go 1.24 turns the hybrid
+// X25519MLKEM768 key exchange on by default and tlsmlkem=0 turns it off;
+// Go 1.26 adds SecP256r1MLKEM768 and SecP384r1MLKEM1024 to the defaults and
+// tlssecpmlkem=0 turns those off. Either applies to the whole process,
+// whatever the code configures. Go reads them from the main module's go.mod
+// godebug lines and from //go:debug directives in the main package; the
+// godebug lines of a dependency's go.mod have no effect and are not read.
+// Each setting is reported with the file and line that states it, on the
+// crypto evidence's properties, because no configuration site owns it.
+var cryptoGodebugSettings = map[string]bool{"tlsmlkem": true, "tlssecpmlkem": true}
 
 type godebugEntry struct {
 	name, value string
@@ -870,9 +916,12 @@ func goModGodebugEntries(path string) []godebugEntry {
 	var entries []godebugEntry
 	inBlock := false
 	for i, line := range strings.Split(string(data), "\n") {
+		if comment := strings.Index(line, "//"); comment >= 0 {
+			line = line[:comment]
+		}
 		line = strings.TrimSpace(line)
 		switch {
-		case !inBlock && line == "godebug (":
+		case !inBlock && strings.HasPrefix(line, "godebug") && strings.TrimSpace(strings.TrimPrefix(line, "godebug")) == "(":
 			inBlock = true
 		case inBlock && line == ")":
 			inBlock = false
@@ -880,7 +929,7 @@ func goModGodebugEntries(path string) []godebugEntry {
 			if name, value, ok := godebugPair(line); ok {
 				entries = append(entries, godebugEntry{name, value, i + 1})
 			}
-		case strings.HasPrefix(line, "godebug "):
+		case strings.HasPrefix(line, "godebug ") || strings.HasPrefix(line, "godebug\t"):
 			if name, value, ok := godebugPair(strings.TrimSpace(strings.TrimPrefix(line, "godebug"))); ok {
 				entries = append(entries, godebugEntry{name, value, i + 1})
 			}
@@ -895,45 +944,54 @@ func godebugPair(text string) (string, string, bool) {
 		return "", "", false
 	}
 	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
-	if name == "" || value == "" {
+	if name == "" || value == "" || strings.ContainsAny(value, " \t") {
 		return "", "", false
 	}
 	return name, value, true
 }
 
-// goDebugDirective reads a //go:debug name=value directive comment.
-func goDebugDirective(text string) (string, string, bool) {
-	if !strings.HasPrefix(text, "//go:debug ") {
-		return "", "", false
+// goDebugDirectiveEntries reads a //go:debug directive comment, which may
+// carry several comma-separated name=value settings.
+func goDebugDirectiveEntries(text string) [][2]string {
+	if !strings.HasPrefix(text, "//go:debug ") && !strings.HasPrefix(text, "//go:debug\t") {
+		return nil
 	}
-	return godebugPair(strings.TrimSpace(strings.TrimPrefix(text, "//go:debug")))
+	var pairs [][2]string
+	for _, part := range strings.Split(strings.TrimSpace(strings.TrimPrefix(text, "//go:debug")), ",") {
+		if name, value, ok := godebugPair(part); ok {
+			pairs = append(pairs, [2]string{name, value})
+		}
+	}
+	return pairs
 }
 
-// applyCryptoGodebugSettings records the tlsmlkem GODEBUG setting the
-// analyzed modules set: the go.mod godebug lines, and the //go:debug
-// directives of the main packages. A module that sets none adds nothing.
+// applyCryptoGodebugSettings records the post-quantum TLS GODEBUG settings
+// the main modules set, in their go.mod godebug lines and in the //go:debug
+// directives of their main packages. A module that sets none adds nothing.
 func (a *Analyzer) applyCryptoGodebugSettings(report *model.Report) {
 	if report.Crypto == nil {
 		return
 	}
-	var settings []godebugEntry
-	sources := map[string]string{}
-	for _, module := range report.Modules {
-		if module.GoMod == "" {
-			continue
+	values := map[string]map[string]bool{}
+	sources := map[string]map[string]bool{}
+	record := func(name, value, source string) {
+		if !cryptoGodebugSettings[name] {
+			return
 		}
-		for _, entry := range goModGodebugEntries(module.GoMod) {
-			if entry.name == "tlsmlkem" {
-				source := fmt.Sprintf("%s:%d", module.GoMod, entry.line)
-				settings = append(settings, entry)
-				sources[source] = entry.value
-			}
+		if values[name] == nil {
+			values[name], sources[name] = map[string]bool{}, map[string]bool{}
 		}
+		values[name][value] = true
+		sources[name][source] = true
 	}
 	mainGoMods := map[string]bool{}
 	for _, module := range report.Modules {
-		if module.Main && module.GoMod != "" {
-			mainGoMods[module.GoMod] = true
+		if !module.Main || module.GoMod == "" {
+			continue
+		}
+		mainGoMods[module.GoMod] = true
+		for _, entry := range goModGodebugEntries(module.GoMod) {
+			record(entry.name, entry.value, fmt.Sprintf("%s:%d", module.GoMod, entry.line))
 		}
 	}
 	for _, pkg := range a.packageByPath {
@@ -945,31 +1003,30 @@ func (a *Analyzer) applyCryptoGodebugSettings(report *model.Report) {
 				continue
 			}
 			for _, group := range file.Comments {
+				// Go reads //go:debug directives only before the package
+				// clause.
+				if group.Pos() >= file.Package {
+					continue
+				}
 				for _, comment := range group.List {
-					name, value, ok := goDebugDirective(comment.Text)
-					if !ok || name != "tlsmlkem" {
-						continue
+					for _, pair := range goDebugDirectiveEntries(comment.Text) {
+						p := a.fset.Position(comment.Pos())
+						record(pair[0], pair[1], fmt.Sprintf("%s:%d", p.Filename, p.Line))
 					}
-					p := a.fset.Position(comment.Pos())
-					source := fmt.Sprintf("%s:%d", p.Filename, p.Line)
-					settings = append(settings, godebugEntry{name, value, p.Line})
-					sources[source] = value
 				}
 			}
 		}
 	}
-	if len(settings) == 0 {
+	if len(values) == 0 {
 		return
-	}
-	values := map[string]bool{}
-	for _, entry := range settings {
-		values[entry.value] = true
 	}
 	if report.Crypto.Properties == nil {
 		report.Crypto.Properties = map[string]string{}
 	}
-	report.Crypto.Properties["godebug:tlsmlkem"] = strings.Join(sortedStrings(keysOf(values)), ",")
-	report.Crypto.Properties["godebug:tlsmlkem:sources"] = strings.Join(sortedStrings(keysOf(sources)), ";")
+	for name := range values {
+		report.Crypto.Properties["godebug:"+name] = strings.Join(sortedStrings(keysOf(values[name])), ",")
+		report.Crypto.Properties["godebug:"+name+":sources"] = strings.Join(sortedStrings(keysOf(sources[name])), ";")
+	}
 }
 
 func keysOf[V any](set map[string]V) []string {
@@ -1167,14 +1224,76 @@ func commentGroupHasGoEmbed(group *ast.CommentGroup) bool {
 	return false
 }
 
-// cryptoFunctionScope is the declared function enclosing the position the
-// walk is at. symbol is the name the call graph gives that function, which
-// is the anchor a consumer joins by; a function literal inside it counts as
-// part of it, because the call graph has no node for the literal itself.
-// end is the position just past the function.
+// cryptoFunctionScope is a function enclosing the position the walk is at:
+// a declared function, a function literal, or the body of a range-over-func
+// loop. symbol is the name the call graph gives that function, which is the
+// anchor a consumer joins by, and is empty when it cannot be derived. end is
+// the position just past the function, and anonymous counts the literals
+// numbered inside it so far.
 type cryptoFunctionScope struct {
-	symbol string
-	end    token.Pos
+	symbol    string
+	end       token.Pos
+	anonymous int
+}
+
+// cryptoAnonymousScope opens the scope of an anonymous function. The call
+// graph names it after the function that holds it, parent$N with N counting
+// that parent's anonymous functions in source order, nested ones as
+// parent$N$M. A literal outside every declared function belongs to the
+// package initializer and takes its number from packageLiterals, because
+// the initializer numbers its literals in the package's initialization
+// order across files, not in one file's source order.
+func cryptoAnonymousScope(pkg *packages.Package, functions []cryptoFunctionScope, lit *ast.FuncLit, packageLiterals map[*ast.FuncLit]int, end token.Pos) cryptoFunctionScope {
+	if len(functions) == 0 {
+		if index := packageLiterals[lit]; index > 0 {
+			return cryptoFunctionScope{symbol: pkg.PkgPath + ".init$" + strconv.Itoa(index), end: end}
+		}
+		return cryptoFunctionScope{end: end}
+	}
+	parent := &functions[len(functions)-1]
+	if parent.symbol == "" {
+		return cryptoFunctionScope{end: end}
+	}
+	parent.anonymous++
+	return cryptoFunctionScope{symbol: parent.symbol + "$" + strconv.Itoa(parent.anonymous), end: end}
+}
+
+// cryptoPackageLiterals numbers the function literals of the package-level
+// variable initializers the way the package initializer does: in the type
+// checker's initialization order, and within one initializer in source
+// order. Literals nested in another literal are numbered under that one.
+func cryptoPackageLiterals(pkg *packages.Package) map[*ast.FuncLit]int {
+	literals := map[*ast.FuncLit]int{}
+	if pkg == nil || pkg.TypesInfo == nil {
+		return literals
+	}
+	count := 0
+	for _, initializer := range pkg.TypesInfo.InitOrder {
+		ast.Inspect(initializer.Rhs, func(n ast.Node) bool {
+			lit, ok := n.(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			count++
+			literals[lit] = count
+			return false
+		})
+	}
+	return literals
+}
+
+// rangeOverFunc reports whether a range statement iterates a function, whose
+// loop body Go compiles into an anonymous function.
+func rangeOverFunc(pkg *packages.Package, expr ast.Expr) bool {
+	if pkg.TypesInfo == nil || expr == nil {
+		return false
+	}
+	t := pkg.TypesInfo.TypeOf(expr)
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
 }
 
 // cryptoInitIndices numbers the package's declared init functions the way

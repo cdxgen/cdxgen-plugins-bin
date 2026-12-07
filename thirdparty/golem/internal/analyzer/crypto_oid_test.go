@@ -11,7 +11,9 @@ import (
 // fail.
 //
 // Sources used:
-//   - RFC 1321 (MD5), RFC 3370 (id-sha1), RFC 4231 (HMAC per hash)
+//   - RFC 1321 (MD5), RFC 3370 (id-sha1), RFC 4231 and RFC 8018 appendix
+//     B.1 (HMAC per hash), the RSA Data Security digestAlgorithm arc
+//     (hmacWithMD5)
 //   - RFC 8017 (RSA), RFC 8018 (PBKDF2), RFC 8032 (Ed25519), RFC 8410
 //     (X25519), RFC 3565 (AES)
 //   - NIST CSOR as published for FIPS 180-4, FIPS 202, FIPS 203 and
@@ -108,15 +110,18 @@ func TestCryptoOIDsMatchRegistry(t *testing.T) {
 	}
 }
 
-// registryHMACOIDs and registryMLDSAOIDs are the RFC 4231 and NIST CSOR
-// values the argument-driven tables must carry.
+// TestHMACHashClassesMatchRegistry and TestMLDSAParameterSetsMatchRegistry
+// hold the argument-driven tables to the registered HMAC and ML-DSA values.
 func TestHMACHashClassesMatchRegistry(t *testing.T) {
 	want := map[string]oidExpectation{
-		"crypto/md5.New":       {"1.2.840.113549.2.6", "RFC 4231 section 3.1, id-hmacWithMD5"},
-		"crypto/sha1.New":      {"1.2.840.113549.2.7", "RFC 4231 section 3.1, id-hmacWithSHA1"},
-		"crypto/sha256.New":    {"1.2.840.113549.2.9", "RFC 4231 section 3.1, id-hmacWithSHA256"},
-		"crypto/sha512.New384": {"1.2.840.113549.2.10", "RFC 4231 section 3.1, id-hmacWithSHA384"},
-		"crypto/sha512.New":    {"1.2.840.113549.2.11", "RFC 4231 section 3.1, id-hmacWithSHA512"},
+		"crypto/md5.New":           {"1.2.840.113549.2.6", "RSA Data Security digestAlgorithm 6, hmacWithMD5 (1.2.840.113549.2.6)"},
+		"crypto/sha1.New":          {"1.2.840.113549.2.7", "RFC 8018 appendix B.1.1, hmacWithSHA1"},
+		"crypto/sha256.New224":     {"1.2.840.113549.2.8", "RFC 4231 section 3.1, id-hmacWithSHA224"},
+		"crypto/sha256.New":        {"1.2.840.113549.2.9", "RFC 4231 section 3.1, id-hmacWithSHA256"},
+		"crypto/sha512.New384":     {"1.2.840.113549.2.10", "RFC 4231 section 3.1, id-hmacWithSHA384"},
+		"crypto/sha512.New":        {"1.2.840.113549.2.11", "RFC 4231 section 3.1, id-hmacWithSHA512"},
+		"crypto/sha512.New512_224": {"1.2.840.113549.2.12", "RFC 8018 appendix B.1.2, hmacWithSHA512-224"},
+		"crypto/sha512.New512_256": {"1.2.840.113549.2.13", "RFC 8018 appendix B.1.2, hmacWithSHA512-256"},
 	}
 	for symbol, expectation := range want {
 		entry, ok := hmacHashClasses[symbol]

@@ -8,6 +8,8 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+
+	"example.com/golem/tlsdep"
 )
 
 // requestConfig carries a MinVersion field that must not be read: only the
@@ -69,4 +71,14 @@ func otherType() {
 func main() {
 	fmt.Println(listener(), hardened(), reset(), fromSetting(0x0303), assigned("legacy"))
 	otherType()
+	fmt.Println(tlsdep.Name, legacyCeiling())
+}
+
+// legacyCeiling allows SSL 3.0 at the bottom and caps the top at TLS 1.1,
+// so both fields let only deprecated versions through.
+func legacyCeiling() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionSSL30,
+		MaxVersion: tls.VersionTLS11,
+	}
 }
