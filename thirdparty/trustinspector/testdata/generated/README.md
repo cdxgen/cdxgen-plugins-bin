@@ -5,11 +5,11 @@ with the real tools below. Private keys are generated in a scratch directory
 and deleted; the committed trust stores contain trusted-certificate entries
 only.
 
-Tool versions at generation time (recorded on 2026-10-20):
+Tool versions at generation time (recorded on 2026-12-08):
 
-- openssl: OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)
-- keytool: JDK keytool 26.0.2
-- trustinspector commit: 6f3b0533
+- openssl: OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)
+- keytool: JDK keytool 27
+- trustinspector commit: 64121d11
 
 Contents:
 
@@ -22,6 +22,9 @@ Contents:
 | demo-leaf.der | leaf in DER form |
 | demo-bundle.pem | PEM bundle: root + intermediate + leaf |
 | demo-negative-serial.crt | certificate with serial -42 (rejected by Go's parser) |
+| demo-secp256k1.crt | self-signed secp256k1 certificate with keyUsage and extendedKeyUsage (cdxgen/cdxgen#5016) |
+| demo-prime256v1.crt | the same certificate on P-256 |
+| demo-prime256v1-ka.crt | P-256 certificate whose only key usage is keyAgreement |
 | demo-trusted-reject.pem | CERTIFICATE then TRUSTED CERTIFICATE with `serverAuth` reject + alias |
 | demo-trusted-alias.pem | TRUSTED CERTIFICATE with alias only |
 | demo-bundle.p7b | PKCS#7 SignedData PEM with root + intermediate |
