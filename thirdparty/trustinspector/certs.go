@@ -233,7 +233,7 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 		node:                   nodeOfCert(cert),
 		Kind:                   "certificate",
 		Name:                   cert.Subject.CommonName,
-		Algorithm:              publicKeyType(cert.PublicKeyAlgorithm),
+		Algorithm:              publicKeyType(cert.PublicKeyAlgorithm, keyName),
 		KeyStrength:            certificateKeyStrength(cert),
 		CreatedAt:              cert.NotBefore.UTC().Format(time.RFC3339),
 		ExpiresAt:              cert.NotAfter.UTC().Format(time.RFC3339),

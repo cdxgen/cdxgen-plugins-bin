@@ -676,7 +676,12 @@ func publicKeyAlgorithm(algo packet.PublicKeyAlgorithm) string {
 	}
 }
 
-func publicKeyType(algo x509.PublicKeyAlgorithm) string {
+// publicKeyType names the key's algorithm for the report. Go's table lags
+// the OIDs it parses: a certificate whose key algorithm is post-quantum or a
+// composite (RFC 10073) parses with UnknownPublicKeyAlgorithm, whose
+// String() is "0". The key name the SPKI walk and the PQ table gave names
+// the algorithm instead.
+func publicKeyType(algo x509.PublicKeyAlgorithm, keyName string) string {
 	switch algo {
 	case x509.RSA:
 		return "RSA"
@@ -686,6 +691,11 @@ func publicKeyType(algo x509.PublicKeyAlgorithm) string {
 		return "ECDSA"
 	case x509.Ed25519:
 		return "Ed25519"
+	case x509.UnknownPublicKeyAlgorithm:
+		if keyName != "" {
+			return keyName
+		}
+		return algo.String()
 	default:
 		return algo.String()
 	}
