@@ -1,0 +1,47 @@
+thirdparty/golem/internal/analyzer/crypto.go
+  s_7318da1b9edd46::t_a2f7a4592cb71b 230,249,259,1243-1246,1248-1250,1259-1282
+  s_7318da1b9edd46::t_5eaef8dcfe07cf 124-128,130-137,630-632,634,650-651,871-874,876-877,881-889
+  s_7318da1b9edd46::t_d4a8cc4bf2bac8 229,241-243,248,250-258,260-263,890,1029,1227-1232,1234-1242,1247,1251-1258,1283-1296
+  s_7318da1b9edd46::t_085bc9d6b17801 892-901,919-921,924,932,947,953-963,965,968-970,975-979,981-982,984-985,989-994,1006-1010,1012-1014,1020,1026-1028
+  s_7318da1b9edd46::t_226d988b7da066 891
+thirdparty/golem/internal/analyzer/crypto_test.go
+  s_7318da1b9edd46::t_ca353ab5dbecab 70-73,125,147-162
+  s_7318da1b9edd46::t_40a34c7227daa4 4,6,46,104,130-134,143-146,165-166,168-181,185-186,191-197,199-202,204-233
+  s_7318da1b9edd46::t_ef37be17ba1b00 111-117,119-122,126,163-164
+thirdparty/golem/testdata/tlsconfig/main.go
+  s_7318da1b9edd46::t_b6bf13317eeafc 11-12,74-83
+thirdparty/golem/internal/analyzer/crypto_oid_test.go
+  s_7318da1b9edd46::t_bd70023b79f238 14-16,113-114,117-124
+thirdparty/golem/internal/analyzer/tlsconfig_test.go
+  s_7318da1b9edd46::t_78cd1df94064a8 13-14,33-34,49,51,69,71,78,80,85,87,92,94,99-113,115-116,118-124,126-129,131-134,136-145,147-156
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_7318da1b9edd46::t_e08d2268ad932c 409,422
+  s_7318da1b9edd46::t_c234124d54b47e 453,457,478,480,484-495
+thirdparty/golem/testdata/crypto/main.go
+  s_7318da1b9edd46::t_42298a613356db 16,117-124
+  s_7318da1b9edd46::t_6bcc8ee1f6ece1 114
+  s_7318da1b9edd46::t_8ef8f48342dd0f 9-10,74-110,112-113
+  s_7318da1b9edd46::t_64e3d2893f6b6c 53-73,115-116
+thirdparty/golem/testdata/tlsconfig/tlsdep/dep.go
+  s_7318da1b9edd46::t_b6bf13317eeafc 1-6
+thirdparty/golem/testdata/tlsconfig/tlsdep/go.mod
+  s_7318da1b9edd46::t_b6bf13317eeafc 1-7
+thirdparty/golem/testdata/tlsconfig/go.mod
+  s_7318da1b9edd46::t_b6bf13317eeafc 5-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a52975ef861e902888ceb4d405caf8dee8f1d9f",
+  "prompts": {},
+  "sessions": {
+    "s_7318da1b9edd46": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec4cd02e-10f8-411b-a4d1-40ff6af5049b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
