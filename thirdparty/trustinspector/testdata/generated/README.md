@@ -5,11 +5,15 @@ with the real tools below. Private keys are generated in a scratch directory
 and deleted; the committed trust stores contain trusted-certificate entries
 only.
 
-Tool versions at generation time (recorded on 2026-12-08):
+Tool versions at generation time (recorded on 2026-10-20):
 
-- openssl: OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)
-- keytool: JDK keytool 27
-- trustinspector commit: 64121d11
+- openssl: OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)
+- keytool: JDK keytool 26.0.2
+- trustinspector commit: 6f3b0533
+
+The three issue cdxgen/cdxgen#5016 certificates below were added on
+2026-12-08 with OpenSSL 4.1.0 and JDK keytool 27 at commit 64121d11; the
+rest of the PKI kept its 2026-10-20 generation.
 
 Contents:
 
