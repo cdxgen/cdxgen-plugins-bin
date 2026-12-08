@@ -1,0 +1,54 @@
+thirdparty/trustinspector/testdata/generated/demo-prime256v1-ka.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 1-10
+thirdparty/trustinspector/testdata/generated/demo-secp256k1.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 1-10
+thirdparty/trustinspector/testdata/gen.sh
+  s_3d6c949e7e1791::t_9850f53a3a0dad 159-161
+  s_3d6c949e7e1791::t_19bb99516cb7cd 81-98
+thirdparty/trustinspector/testdata/generated/demo-intermediate.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-15,18-23
+thirdparty/trustinspector/testdata/generated/README.md
+  s_3d6c949e7e1791::t_15bab22306ac50 8,10-12,25-27
+thirdparty/trustinspector/certs_test.go
+  s_3d6c949e7e1791::t_cb9914190ed6d5 484-515
+thirdparty/trustinspector/testdata/generated/demo-bundle.p7b
+  s_3d6c949e7e1791::t_15bab22306ac50 2-3,5,7-41
+thirdparty/trustinspector/entries.go
+  s_3d6c949e7e1791::t_3a4016a0dfbc73 401-402
+thirdparty/trustinspector/testdata/generated/demo-root.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-19
+thirdparty/trustinspector/testdata/generated/demo-trusted-alias.pem
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-19
+thirdparty/trustinspector/testdata/generated/demo-bundle.pem
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-19,22,24,26-35,38-43,46,48,50-55,58-64
+thirdparty/trustinspector/testdata/generated/demo-trusted-reject.pem
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-19,22,24,26-35,38-43
+thirdparty/trustinspector/testdata/generated/report-1-rootfs.json
+  s_3d6c949e7e1791::t_d84cab29110064 1
+thirdparty/trustinspector/testdata/generated/demo-prime256v1.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 1-10
+thirdparty/trustinspector/testdata/generated/demo-cross-signed.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-15,18-23
+thirdparty/trustinspector/testdata/generated/demo-leaf.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 2,4,6-11,14-20
+thirdparty/trustinspector/lenient.go
+  s_3d6c949e7e1791::t_cc0a1154106a97 289-365
+thirdparty/trustinspector/testdata/generated/demo-negative-serial.crt
+  s_3d6c949e7e1791::t_15bab22306ac50 2-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86735388c923ce48b2de96e0e38afdc1471347c4",
+  "prompts": {},
+  "sessions": {
+    "s_3d6c949e7e1791": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_9bf120d6-7ec5-4c91-8388-7b0a82274d7e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
