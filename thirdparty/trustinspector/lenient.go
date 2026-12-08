@@ -286,6 +286,83 @@ func (c *lenientCert) authorityKeyID() []byte {
 	return nil
 }
 
+const (
+	keyUsageOID    = "2.5.29.15"
+	extKeyUsageOID = "2.5.29.37"
+)
+
+// keyUsageBitNames lists the RFC 5280 section 4.2.1.3 KeyUsage bits in bit
+// order, the names and order keyUsageNames reports on the strict path.
+var keyUsageBitNames = []string{
+	"digitalSignature",
+	"contentCommitment",
+	"keyEncipherment",
+	"dataEncipherment",
+	"keyAgreement",
+	"keyCertSign",
+	"cRLSign",
+	"encipherOnly",
+	"decipherOnly",
+}
+
+// keyUsage reads the KeyUsage extension (RFC 5280 section 4.2.1.3): a BIT
+// STRING whose named bits are read in RFC order. The leading content octet
+// counts the unused bits of the last byte, so a bit at or past the declared
+// count is padding, not a use.
+func (c *lenientCert) keyUsage() []string {
+	ext := c.extension(keyUsageOID)
+	if ext == nil {
+		return nil
+	}
+	bitString, rest, err := readTLV(ext.value)
+	if err != nil || len(rest) != 0 || !bitString.universal(tagBitString) {
+		return nil
+	}
+	if len(bitString.content) < 1 || int(bitString.content[0]) > 7 {
+		return nil
+	}
+	unused := int(bitString.content[0])
+	bits := bitString.content[1:]
+	totalBits := len(bits)*8 - unused
+	var values []string
+	for index, name := range keyUsageBitNames {
+		if index < totalBits && bits[index/8]&(0x80>>(index%8)) != 0 {
+			values = append(values, name)
+		}
+	}
+	return values
+}
+
+// extKeyUsage reads the ExtendedKeyUsage extension (RFC 5280 section
+// 4.2.1.12): a SEQUENCE of purpose OIDs, named the way the strict path names
+// them (extKeyUsageOIDName) and sorted as extKeyUsageNames sorts.
+func (c *lenientCert) extKeyUsage() []string {
+	ext := c.extension(extKeyUsageOID)
+	if ext == nil {
+		return nil
+	}
+	sequence, rest, err := readTLV(ext.value)
+	if err != nil || len(rest) != 0 || !sequence.universal(tagSequence) {
+		return nil
+	}
+	children, ok := sequenceChildren(sequence)
+	if !ok {
+		return nil
+	}
+	var values []string
+	for _, child := range children {
+		if !child.universal(tagOID) {
+			return nil
+		}
+		oid, ok := dottedOID(child.content)
+		if !ok {
+			return nil
+		}
+		values = append(values, extKeyUsageOIDName(oid))
+	}
+	return sortedCopy(values)
+}
+
 // basicConstraints reads BasicConstraints (RFC 5280 section 4.2.1.9). ok is
 // false when the extension is absent or does not parse.
 func (c *lenientCert) basicConstraints() (isCA bool, pathLen *int, ok bool) {

@@ -481,3 +481,35 @@ func TestUnknownAlgorithmsNamedByOID(t *testing.T) {
 		t.Errorf("unknown algorithms = key %s sig %s selfSigned %v/%v role %s", m.KeyName, m.SignatureAlgorithm, *m.SelfSigned, m.SelfSignedUnverified, m.Role)
 	}
 }
+
+// The secp256k1 certificate of issue cdxgen/cdxgen#5016: crypto/x509 refuses
+// the key, and the lenient reader must still report the key usage and the
+// extended key usage from the raw extensions, with the same names the strict
+// path reports for the P-256 twin. The P-256 certificate whose only key
+// usage is keyAgreement pins the agreement-only reading.
+func TestSecp256k1KeyUsageReadLenient(t *testing.T) {
+	for name, want := range map[string]struct {
+		keyUsage    []string
+		extKeyUsage []string
+	}{
+		"demo-secp256k1.crt":     {[]string{"digitalSignature"}, []string{"codeSigning"}},
+		"demo-prime256v1.crt":    {[]string{"digitalSignature"}, []string{"codeSigning"}},
+		"demo-prime256v1-ka.crt": {[]string{"keyAgreement"}, []string{"serverAuth"}},
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", "generated", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := parseFileMaterials(data, name, "generic", nil)
+		if len(entries) != 1 {
+			t.Fatalf("%s: expected one entry, got %d", name, len(entries))
+		}
+		material := entries[0].material
+		if !slices.Equal(material.KeyUsage, want.keyUsage) {
+			t.Errorf("%s: keyUsage = %v, want %v", name, material.KeyUsage, want.keyUsage)
+		}
+		if !slices.Equal(material.ExtKeyUsage, want.extKeyUsage) {
+			t.Errorf("%s: extKeyUsage = %v, want %v", name, material.ExtKeyUsage, want.extKeyUsage)
+		}
+	}
+}
