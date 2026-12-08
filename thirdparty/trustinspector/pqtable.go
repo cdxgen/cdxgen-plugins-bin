@@ -33,6 +33,17 @@ type pqTableEntry struct {
 	NISTQuantumSecurityLevel int    `json:"nistQuantumSecurityLevel"`
 	Standard                 string `json:"standard"`
 	X509SpkiForbidden        bool   `json:"x509SpkiForbidden"`
+	// ParameterSets carries the sets the stateful hash-based schemes
+	// (HSS-LMS, XMSS, XMSSMT) list: their OID names the scheme and the
+	// signature names the set, so the row keeps the SP 800-208 approved
+	// sets with their own NIST category. The row-level category is the
+	// lowest one an approved set reaches.
+	ParameterSets map[string]pqParameterSet `json:"parameterSets"`
+}
+
+// pqParameterSet is one entry of a scheme row's parameterSets map.
+type pqParameterSet struct {
+	NISTQuantumSecurityLevel int `json:"nistQuantumSecurityLevel"`
 }
 
 var (

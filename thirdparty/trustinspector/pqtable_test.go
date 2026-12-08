@@ -29,8 +29,8 @@ func mustPQTable(t *testing.T) map[string]pqTableEntry {
 
 func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 	table := mustPQTable(t)
-	if len(table) != 51 {
-		t.Fatalf("the table holds %d entries, expected 51 (18 pure sets, 3 HashML-DSA, 12 HashSLH-DSA, 18 composite)", len(table))
+	if len(table) != 54 {
+		t.Fatalf("the table holds %d entries, expected 54 (18 pure sets, 3 HashML-DSA, 12 HashSLH-DSA, 18 composite, 3 stateful hash-based schemes)", len(table))
 	}
 	// The names the report contract has always used (PLAN section 2.5); a
 	// re-vendor that changes one of these breaks every consumer at once.
@@ -58,6 +58,16 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 		}
 		switch entry.Kind {
 		case "pq":
+			// The stateful hash-based schemes (HSS-LMS, XMSS, XMSSMT)
+			// carry no parameter set: their OID names the scheme and the
+			// signature names the set. They list the SP 800-208 approved
+			// sets instead, so the report keeps the row-level category.
+			if len(entry.ParameterSets) > 0 {
+				if entry.NISTQuantumSecurityLevel == 0 {
+					t.Errorf("pq scheme entry %s (%s) has no level", oid, entry.Name)
+				}
+				continue
+			}
 			if entry.Family == "" || entry.Primitive == "" || entry.ParameterSet == "" || entry.NISTQuantumSecurityLevel == 0 {
 				t.Errorf("pq entry %s (%s) misses family, primitive, parameter set or level", oid, entry.Name)
 			}
