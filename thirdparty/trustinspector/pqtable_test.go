@@ -50,21 +50,37 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 			t.Errorf("pqAlgorithmName(%s) = %q, %v; want %q", oid, got, ok, name)
 		}
 	}
+	// The stateful hash-based schemes of RFC 9708 and RFC 9802 name their
+	// certificates' key algorithm the same one voice the other rows use.
+	for oid, name := range map[string]string{
+		"1.2.840.113549.1.9.16.3.17": "HSS-LMS",
+		"1.3.6.1.5.5.7.6.34":         "XMSS",
+		"1.3.6.1.5.5.7.6.35":         "XMSSMT",
+	} {
+		got, ok := pqAlgorithmName(oid)
+		if !ok || got != name {
+			t.Errorf("pqAlgorithmName(%s) = %q, %v; want %q", oid, got, ok, name)
+		}
+	}
 	// Every entry identifies an algorithm; the pure sets carry the fields
-	// cdxgen's invariant checker asserts.
+	// cdxgen's invariant checker asserts. The stateful hash-based schemes
+	// (HSS-LMS, XMSS, XMSSMT) carry no parameter set of their own: their
+	// OID names the scheme and the signature names the set, so they list
+	// the SP 800-208 approved sets instead, and SP 800-208 assigns no NIST
+	// category to these schemes at all, so neither the rows nor their sets
+	// carry a level.
 	for oid, entry := range table {
 		if entry.OID != oid || entry.Name == "" {
 			t.Errorf("entry %s has no OID or no name: %#v", oid, entry)
 		}
 		switch entry.Kind {
 		case "pq":
-			// The stateful hash-based schemes (HSS-LMS, XMSS, XMSSMT)
-			// carry no parameter set: their OID names the scheme and the
-			// signature names the set. They list the SP 800-208 approved
-			// sets instead, so the report keeps the row-level category.
 			if len(entry.ParameterSets) > 0 {
-				if entry.NISTQuantumSecurityLevel == 0 {
-					t.Errorf("pq scheme entry %s (%s) has no level", oid, entry.Name)
+				if entry.NISTQuantumSecurityLevel != 0 {
+					t.Errorf("pq scheme entry %s (%s) states a level, which SP 800-208 assigns to no stateful scheme", oid, entry.Name)
+				}
+				if entry.Family == "" || entry.Primitive == "" {
+					t.Errorf("pq scheme entry %s (%s) misses family or primitive", oid, entry.Name)
 				}
 				continue
 			}
@@ -82,6 +98,33 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 		default:
 			t.Errorf("entry %s has unknown kind %q", oid, entry.Kind)
 		}
+	}
+	// The stateful sets carry the facts SP 800-208 states and no category:
+	// the hash function, the output size, the tree height (and layers), the
+	// LM-OTS Winternitz parameter, and the security strength in bits
+	// sections 1 and 3 target.
+	hss := table["1.2.840.113549.1.9.16.3.17"]
+	if len(hss.ParameterSets) != 36 {
+		t.Errorf("the HSS-LMS row lists %d sets, expected the 20 LMS and 16 LM-OTS sets of SP 800-208", len(hss.ParameterSets))
+	}
+	lmsSet := hss.ParameterSets["LMS_SHA256_M32_H10"]
+	if lmsSet.HashFunction != "SHA-256" || lmsSet.OutputBytes != 32 || lmsSet.TreeHeight != 10 || lmsSet.SecurityStrengthBits != 256 {
+		t.Errorf("LMS_SHA256_M32_H10 = %#v, want the SP 800-208 facts", lmsSet)
+	}
+	if lmsSet.NISTQuantumSecurityLevel != 0 {
+		t.Errorf("LMS_SHA256_M32_H10 states a NIST category, which SP 800-208 does not assign")
+	}
+	lmOtsSet := hss.ParameterSets["LMOTS_SHA256_N32_W8"]
+	if lmOtsSet.WinternitzParameter != 8 || lmOtsSet.SecurityStrengthBits != 256 {
+		t.Errorf("LMOTS_SHA256_N32_W8 = %#v, want the SP 800-208 facts", lmOtsSet)
+	}
+	xmssSet := table["1.3.6.1.5.5.7.6.34"].ParameterSets["XMSS-SHA2_10_256"]
+	if xmssSet.TreeHeight != 10 || xmssSet.SecurityStrengthBits != 256 {
+		t.Errorf("XMSS-SHA2_10_256 = %#v, want the SP 800-208 facts", xmssSet)
+	}
+	xmssmtSet := table["1.3.6.1.5.5.7.6.35"].ParameterSets["XMSSMT-SHA2_20/2_256"]
+	if xmssmtSet.TreeLayers != 2 || xmssmtSet.SecurityStrengthBits != 256 {
+		t.Errorf("XMSSMT-SHA2_20/2_256 = %#v, want the SP 800-208 facts", xmssmtSet)
 	}
 }
 
