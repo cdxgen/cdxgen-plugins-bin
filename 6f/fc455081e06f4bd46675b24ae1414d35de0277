@@ -1,0 +1,25 @@
+thirdparty/trustinspector/pqtable/checksums.sha256
+  s_3d6c949e7e1791::t_54c692b760afe8 1
+thirdparty/trustinspector/pqtable/crypto-pq-algorithms.json
+  s_3d6c949e7e1791::t_b87257c5b85fc3 3,427-428,435-436,443-444,451-452,459-460,467-468,475-476,483-484,491-492,499-500,507-508,515-516,523-524,531-532,539-540,547-548,555-556,563-564
+thirdparty/cdxrs/schemas/cryptography-defs.schema.json
+  s_3d6c949e7e1791::t_6b35e73db8223b 4,74-75,251,253,263,266-267,275,278,283-286,289,298,320-323,326-328,335,341-343
+thirdparty/cdxrs/schemas/checksums.sha256
+  s_3d6c949e7e1791::t_6b35e73db8223b 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ffc455081e06f4bd46675b24ae1414d35de0277",
+  "prompts": {},
+  "sessions": {
+    "s_3d6c949e7e1791": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_9bf120d6-7ec5-4c91-8388-7b0a82274d7e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
