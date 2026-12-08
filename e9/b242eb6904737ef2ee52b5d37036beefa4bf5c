@@ -1,0 +1,22 @@
+thirdparty/trustinspector/pqtable_test.go
+  s_3d6c949e7e1791::t_c6d72cbca4e09f 61-70
+  s_3d6c949e7e1791::t_a9a7cc12a38d4c 32-33
+thirdparty/trustinspector/pqtable.go
+  s_3d6c949e7e1791::t_113811c6ddc8f9 36-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e9b242eb6904737ef2ee52b5d37036beefa4bf5c",
+  "prompts": {},
+  "sessions": {
+    "s_3d6c949e7e1791": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_9bf120d6-7ec5-4c91-8388-7b0a82274d7e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
