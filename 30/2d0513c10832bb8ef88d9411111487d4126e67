@@ -1,0 +1,26 @@
+thirdparty/trustinspector/lenient_test.go
+  s_2861ef022ef144::t_f97a5c355cb981 14
+  s_2861ef022ef144::t_357d8361438eb8 317
+  s_2861ef022ef144::t_48c0025bbe7e50 314-316
+  s_2861ef022ef144::t_690c8adc92a313 318-320
+  s_2861ef022ef144::t_11c79d51271e2b 216-313,321-324
+thirdparty/trustinspector/lenient.go
+  s_2861ef022ef144::t_c3d1f513121e36 311-314,320-321
+  s_2861ef022ef144::t_aea31b199dbe10 341-345,354-355,364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "302d0513c10832bb8ef88d9411111487d4126e67",
+  "prompts": {},
+  "sessions": {
+    "s_2861ef022ef144": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a7a0cd0f-a78f-407b-8a6e-e67f6297da6c",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
