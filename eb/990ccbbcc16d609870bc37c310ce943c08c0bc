@@ -1,0 +1,21 @@
+thirdparty/trustinspector/lenient.go
+  s_ae8a472151ba68::t_dcb0f5917086cb 12,312-315,321-322,342-346,355-356,365,378-384,390-391,398-408,411-412
+thirdparty/trustinspector/lenient_test.go
+  s_ae8a472151ba68::t_059c60dd70102f 14,216-430
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb990ccbbcc16d609870bc37c310ce943c08c0bc",
+  "prompts": {},
+  "sessions": {
+    "s_ae8a472151ba68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_093dccfd-a6ac-4853-aa69-59f35294e6ee",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
