@@ -1,5 +1,6 @@
 thirdparty/trustinspector/main.go
   s_ae8a472151ba68::t_2ae1f6d67d3775 546-556,558-593
+  s_45af6de40caf60::t_84aa157c7efddf 550-552,558
 thirdparty/trustinspector/main_test.go
   s_ae8a472151ba68::t_2be993e6f7adf8 401-517
 thirdparty/trustinspector/rootfs.go
@@ -11,6 +12,14 @@ thirdparty/trustinspector/rootfs.go
   "base_commit_sha": "317a1d755363b82a04c85fc0b666b06c4e5fbb21",
   "prompts": {},
   "sessions": {
+    "s_45af6de40caf60": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_8",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
     "s_ae8a472151ba68": {
       "agent_id": {
         "tool": "opencode",
