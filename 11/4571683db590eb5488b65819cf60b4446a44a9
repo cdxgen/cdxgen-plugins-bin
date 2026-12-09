@@ -1,0 +1,24 @@
+thirdparty/trustinspector/lenient_test.go
+  s_2861ef022ef144::t_d5eddcefb94146 266-270
+  s_2861ef022ef144::t_a4cdc910b465a2 218-222
+thirdparty/trustinspector/certs_test.go
+  s_2861ef022ef144::t_3b9e964e3efc06 611-613
+thirdparty/trustinspector/main_test.go
+  s_2861ef022ef144::t_e42072872055bc 431-432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "114571683db590eb5488b65819cf60b4446a44a9",
+  "prompts": {},
+  "sessions": {
+    "s_2861ef022ef144": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a7a0cd0f-a78f-407b-8a6e-e67f6297da6c",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
