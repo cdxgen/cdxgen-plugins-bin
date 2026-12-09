@@ -82,17 +82,17 @@ cp "$P/neg.crt" "$OUT/demo-negative-serial.crt"
 # crypto/x509 refuses the secp256k1 key, so the strict fields fall to the
 # lenient reader. The self-signed commands are the issue's own.
 $OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:secp256k1 -out "$P/k1.key" 2>/dev/null
-$OPENSSL req -new -x509 -key "$P/k1.key" -subj /CN=lab -days 365 \
+$OPENSSL req -new -x509 -key "$P/k1.key" -subj /CN=lab -days 7305 \
   -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning \
   -out "$OUT/demo-secp256k1.crt" 2>/dev/null
 $OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$P/k2.key" 2>/dev/null
-$OPENSSL req -new -x509 -key "$P/k2.key" -subj /CN=lab2 -days 365 \
+$OPENSSL req -new -x509 -key "$P/k2.key" -subj /CN=lab2 -days 7305 \
   -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning \
   -out "$OUT/demo-prime256v1.crt" 2>/dev/null
 # A P-256 certificate whose only key usage is keyAgreement: the key is an
 # ECDH key, not a signing key.
 $OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$P/k3.key" 2>/dev/null
-$OPENSSL req -new -x509 -key "$P/k3.key" -subj /CN=ka -days 365 \
+$OPENSSL req -new -x509 -key "$P/k3.key" -subj /CN=ka -days 7305 \
   -addext keyUsage=critical,keyAgreement -addext extendedKeyUsage=serverAuth \
   -out "$OUT/demo-prime256v1-ka.crt" 2>/dev/null
 
