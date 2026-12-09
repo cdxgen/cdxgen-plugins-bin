@@ -569,6 +569,26 @@ func TestUnknownKeyAlgorithmNamedByOID(t *testing.T) {
 	}
 }
 
+// With no better name, publicKeyType reports the dotted OID it was given or
+// an empty string, never UnknownPublicKeyAlgorithm's String() of "0".
+func TestPublicKeyTypeNeverReturnsZero(t *testing.T) {
+	if got := publicKeyType(x509.UnknownPublicKeyAlgorithm, "1.2.3.4"); got != "1.2.3.4" {
+		t.Errorf("unknown algorithm with a dotted OID = %q, want 1.2.3.4", got)
+	}
+	if got := publicKeyType(x509.UnknownPublicKeyAlgorithm, ""); got != "" {
+		t.Errorf("unknown algorithm with no name = %q, want an empty string", got)
+	}
+	for algo, want := range map[x509.PublicKeyAlgorithm]string{
+		x509.RSA:     "RSA",
+		x509.ECDSA:   "ECDSA",
+		x509.Ed25519: "Ed25519",
+	} {
+		if got := publicKeyType(algo, ""); got != want {
+			t.Errorf("publicKeyType(%v) = %q, want %q", algo, got, want)
+		}
+	}
+}
+
 // growLength increments the length of the SEQUENCE whose header starts at
 // offset, in short or long length form.
 func growLength(der []byte, offset int) {

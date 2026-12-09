@@ -680,7 +680,9 @@ func publicKeyAlgorithm(algo packet.PublicKeyAlgorithm) string {
 // the OIDs it parses: a certificate whose key algorithm is post-quantum or a
 // composite (RFC 10073) parses with UnknownPublicKeyAlgorithm, whose
 // String() is "0". The key name the SPKI walk and the PQ table gave names
-// the algorithm instead.
+// the algorithm instead; that name is the dotted OID when the walk knew no
+// better, and an empty string when even the OID could not be read, so the
+// literal "0" never reaches the report.
 func publicKeyType(algo x509.PublicKeyAlgorithm, keyName string) string {
 	switch algo {
 	case x509.RSA:
@@ -692,10 +694,7 @@ func publicKeyType(algo x509.PublicKeyAlgorithm, keyName string) string {
 	case x509.Ed25519:
 		return "Ed25519"
 	case x509.UnknownPublicKeyAlgorithm:
-		if keyName != "" {
-			return keyName
-		}
-		return algo.String()
+		return keyName
 	default:
 		return algo.String()
 	}
