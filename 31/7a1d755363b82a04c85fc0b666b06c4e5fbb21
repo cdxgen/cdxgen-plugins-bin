@@ -1,0 +1,23 @@
+thirdparty/trustinspector/main.go
+  s_ae8a472151ba68::t_2ae1f6d67d3775 546-556,558-593
+thirdparty/trustinspector/main_test.go
+  s_ae8a472151ba68::t_2be993e6f7adf8 401-517
+thirdparty/trustinspector/rootfs.go
+  s_ae8a472151ba68::t_9fd6e6cd535ca4 47-49,51-54,57-66,71-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "317a1d755363b82a04c85fc0b666b06c4e5fbb21",
+  "prompts": {},
+  "sessions": {
+    "s_ae8a472151ba68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_093dccfd-a6ac-4853-aa69-59f35294e6ee",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
