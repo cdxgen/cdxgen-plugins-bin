@@ -481,3 +481,184 @@ func TestUnknownAlgorithmsNamedByOID(t *testing.T) {
 		t.Errorf("unknown algorithms = key %s sig %s selfSigned %v/%v role %s", m.KeyName, m.SignatureAlgorithm, *m.SelfSigned, m.SelfSignedUnverified, m.Role)
 	}
 }
+
+// The secp256k1 certificate of issue cdxgen/cdxgen#5016: crypto/x509 refuses
+// the key, and the lenient reader must still report the key usage and the
+// extended key usage from the raw extensions, with the same names the strict
+// path reports for the P-256 twin. The P-256 certificate whose only key
+// usage is keyAgreement pins the agreement-only reading.
+func TestSecp256k1KeyUsageReadLenient(t *testing.T) {
+	for name, want := range map[string]struct {
+		keyUsage    []string
+		extKeyUsage []string
+	}{
+		"demo-secp256k1.crt":     {[]string{"digitalSignature"}, []string{"codeSigning"}},
+		"demo-prime256v1.crt":    {[]string{"digitalSignature"}, []string{"codeSigning"}},
+		"demo-prime256v1-ka.crt": {[]string{"keyAgreement"}, []string{"serverAuth"}},
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", "generated", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := parseFileMaterials(data, name, "generic", nil)
+		if len(entries) != 1 {
+			t.Fatalf("%s: expected one entry, got %d", name, len(entries))
+		}
+		material := entries[0].material
+		if !slices.Equal(material.KeyUsage, want.keyUsage) {
+			t.Errorf("%s: keyUsage = %v, want %v", name, material.KeyUsage, want.keyUsage)
+		}
+		if !slices.Equal(material.ExtKeyUsage, want.extKeyUsage) {
+			t.Errorf("%s: extKeyUsage = %v, want %v", name, material.ExtKeyUsage, want.extKeyUsage)
+		}
+	}
+}
+
+// A certificate whose key OID the PQ table names but Go's crypto/x509 does
+// not (a composite of RFC 10073, or an ML-KEM key) parses with
+// UnknownPublicKeyAlgorithm, whose String() is "0". The report must name the
+// algorithm the key OID names, never "0" (issue cdxgen/cdxgen#4983). The
+// id-ecPublicKey OID is patched to the composite OID; the composite OID is
+// one content byte longer, so the enclosing lengths grow by one.
+func TestUnknownKeyAlgorithmNamedByOID(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(11),
+		Subject:      pkix.Name{CommonName: "composite-key"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAlg := []byte{0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01}
+	newAlg := []byte{0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x28}
+	i := bytes.Index(der, oldAlg)
+	if i < 0 {
+		t.Fatal("id-ecPublicKey OID not found in the generated certificate")
+	}
+	patched := make([]byte, 0, len(der)+1)
+	patched = append(patched, der[:i]...)
+	patched = append(patched, newAlg...)
+	patched = append(patched, der[i+len(oldAlg):]...)
+	// The AlgorithmIdentifier SEQUENCE (whose length byte grows by one,
+	// whatever parameters it carries) and the SubjectPublicKeyInfo SEQUENCE
+	// around the OID, then the tbsCertificate and the certificate itself.
+	patched[i-1]++
+	// The SPKI SEQUENCE header sits right before the algorithm SEQUENCE, in
+	// short length form (a P-256 SPKI is well under 128 bytes).
+	if patched[i-4] != 0x30 {
+		t.Fatalf("expected the SPKI SEQUENCE header at %d, got %#x", i-4, patched[i-4])
+	}
+	patched[i-3]++
+	// The certificate and the tbsCertificate around it, in whatever length
+	// form each header uses.
+	growLength(patched, 0)
+	growLength(patched, 4)
+	cert, err := x509.ParseCertificate(patched)
+	if err != nil {
+		t.Fatalf("the patched certificate should parse: %v", err)
+	}
+	m := buildCertificateFields(cert)
+	if m.Algorithm != "MLDSA44-ECDSA-P256-SHA256" || m.KeyName != "MLDSA44-ECDSA-P256-SHA256" {
+		t.Errorf("algorithm = %q, keyName = %q, want the PQ table name of the composite OID", m.Algorithm, m.KeyName)
+	}
+}
+
+// With no better name, publicKeyType reports the dotted OID it was given or
+// an empty string, never UnknownPublicKeyAlgorithm's String() of "0".
+func TestPublicKeyTypeNeverReturnsZero(t *testing.T) {
+	if got := publicKeyType(x509.UnknownPublicKeyAlgorithm, "1.2.3.4"); got != "1.2.3.4" {
+		t.Errorf("unknown algorithm with a dotted OID = %q, want 1.2.3.4", got)
+	}
+	if got := publicKeyType(x509.UnknownPublicKeyAlgorithm, ""); got != "" {
+		t.Errorf("unknown algorithm with no name = %q, want an empty string", got)
+	}
+	for algo, want := range map[x509.PublicKeyAlgorithm]string{
+		x509.RSA:     "RSA",
+		x509.ECDSA:   "ECDSA",
+		x509.Ed25519: "Ed25519",
+	} {
+		if got := publicKeyType(algo, ""); got != want {
+			t.Errorf("publicKeyType(%v) = %q, want %q", algo, got, want)
+		}
+	}
+}
+
+// growLength increments the length of the SEQUENCE whose header starts at
+// offset, in short or long length form.
+func growLength(der []byte, offset int) {
+	switch der[offset+1] {
+	case 0x82:
+		length := int(der[offset+2])<<8 | int(der[offset+3])
+		length++
+		der[offset+2] = byte(length >> 8)
+		der[offset+3] = byte(length)
+	case 0x81:
+		der[offset+2]++
+	default:
+		der[offset+1]++
+	}
+}
+
+// One name table serves both extended key usage readers, so one certificate
+// carrying every purpose crypto/x509 knows gets the same names from the
+// strict reader (extKeyUsageNames, over the parsed purposes) and from the
+// lenient one (the walk, over the raw purpose OIDs). The table's OIDs are
+// the ones the toolchain's crypto/x509 assigns those purposes (x509.go of
+// go1.27.4, the oidExtKeyUsage* block), which this round trip pins.
+func TestExtKeyUsageNamesAgreeBetweenReaders(t *testing.T) {
+	purposes := []x509.ExtKeyUsage{
+		x509.ExtKeyUsageAny,
+		x509.ExtKeyUsageServerAuth,
+		x509.ExtKeyUsageClientAuth,
+		x509.ExtKeyUsageCodeSigning,
+		x509.ExtKeyUsageEmailProtection,
+		x509.ExtKeyUsageIPSECEndSystem,
+		x509.ExtKeyUsageIPSECTunnel,
+		x509.ExtKeyUsageIPSECUser,
+		x509.ExtKeyUsageTimeStamping,
+		x509.ExtKeyUsageOCSPSigning,
+		x509.ExtKeyUsageMicrosoftServerGatedCrypto,
+		x509.ExtKeyUsageNetscapeServerGatedCrypto,
+		x509.ExtKeyUsageMicrosoftCommercialCodeSigning,
+		x509.ExtKeyUsageMicrosoftKernelCodeSigning,
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "eku-probe"},
+		NotBefore:    time.Unix(1700000000, 0),
+		NotAfter:     time.Unix(1900000000, 0),
+		ExtKeyUsage:  purposes,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	strict := extKeyUsageNames(parsed)
+	walked, _, err := walkCertificate(der)
+	if err != nil {
+		t.Fatalf("walk refused the certificate: %v", err)
+	}
+	lenient := walked.extKeyUsage()
+	if !slices.Equal(strict, lenient) {
+		t.Fatalf("strict names %v and lenient names %v disagree", strict, lenient)
+	}
+	for _, name := range []string{"msSGC", "nsSGC"} {
+		if !slices.Contains(strict, name) {
+			t.Errorf("strict names do not carry %s: %v", name, strict)
+		}
+	}
+}

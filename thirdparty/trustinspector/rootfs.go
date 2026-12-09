@@ -44,34 +44,44 @@ type scanOptions struct {
 	ExtraDirs []string
 }
 
-// candidateDir is one scanned location (relative to the root) and the
-// sourceType its findings carry.
+// candidateDir is one scanned location (relative to the root), the
+// sourceType its findings carry, and the trustDomain a material found in it
+// reports; rows of no trust domain leave it empty.
 type candidateDir struct {
-	rel        string
-	isFile     bool // the candidate is a single file, not a directory
-	sourceType string
+	rel         string
+	isFile      bool // the candidate is a single file, not a directory
+	sourceType  string
+	trustDomain string
 }
 
-// candidateDirs is the coverage table. sourceTypes follow PLAN section 4.1;
-// repository-keyring entries keep their report-1 sourceType.
+// candidateDirs is the coverage table. Rows are read in cdxgen's order: the
+// ca-store rows, then the repository-keyring rows, then the ca-blocklist
+// rows, so a path that lies in rows of two domains answers for the CA store
+// (deriveTrustDomain takes the first row that holds the path, and
+// systemTrustDomainForPath in cdxgen's lib/inventory/rootfsCerts.js reads
+// its table the same way). sourceTypes follow PLAN section 4.1;
+// repository-keyring entries keep their report-1 sourceType. The
+// trustDomain of a row is the one deriveTrustDomain reports for every path
+// inside the location, so the report's trust domains are the rows of this
+// table and nothing else.
 func candidateDirs() []candidateDir {
 	dirs := []candidateDir{
-		{rel: filepath.Join("etc", "apt", "trusted.gpg.d"), sourceType: "repository-keyring"},
-		{rel: filepath.Join("usr", "share", "keyrings"), sourceType: "repository-keyring"},
-		{rel: filepath.Join("etc", "pki", "rpm-gpg"), sourceType: "repository-keyring"},
-		{rel: filepath.Join("usr", "share", "distribution-gpg-keys"), sourceType: "repository-keyring"},
-		{rel: filepath.Join("etc", "apk", "keys"), sourceType: "repository-keyring"},
 		// ca-store: report-1's list plus the RHEL/Fedora and var/lib
 		// locations (update-ca-trust(8), update-ca-certificates(8)).
-		{rel: filepath.Join("etc", "ssl", "certs"), sourceType: "ca-store"},
-		{rel: filepath.Join("etc", "ssl", "cert.pem"), isFile: true, sourceType: "ca-store"},
-		{rel: filepath.Join("usr", "local", "share", "ca-certificates"), sourceType: "ca-store"},
-		{rel: filepath.Join("usr", "share", "ca-certificates"), sourceType: "ca-store"},
-		{rel: filepath.Join("etc", "pki", "tls", "certs"), sourceType: "ca-store"},
-		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "anchors"), sourceType: "ca-store"},
-		{rel: filepath.Join("etc", "pki", "ca-trust", "extracted"), sourceType: "ca-store"},
-		{rel: filepath.Join("var", "lib", "ca-certificates"), sourceType: "ca-store"},
-		{rel: filepath.Join("usr", "share", "pki", "ca-trust-source", "anchors"), sourceType: "ca-store"},
+		{rel: filepath.Join("etc", "ssl", "certs"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("etc", "ssl", "cert.pem"), isFile: true, sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("usr", "local", "share", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("usr", "share", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("etc", "pki", "tls", "certs"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "anchors"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("etc", "pki", "ca-trust", "extracted"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("var", "lib", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("usr", "share", "pki", "ca-trust-source", "anchors"), sourceType: "ca-store", trustDomain: "ca-store"},
+		{rel: filepath.Join("etc", "apt", "trusted.gpg.d"), sourceType: "repository-keyring", trustDomain: "apt"},
+		{rel: filepath.Join("usr", "share", "keyrings"), sourceType: "repository-keyring", trustDomain: "apt"},
+		{rel: filepath.Join("etc", "pki", "rpm-gpg"), sourceType: "repository-keyring", trustDomain: "rpm"},
+		{rel: filepath.Join("usr", "share", "distribution-gpg-keys"), sourceType: "repository-keyring", trustDomain: "rpm"},
+		{rel: filepath.Join("etc", "apk", "keys"), sourceType: "repository-keyring", trustDomain: "apk"},
 		// ca-blocklist: p11-kit block and blacklist anchors. Debian ships
 		// "blacklist"; Fedora ships "blocklist".
 		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "blocklist"), sourceType: "ca-blocklist"},

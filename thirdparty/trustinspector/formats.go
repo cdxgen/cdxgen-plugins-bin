@@ -491,25 +491,14 @@ func dottedOID(content []byte) (string, bool) {
 	return strings.Join(parts, "."), true
 }
 
-// extKeyUsageOIDName maps id-kp OIDs (RFC 5280 section 4.2.1.12) to their
-// short names; anything else stays dotted.
+// extKeyUsageOIDName names a purpose OID through the extKeyUsageTable the
+// strict reader also uses (certs.go); an OID the table does not carry stays
+// dotted.
 func extKeyUsageOIDName(oid string) string {
-	names := map[string]string{
-		"2.5.29.37.0":            "any",
-		"1.3.6.1.5.5.7.3.1":      "serverAuth",
-		"1.3.6.1.5.5.7.3.2":      "clientAuth",
-		"1.3.6.1.5.5.7.3.3":      "codeSigning",
-		"1.3.6.1.5.5.7.3.4":      "emailProtection",
-		"1.3.6.1.5.5.7.3.8":      "timeStamping",
-		"1.3.6.1.5.5.7.3.9":      "ocspSigning",
-		"1.3.6.1.4.1.311.10.3.1": "microsoftCommercialCodeSigning",
-		"1.3.6.1.4.1.311.10.3.2": "microsoftKernelCodeSigning",
-		"1.3.6.1.5.5.8.2.2":      "ipsecEndSystem",
-		"1.3.6.1.5.5.8.2.3":      "ipsecTunnel",
-		"1.3.6.1.5.5.8.2.4":      "ipsecUser",
-	}
-	if name, ok := names[oid]; ok {
-		return name
+	for _, row := range extKeyUsageTable {
+		if row.oid == oid {
+			return row.name
+		}
 	}
 	return oid
 }

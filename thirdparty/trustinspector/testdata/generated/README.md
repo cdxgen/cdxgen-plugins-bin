@@ -11,6 +11,10 @@ Tool versions at generation time (recorded on 2026-10-20):
 - keytool: JDK keytool 26.0.2
 - trustinspector commit: 6f3b0533
 
+The three issue cdxgen/cdxgen#5016 certificates below were added on
+2026-12-08 with OpenSSL 4.1.0 and JDK keytool 27 at commit 64121d11; the
+rest of the PKI kept its 2026-10-20 generation.
+
 Contents:
 
 | File | What it is |
@@ -22,6 +26,9 @@ Contents:
 | demo-leaf.der | leaf in DER form |
 | demo-bundle.pem | PEM bundle: root + intermediate + leaf |
 | demo-negative-serial.crt | certificate with serial -42 (rejected by Go's parser) |
+| demo-secp256k1.crt | self-signed secp256k1 certificate with keyUsage and extendedKeyUsage (cdxgen/cdxgen#5016) |
+| demo-prime256v1.crt | the same certificate on P-256 |
+| demo-prime256v1-ka.crt | P-256 certificate whose only key usage is keyAgreement |
 | demo-trusted-reject.pem | CERTIFICATE then TRUSTED CERTIFICATE with `serverAuth` reject + alias |
 | demo-trusted-alias.pem | TRUSTED CERTIFICATE with alias only |
 | demo-bundle.p7b | PKCS#7 SignedData PEM with root + intermediate |

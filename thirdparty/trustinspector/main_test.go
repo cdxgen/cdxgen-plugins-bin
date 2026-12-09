@@ -398,3 +398,120 @@ func TestCLIArgumentChecks(t *testing.T) {
 		}
 	}
 }
+
+// deriveTrustDomain reads the ca-store trust domain from the ca-store rows of
+// the candidateDirs coverage table (rootfs.go), not from a list of substring
+// names: a path lies in a system CA store location when the row's relative
+// directory appears in the path as whole path elements, and an isFile row
+// matches when the path names the file. A project directory named
+// ca-certificates therefore stays generic.
+func TestDeriveTrustDomainSystemCALocations(t *testing.T) {
+	for path, want := range map[string]string{
+		"/etc/ssl/certs/ca-certificates.crt":                    "ca-store",
+		"etc/ssl/certs/ca.pem":                                  "ca-store",
+		"/tmp/x/rootfs/usr/share/ca-certificates/mozilla/a.crt": "ca-store",
+		"etc/ssl/cert.pem":                                      "ca-store",
+		"etc/ssl/certs/x.pem":                                   "ca-store",
+		"deploy/ca-certificates/ca.pem":                         "generic",
+		"ca-certificates/ca.pem":                                "generic",
+		"deploy/ca-certificates.crt":                            "generic",
+		"x/etc/pki/ca-trust-backup/a.pem":                       "generic",
+		// The isFile row matches only when the path names the file.
+		"etc/ssl/cert.pem/x": "generic",
+		"x/etc/ssl/cert.pem": "ca-store",
+		// The match compares the path as it is spelled.
+		"ETC/SSL/CERTS/a.pem": "generic",
+		"ETC/SSL/CERT.PEM":    "generic",
+	} {
+		t.Run(path, func(t *testing.T) {
+			if got := deriveTrustDomain(path); got != want {
+				t.Fatalf("deriveTrustDomain(%q) = %q, want %q", path, got, want)
+			}
+		})
+	}
+}
+
+// The apt, rpm and apk trust domains come from the repository-keyring rows
+// of the coverage table (rootfs.go) like the ca-store domain does: a path
+// lies in a keyring location when the row's relative directory appears in
+// the path as whole path elements, and a path outside the rows stays
+// generic whatever its directory is named. A project directory with any of
+// those names carries no domain.
+func TestDeriveTrustDomainKeyringLocations(t *testing.T) {
+	for path, want := range map[string]string{
+		"etc/apt/trusted.gpg.d/x.gpg":            "apt",
+		"/etc/apt/trusted.gpg.d/x.gpg":           "apt",
+		"/tmp/x/rootfs/usr/share/keyrings/a.gpg": "apt",
+		"etc/pki/rpm-gpg/k.pem":                  "rpm",
+		"/usr/share/distribution-gpg-keys/k.pem": "rpm",
+		"etc/apk/keys/a.pem":                     "apk",
+		"deploy/keyrings/ca.pem":                 "generic",
+		"keyrings/ca.pem":                        "generic",
+		"deploy/apt/k.pem":                       "generic",
+		"deploy/rpm-gpg/ca.pem":                  "generic",
+		"deploy/distribution-gpg-keys/ca.pem":    "generic",
+		"deploy/apk/keys/ca.pem":                 "generic",
+		"apt/ca.pem":                             "generic",
+		"rpm-gpg/ca.pem":                         "generic",
+	} {
+		t.Run(path, func(t *testing.T) {
+			if got := deriveTrustDomain(path); got != want {
+				t.Fatalf("deriveTrustDomain(%q) = %q, want %q", path, got, want)
+			}
+		})
+	}
+}
+
+// deriveTrustDomain agrees with the table cdxgen checks every named trust
+// domain against (systemTrustDomainForPath, lib/inventory/rootfsCerts.js):
+// one row per input of that comparison, with cdxgen's answer as the want, in
+// its order. A path that lies in rows of two domains answers for the CA
+// store, a backslash reads as a separator on every platform, and an
+// upper-case spelling or a near miss stays generic.
+func TestDeriveTrustDomainCdxgenTable(t *testing.T) {
+	for _, row := range []struct{ in, want string }{
+		{"etc/ssl/cert.pem", "ca-store"},
+		{"/etc/ssl/cert.pem", "ca-store"},
+		{"x/rootfs/etc/ssl/cert.pem", "ca-store"},
+		{"etc/ssl/cert.pem/x", "generic"},
+		{"etc/ssl/cert.pem/", "generic"},
+		{"xetc/ssl/cert.pem", "generic"},
+		{"etc/ssl/cert.pem.bak", "generic"},
+		{"ETC/SSL/CERTS/a.pem", "generic"},
+		{"ETC/SSL/CERT.PEM", "generic"},
+		{"C:\\x\\etc\\ssl\\cert.pem", "ca-store"},
+		{"etc/ssl/certs/ca.pem", "ca-store"},
+		{"etc/ssl/certs", "ca-store"},
+		{"deploy/ca-certificates/ca.pem", "generic"},
+		{"ca-certificates/ca.pem", "generic"},
+		{"deploy/etc/ssl/certs/a.pem", "ca-store"},
+		{"deploy/keyrings/a.pem", "generic"},
+		{"etc/apt/trusted.gpg.d/k.gpg", "apt"},
+		{"usr/share/keyrings/k.gpg", "apt"},
+		{"etc/pki/rpm-gpg/k.gpg", "rpm"},
+		{"usr/share/distribution-gpg-keys/k.gpg", "rpm"},
+		{"etc/apk/keys/a.pem", "apk"},
+		{"deploy/apk/keys/a.pem", "generic"},
+		{"/etc/apt/trusted.gpg.d/etc/apk/keys/a.pem", "apt"},
+		{"/etc/apk/keys/etc/apt/trusted.gpg.d/a.pem", "apt"},
+		{"etc/apk/keys/etc/ssl/certs/a.pem", "ca-store"},
+		{"etc/ssl/certs/etc/apk/keys/a.pem", "ca-store"},
+		{"etc/apt/trusted.gpg.d/usr/share/ca-certificates/a.pem", "ca-store"},
+		{"C:\\x\\etc\\ssl\\certs\\a.pem", "ca-store"},
+		{"x\\etc\\ssl\\cert.pem", "ca-store"},
+		{"deploy\\keyrings\\a.pem", "generic"},
+		{"etc\\ssl\\cert.pem\\x.pem", "generic"},
+		{"etc\\apt\\trusted.gpg.d\\k.gpg", "apt"},
+		{"etc/apk/keys\\etc/ssl/certs/a.pem", "ca-store"},
+		{"ETC\\SSL\\CERT.PEM", "generic"},
+		{"/etc/apk/keys/etc/ssl/certs/a.pem", "ca-store"},
+		{"etc/pki/ca-trust/source/blocklist/a.pem", "generic"},
+		{"etc/pki/rpm-gpg/etc/ssl/certs/a.pem", "ca-store"},
+	} {
+		t.Run(row.in, func(t *testing.T) {
+			if got := deriveTrustDomain(row.in); got != row.want {
+				t.Fatalf("deriveTrustDomain(%q) = %q, want %q", row.in, got, row.want)
+			}
+		})
+	}
+}

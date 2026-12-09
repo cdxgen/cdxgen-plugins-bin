@@ -543,19 +543,54 @@ func sha256SumHex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// deriveTrustDomain labels the trust domain a material's path belongs to:
+// the trustDomain of the first coverage-table row (rootfs.go) whose location
+// holds the path, with pathInLocation's whole-directory match for a
+// directory row and the file-name match for an isFile row, and generic when
+// no row does. Every backslash in the path reads as a separator on every
+// platform, so a Windows-spelled path matches the same rows as its
+// slash-spelled form. The rest of the spelling is compared as written, so an
+// upper-case spelling of a row reads generic. A path outside the rows never
+// carries a domain, whatever its directory is named, so a project directory
+// named keyrings, apt, rpm-gpg, distribution-gpg-keys, apk/keys or
+// ca-certificates stays generic.
 func deriveTrustDomain(path string) string {
-	lowerPath := strings.ToLower(filepath.ToSlash(path))
-	switch {
-	case strings.Contains(lowerPath, "/apt/") || strings.Contains(lowerPath, "/keyrings/"):
-		return "apt"
-	case strings.Contains(lowerPath, "/rpm-gpg/") || strings.Contains(lowerPath, "/distribution-gpg-keys/"):
-		return "rpm"
-	case strings.Contains(lowerPath, "/apk/keys/"):
-		return "apk"
-	case strings.Contains(lowerPath, "/ssl/certs/") || strings.Contains(lowerPath, "/ca-certificates/") || strings.Contains(lowerPath, "/ca-trust/"):
-		return "ca-store"
-	default:
-		return "generic"
+	slashPath := strings.ReplaceAll(path, "\\", "/")
+	for _, candidate := range candidateDirs() {
+		if candidate.trustDomain == "" {
+			continue
+		}
+		if pathInLocation(slashPath, filepath.ToSlash(candidate.rel), candidate.isFile) {
+			return candidate.trustDomain
+		}
+	}
+	return "generic"
+}
+
+// pathInLocation reports whether a path lies inside location: with separators
+// normalised to /, location appears in the path as whole path elements,
+// preceded by the start of the path or a slash and followed by a slash or the
+// end of the path, compared as the path is spelled. For a directory row that
+// places the path inside the directory; for an isFile row the match must end
+// the path, so the path names the file. etc/ssl/certs therefore matches
+// /etc/ssl/certs/ca-certificates.crt and etc/ssl/cert.pem names the isFile
+// row, while etc/ssl/cert.pem/x and x/etc/pki/ca-trust-backup/a.pem do not
+// match.
+func pathInLocation(path, location string, isFile bool) bool {
+	if location == "" || len(path) < len(location) {
+		return false
+	}
+	for from := 0; ; {
+		offset := strings.Index(path[from:], location)
+		if offset < 0 {
+			return false
+		}
+		from += offset
+		after := from + len(location)
+		if (from == 0 || path[from-1] == '/') && (after == len(path) || (!isFile && path[after] == '/')) {
+			return true
+		}
+		from++
 	}
 }
 
@@ -676,7 +711,14 @@ func publicKeyAlgorithm(algo packet.PublicKeyAlgorithm) string {
 	}
 }
 
-func publicKeyType(algo x509.PublicKeyAlgorithm) string {
+// publicKeyType names the key's algorithm for the report. Go's table lags
+// the OIDs it parses: a certificate whose key algorithm is post-quantum or a
+// composite (RFC 10073) parses with UnknownPublicKeyAlgorithm, whose
+// String() is "0". The key name the SPKI walk and the PQ table gave names
+// the algorithm instead; that name is the dotted OID when the walk knew no
+// better, and an empty string when even the OID could not be read, so the
+// literal "0" never reaches the report.
+func publicKeyType(algo x509.PublicKeyAlgorithm, keyName string) string {
 	switch algo {
 	case x509.RSA:
 		return "RSA"
@@ -686,6 +728,8 @@ func publicKeyType(algo x509.PublicKeyAlgorithm) string {
 		return "ECDSA"
 	case x509.Ed25519:
 		return "Ed25519"
+	case x509.UnknownPublicKeyAlgorithm:
+		return keyName
 	default:
 		return algo.String()
 	}

@@ -233,7 +233,7 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 		node:                   nodeOfCert(cert),
 		Kind:                   "certificate",
 		Name:                   cert.Subject.CommonName,
-		Algorithm:              publicKeyType(cert.PublicKeyAlgorithm),
+		Algorithm:              publicKeyType(cert.PublicKeyAlgorithm, keyName),
 		KeyStrength:            certificateKeyStrength(cert),
 		CreatedAt:              cert.NotBefore.UTC().Format(time.RFC3339),
 		ExpiresAt:              cert.NotAfter.UTC().Format(time.RFC3339),
@@ -383,29 +383,46 @@ func keyUsageNames(ku x509.KeyUsage) []string {
 	return names
 }
 
-// extKeyUsageNames uses the RFC 5280 section 4.2.1.12 short names for the
-// recognized purposes and dotted OIDs for x509.UnknownExtKeyUsage entries.
+// extKeyUsageTable is the one list of extended key usage purposes both the
+// strict and the lenient readers take their names from: each row carries the
+// purpose crypto/x509 parses, the dotted OID the toolchain's crypto/x509
+// assigns that purpose (read from x509.go of go1.27.4 under
+// $(go env GOROOT)/src/crypto/x509/, the oidExtKeyUsage* block) and the short
+// name the report shows. extKeyUsageNames maps parsed purposes through it and
+// extKeyUsageOIDName maps raw purpose OIDs through it, so both readers name
+// one purpose the same way.
+var extKeyUsageTable = []struct {
+	purpose x509.ExtKeyUsage
+	oid     string
+	name    string
+}{
+	{x509.ExtKeyUsageAny, "2.5.29.37.0", "any"},
+	{x509.ExtKeyUsageServerAuth, "1.3.6.1.5.5.7.3.1", "serverAuth"},
+	{x509.ExtKeyUsageClientAuth, "1.3.6.1.5.5.7.3.2", "clientAuth"},
+	{x509.ExtKeyUsageCodeSigning, "1.3.6.1.5.5.7.3.3", "codeSigning"},
+	{x509.ExtKeyUsageEmailProtection, "1.3.6.1.5.5.7.3.4", "emailProtection"},
+	{x509.ExtKeyUsageIPSECEndSystem, "1.3.6.1.5.5.7.3.5", "ipsecEndSystem"},
+	{x509.ExtKeyUsageIPSECTunnel, "1.3.6.1.5.5.7.3.6", "ipsecTunnel"},
+	{x509.ExtKeyUsageIPSECUser, "1.3.6.1.5.5.7.3.7", "ipsecUser"},
+	{x509.ExtKeyUsageTimeStamping, "1.3.6.1.5.5.7.3.8", "timeStamping"},
+	{x509.ExtKeyUsageOCSPSigning, "1.3.6.1.5.5.7.3.9", "ocspSigning"},
+	{x509.ExtKeyUsageMicrosoftServerGatedCrypto, "1.3.6.1.4.1.311.10.3.3", "msSGC"},
+	{x509.ExtKeyUsageNetscapeServerGatedCrypto, "2.16.840.1.113730.4.1", "nsSGC"},
+	{x509.ExtKeyUsageMicrosoftCommercialCodeSigning, "1.3.6.1.4.1.311.2.1.22", "microsoftCommercialCodeSigning"},
+	{x509.ExtKeyUsageMicrosoftKernelCodeSigning, "1.3.6.1.4.1.311.61.1.1", "microsoftKernelCodeSigning"},
+}
+
+// extKeyUsageNames uses the RFC 5280 section 4.2.1.12 short names of the
+// extKeyUsageTable for the recognized purposes and dotted OIDs for
+// x509.UnknownExtKeyUsage entries.
 func extKeyUsageNames(cert *x509.Certificate) []string {
-	names := map[x509.ExtKeyUsage]string{
-		x509.ExtKeyUsageAny:                            "any",
-		x509.ExtKeyUsageServerAuth:                     "serverAuth",
-		x509.ExtKeyUsageClientAuth:                     "clientAuth",
-		x509.ExtKeyUsageCodeSigning:                    "codeSigning",
-		x509.ExtKeyUsageEmailProtection:                "emailProtection",
-		x509.ExtKeyUsageIPSECEndSystem:                 "ipsecEndSystem",
-		x509.ExtKeyUsageIPSECTunnel:                    "ipsecTunnel",
-		x509.ExtKeyUsageIPSECUser:                      "ipsecUser",
-		x509.ExtKeyUsageTimeStamping:                   "timeStamping",
-		x509.ExtKeyUsageOCSPSigning:                    "ocspSigning",
-		x509.ExtKeyUsageMicrosoftServerGatedCrypto:     "msSGC",
-		x509.ExtKeyUsageNetscapeServerGatedCrypto:      "nsSGC",
-		x509.ExtKeyUsageMicrosoftCommercialCodeSigning: "microsoftCommercialCodeSigning",
-		x509.ExtKeyUsageMicrosoftKernelCodeSigning:     "microsoftKernelCodeSigning",
-	}
 	var values []string
 	for _, eku := range cert.ExtKeyUsage {
-		if name, ok := names[eku]; ok {
-			values = append(values, name)
+		for _, row := range extKeyUsageTable {
+			if row.purpose == eku {
+				values = append(values, row.name)
+				break
+			}
 		}
 	}
 	for _, oid := range cert.UnknownExtKeyUsage {

@@ -33,6 +33,29 @@ type pqTableEntry struct {
 	NISTQuantumSecurityLevel int    `json:"nistQuantumSecurityLevel"`
 	Standard                 string `json:"standard"`
 	X509SpkiForbidden        bool   `json:"x509SpkiForbidden"`
+	// ParameterSets carries the sets the stateful hash-based schemes
+	// (HSS-LMS, XMSS, XMSSMT) list: their OID names the scheme and the
+	// signature names the set, so the row keeps every set SP 800-208
+	// approves, the LM-OTS sets included. SP 800-208 defines no NIST
+	// category for these schemes, so neither the rows nor the sets carry a
+	// level; the sets carry the facts the publication states instead.
+	ParameterSets map[string]pqParameterSet `json:"parameterSets"`
+}
+
+// pqParameterSet is one entry of a scheme row's parameterSets map: the
+// facts SP 800-208 states about a set. SecurityStrengthBits is the
+// strength in bits the publication targets for the set (sections 1 and 3:
+// the approved sets use 192- or 256-bit outputs and that length is the
+// targeted security strength), never a NIST category, which SP 800-208
+// assigns to no stateful scheme.
+type pqParameterSet struct {
+	HashFunction             string `json:"hashFunction,omitempty"`
+	OutputBytes              int    `json:"outputBytes,omitempty"`
+	TreeHeight               int    `json:"treeHeight,omitempty"`
+	TreeLayers               int    `json:"treeLayers,omitempty"`
+	WinternitzParameter      int    `json:"winternitzParameter,omitempty"`
+	SecurityStrengthBits     int    `json:"securityStrengthBits,omitempty"`
+	NISTQuantumSecurityLevel int    `json:"nistQuantumSecurityLevel,omitempty"`
 }
 
 var (

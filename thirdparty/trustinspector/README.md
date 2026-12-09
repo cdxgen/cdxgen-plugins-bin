@@ -366,8 +366,15 @@ guards the pair), so the Go side and the cdxgen side name a certificate
 key with one voice. Go 1.27 parses ML-DSA but neither SLH-DSA nor ML-KEM,
 so the names never come from `crypto/x509`. The table covers the pre-hash
 forms too (HashML-DSA, HashSLH-DSA, RFC 9881 and RFC 9909) and the
-composite ML-DSA registrations of RFC 10073. A key or signature algorithm
-with no known name is named by its dotted OID (pre-standard algorithms).
+composite ML-DSA registrations of RFC 10073, and the stateful hash-based
+schemes of RFC 9708 and RFC 9802 (HSS-LMS, XMSS, XMSSMT). A key or
+signature algorithm with no known name is named by its dotted OID
+(pre-standard algorithms).
+
+One history note for bisects: the commit that vendored the stateful rows
+(`6da74315`) copied the table before its test was widened, so that commit
+alone fails `pqtable_test.go` and the follow-up commit (`e9b242eb`) is
+what makes the pair consistent again.
 
 A certificate whose SPKI carries a HashML-DSA key form is reported with
 `parseIssues: ["hash-ml-dsa-key-in-certificate"]`, the fact RFC 9881

@@ -78,6 +78,24 @@ $OPENSSL req -new -x509 -newkey rsa:2048 -nodes -keyout "$P/neg.key" -out "$P/ne
   -days 30 -subj "/CN=Inspector Negative Serial" -set_serial -42 2>/dev/null
 cp "$P/neg.crt" "$OUT/demo-negative-serial.crt"
 
+# The secp256k1 curve and a P-256 twin (issue cdxgen/cdxgen#5016): Go's
+# crypto/x509 refuses the secp256k1 key, so the strict fields fall to the
+# lenient reader. The self-signed commands are the issue's own.
+$OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:secp256k1 -out "$P/k1.key" 2>/dev/null
+$OPENSSL req -new -x509 -key "$P/k1.key" -subj /CN=lab -days 7305 \
+  -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning \
+  -out "$OUT/demo-secp256k1.crt" 2>/dev/null
+$OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$P/k2.key" 2>/dev/null
+$OPENSSL req -new -x509 -key "$P/k2.key" -subj /CN=lab2 -days 7305 \
+  -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning \
+  -out "$OUT/demo-prime256v1.crt" 2>/dev/null
+# A P-256 certificate whose only key usage is keyAgreement: the key is an
+# ECDH key, not a signing key.
+$OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$P/k3.key" 2>/dev/null
+$OPENSSL req -new -x509 -key "$P/k3.key" -subj /CN=ka -days 7305 \
+  -addext keyUsage=critical,keyAgreement -addext extendedKeyUsage=serverAuth \
+  -out "$OUT/demo-prime256v1-ka.crt" 2>/dev/null
+
 # --- single certificates and the cross-signed twin -------------------------
 cp "$P/rootA.crt" "$OUT/demo-root.crt"
 cp "$P/intA.crt" "$OUT/demo-intermediate.crt"
@@ -138,6 +156,9 @@ Contents:
 | demo-leaf.der | leaf in DER form |
 | demo-bundle.pem | PEM bundle: root + intermediate + leaf |
 | demo-negative-serial.crt | certificate with serial -42 (rejected by Go's parser) |
+| demo-secp256k1.crt | self-signed secp256k1 certificate with keyUsage and extendedKeyUsage (cdxgen/cdxgen#5016) |
+| demo-prime256v1.crt | the same certificate on P-256 |
+| demo-prime256v1-ka.crt | P-256 certificate whose only key usage is keyAgreement |
 | demo-trusted-reject.pem | CERTIFICATE then TRUSTED CERTIFICATE with \`serverAuth\` reject + alias |
 | demo-trusted-alias.pem | TRUSTED CERTIFICATE with alias only |
 | demo-bundle.p7b | PKCS#7 SignedData PEM with root + intermediate |

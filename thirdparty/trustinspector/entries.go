@@ -398,6 +398,8 @@ func buildLenientFields(l *lenientCert) *trustMaterial {
 		KeyName:               l.key.name,
 		KeyBits:               l.key.bits,
 		KeyAlgorithmOid:       l.key.oid,
+		KeyUsage:              l.keyUsage(),
+		ExtKeyUsage:           l.extKeyUsage(),
 		RSAPublicExponent:     l.key.rsaPublicExponent(),
 		SubjectKeyId:          hex.EncodeToString(node.ski),
 		AuthorityKeyId:        hex.EncodeToString(node.aki),

@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -286,34 +287,141 @@ func (c *lenientCert) authorityKeyID() []byte {
 	return nil
 }
 
+const (
+	keyUsageOID    = "2.5.29.15"
+	extKeyUsageOID = "2.5.29.37"
+)
+
+// keyUsageBitNames lists the RFC 5280 section 4.2.1.3 KeyUsage bits in bit
+// order, the names and order keyUsageNames reports on the strict path.
+var keyUsageBitNames = []string{
+	"digitalSignature",
+	"contentCommitment",
+	"keyEncipherment",
+	"dataEncipherment",
+	"keyAgreement",
+	"keyCertSign",
+	"cRLSign",
+	"encipherOnly",
+	"decipherOnly",
+}
+
+// keyUsage reads the KeyUsage extension (RFC 5280 section 4.2.1.3): a BIT
+// STRING whose named bits are read in RFC order. The leading content octet
+// counts the unused bits of the last byte, so a bit at or past the declared
+// count is padding, not a use. The first element of extnValue is read the
+// way crypto/x509 reads it and whatever follows it is ignored. A constructed
+// BIT STRING, and one whose padding bits of the last octet are set, name no
+// use: crypto/x509 refuses the whole certificate for either ("invalid key
+// usage", ReadASN1BitString of the toolchain's vendored cryptobyte).
+func (c *lenientCert) keyUsage() []string {
+	ext := c.extension(keyUsageOID)
+	if ext == nil {
+		return nil
+	}
+	bitString, _, err := readTLV(ext.value)
+	if err != nil || bitString.constructed || !bitString.universal(tagBitString) {
+		return nil
+	}
+	if len(bitString.content) < 1 || int(bitString.content[0]) > 7 {
+		return nil
+	}
+	unused := int(bitString.content[0])
+	bits := bitString.content[1:]
+	if len(bits) > 0 && bits[len(bits)-1]&(0xff>>uint(8-unused)) != 0 {
+		return nil
+	}
+	totalBits := len(bits)*8 - unused
+	var values []string
+	for index, name := range keyUsageBitNames {
+		if index < totalBits && bits[index/8]&(0x80>>(index%8)) != 0 {
+			values = append(values, name)
+		}
+	}
+	return values
+}
+
+// extKeyUsage reads the ExtendedKeyUsage extension (RFC 5280 section
+// 4.2.1.12): a SEQUENCE of purpose OIDs, named the way the strict path names
+// them (extKeyUsageOIDName) and sorted as extKeyUsageNames sorts. The first
+// element of extnValue is read the way crypto/x509 reads it and whatever
+// follows it is ignored. A child that is not an OID, whose OID encoding is
+// damaged, or that carries a constructed tag (crypto/x509 refuses the whole
+// certificate for one, with "invalid extended key usages") is skipped on its
+// own: the cdxgen JavaScript reader filters the purpose list on the OID tag
+// the same way (lib/inventory/certificateParse.js), so one malformed child
+// does not hide the purposes that did parse.
+func (c *lenientCert) extKeyUsage() []string {
+	ext := c.extension(extKeyUsageOID)
+	if ext == nil {
+		return nil
+	}
+	sequence, _, err := readTLV(ext.value)
+	if err != nil || !sequence.universal(tagSequence) {
+		return nil
+	}
+	children, ok := sequenceChildren(sequence)
+	if !ok {
+		return nil
+	}
+	var values []string
+	for _, child := range children {
+		if child.constructed || !child.universal(tagOID) {
+			continue
+		}
+		oid, ok := dottedOID(child.content)
+		if !ok {
+			continue
+		}
+		values = append(values, extKeyUsageOIDName(oid))
+	}
+	return sortedCopy(values)
+}
+
 // basicConstraints reads BasicConstraints (RFC 5280 section 4.2.1.9). ok is
-// false when the extension is absent or does not parse.
+// false when the extension is absent or does not parse as that shape. The
+// first element of extnValue is read the way crypto/x509 reads it
+// (parseBasicConstraintsExtension in parser.go of the toolchain source) and
+// whatever follows it is ignored: a leading BOOLEAN sets isCA, a following
+// INTEGER sets pathLen, and the rest of the SEQUENCE is not read. A BOOLEAN
+// whose content is not one octet of 0x00 or 0xff, and an INTEGER that is
+// empty, not minimally encoded, negative, or past an int, refuse the
+// extension the way crypto/x509 refuses the certificate (ReadASN1Boolean,
+// checkASN1Integer and the unsigned integer read of the toolchain's vendored
+// cryptobyte).
 func (c *lenientCert) basicConstraints() (isCA bool, pathLen *int, ok bool) {
 	ext := c.extension("2.5.29.19")
 	if ext == nil {
 		return false, nil, false
 	}
-	sequence, rest, err := readTLV(ext.value)
-	if err != nil || len(rest) != 0 {
+	sequence, _, err := readTLV(ext.value)
+	if err != nil || !sequence.universal(tagSequence) {
 		return false, nil, false
 	}
 	children, isSequence := sequenceChildren(sequence)
 	if !isSequence {
 		return false, nil, false
 	}
-	for _, child := range children {
-		switch {
-		case child.universal(tagBoolean) && len(child.content) == 1:
-			isCA = child.content[0] != 0
-		case child.universal(tagInteger) && len(child.content) > 0 && len(child.content) <= 4:
-			value := int(bigIntFromContent(child.content).Int64())
-			if value < 0 {
-				return false, nil, false
-			}
-			pathLen = &value
-		default:
+	index := 0
+	if index < len(children) && children[index].universal(tagBoolean) {
+		content := children[index].content
+		if len(content) != 1 || content[0] != 0x00 && content[0] != 0xff {
 			return false, nil, false
 		}
+		isCA = content[0] == 0xff
+		index++
+	}
+	if index < len(children) && children[index].universal(tagInteger) {
+		content := children[index].content
+		if len(content) == 0 || len(content) >= 2 && (content[0] == 0x00 && content[1]&0x80 == 0 || content[0] == 0xff && content[1]&0x80 == 0x80) {
+			return false, nil, false
+		}
+		value := bigIntFromContent(content)
+		if value.Sign() < 0 || !value.IsInt64() || value.Int64() > math.MaxInt {
+			return false, nil, false
+		}
+		pathLenValue := int(value.Int64())
+		pathLen = &pathLenValue
 	}
 	return isCA, pathLen, true
 }
