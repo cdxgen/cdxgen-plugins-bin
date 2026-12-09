@@ -604,3 +604,61 @@ func growLength(der []byte, offset int) {
 		der[offset+1]++
 	}
 }
+
+// One name table serves both extended key usage readers, so one certificate
+// carrying every purpose crypto/x509 knows gets the same names from the
+// strict reader (extKeyUsageNames, over the parsed purposes) and from the
+// lenient one (the walk, over the raw purpose OIDs). The table's OIDs are
+// the ones the toolchain's crypto/x509 assigns those purposes (x509.go of
+// go1.27.4, the oidExtKeyUsage* block), which this round trip pins.
+func TestExtKeyUsageNamesAgreeBetweenReaders(t *testing.T) {
+	purposes := []x509.ExtKeyUsage{
+		x509.ExtKeyUsageAny,
+		x509.ExtKeyUsageServerAuth,
+		x509.ExtKeyUsageClientAuth,
+		x509.ExtKeyUsageCodeSigning,
+		x509.ExtKeyUsageEmailProtection,
+		x509.ExtKeyUsageIPSECEndSystem,
+		x509.ExtKeyUsageIPSECTunnel,
+		x509.ExtKeyUsageIPSECUser,
+		x509.ExtKeyUsageTimeStamping,
+		x509.ExtKeyUsageOCSPSigning,
+		x509.ExtKeyUsageMicrosoftServerGatedCrypto,
+		x509.ExtKeyUsageNetscapeServerGatedCrypto,
+		x509.ExtKeyUsageMicrosoftCommercialCodeSigning,
+		x509.ExtKeyUsageMicrosoftKernelCodeSigning,
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "eku-probe"},
+		NotBefore:    time.Unix(1700000000, 0),
+		NotAfter:     time.Unix(1900000000, 0),
+		ExtKeyUsage:  purposes,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	strict := extKeyUsageNames(parsed)
+	walked, _, err := walkCertificate(der)
+	if err != nil {
+		t.Fatalf("walk refused the certificate: %v", err)
+	}
+	lenient := walked.extKeyUsage()
+	if !slices.Equal(strict, lenient) {
+		t.Fatalf("strict names %v and lenient names %v disagree", strict, lenient)
+	}
+	for _, name := range []string{"msSGC", "nsSGC"} {
+		if !slices.Contains(strict, name) {
+			t.Errorf("strict names do not carry %s: %v", name, strict)
+		}
+	}
+}
