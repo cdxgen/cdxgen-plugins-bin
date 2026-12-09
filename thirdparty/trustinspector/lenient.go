@@ -335,7 +335,11 @@ func (c *lenientCert) keyUsage() []string {
 
 // extKeyUsage reads the ExtendedKeyUsage extension (RFC 5280 section
 // 4.2.1.12): a SEQUENCE of purpose OIDs, named the way the strict path names
-// them (extKeyUsageOIDName) and sorted as extKeyUsageNames sorts.
+// them (extKeyUsageOIDName) and sorted as extKeyUsageNames sorts. A child
+// that is not an OID, or whose OID encoding is damaged, is skipped on its
+// own: the cdxgen JavaScript reader filters the purpose list on the OID tag
+// the same way (lib/inventory/certificateParse.js), so one malformed child
+// does not hide the purposes that did parse.
 func (c *lenientCert) extKeyUsage() []string {
 	ext := c.extension(extKeyUsageOID)
 	if ext == nil {
@@ -352,11 +356,11 @@ func (c *lenientCert) extKeyUsage() []string {
 	var values []string
 	for _, child := range children {
 		if !child.universal(tagOID) {
-			return nil
+			continue
 		}
 		oid, ok := dottedOID(child.content)
 		if !ok {
-			return nil
+			continue
 		}
 		values = append(values, extKeyUsageOIDName(oid))
 	}

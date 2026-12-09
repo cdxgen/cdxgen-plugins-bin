@@ -133,8 +133,11 @@ func TestLenientDuplicateExtensionOID(t *testing.T) {
 }
 
 // An ExtendedKeyUsage whose child is not an OID: crypto/x509 refuses the
-// extension, the lenient reader must still produce the report, and the
-// malformed child must not turn into a purpose name.
+// extension and the whole certificate with it, while the cdxgen JavaScript
+// reader (lib/inventory/certificateParse.js) keeps the purposes whose tag is
+// an OID and drops only the malformed child. The lenient reader follows the
+// JavaScript behaviour: the report is still produced, the malformed child
+// does not turn into a purpose name, and the valid purpose survives.
 func TestLenientExtKeyUsageMalformedChild(t *testing.T) {
 	extKeyUsage := asn1.ObjectIdentifier{2, 5, 29, 37}
 	keyUsage := asn1.ObjectIdentifier{2, 5, 29, 15}
@@ -151,8 +154,8 @@ func TestLenientExtKeyUsageMalformedChild(t *testing.T) {
 	if got := entries[0].material.KeyUsage; !slices.Equal(got, []string{"digitalSignature"}) {
 		t.Fatalf("keyUsage = %v, want [digitalSignature]", got)
 	}
-	if got := entries[0].material.ExtKeyUsage; len(got) != 0 {
-		t.Fatalf("extKeyUsage = %v, want none", got)
+	if got := entries[0].material.ExtKeyUsage; !slices.Equal(got, []string{"serverAuth"}) {
+		t.Fatalf("extKeyUsage = %v, want [serverAuth] with the garbage child skipped", got)
 	}
 }
 
