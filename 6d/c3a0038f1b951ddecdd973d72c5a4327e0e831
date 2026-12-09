@@ -1,9 +1,14 @@
 thirdparty/trustinspector/main.go
   s_ae8a472151ba68::t_1d8afb1e9a0e67 546-551,554-587
+  s_2861ef022ef144::t_1bb278e3ae68b8 554,556-558,560-587
+  s_2861ef022ef144::t_46bd01db1ed0e2 546-551,555,559
 thirdparty/trustinspector/main_test.go
   s_ae8a472151ba68::t_505cc8dab74099 401-456
+  s_2861ef022ef144::t_0a0d64f4788d72 401-425
+  s_ae8a472151ba68::t_784fc074891f43 426-430,433-456
 thirdparty/trustinspector/rootfs.go
   s_ae8a472151ba68::t_3bdc107384220d 47-49,51-54,58-61,64-68,71-79
+  s_2861ef022ef144::t_dce0356bc5f7cf 47-49,51-54,58-61,64-68,71-79
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -11,6 +16,14 @@ thirdparty/trustinspector/rootfs.go
   "base_commit_sha": "6dc3a0038f1b951ddecdd973d72c5a4327e0e831",
   "prompts": {},
   "sessions": {
+    "s_2861ef022ef144": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a7a0cd0f-a78f-407b-8a6e-e67f6297da6c",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
     "s_ae8a472151ba68": {
       "agent_id": {
         "tool": "opencode",
