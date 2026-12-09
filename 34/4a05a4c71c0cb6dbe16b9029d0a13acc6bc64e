@@ -1,0 +1,26 @@
+thirdparty/trustinspector/testdata/generated/demo-prime256v1-ka.crt
+  s_3a9351ee0629ee::t_42c021123069b3 2-6,8-9
+thirdparty/trustinspector/testdata/generated/demo-prime256v1.crt
+  s_3a9351ee0629ee::t_42c021123069b3 2-6,8-9
+thirdparty/trustinspector/testdata/generated/demo-secp256k1.crt
+  s_3a9351ee0629ee::t_42c021123069b3 2-6,8-9
+thirdparty/trustinspector/testdata/gen.sh
+  s_3a9351ee0629ee::t_44f3ba40c454f3 85,89
+  s_3a9351ee0629ee::t_42c021123069b3 95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "344a05a4c71c0cb6dbe16b9029d0a13acc6bc64e",
+  "prompts": {},
+  "sessions": {
+    "s_3a9351ee0629ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_9281b7f7-cbbb-49bb-80ea-728ce38495c6",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
