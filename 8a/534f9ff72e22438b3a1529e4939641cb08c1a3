@@ -1,7 +1,9 @@
 thirdparty/trustinspector/pqtable/checksums.sha256
   s_ae8a472151ba68::t_d679d45bc970e5 1
+  s_ae8a472151ba68::t_d52a1f38c97202 1
 thirdparty/trustinspector/pqtable/crypto-pq-algorithms.json
   s_ae8a472151ba68::t_0b72cac867216e 572,1112-1113
+  s_ae8a472151ba68::t_d52a1f38c97202 572,1112-1113
 ---
 {
   "schema_version": "authorship/3.0.0",
