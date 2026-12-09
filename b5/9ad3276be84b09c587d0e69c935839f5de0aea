@@ -1,0 +1,31 @@
+thirdparty/trustinspector/rootfs.go
+  s_2861ef022ef144::t_dce0356bc5f7cf 47-49,51-54,58-61,64-68,71-79
+thirdparty/trustinspector/main.go
+  s_2861ef022ef144::t_46bd01db1ed0e2 546-551,555,559
+thirdparty/trustinspector/main_test.go
+  s_ae8a472151ba68::t_784fc074891f43 426-457
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b59ad3276be84b09c587d0e69c935839f5de0aea",
+  "prompts": {},
+  "sessions": {
+    "s_2861ef022ef144": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a7a0cd0f-a78f-407b-8a6e-e67f6297da6c",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_ae8a472151ba68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_093dccfd-a6ac-4853-aa69-59f35294e6ee",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
