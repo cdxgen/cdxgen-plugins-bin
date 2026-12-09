@@ -1,0 +1,21 @@
+thirdparty/trustinspector/pqtable/checksums.sha256
+  s_ae8a472151ba68::t_e3977d5ff6b78a 1
+thirdparty/trustinspector/pqtable/crypto-pq-algorithms.json
+  s_ae8a472151ba68::t_6a17fb0224c617 572,1112-1113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a28df765c11a50c3f194ddafafd24218eed967e7",
+  "prompts": {},
+  "sessions": {
+    "s_ae8a472151ba68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_093dccfd-a6ac-4853-aa69-59f35294e6ee",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
