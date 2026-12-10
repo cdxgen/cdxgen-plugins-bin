@@ -4,15 +4,15 @@ New-Item -ItemType Directory -Path plugins\trivy -Force
 New-Item -ItemType Directory -Path plugins\trustinspector -Force
 New-Item -ItemType Directory -Path plugins\golem -Force
 
-$upxVersion = "5.2.1"
+$upxVersion = "5.3.1"
 $upxArchive = "upx-$upxVersion-win64.zip"
-$upxArchiveSha256 = "eabc6792a347d45e945be7748423e7868fd01b0d2bcaa2f4b1031fd71ff69bda"
+$upxArchiveSha256 = "9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04"
 $osqueryVersion = "5.24.1"
 $osqueryArchive = "osquery-$osqueryVersion.windows_x86_64.zip"
 $osqueryArchiveSha256 = "a71d6d3f57b9fb051988c341fd5186c548fcf83bc94f73cc2cc0a83d702391e9"
-$dosaiVersion = "5.0.0"
+$dosaiVersion = "5.1.0"
 $dosaiArchive = "Dosai.exe"
-$dosaiArchiveSha256 = "874f1be9ff820bcdbb95170293e775dd008d40921aed43df932f64b733f596a9"
+$dosaiArchiveSha256 = "493cb837842b3412c2e8b1a2b4d7685061517fe045c1efc2a3e4aede0fb425b1"
 # The version the Go tools stamp via -X main.version; the Makefiles read the
 # same file, so a Windows binary and a Make-built binary of one commit always
 # agree.

@@ -27,7 +27,7 @@ const trivyVersion = trivyVersionFromGoMod(
     "utf-8",
   ),
 );
-const dosaiVersion = "v5.0.0";
+const dosaiVersion = "v5.1.0";
 const trustInspectorVersion = pluginsPackageJson.version;
 const golemVersion = pluginsPackageJson.version;
 const rusiVersion = pluginsPackageJson.version;
