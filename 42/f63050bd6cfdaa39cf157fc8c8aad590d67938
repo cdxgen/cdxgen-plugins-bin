@@ -1,0 +1,41 @@
+README.md
+  s_8c353bf5c6a1ee::t_6929d456ec6a29 87
+scripts/thirdparty-downloads.sh
+  s_8c353bf5c6a1ee::t_ad92259b5192a2 116
+  s_8c353bf5c6a1ee::t_593c09ba40c58d 81
+  s_8c353bf5c6a1ee::t_dbab5b9e25b817 91
+  s_8c353bf5c6a1ee::t_2f531618724c0d 101
+  s_8c353bf5c6a1ee::t_edbbba3b3042dc 5-6
+  s_8c353bf5c6a1ee::t_5ff48ef840cac1 96
+  s_8c353bf5c6a1ee::t_22fde394138885 106
+  s_8c353bf5c6a1ee::t_a52cd4b7f449fb 111
+  s_8c353bf5c6a1ee::t_82b8b7d4b33a10 121
+  s_8c353bf5c6a1ee::t_8f09213a26ca8e 126
+  s_8c353bf5c6a1ee::t_1f4f9def5e10ae 131
+  s_8c353bf5c6a1ee::t_9f7eec16aed08d 86
+build.ps1
+  s_8c353bf5c6a1ee::t_99f2bef64776f1 7,9,13,15
+scripts/thirdparty-downloads.test.sh
+  s_8c353bf5c6a1ee::t_1d577d962439aa 28,32,36,40,44,48,52,57,61
+  s_8c353bf5c6a1ee::t_00ce8254e46ac1 15,20
+scripts/generate-metadata.js
+  s_8c353bf5c6a1ee::t_cfb2d917e6bbae 30
+docs/DOSAI.md
+  s_8c353bf5c6a1ee::t_5ad1485e1aa5ed 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42f63050bd6cfdaa39cf157fc8c8aad590d67938",
+  "prompts": {},
+  "sessions": {
+    "s_8c353bf5c6a1ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2f7412c2-aa69-40a1-8d2c-88423739c03d",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
