@@ -24,7 +24,7 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Install Zig
@@ -89,7 +89,7 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Install Zig
@@ -155,7 +155,7 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
         package-manager-cache: false
@@ -226,13 +226,13 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.2.0
+    - uses: actions/setup-java@v6.3.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -323,13 +323,13 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.2.0
+    - uses: actions/setup-java@v6.3.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -377,13 +377,13 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.2.0
+    - uses: actions/setup-java@v6.3.0
       with:
         distribution: temurin
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Route Maven Central through Google's mirror
@@ -432,7 +432,7 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
     - name: Install Rust toolchains
@@ -563,11 +563,11 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
-    - uses: actions/setup-go@v7.0.0
+    - uses: actions/setup-go@v7.1.0
       with:
         go-version: '^1.27.0'
     - uses: actions/setup-python@v7.1.0
@@ -577,7 +577,7 @@ jobs:
       uses: docker/setup-qemu-action@v4.4.0
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4.4.1
-    - uses: oras-project/setup-oras@v2.0.3
+    - uses: oras-project/setup-oras@v2.0.4
     - run: oras version
     - name: Trim CI agent
       run: |
@@ -730,7 +730,7 @@ jobs:
         - ppc64
     steps:
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
@@ -782,11 +782,11 @@ jobs:
       with:
         persist-credentials: false
     - name: Use Node.js
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
         registry-url: https://registry.npmjs.org/
-    - uses: actions/setup-go@v7.0.0
+    - uses: actions/setup-go@v7.1.0
       with:
         go-version: '^1.27.0'
         cache: false

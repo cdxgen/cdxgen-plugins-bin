@@ -32,7 +32,7 @@ jobs:
       # This job only builds trivy-cdxgen, which is pinned below Go 1.27:
       # trivy v0.74.0 uses encoding/json/v2 as Go 1.26 exposed it under
       # GOEXPERIMENT, and 1.27's stabilised API does not compile it.
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '~1.26.0'
       - uses: actions/setup-python@v7.1.0
