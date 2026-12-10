@@ -1,0 +1,41 @@
+.github/workflows/trivy-cdxgen-sbom-e2e.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 29,35,38,87
+.github/workflows/kosi-test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 42,74,78,84,122,126,135,166,178,231,248
+.github/workflows/docs.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 24,30,32,48
+.github/workflows/golem-e2e.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 68,72,77,132
+.github/workflows/native-builds.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 28,32,37,66,144,195,247
+.github/workflows/release.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 20,24,46,57,72,85,89,111,122,137,150,154,176,187,202,224,228,234,239,241-242,254,259,264,269,274,279
+.github/workflows/cdxrs-test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 54,86
+.github/workflows/cdxui-test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 49,81
+.github/workflows/go-test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 43,85,88,111,114,157,160
+.github/workflows/kosi-eap.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 32,36,42
+.github/workflows/rusi-test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 43,86,178
+.github/workflows/test.yml
+  s_8c353bf5c6a1ee::t_bbd98f94fffa62 23,27,48,60,75,88,92,113,125,140,154,158,180,192,207,226,229,235,310,323,326,332,364,377,380,386,418,431,435,481,562,566,570,573,577,579-580,597,602,607,612,617,622,627,632,637,704,733,738,781,785,789,793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "459591632b5be40570d7629362a5aea3f12931ce",
+  "prompts": {},
+  "sessions": {
+    "s_8c353bf5c6a1ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2f7412c2-aa69-40a1-8d2c-88423739c03d",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
