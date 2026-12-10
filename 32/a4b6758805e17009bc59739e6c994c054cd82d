@@ -1,0 +1,29 @@
+thirdparty/golem/internal/rta/vendor_test.go
+  s_8c353bf5c6a1ee::t_4a40a1d53c6da1 62-63
+thirdparty/golem/internal/rta/vendor.go
+  s_8c353bf5c6a1ee::t_d0293d2a5ce380 42
+thirdparty/golem/go.mod
+  s_8c353bf5c6a1ee::t_50f5a0de45706a 6-7,10
+thirdparty/golem/internal/rta/rta.go
+  s_8c353bf5c6a1ee::t_2649c99ea5b5c9 109-110,114,120,389,393-394,396,398,416,420,423,425
+thirdparty/golem/internal/rta/element.go
+  s_8c353bf5c6a1ee::t_2649c99ea5b5c9 12-14,30-43
+thirdparty/golem/go.sum
+  s_8c353bf5c6a1ee::t_ecde06b5637e39 3-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32a4b6758805e17009bc59739e6c994c054cd82d",
+  "prompts": {},
+  "sessions": {
+    "s_8c353bf5c6a1ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2f7412c2-aa69-40a1-8d2c-88423739c03d",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
