@@ -1,0 +1,26 @@
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_8c353bf5c6a1ee::t_9f056e0cecf0c9 2902
+  s_8c353bf5c6a1ee::t_79fae7081d4b0f 2927-2928,2933
+  s_8c353bf5c6a1ee::t_26adabc657b279 3030,3033
+  s_8c353bf5c6a1ee::t_8f9e317ac0177c 8538
+  s_8c353bf5c6a1ee::t_debf1387a9b185 2930
+  s_8c353bf5c6a1ee::t_7095e735274c9f 902,909,917,922,925
+  s_8c353bf5c6a1ee::t_bf5cda3aa6a6c6 8567
+  s_8c353bf5c6a1ee::t_760c2bd148bc39 158-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c7bc89aa52cc25f82026361ec53ce9b03d302533",
+  "prompts": {},
+  "sessions": {
+    "s_8c353bf5c6a1ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2f7412c2-aa69-40a1-8d2c-88423739c03d",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
