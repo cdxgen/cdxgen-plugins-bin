@@ -1,0 +1,35 @@
+.github/workflows/kosi-eap.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 36,42
+.github/workflows/test.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 27,92,158,229,235,326,332,380,386,435,566,570,580,733,785,789
+.github/workflows/native-builds.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 32,37,66,144,195,247
+.github/workflows/go-test.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 88,114,160
+.github/workflows/golem-e2e.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 72
+.github/workflows/trivy-cdxgen-sbom-e2e.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 35
+.github/workflows/kosi-test.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 78,84,126,135,178,248
+.github/workflows/release.yml
+  s_8c353bf5c6a1ee::t_69f1fabc636fb6 24,89,154,228,234,242
+.github/workflows/actions.lock
+  s_8c353bf5c6a1ee::t_d72af710193ccb 17,20,25-26,29-30,33-36,41-42,46,53-55,60,63,93-95,98-100,103-105,140-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de8939f7516cb8be619fbdc1dd5d0f4301c4befa",
+  "prompts": {},
+  "sessions": {
+    "s_8c353bf5c6a1ee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2f7412c2-aa69-40a1-8d2c-88423739c03d",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
