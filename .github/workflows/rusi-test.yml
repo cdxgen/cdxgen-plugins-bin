@@ -128,8 +128,9 @@ jobs:
   #   - 1.100.0: the first stable release with the probed `use`-tree and MIR
   #     projection forks. Pinned by version rather than `stable` so the leg
   #     keeps testing that shape after stable moves on.
-  #   - the rolling nightly: an early warning for forks still to come. Allowed
-  #     to fail, and not linted, since nightly clippy moves on its own.
+  #   - the rolling nightly: the first leg to meet a fork still to come. Its
+  #     tests gate the check like every other row; it is the one row not
+  #     linted, since nightly clippy moves on its own.
   #
   # Windows runs the pinned leg too: the wrapper links rustc_private on MSVC
   # there, and the embedded backend materializes and builds it through a
@@ -140,7 +141,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rusi == 'true'
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.canary }}
     strategy:
       fail-fast: false
       matrix:
@@ -148,23 +148,23 @@ jobs:
           - os: ubuntu-latest
             toolchain: nightly-2026-08-21
             test-toolchain: ""
-            canary: false
+            lint: true
           - os: windows-latest
             toolchain: nightly-2026-08-21
             test-toolchain: ""
-            canary: false
+            lint: true
           - os: ubuntu-latest
             toolchain: beta
             test-toolchain: beta
-            canary: false
+            lint: true
           - os: ubuntu-latest
             toolchain: 1.100.0
             test-toolchain: 1.100.0
-            canary: false
+            lint: true
           - os: ubuntu-latest
             toolchain: nightly
             test-toolchain: nightly
-            canary: true
+            lint: false
     permissions:
       contents: read
     env:
@@ -190,7 +190,7 @@ jobs:
       # hand-built bodies and need no nested cargo, so they run first. Its
       # build script prints the rustc_private shape it detected.
       - name: cargo clippy (rustc-wrapper)
-        if: ${{ !matrix.canary }}
+        if: ${{ matrix.lint }}
         shell: bash
         run: cargo "+$TOOLCHAIN" clippy --locked -p rusi-rustc-wrapper --all-targets -- -D warnings
       - name: cargo test (rustc-wrapper)
@@ -201,8 +201,8 @@ jobs:
         run: cargo "+$TOOLCHAIN" test -- --ignored --test-threads=1
 
   # The required status check for this workflow. It passes when every test job
-  # above passed or was skipped because its paths did not change; a canary
-  # toolchain row that may fail does not fail its job (continue-on-error).
+  # above passed or was skipped because its paths did not change. Every
+  # toolchain row counts, the rolling nightly included.
   required:
     name: rusi tests
     if: always()

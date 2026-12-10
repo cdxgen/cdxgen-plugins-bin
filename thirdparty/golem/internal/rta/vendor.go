@@ -39,4 +39,4 @@ package rta
 // copied from. vendor_test.go requires it to match go.mod: bumping
 // x/tools without re-vendoring would leave golem running an older RTA
 // than the rest of x/tools it is compiled against.
-const upstreamVersion = "v0.50.0"
+const upstreamVersion = "v0.54.0"

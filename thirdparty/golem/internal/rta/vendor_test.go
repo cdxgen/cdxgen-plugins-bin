@@ -59,6 +59,8 @@ func TestVendoredCopyMatchesUpstream(t *testing.T) {
 			return strings.NewReplacer(
 				`package rta // import "golang.org/x/tools/go/callgraph/rta"`,
 				"package rta // golem: vendored; see vendor.go",
+				"package rta",
+				"package rta // golem: vendored; see vendor.go",
 				"\t\"golang.org/x/tools/internal/typesinternal\"\n", "",
 				"typesinternal.ForEachElement(", "forEachElement(",
 			).Replace(s)

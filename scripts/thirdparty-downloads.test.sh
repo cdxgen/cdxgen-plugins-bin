@@ -12,12 +12,12 @@ asset_sha256=""
 resolve_asset dosai-linux-amd64
 [[ "$asset_filename" == "Dosai-linux-amd64" ]]
 [[ "$asset_url" == "https://github.com/owasp-dep-scan/dosai/releases/download/v${DOSAI_VERSION}/Dosai-linux-amd64" ]]
-[[ "$asset_sha256" == "c8e4d9e9d36dd3af99541a6a6fefe0c038d1298c6d7356ab61be5a89746fdd64" ]]
+[[ "$asset_sha256" == "383d964d47b1c78246990b8c502e0a4d57c2674b6244c2b7eade9ffcfb0559e7" ]]
 
 resolve_asset dosai-windows-amd64
 [[ "$asset_filename" == "Dosai.exe" ]]
 [[ "$asset_url" == "https://github.com/owasp-dep-scan/dosai/releases/download/v${DOSAI_VERSION}/Dosai.exe" ]]
-[[ "$asset_sha256" == "874f1be9ff820bcdbb95170293e775dd008d40921aed43df932f64b733f596a9" ]]
+[[ "$asset_sha256" == "493cb837842b3412c2e8b1a2b4d7685061517fe045c1efc2a3e4aede0fb425b1" ]]
 
 # Every pinned dosai platform resolves, and a hash that no longer matches
 # the pinned release is caught before it ships: the assertions below each
@@ -25,40 +25,40 @@ resolve_asset dosai-windows-amd64
 # future bump that forgets to re-derive one platform fails right here.
 resolve_asset dosai-linux-arm
 [[ "$asset_filename" == "Dosai-linux-arm" ]]
-[[ "$asset_sha256" == "be215cb6241e4a0adc6173d0632fdc0b465b98c9c7b469a15a788244e1c32218" ]]
+[[ "$asset_sha256" == "bcf785f7e361034e991e8581d3971d5b545195503e347b0d7f6f8d0be0733b48" ]]
 
 resolve_asset dosai-linux-arm64
 [[ "$asset_filename" == "Dosai-linux-arm64" ]]
-[[ "$asset_sha256" == "490fe83c3c1fe27093ebefc0aab9c7c61e24e337a020d7b38303acdfb41a5558" ]]
+[[ "$asset_sha256" == "a452a7c0c46cbbf2224b732b9cd5dd19cd14a40395c39b181d4b2442b7f04f9b" ]]
 
 resolve_asset dosai-linuxmusl-amd64
 [[ "$asset_filename" == "Dosai-linux-musl-x64" ]]
-[[ "$asset_sha256" == "8af8469513c968a60f38374ec1216d777b61baf622371e8d77827d1102787b60" ]]
+[[ "$asset_sha256" == "2896875282878046fadca9c7ad5505d1ea59a67287e20320972fa36b46a63333" ]]
 
 resolve_asset dosai-linuxmusl-arm64
 [[ "$asset_filename" == "Dosai-linux-musl-arm64" ]]
-[[ "$asset_sha256" == "6c308088e5f0a02adb1bf275746e93ffd5f6f97745e6071e03ab06ade3f02ff8" ]]
+[[ "$asset_sha256" == "6d4df2c6112a65da89e7b0938abbb5d85cc6084752ccdd9648a1d4bb451d6e49" ]]
 
 resolve_asset dosai-darwin-amd64
 [[ "$asset_filename" == "Dosai-osx-x64" ]]
-[[ "$asset_sha256" == "ea17658372e6d5897959793bad845d9549f3575f0f7231e5a847c38a7ca198dd" ]]
+[[ "$asset_sha256" == "a1ad0a44161fb86102b0327d06b92702ec122237c8cdffade22efa695d7f0d71" ]]
 
 resolve_asset dosai-darwin-arm64
 [[ "$asset_filename" == "Dosai-osx-arm64" ]]
-[[ "$asset_sha256" == "98987024f37fd5e21ce7fe70c8441be3dd56eaf9fe7b1df31ad822387e4db548" ]]
+[[ "$asset_sha256" == "444824984fd0af0d6d9085fc07913703617cc04c66f1c1d8b59fe0782044223f" ]]
 
 resolve_asset dosai-windows-arm64
 [[ "$asset_filename" == "Dosai-windows-arm64.exe" ]]
-[[ "$asset_sha256" == "051bed7838c4f54c704909bd8eb51efba89d2bc712c58f213052bd72f820613b" ]]
+[[ "$asset_sha256" == "ccb236924d4204b4f16624d1d71229f42502595335a4a41e334580fc9fa91d21" ]]
 
 resolve_asset upx-linux-amd64
 [[ "$asset_filename" == "upx-${UPX_VERSION}-amd64_linux.tar.xz" ]]
 [[ "$asset_url" == "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" ]]
-[[ "$asset_sha256" == "402162aad30af47e60dbd767fb2e64ca394ace9727ba1f40283641f1d1b91657" ]]
+[[ "$asset_sha256" == "a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad" ]]
 
 resolve_asset upx-linux-arm64
 [[ "$asset_filename" == "upx-${UPX_VERSION}-arm64_linux.tar.xz" ]]
-[[ "$asset_sha256" == "a72d112c5970a904a31da0b9c84f919bc16b9a311787c12245508544a78c7d36" ]]
+[[ "$asset_sha256" == "e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8" ]]
 
 # verify_sha256 is the gate the download path rides on; prove it fails a
 # wrong hash rather than trusting the assertions above to cover it. It runs

@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '^1.27.4'
       # Both targets run twice: against upstream Trivy and against the build
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '^1.27.4'
       - name: go test
@@ -157,7 +157,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '^1.27.4'
       - name: go test
@@ -166,8 +166,7 @@ jobs:
         run: go vet ./...
 
   # The required status check for this workflow. It passes when every test job
-  # above passed or was skipped because its paths did not change; a canary
-  # toolchain row that may fail does not fail its job (continue-on-error).
+  # above passed or was skipped because its paths did not change.
   required:
     name: go tests
     if: always()
