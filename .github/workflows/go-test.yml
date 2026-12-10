@@ -166,8 +166,7 @@ jobs:
         run: go vet ./...
 
   # The required status check for this workflow. It passes when every test job
-  # above passed or was skipped because its paths did not change; a canary
-  # toolchain row that may fail does not fail its job (continue-on-error).
+  # above passed or was skipped because its paths did not change.
   required:
     name: go tests
     if: always()
