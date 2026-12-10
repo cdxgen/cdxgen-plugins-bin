@@ -155,6 +155,40 @@ impl<'tcx> CallArgAt<'tcx> for ty::GenericArgsRef<'tcx> {
     }
 }
 
+/// A `DefId` or `Ty` bound by a pattern over `Ty::kind()`, owned. `kind()`
+/// returns `&TyKind` on the compilers at the low end of the window and
+/// `TyKind` by value from rust-lang/rust#165845 (first nightly 2026-12-09,
+/// 1.102), so `ty::FnDef(def_id, _)` binds a `&DefId` on the first and a
+/// `DefId` on the second. A binding read through this trait is the owned
+/// value on both, so the patterns that need one carry no cfg.
+trait KindBinding<T> {
+    fn owned(self) -> T;
+}
+
+impl KindBinding<DefId> for DefId {
+    fn owned(self) -> DefId {
+        self
+    }
+}
+
+impl KindBinding<DefId> for &DefId {
+    fn owned(self) -> DefId {
+        *self
+    }
+}
+
+impl<'tcx> KindBinding<Ty<'tcx>> for Ty<'tcx> {
+    fn owned(self) -> Ty<'tcx> {
+        self
+    }
+}
+
+impl<'tcx> KindBinding<Ty<'tcx>> for &Ty<'tcx> {
+    fn owned(self) -> Ty<'tcx> {
+        *self
+    }
+}
+
 /// The terminator of a MIR basic block. A block's terminator is optional
 /// while the block is being built; nightly 1.102 made it a required field
 /// and removed the `Option`, so every block this wrapper reads has one there.
@@ -865,13 +899,14 @@ impl EmbeddedCollector {
                     let ty::TyKind::FnDef(callee_def, callee_args) = concrete_ty.kind() else {
                         continue;
                     };
+                    let callee_def = callee_def.owned();
                     let Some(callee_args) = callee_args.fn_def_args() else {
                         continue;
                     };
                     // Only trait-method calls are devirtualization candidates;
                     // the per-body pass already handles concrete-receiver calls.
                     if tcx
-                        .opt_associated_item(*callee_def)
+                        .opt_associated_item(callee_def)
                         .and_then(|item| item.trait_container(tcx))
                         .is_none()
                     {
@@ -879,15 +914,15 @@ impl EmbeddedCollector {
                     }
                     mono_calls += 1;
                     let Ok(Some(callee_instance)) =
-                        ty::Instance::try_resolve(tcx, typing_env, *callee_def, callee_args)
+                        ty::Instance::try_resolve(tcx, typing_env, callee_def, callee_args)
                     else {
                         continue;
                     };
                     let callee_def_id = callee_instance.def_id();
-                    if callee_def_id == *callee_def {
+                    if callee_def_id == callee_def {
                         continue;
                     }
-                    let symbol = canonical_call_symbol(&def_path(tcx, *callee_def));
+                    let symbol = canonical_call_symbol(&def_path(tcx, callee_def));
                     let bucket = resolved.entry((owner, symbol)).or_default();
                     if !bucket.contains(&callee_def_id) {
                         bucket.push(callee_def_id);
@@ -2864,7 +2899,7 @@ fn hir_call_callee(typeck: &ty::TypeckResults<'_>, func: &Expr<'_>) -> Option<De
     match func.kind {
         ExprKind::Path(qpath) => typeck.qpath_res(&qpath, func.hir_id).opt_def_id(),
         _ => match typeck.expr_ty(func).kind() {
-            ty::FnDef(def_id, _) => Some(*def_id),
+            ty::FnDef(def_id, _) => Some(def_id.owned()),
             _ => None,
         },
     }
@@ -2889,12 +2924,13 @@ fn trait_call_local_impl<'tcx>(
     let ty::TyKind::FnDef(callee, args) = func.ty(&body.local_decls, tcx).kind() else {
         return None;
     };
-    tcx.opt_associated_item(*callee)?.trait_container(tcx)?;
+    let callee = callee.owned();
+    tcx.opt_associated_item(callee)?.trait_container(tcx)?;
     let instance =
-        ty::Instance::try_resolve(tcx, body.typing_env(tcx), *callee, args.fn_def_args()?)
+        ty::Instance::try_resolve(tcx, body.typing_env(tcx), callee, args.fn_def_args()?)
             .ok()??;
     let target = instance.def_id();
-    if target == *callee {
+    if target == callee {
         return None;
     }
     target.as_local()
@@ -2991,10 +3027,10 @@ fn types_may_match<'tcx>(left: Ty<'tcx>, right: Ty<'tcx>) -> bool {
                     .all(|(left, right)| generic_arg_may_match(left, right))
         }
         (ty::Ref(_, left, left_mut), ty::Ref(_, right, right_mut)) => {
-            left_mut == right_mut && types_may_match(*left, *right)
+            left_mut == right_mut && types_may_match(left.owned(), right.owned())
         }
         (ty::Slice(left), ty::Slice(right)) | (ty::Array(left, _), ty::Array(right, _)) => {
-            types_may_match(*left, *right)
+            types_may_match(left.owned(), right.owned())
         }
         (ty::Tuple(left), ty::Tuple(right)) => {
             left.len() == right.len()
@@ -8499,7 +8535,7 @@ fn resolve_expr_call<'tcx>(
         }
         _ => match typeck.expr_ty(func).kind() {
             ty::Closure(def_id, _) | ty::Coroutine(def_id, _) | ty::CoroutineClosure(def_id, _) => {
-                let def_id = *def_id;
+                let def_id = def_id.owned();
                 let (target_ids, target_names) = target_for_def_id(tcx, def_id, function_ids);
                 let semantic_tags = semantic_tags_for_call(
                     &def_path(tcx, def_id),
@@ -8528,7 +8564,7 @@ fn resolve_expr_call<'tcx>(
                 })
             }
             ty::FnDef(def_id, _) => {
-                let def_id = *def_id;
+                let def_id = def_id.owned();
                 let (target_ids, target_names) = target_for_def_id(tcx, def_id, function_ids);
                 let native_symbol = foreign_link_symbol(tcx, def_id);
                 let semantic_tags = semantic_tags_for_call(
