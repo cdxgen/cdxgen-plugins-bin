@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -429,8 +430,8 @@ func TestPostQuantumAndLegacyCertificates(t *testing.T) {
 		"mldsa44-int":   {"ML-DSA-44", "2.16.840.1.101.3.4.3.17", "ML-DSA-65", "intermediate", 0, false, false, []string{sha("mldsa65-root")}, nil},
 		"ecdsa-leaf":    {"ECDSA-P256", "1.2.840.10045.2.1", "ML-DSA-44", "leaf", 256, false, false, []string{sha("mldsa44-int")}, nil},
 		"mlkem768-leaf": {"ML-KEM-768", "2.16.840.1.101.3.4.4.2", "ML-DSA-44", "leaf", 0, false, false, []string{sha("mldsa44-int")}, nil},
-		"slhdsa-root":   {"SLH-DSA-SHA2-128s", "2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s", "root", 0, true, true, nil, nil},
-		"slhdsa-int":    {"ECDSA-P256", "1.2.840.10045.2.1", "SLH-DSA-SHA2-128s", "intermediate", 256, false, false, nil, []string{sha("slhdsa-root")}},
+		"slhdsa-root":   {"SLH-DSA-SHA2-128s", "2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s", "root", 0, true, false, nil, nil},
+		"slhdsa-int":    {"ECDSA-P256", "1.2.840.10045.2.1", "SLH-DSA-SHA2-128s", "intermediate", 256, false, false, []string{sha("slhdsa-root")}, nil},
 		"sha1-root":     {"RSA-2048", "1.2.840.113549.1.1.1", "SHA1-RSA", "root", 2048, true, false, nil, nil},
 		"sha1-int":      {"RSA-2048", "1.2.840.113549.1.1.1", "SHA1-RSA", "intermediate", 2048, false, false, []string{sha("sha1-root")}, nil},
 	} {
@@ -660,5 +661,75 @@ func TestExtKeyUsageNamesAgreeBetweenReaders(t *testing.T) {
 		if !slices.Contains(strict, name) {
 			t.Errorf("strict names do not carry %s: %v", name, strict)
 		}
+	}
+}
+
+// TestRSAPSSIssuerLink checks that a child certified with RSASSA-PSS links
+// to its RSA parent: the signature check resolves the algorithm from the
+// certificate that carries the signature, whose parameters the OID alone
+// does not state, not from the parent whose key verifies it. Before the
+// check took the signing certificate's algorithm, a PSS child of an RSA
+// parent failed with the parent's algorithm and silently dropped out of
+// the issuers.
+func TestRSAPSSIssuerLink(t *testing.T) {
+	rootKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "pss-root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childTmpl := &x509.Certificate{
+		SerialNumber:       big.NewInt(2),
+		Subject:            pkix.Name{CommonName: "pss-child"},
+		NotBefore:          time.Now().Add(-time.Hour),
+		NotAfter:           time.Now().Add(time.Hour),
+		SignatureAlgorithm: x509.SHA256WithRSAPSS,
+	}
+	childDER, err := x509.CreateCertificate(rand.Reader, childTmpl, root, &childKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := x509.ParseCertificate(childDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.SignatureAlgorithm != x509.SHA256WithRSAPSS {
+		t.Fatalf("the child parsed with algorithm %v", child.SignatureAlgorithm)
+	}
+	parent := nodeOfCert(root)
+	childNode := nodeOfCert(child)
+	if err := parent.check(childNode.sigOID, childNode.sigAlgo, childNode.tbs, childNode.signature); err != nil {
+		t.Fatalf("the PSS signature does not verify under the parent key: %v", err)
+	}
+	// The signature OID alone cannot state the PSS parameters, so a
+	// lenient child (whose algorithm mapping has no PSS row) stays
+	// uncheckable rather than failing.
+	lenientDER, _, err := walkCertificate(childDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenientChild := nodeOfLenient(lenientDER)
+	err = parent.check(lenientChild.sigOID, lenientChild.sigAlgo, lenientChild.tbs, lenientChild.signature)
+	if err == nil || !parent.uncheckable(err) {
+		t.Fatalf("a lenient PSS child gave %v", err)
 	}
 }

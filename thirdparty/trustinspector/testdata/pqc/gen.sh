@@ -14,6 +14,9 @@
 #   slhdsa-int.pem       ECDSA P-256 intermediate CA, signed by the SLH-DSA root
 #   sha1-root.pem        RSA-2048 root CA, self-signed with SHA-1
 #   sha1-int.pem         RSA-2048 intermediate CA, signed by the SHA-1 root with SHA-1
+# and, when a JDK and the Bouncy Castle jars are available, the stateful
+# and GM/T set (see the bottom of the file): hss-lms, xmss, xmssmt,
+# HashSLH-DSA, sm2, sm3rsa and the ecdsa-p384 control pair.
 set -eu
 out=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -46,3 +49,32 @@ root SLH-DSA-SHA2-128s "PQ Test Root SLH-DSA-SHA2-128s" slhdsa-root
 issue EC "PQ Test Issuing under SLH-DSA" slhdsa-int slhdsa-root ca.ext ec_paramgen_curve:P-256
 root RSA "Legacy Test Root SHA-1" sha1-root rsa_keygen_bits:2048 -sha1
 issue RSA "Legacy Test Issuing SHA-1" sha1-int sha1-root ca.ext rsa_keygen_bits:2048 -sha1
+
+# The stateful hash-based, HashSLH-DSA and GM/T certificates
+# (hss-lms, xmss, xmssmt, HashSLH-DSA, sm2, sm3rsa and the
+# ecdsa-p384 control pair). No OpenSSL release issues these, so they come
+# from GenStatefulPqCerts.java with Bouncy Castle jdk18on 1.85; the jars
+# are read from the local Maven repository, or from $BC_CP when set. The
+# generator writes a certificate only after its signature verified with
+# the issuer public key parsed back from the SubjectPublicKeyInfo it
+# carries, and keeps the private keys in memory only.
+BC_VERSION=1.85
+if [ -z "${BC_CP:-}" ]; then
+  bc_jar() {
+    latest=$(ls -1 "$HOME/.m2/repository/org/bouncycastle/$1-jdk18on" 2>/dev/null | sort -V | tail -1)
+    printf '%s\n' "$HOME/.m2/repository/org/bouncycastle/$1-jdk18on/$latest/$1-jdk18on-$latest.jar"
+  }
+  BC_CP="$(bc_jar bcprov):$(bc_jar bcpkix):$(bc_jar bcutil)"
+fi
+bc_jars_readable() {
+  local IFS=: jar
+  for jar in $BC_CP; do [ -r "$jar" ] || return 1; done
+  return 0
+}
+if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1 && bc_jars_readable; then
+  mkdir -p "$tmp/classes"
+  javac -cp "$BC_CP" -d "$tmp/classes" "$out/GenStatefulPqCerts.java"
+  java -cp "$BC_CP:$tmp/classes" GenStatefulPqCerts "$out"
+else
+  echo "javac or the Bouncy Castle $BC_VERSION jars not found: keeping the committed stateful certificates" >&2
+fi
