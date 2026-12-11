@@ -1,0 +1,55 @@
+package-lock.json
+  s_33cbc8fa6ed78a::t_05bed47fc03111 3,9
+package.json
+  s_33cbc8fa6ed78a::t_ee256693b96e86 3
+packages/darwin-amd64/package.json
+  s_33cbc8fa6ed78a::t_db445dfaefd690 3
+packages/darwin-arm64/package.json
+  s_33cbc8fa6ed78a::t_6472e03771dc65 3
+packages/linux-amd64/package.json
+  s_33cbc8fa6ed78a::t_b583e5448b357c 3
+packages/linux-arm/package.json
+  s_33cbc8fa6ed78a::t_34e9d05d0e0735 3
+packages/linux-arm64/package.json
+  s_33cbc8fa6ed78a::t_b615995f13c241 3
+packages/linux-riscv64/package.json
+  s_33cbc8fa6ed78a::t_038da79268df79 3
+packages/linuxmusl-amd64/package.json
+  s_33cbc8fa6ed78a::t_037f294458d2f8 3
+packages/linuxmusl-arm64/package.json
+  s_33cbc8fa6ed78a::t_1f3351bb08fd1d 3
+packages/ppc64/package.json
+  s_33cbc8fa6ed78a::t_2032a139ab99b5 3
+packages/windows-amd64/package.json
+  s_33cbc8fa6ed78a::t_5fdf0fadab53e0 3
+packages/windows-arm64/package.json
+  s_33cbc8fa6ed78a::t_e5df5be816eca0 3
+thirdparty/cdxrs/Cargo.lock
+  s_33cbc8fa6ed78a::t_ee4e04aacb7f89 215
+thirdparty/cdxrs/Cargo.toml
+  s_33cbc8fa6ed78a::t_4bb07ee70675dd 3
+thirdparty/cdxui/Cargo.lock
+  s_33cbc8fa6ed78a::t_420186117f7533 175
+thirdparty/cdxui/Cargo.toml
+  s_33cbc8fa6ed78a::t_0cd4db10dcb629 3
+thirdparty/rusi/Cargo.lock
+  s_33cbc8fa6ed78a::t_47c3645abcf190 346,360,379,397,408
+thirdparty/rusi/Cargo.toml
+  s_33cbc8fa6ed78a::t_9139a4a914f57b 25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a7ca6d4fc6f6b20c317a6d2681df6d86539a7862",
+  "prompts": {},
+  "sessions": {
+    "s_33cbc8fa6ed78a": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_0a166a43-58fb-4704-b31b-48e70f4fa861",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
