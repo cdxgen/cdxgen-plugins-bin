@@ -343,7 +343,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rusi-cli"
-version = "4.5.0"
+version = "4.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "rusi-core"
-version = "4.5.0"
+version = "4.6.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "rusi-driver"
-version = "4.5.0"
+version = "4.6.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "rusi-rustc-wrapper"
-version = "4.5.0"
+version = "4.6.0"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "rusi-schema"
-version = "4.5.0"
+version = "4.6.0"
 dependencies = [
  "indexmap",
  "serde",
