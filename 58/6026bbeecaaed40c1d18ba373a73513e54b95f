@@ -1,0 +1,149 @@
+thirdparty/trustinspector/pqtable/crypto-pq-algorithms.json
+  s_ed6acae0291bae::t_f0bec0b8032d47 2-3,578-579,585-586,592-593,599-600,606-607,613-614,620-621,627-628,634-635,641-642,648-649,655-656,662-663,669-670,676-677,683-684,690-691,697-698,704-705,711-712,718-719,725-726,732-733,739-740,746-747,753-754,760-761,767-768,774-775,781-782,788-789,795-796,802-803,809-810,816-817,823-824,843-844,850-851,857-858,864-865,871-872,878-879,885-886,892-893,899-900,906-907,913-914,920-921,940-941,948-949,956-957,964-965,972-973,980-981,988-989,996-997,1004-1005,1012-1013,1020-1021,1028-1029,1036-1037,1044-1045,1052-1053,1060-1061,1068-1069,1076-1077,1084-1085,1092-1093,1100-1101,1108-1109,1116-1117,1124-1125,1132-1133,1140-1141,1148-1149,1156-1157,1164-1165,1172-1173,1180-1181,1188-1189
+thirdparty/trustinspector/lms.go
+  s_ed6acae0291bae::t_776cbdd31768bf 96,101
+  s_ed6acae0291bae::t_56d47ff598b439 254,261-264,267
+  s_ed6acae0291bae::t_8bcba50754e5fa 284,319
+  s_ed6acae0291bae::t_676245643a8b15 1-10,18-63,72-81,102-103,105-149,152-181,184-187,190-197,199-206,208-218,221-222,227-231,235,239,241-242,248-249,251-252,255-260,265-266,268-281,307-309,320-321,323-324,327-334,338-347,350-351,354-356,358-359,361-362,364-365,370,372-373,377-378,380-381,383,385,387,407
+  s_ed6acae0291bae::t_295b92c2fd91f3 379
+  s_ed6acae0291bae::t_7b96ac94ed40fe 11-17,64-71,82-95,97-100,104,150-151,182-183,188-189,198,207,219-220,223-226,232-234,236-238,240,243-247,250,253,282-283,285-291,295,297-306,310-318,322,325-326,335-337,348-349,352-353,357,360,363,366-369,371,374-376,382,384,386,388-393
+  s_ed6acae0291bae::t_5ca745602fd00c 394-406
+  s_ed6acae0291bae::t_8558ee9b80dfe0 292-294,296
+thirdparty/trustinspector/pqverify.go
+  s_ed6acae0291bae::t_c4c4b975a59ef8 25,65,71,117-119,129-130,142-143,145-148,157-159,163-165,170-173,177,184,189-203,209-211,223-224,228,230,253-254,259-260,266,268
+  s_ed6acae0291bae::t_2e7d27dbf4712c 1-24,26-37,47-57,64,66-70,72-73,77-93,106-116,120-128,131-141,144,149-156,160-162,166-169,174-176,178-183,185-188,204-208,212-222,225-226,229,231-252,255-258,261-265,269-270,272-284,287-294
+  s_ed6acae0291bae::t_7f84a620e5fdaa 38-46,61-62,74-76,94-105,227
+  s_ed6acae0291bae::t_9740481ca76e28 58-60,63
+  s_ed6acae0291bae::t_41b81f34ae9a8d 285-286
+  s_ed6acae0291bae::t_36494410e7ec8d 267,271
+thirdparty/trustinspector/testdata/pqc/xmssmt-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-153
+thirdparty/trustinspector/testdata/pqc/xmssmt-xmssmt-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-114
+thirdparty/trustinspector/pqtable.go
+  s_ed6acae0291bae::t_4b0a18f40547f7 39-41,49-53
+thirdparty/trustinspector/testdata/pqc/hashmldsa65-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-119
+thirdparty/trustinspector/go.mod
+  s_ed6acae0291bae::t_186bcb62b7c078 7-8,12
+thirdparty/trustinspector/testdata/pqc/sm2-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-12
+thirdparty/trustinspector/testdata/pqc/xmssmt-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-113
+thirdparty/trustinspector/xmss.go
+  s_ed6acae0291bae::t_467717b6de2b8c 278
+  s_ed6acae0291bae::t_ec331e1c315156 4,6-9,11-18,22,29-33,36,41-44,48-50,57-59,62-72,88-103,107-112,114-118,124,126,132-133,135,141-145,147-157,159-166,174-176,180-183,199-216,218-220,223-224,226-228,230-231,236-240,246,250-252,261,266-269,274,281,285,290-293,295,305,307-308,310,313,315,320-322,337-347,350-352,354-356,358,363-365,367,369,371-373,378-380,384-386,394-395,408-410,413-414,416-418,421-422,429,435-441
+  s_ed6acae0291bae::t_a3d7524df8d1eb 420
+  s_ed6acae0291bae::t_fa7db967b27b49 323,330
+  s_ed6acae0291bae::t_3433853d42c644 1-3,5,10,19-21,23-28,34-35,37-40,45-47,51-56,60-61,73-87,104-106,113,119,125,127,130,134,136-140,146,158,167-173,177-179,184-198,217,221-222,225,229,232-235,241-245,247-249,253-256,259-260,262-265,270-271,273,275-277,279-280,282-284,286-289,294,296-304,306,309,311-312,314,316-319,324-329,332-336,348-349,353,357,359-362,366,368,370,374-377,381-383,387-393,396-407,411-412,415,419,423-428,430-434,442-445
+  s_ed6acae0291bae::t_c8d3c6d3fde9d0 120-123,128-129,131,257-258,272,331
+thirdparty/trustinspector/entries.go
+  s_ed6acae0291bae::t_f685c42a36d30a 372
+  s_ed6acae0291bae::t_4b8e0d9be202d7 276-282,291,298-299,313-314,322-339
+  s_ed6acae0291bae::t_1260b9df2c27b3 388-390
+  s_ed6acae0291bae::t_4603b883d6babc 428
+thirdparty/trustinspector/testdata/pqc/ecdsa-p384-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-52
+thirdparty/trustinspector/certs.go
+  s_ed6acae0291bae::t_49741146f73f8d 438-439,445-447,454-459
+  s_ed6acae0291bae::t_4506608072a42c 257
+  s_ed6acae0291bae::t_e71521a1c2db2a 532
+  s_ed6acae0291bae::t_11b04d92f1234e 314-316,319
+  s_aa3993ea51ff96::t_bb41b44cb79af6 460-461
+thirdparty/trustinspector/testdata/pqc/sm3rsa-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-19
+thirdparty/trustinspector/testdata/pqc/hss-lms-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-37
+thirdparty/trustinspector/certs_test.go
+  s_ed6acae0291bae::t_a6d60f7ba59fb7 432-433
+thirdparty/trustinspector/testdata/pqc/hashslhdsa-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-214
+thirdparty/trustinspector/testdata/pqc/lms-lms-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-38
+thirdparty/trustinspector/testdata/pqc/sm2-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-11
+thirdparty/trustinspector/testdata/pqc/xmss-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-62
+thirdparty/trustinspector/main.go
+  s_ed6acae0291bae::t_7ed71e9c60546f 93-96,100
+  s_ed6acae0291bae::t_ffea066da10a5f 178-180
+thirdparty/trustinspector/pqtable/checksums.sha256
+  s_ed6acae0291bae::t_068468756842f7 1
+thirdparty/trustinspector/spki.go
+  s_ed6acae0291bae::t_677e7a152b38ec 54-62
+  s_ed6acae0291bae::t_4064650a020371 98,102
+  s_ed6acae0291bae::t_6c5c3ab8e3a821 277-302
+thirdparty/trustinspector/testdata/pqc/gen.sh
+  s_ed6acae0291bae::t_1fe1f4637c7c8f 17-19
+  s_ed6acae0291bae::t_c66a179b81897c 52-80
+thirdparty/trustinspector/testdata/pqc/ecdsa-p384-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-13
+thirdparty/trustinspector/testdata/pqc/hashslhdsa-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-173
+thirdparty/trustinspector/testdata/pqc/xmss-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-102
+thirdparty/trustinspector/pqverify_test.go
+  s_ed6acae0291bae::t_64096d31999a3d 1-13,15-20,22-47,51-57,60-71,74,78-89,93-103,105-106,108,110,115-116,119-120,128-130,132-133,142-144,146,148-150,152,154-165,169-170,172-173,176-177,179-204,206-210,215-223,242,246-255,263-299
+  s_ed6acae0291bae::t_70d6083922dcec 14,48-50,58-59,72-73,75-77,90-92,104,107,109,111-114,117-118,121-127,131,134-141,145,147,151,153,166-168,171,174-175,178,211-214,224-241,243-245,256-262
+  s_ed6acae0291bae::t_45e6ef82b33429 21
+  s_ed6acae0291bae::t_69d8578a7d1f82 205
+thirdparty/trustinspector/testdata/pqc/GenStatefulPqCerts.java
+  s_ed6acae0291bae::t_c66a179b81897c 1-568
+thirdparty/trustinspector/testdata/pqc/hss-lms-mldsa65-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-77
+thirdparty/trustinspector/sm3.go
+  s_ed6acae0291bae::t_d7e159991c44d9 1-138
+thirdparty/trustinspector/mldsa.go
+  s_ed6acae0291bae::t_016d0fd59b7502 1-8,11-12,20-31,34-37,49-52,55-56,59-60,63-73,80-82,84-100,102-103,105-121,127-131,133-141,143-153,155-160,162,164-171,174-176,179-185,189,191,193-197,200-259,266,275-299,301-320,338,349-350,354-356,358-362,364-367,369-375,377-379,404-405,408-411,418-421,431-433,437-459,462-463,465-516,520-526,550-554,556
+  s_ed6acae0291bae::t_d5ae110ae16a27 557-558
+  s_ed6acae0291bae::t_2a0d86f04c4b2e 122-126,132
+  s_ed6acae0291bae::t_cbefb3cfdf6a47 186,190,192
+  s_ed6acae0291bae::t_24997703adf73b 39,53,57,61
+  s_ed6acae0291bae::t_d21076b3393714 260-265,267-274
+  s_ed6acae0291bae::t_7ce362a48d9436 412-417,422-430
+  s_ed6acae0291bae::t_091b4a3af384c9 9-10,13-19,32-33,38,40-48,54,58,62,74-79,83,101,104,142,154,161,163,172-173,177-178,187-188,198-199,300,321-337,339-348,351-353,357,363,368,376,380-403,406-407,434-436,460-461,464,517-519,527-549,555
+thirdparty/trustinspector/mldsa_conformance_test.go
+  s_ed6acae0291bae::t_22960c9d6c4f6e 1-3,11-12,14-18,25,35,39-40,42-43,47-48,50-51,55-56,58-60,69,121,123-124
+  s_ed6acae0291bae::t_c088bffdfcd0b3 4-10,13,19-24,26-34,36-38,41,44-46,49,52-54,57,61-68,70-120,122
+thirdparty/trustinspector/testdata/pqc/hashmldsa65-root.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-118
+thirdparty/trustinspector/pqtable_test.go
+  s_ed6acae0291bae::t_6b40f52160496e 69-72
+  s_ed6acae0291bae::t_5685e9c2281ef9 103-130,136-137,139-141
+thirdparty/trustinspector/sm2.go
+  s_ed6acae0291bae::t_241170f45e28ee 246
+  s_ed6acae0291bae::t_dac1faa726589e 203
+  s_ed6acae0291bae::t_376183f38dad3c 14
+  s_ed6acae0291bae::t_cca9036107b1e5 255-256
+  s_ed6acae0291bae::t_8d97ed4667aa5e 100-105
+  s_ed6acae0291bae::t_cae45a285ba46f 110-111,113-115
+  s_ed6acae0291bae::t_aa946eeb723aa4 136,141-142,148-150,153
+  s_ed6acae0291bae::t_41d1206fa384b8 1-13,15-31,33-99,106-109,112,116-135,137-140,143-147,151-152,154-160,162-202,204-245,247-254,257-275
+  s_ed6acae0291bae::t_6a627c252389ed 32,161
+thirdparty/trustinspector/testdata/pqc/xmss-xmss-leaf.pem
+  s_ed6acae0291bae::t_b81e35eef8a811 1-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "586026bbeecaaed40c1d18ba373a73513e54b95f",
+  "prompts": {},
+  "sessions": {
+    "s_aa3993ea51ff96": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_cd334150-4a8c-4090-aa7e-68db985ce59f",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    },
+    "s_ed6acae0291bae": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_6d5a7f7b-b7bd-46c9-ad26-d619b428eb12",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
