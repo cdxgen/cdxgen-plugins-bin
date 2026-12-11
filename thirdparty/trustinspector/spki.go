@@ -51,6 +51,14 @@ type spkiInfo struct {
 	// pub is a key crypto/x509 can verify signatures with, when one can be
 	// built (otherwise nil).
 	pub crypto.PublicKey
+	// keyBody is the BIT STRING content of the subjectPublicKey, when it is
+	// byte-aligned. The routed verifiers read the raw stateful, ML-DSA,
+	// SLH-DSA and SM2 keys out of it.
+	keyBody []byte
+	// parameterSet names the parameter set a stateful key states in its
+	// body, in the spelling data/crypto-pq-algorithms.json keys use. The SPKI algorithm OID alone names the family; RFC 9708
+	// and RFC 9802 put the set in the key.
+	parameterSet string
 }
 
 // rsaPublicExponent renders the exponent for the report: decimal, or
@@ -86,9 +94,11 @@ func parseSPKI(spki []byte) spkiInfo {
 	keyOK := parts[1].universal(tagBitString) && len(parts[1].content) >= 1 && parts[1].content[0] == 0
 	if keyOK {
 		keyBytes = parts[1].content[1:]
+		info.keyBody = keyBytes
 	}
 	if name, isPQ := pqAlgorithmName(oid); isPQ {
 		info.name, info.algorithm = name, name
+		info.parameterSet = statefulParameterSet(oid, keyBytes)
 		return info
 	}
 	switch oid {
@@ -262,4 +272,30 @@ var signatureAlgorithmByOID = map[string]x509.SignatureAlgorithm{
 	"1.2.840.10045.4.3.3":    x509.ECDSAWithSHA384,
 	"1.2.840.10045.4.3.4":    x509.ECDSAWithSHA512,
 	"1.3.101.112":            x509.PureEd25519,
+}
+
+// The algorithm OIDs whose keys state their parameter set in the key body
+// rather than the algorithm identifier: the HSS/LMS
+// identifier of RFC 9708 and the id-xmss and id-xmssmt pair of RFC 9802
+// sections 4.2 and 4.3.
+const (
+	oidHSSLMSSig = "1.2.840.113549.1.9.16.3.17"
+	oidXMSSSig   = "1.3.6.1.5.5.7.6.34"
+	oidXMSSMTSig = "1.3.6.1.5.5.7.6.35"
+)
+
+// statefulParameterSet reads the parameter set name out of a stateful key
+// body: u32str(L) || lmskey for HSS/LMS (RFC 9708 section 4), the
+// four-octet type code || root || seed for XMSS and XMSS^MT (RFC 9802
+// section 5). An unapproved or unreadable set has no name.
+func statefulParameterSet(oid string, keyBytes []byte) string {
+	switch oid {
+	case oidHSSLMSSig:
+		return lmsParameterSetName(keyBytes)
+	case oidXMSSSig:
+		return xmssParameterSetName(false, keyBytes)
+	case oidXMSSMTSig:
+		return xmssParameterSetName(true, keyBytes)
+	}
+	return ""
 }

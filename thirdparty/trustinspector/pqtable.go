@@ -36,9 +36,9 @@ type pqTableEntry struct {
 	// ParameterSets carries the sets the stateful hash-based schemes
 	// (HSS-LMS, XMSS, XMSSMT) list: their OID names the scheme and the
 	// signature names the set, so the row keeps every set SP 800-208
-	// approves, the LM-OTS sets included. SP 800-208 defines no NIST
-	// category for these schemes, so neither the rows nor the sets carry a
-	// level; the sets carry the facts the publication states instead.
+	// approves, the LM-OTS sets included. SP 800-208 itself assigns no NIST
+	// category to these schemes; NIST IR 8547 (final) Table 3 does, by hash
+	// function, so the sets carry a level and the rows still carry none.
 	ParameterSets map[string]pqParameterSet `json:"parameterSets"`
 }
 
@@ -46,8 +46,11 @@ type pqTableEntry struct {
 // facts SP 800-208 states about a set. SecurityStrengthBits is the
 // strength in bits the publication targets for the set (sections 1 and 3:
 // the approved sets use 192- or 256-bit outputs and that length is the
-// targeted security strength), never a NIST category, which SP 800-208
-// assigns to no stateful scheme.
+// targeted security strength). NISTQuantumSecurityLevel is the category
+// NIST IR 8547 (final) Table 3 gives the set's hash function: 3 for the
+// SHA-256/192 and SHAKE256/192 sets, 5 for the SHA-256 and SHAKE256/256
+// ones. The scheme rows carry none: their OID alone names no set, and the
+// category is a fact about a set.
 type pqParameterSet struct {
 	HashFunction             string `json:"hashFunction,omitempty"`
 	OutputBytes              int    `json:"outputBytes,omitempty"`

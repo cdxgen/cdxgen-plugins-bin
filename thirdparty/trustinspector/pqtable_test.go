@@ -66,9 +66,10 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 	// cdxgen's invariant checker asserts. The stateful hash-based schemes
 	// (HSS-LMS, XMSS, XMSSMT) carry no parameter set of their own: their
 	// OID names the scheme and the signature names the set, so they list
-	// the SP 800-208 approved sets instead, and SP 800-208 assigns no NIST
-	// category to these schemes at all, so neither the rows nor their sets
-	// carry a level.
+	// the SP 800-208 approved sets instead. SP 800-208 assigns no NIST
+	// category to these schemes at all; NIST IR 8547 (final) Table 3 gives
+	// one to each set's hash function, so the sets carry a level and the
+	// rows carry none.
 	for oid, entry := range table {
 		if entry.OID != oid || entry.Name == "" {
 			t.Errorf("entry %s has no OID or no name: %#v", oid, entry)
@@ -99,20 +100,45 @@ func TestPQTableCoversTheRegisteredSets(t *testing.T) {
 			t.Errorf("entry %s has unknown kind %q", oid, entry.Kind)
 		}
 	}
-	// The stateful sets carry the facts SP 800-208 states and no category:
-	// the hash function, the output size, the tree height (and layers), the
-	// LM-OTS Winternitz parameter, and the security strength in bits
-	// sections 1 and 3 target.
+	// The stateful sets carry the facts SP 800-208 states plus the NIST IR
+	// 8547 category of their hash function: the hash function, the output
+	// size, the tree height (and layers), the LM-OTS Winternitz parameter,
+	// and the security strength in bits sections 1 and 3 target.
+	levelsByHash := map[string]int{
+		"SHA-256/192":  3,
+		"SHAKE256/192": 3,
+		"SHA-256":      5,
+		"SHAKE256/256": 5,
+	}
+	for oid, row := range table {
+		if row.Family != "LMS" && row.Family != "XMSS" {
+			continue
+		}
+		if row.NISTQuantumSecurityLevel != 0 {
+			t.Errorf("stateful scheme row %s (%s) states a level, which no source assigns to the scheme", oid, row.Name)
+		}
+		for set, facts := range row.ParameterSets {
+			want, ok := levelsByHash[facts.HashFunction]
+			if !ok {
+				t.Errorf("%s set %s names the hash function %q, which NIST IR 8547 does not place", row.Name, set, facts.HashFunction)
+				continue
+			}
+			if facts.NISTQuantumSecurityLevel != want {
+				t.Errorf("%s set %s carries level %d, want %d for %s (NIST IR 8547 Table 3)", row.Name, set, facts.NISTQuantumSecurityLevel, want, facts.HashFunction)
+			}
+		}
+	}
 	hss := table["1.2.840.113549.1.9.16.3.17"]
 	if len(hss.ParameterSets) != 36 {
 		t.Errorf("the HSS-LMS row lists %d sets, expected the 20 LMS and 16 LM-OTS sets of SP 800-208", len(hss.ParameterSets))
 	}
 	lmsSet := hss.ParameterSets["LMS_SHA256_M32_H10"]
-	if lmsSet.HashFunction != "SHA-256" || lmsSet.OutputBytes != 32 || lmsSet.TreeHeight != 10 || lmsSet.SecurityStrengthBits != 256 {
-		t.Errorf("LMS_SHA256_M32_H10 = %#v, want the SP 800-208 facts", lmsSet)
+	if lmsSet.HashFunction != "SHA-256" || lmsSet.OutputBytes != 32 || lmsSet.TreeHeight != 10 || lmsSet.SecurityStrengthBits != 256 || lmsSet.NISTQuantumSecurityLevel != 5 {
+		t.Errorf("LMS_SHA256_M32_H10 = %#v, want the SP 800-208 facts and the IR 8547 category 5", lmsSet)
 	}
-	if lmsSet.NISTQuantumSecurityLevel != 0 {
-		t.Errorf("LMS_SHA256_M32_H10 states a NIST category, which SP 800-208 does not assign")
+	n24Set := hss.ParameterSets["LMS_SHA256_M24_H10"]
+	if n24Set.NISTQuantumSecurityLevel != 3 {
+		t.Errorf("LMS_SHA256_M24_H10 carries level %d, want 3 for a SHA-256/192 set (NIST IR 8547 Table 3)", n24Set.NISTQuantumSecurityLevel)
 	}
 	lmOtsSet := hss.ParameterSets["LMOTS_SHA256_N32_W8"]
 	if lmOtsSet.WinternitzParameter != 8 || lmOtsSet.SecurityStrengthBits != 256 {

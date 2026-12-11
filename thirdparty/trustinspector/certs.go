@@ -254,6 +254,7 @@ func buildCertificateFields(cert *x509.Certificate) *trustMaterial {
 		KeyName:                keyName,
 		KeyBits:                keyBits,
 		KeyAlgorithmOid:        keyOID,
+		KeyParameterSet:        key.parameterSet,
 		RSAPublicExponent:      key.rsaPublicExponent(),
 		SubjectKeyId:           hex.EncodeToString(cert.SubjectKeyId),
 		AuthorityKeyId:         hex.EncodeToString(cert.AuthorityKeyId),
@@ -310,10 +311,12 @@ func certificateSelfSigned(cert *x509.Certificate) (selfSigned, unverified bool)
 }
 
 // signatureUncheckable reports whether a signature check failed only because
-// Go cannot check it, not because the signature is wrong.
+// Go cannot check it, not because the signature is wrong. The routed
+// post-quantum and SM2 verifiers answer through errPQUncheckable, which
+// marks a signature the certificate states but the check cannot decide.
 func signatureUncheckable(err error) bool {
 	var insecure x509.InsecureAlgorithmError
-	return errors.Is(err, x509.ErrUnsupportedAlgorithm) || errors.As(err, &insecure)
+	return errors.Is(err, x509.ErrUnsupportedAlgorithm) || errors.Is(err, errPQUncheckable) || errors.As(err, &insecure)
 }
 
 // keyIDsChain reports whether child's authority key identifier, when it has
@@ -432,17 +435,28 @@ func extKeyUsageNames(cert *x509.Certificate) []string {
 }
 
 // signatureAlgorithmName is the post-quantum name for its OID (PLAN section
-// 2.5), else Go's SignatureAlgorithm.String() ("SHA256-RSA"), else the dotted
-// OID.
+// 2.5), else the GM/T name, else Go's SignatureAlgorithm.String()
+// ("SHA256-RSA"), else the dotted OID.
 func signatureAlgorithmName(cert *x509.Certificate) string {
 	oid := signatureAlgorithmOID(cert)
 	if pq, ok := pqAlgorithmName(oid); ok {
 		return pq
 	}
+	if name, ok := signatureAlgorithmNamesByOID[oid]; ok {
+		return name
+	}
 	if cert.SignatureAlgorithm != x509.UnknownSignatureAlgorithm || oid == "" {
 		return cert.SignatureAlgorithm.String()
 	}
 	return oid
+}
+
+// signatureAlgorithmNamesByOID names the signature algorithm OIDs no
+// registry Go reads carries: the GM/T ones (GB/T 32918, GM/T 0006), whose
+// spellings follow the cdxgen shared names.
+var signatureAlgorithmNamesByOID = map[string]string{
+	"1.2.156.10197.1.501": "SM2withSM3",
+	"1.2.156.10197.1.504": "SM3withRSA",
 }
 
 // signatureAlgorithmOID is the dotted OID from the certificate's raw DER
@@ -515,7 +529,9 @@ func linkIssuers(materials []trustMaterial, certs map[string]*certNode) []string
 			parent := certs[materials[parentIndex].CertSHA256]
 			// A lenient parent whose key cannot be built, or a signature
 			// algorithm that cannot be checked, links by key identifier only.
-			switch err := parent.check(child.sigAlgo, child.tbs, child.signature); {
+			// The algorithm resolves from the child: it is the certificate
+			// the signature was made over.
+			switch err := parent.check(child.sigOID, child.sigAlgo, child.tbs, child.signature); {
 			case err == nil:
 				verified = append(verified, materials[parentIndex].CertSHA256)
 			case parent.uncheckable(err) && nodeKeyIDsChain(child, parent):

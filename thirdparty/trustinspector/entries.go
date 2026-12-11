@@ -273,6 +273,13 @@ type certNode struct {
 	rawSubject, rawIssuer []byte
 	tbs, signature        []byte
 	sigAlgo               x509.SignatureAlgorithm
+	// sigOID is the dotted signature algorithm OID of the certificate the
+	// node came from, the algorithm a signature made by this node names.
+	// keyBody is the SubjectPublicKeyInfo BIT STRING content, which the
+	// routed verifiers of pqverify.go read the raw post-quantum and SM2
+	// keys out of.
+	sigOID  string
+	keyBody []byte
 	// pub verifies signatures made by this certificate's key; nil when no
 	// key can be built (an unsupported curve, an oversized exponent).
 	pub      crypto.PublicKey
@@ -281,12 +288,15 @@ type certNode struct {
 }
 
 func nodeOfCert(cert *x509.Certificate) *certNode {
+	key := parseSPKI(cert.RawSubjectPublicKeyInfo)
 	return &certNode{
 		rawSubject: cert.RawSubject,
 		rawIssuer:  cert.RawIssuer,
 		tbs:        cert.RawTBSCertificate,
 		signature:  cert.Signature,
 		sigAlgo:    cert.SignatureAlgorithm,
+		sigOID:     signatureAlgorithmOID(cert),
+		keyBody:    key.keyBody,
 		pub:        cert.PublicKey,
 		ski:        cert.SubjectKeyId,
 		aki:        cert.AuthorityKeyId,
@@ -300,6 +310,8 @@ func nodeOfLenient(l *lenientCert) *certNode {
 		tbs:        l.tbs,
 		signature:  l.signature,
 		sigAlgo:    signatureAlgorithmByOID[l.sigAlgOID],
+		sigOID:     l.sigAlgOID,
+		keyBody:    l.key.keyBody,
 		pub:        l.key.pub,
 		ski:        l.subjectKeyID(),
 		aki:        l.authorityKeyID(),
@@ -307,12 +319,25 @@ func nodeOfLenient(l *lenientCert) *certNode {
 	}
 }
 
-// check verifies a signature made by this certificate's key. CheckSignature
-// is used through a stand-in certificate that carries only the key: it allows
-// SHA-1 and does not look at CA constraints, which is what "signed by this
-// key" means.
-func (n *certNode) check(algo x509.SignatureAlgorithm, signed, signature []byte) error {
-	if n.pub == nil {
+// check verifies a signature made by this certificate's key. Post-quantum
+// and GM algorithms route through pqverify.go; classical ones through
+// CheckSignature, a stand-in certificate that carries only the key: it
+// allows SHA-1 and does not look at CA constraints, which is what "signed
+// by this key" means. sigOID is the OID the signed certificate states and
+// sigAlgo the algorithm crypto/x509 mapped for that same certificate (its
+// own in nodeSelfSigned, the child's in linkIssuers), so RSASSA-PSS,
+// whose parameters the OID alone does not state, resolves from the
+// certificate that carries the signature and not from the node whose key
+// verifies it.
+func (n *certNode) check(sigOID string, sigAlgo x509.SignatureAlgorithm, signed, signature []byte) error {
+	if alg, ok := pqSigAlgByOID[sigOID]; ok {
+		return pqVerify(alg, n, signed, signature)
+	}
+	algo := signatureAlgorithmByOID[sigOID]
+	if algo == x509.UnknownSignatureAlgorithm {
+		algo = sigAlgo
+	}
+	if algo == x509.UnknownSignatureAlgorithm || n.pub == nil {
 		return x509.ErrUnsupportedAlgorithm
 	}
 	return (&x509.Certificate{PublicKey: n.pub}).CheckSignature(algo, signed, signature)
@@ -345,7 +370,7 @@ func nodeSelfSigned(node *certNode) (selfSigned, unverified bool) {
 	}
 	// parent and child are the same certificate, so the "parent" side of the
 	// check is the node itself.
-	switch err := node.check(node.sigAlgo, node.tbs, node.signature); {
+	switch err := node.check(node.sigOID, node.sigAlgo, node.tbs, node.signature); {
 	case err == nil:
 		return true, false
 	case node.uncheckable(err) && nodeKeyIDsChain(node, node):
@@ -360,6 +385,9 @@ func nodeSelfSigned(node *certNode) (selfSigned, unverified bool) {
 func lenientSignatureAlgorithmName(oid string) string {
 	if pq, ok := pqAlgorithmName(oid); ok {
 		return pq
+	}
+	if name, ok := signatureAlgorithmNamesByOID[oid]; ok {
+		return name
 	}
 	if algo, ok := signatureAlgorithmByOID[oid]; ok {
 		return algo.String()
@@ -398,6 +426,7 @@ func buildLenientFields(l *lenientCert) *trustMaterial {
 		KeyName:               l.key.name,
 		KeyBits:               l.key.bits,
 		KeyAlgorithmOid:       l.key.oid,
+		KeyParameterSet:       l.key.parameterSet,
 		KeyUsage:              l.keyUsage(),
 		ExtKeyUsage:           l.extKeyUsage(),
 		RSAPublicExponent:     l.key.rsaPublicExponent(),

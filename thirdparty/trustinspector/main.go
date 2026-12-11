@@ -90,9 +90,14 @@ type trustMaterial struct {
 	// KeyName names the public key ("RSA-2048", "ECDSA-P256", "ML-DSA-65",
 	// or the dotted OID when unknown); KeyBits is its size, absent for
 	// post-quantum keys; KeyAlgorithmOid is the SPKI algorithm OID.
+	// KeyParameterSet names the parameter set a stateful key states in its
+	// key body ("LMS_SHA256_M32_H5", "XMSS-SHA2_10_256", "XMSSMT-
+	// SHA2_20/2_256"), the identity the shared table's rows key on;
+	// absent for algorithms whose SPKI states the set.
 	KeyName         string `json:"keyName,omitempty"`
 	KeyBits         int    `json:"keyBits,omitempty"`
 	KeyAlgorithmOid string `json:"keyAlgorithmOid,omitempty"`
+	KeyParameterSet string `json:"keyParameterSet,omitempty"`
 
 	// report-2 certificate extensions and URLs.
 	KeyUsage               []string `json:"keyUsage,omitempty"`
@@ -170,7 +175,9 @@ const trustInspectorSchemaVersion = "trustinspector/report-2"
 // reportFeatures is stamped on every report. certificate-parse-issues: every
 // certificate entry gives a material, with parseIssues for the ones crypto/x509
 // refuses and readable=false for the ones that cannot be read at all.
-var reportFeatures = []string{"certificate-parse-issues"}
+// certificate-key-parameter-sets: stateful certificate entries name the
+// parameter set their key body states.
+var reportFeatures = []string{"certificate-parse-issues", "certificate-key-parameter-sets"}
 
 // version is injected at build time (-X main.version=...); "dev" marks a
 // binary built without the injection.
