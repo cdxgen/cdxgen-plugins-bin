@@ -1,0 +1,20 @@
+thirdparty/trustinspector/README.md
+  h_6a4cc5cdf68def 76-83,102-105
+thirdparty/trustinspector/formats.go
+  h_6a4cc5cdf68def 111
+thirdparty/trustinspector/keystores_pkcs12_test.go
+  h_6a4cc5cdf68def 4-5,8,10,34,83,141-318
+thirdparty/trustinspector/pkcs12.go
+  h_6a4cc5cdf68def 19-20,35-37,115-137,148-150,152,156,193-194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "407992344bd699f081e061950b2552b92ad08a14",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
