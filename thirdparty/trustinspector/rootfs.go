@@ -413,13 +413,13 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 		// A keystore gives the certificates it holds, every one of them
 		// (parsed, lenient or unreadable). The container itself is a
 		// material when it was not read in full, or when it holds private
-		// keys: keystoreReadable "false" (nothing read), "partial", or
-		// "true" (read in full, with private-key entries counted but never
-		// read).
+		// keys or secret keys: keystoreReadable "false" (nothing read),
+		// "partial", or "true" (read in full, with key entries counted but
+		// never read).
 		for index, entry := range keystore.certs {
 			entries = append(entries, parsedEntry{material: entry.material(relPath, index+1), location: location})
 		}
-		if keystore.complete && keystore.privateKeyEntries == 0 {
+		if keystore.complete && keystore.privateKeyEntries == 0 && keystore.secretKeyEntries == 0 {
 			continue
 		}
 		readable := "false"
@@ -431,12 +431,16 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 		}
 		entries = append(entries, parsedEntry{
 			material: &trustMaterial{
-				Kind:              "keystore",
-				Path:              relPath,
-				Name:              filepath.Base(relPath),
-				SourceType:        sourceType,
-				Format:            keystore.format,
-				PrivateKeyEntries: keystore.privateKeyEntries,
+				Kind:               "keystore",
+				Path:               relPath,
+				Name:               filepath.Base(relPath),
+				SourceType:         sourceType,
+				Format:             keystore.format,
+				PrivateKeyEntries:  keystore.privateKeyEntries,
+				SecretKeyEntries:   keystore.secretKeyEntries,
+				SecretKeyAlgorithm: keystore.secretKeyAlgorithm,
+				SecretKeySize:      keystore.secretKeySize,
+				KeyPairings:        keystore.keyPairings,
 				Properties: []property{
 					{Name: "cdx:crypto:sourceType", Value: sourceType},
 					{Name: "cdx:crypto:keystoreReadable", Value: readable},

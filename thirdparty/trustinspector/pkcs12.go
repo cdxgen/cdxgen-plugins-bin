@@ -12,9 +12,12 @@ import (
 	"crypto/sha512"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"errors"
 	"hash"
 	"math/big"
+	"os"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/trustinspector/internal/rc2"
@@ -29,21 +32,31 @@ import (
 // server.p12 (a private key and its chain) gave nothing. This reader:
 //
 //   - verifies the MAC (or accepts a store with none), trying the public JDK
-//     default password "changeit" and then the empty password;
+//     default password "changeit", then the empty password, then the extra
+//     passwords the caller configured through CDXGEN_KEYSTORE_PASSWORDS
+//     (keystorePasswordsEnv); the configured values are never logged;
 //   - walks every ContentInfo of the authenticated safe, decrypting
 //     encryptedData safes (PBES2 with PBKDF2 and AES-CBC or DES-EDE3-CBC, and
 //     the PKCS#12 PBE schemes with 3DES and RC2);
 //   - reads every x509Certificate certBag through the same entry reader as any
 //     other certificate, so a refused certificate is still listed;
 //   - counts key bags and shrouded key bags WITHOUT decrypting or decoding
-//     them, and ignores the other bag types.
+//     them, pairs each with the certificate carrying the same localKeyId
+//     attribute (RFC 2985), and counts secret-key bags with the algorithm
+//     their value names (the key bytes themselves are zeroed after that);
+//   - ignores the other bag types.
 //
 // The iteration bounds (maxPKCS12Iterations, pkcs12IterationBudget) apply to
 // every derivation it runs.
 
 const (
-	maxPKCS12Safes       = 64
-	maxPKCS12Bags        = 20000
+	maxPKCS12Safes = 64
+	maxPKCS12Bags  = 20000
+	// maxSecretKeyDecrypts bounds the secret-key bags decrypted per store,
+	// since each one costs its own key derivation.
+	maxSecretKeyDecrypts = 16
+	// maxFriendlyNameRunes bounds a recorded friendlyName.
+	maxFriendlyNameRunes = 128
 	maxSafeContentsDepth = 2
 )
 
@@ -51,8 +64,11 @@ var (
 	oidBagKey            = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 1}
 	oidBagShroudedKey    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 2}
 	oidBagCert           = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 3}
+	oidBagSecretKey      = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 5}
 	oidBagSafeContents   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 6}
 	oidCertTypeX509      = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 22, 1}
+	oidAttrFriendlyName  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 20}
+	oidAttrLocalKeyID    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 21}
 	oidPBE3KeyTripleDES  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 3}
 	oidPBE2KeyTripleDES  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 4}
 	oidPBERC2128         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 5}
@@ -79,11 +95,49 @@ var (
 type pkcs12Store struct {
 	certs       []certEntry
 	privateKeys int
+	// secretKeys counts the secret-key bags, with the algorithm and size of
+	// the secret keys when every readable one carries the same algorithm.
+	secretKeys         int
+	secretKeyAlgorithm string
+	secretKeySize      int
+	// keyPairings pairs private-key entries with their certificates (see
+	// keystoreKeyPair).
+	keyPairings []keystoreKeyPair
+	// keyBags and secretKeyAlgos are walk bookkeeping, resolved by
+	// resolvePairings and resolveSecretKeys once every safe has been read.
+	keyBags        []bagAttrs
+	secretKeyAlgos map[secretKeyInfo]struct{}
+	// certAttrs carries the attributes of each certificate bag, aligned with
+	// certs (empty for a bag that carried none).
+	certAttrs []bagAttrs
 	// complete is false when a safe could not be decrypted or read, or a
 	// certificate entry could not be read at all.
 	complete bool
 	// err is errPKCS12TooCostly or errPKCS12Password when nothing was read.
 	err error
+}
+
+// keystorePasswordsEnv is the environment variable cdxgen fills with extra
+// keystore passwords for stores that were not written with the JDK default.
+// It holds a comma-separated list; whitespace around an item is trimmed and
+// empty items are skipped. The values are tried only against the store being
+// read, and never appear in any report, warning or error: the report speaks
+// of "a configured password" without values.
+const keystorePasswordsEnv = "CDXGEN_KEYSTORE_PASSWORDS"
+
+// extraKeystorePasswords reads keystorePasswordsEnv. A password comes with
+// both encodings the reader needs: the UTF-8 text for PBES2 and PBMAC1, and
+// the BMPString for the PKCS#12 schemes.
+func extraKeystorePasswords() []pkcs12Password {
+	var passwords []pkcs12Password
+	for _, item := range strings.Split(os.Getenv(keystorePasswordsEnv), ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		passwords = append(passwords, pkcs12Password{text: item, bmp: bmpPassword(item)})
+	}
+	return passwords
 }
 
 // pkcs12Password is one password to try. The PKCS#12 key derivation takes the
@@ -96,12 +150,15 @@ type pkcs12Password struct {
 	bmp  []byte
 }
 
+// pkcs12Passwords lists the passwords one store is tried with: the public JDK
+// default, the empty password in its two encodings, and then the extra
+// passwords the caller configured through keystorePasswordsEnv, in order.
 func pkcs12Passwords() []pkcs12Password {
-	return []pkcs12Password{
+	return append([]pkcs12Password{
 		{text: "changeit", bmp: bmpPassword("changeit")},
 		{text: "", bmp: []byte{0, 0}},
 		{text: "", bmp: nil},
-	}
+	}, extraKeystorePasswords()...)
 }
 
 func bmpPassword(text string) []byte {
@@ -138,7 +195,8 @@ func derivedBlocks(size, hashSize int) int {
 }
 
 // readPKCS12Store reads a PKCS#12 store with the public JDK default password,
-// then the empty password, unless its declared key-derivation work is over
+// the empty password, and then each password configured through
+// CDXGEN_KEYSTORE_PASSWORDS, unless its declared key-derivation work is over
 // the limit or the scan's budget is spent.
 func readPKCS12Store(data []byte, declared pkcs12Cost) pkcs12Store {
 	if declared.err != nil {
@@ -192,6 +250,7 @@ func readPKCS12Store(data []byte, declared pkcs12Cost) pkcs12Store {
 // failure means the safe cannot be read.
 func readPKCS12Safes(safes []pfxContentInfo, password pkcs12Password, macVerified bool) (store pkcs12Store, wrongPassword bool) {
 	store.complete = true
+	store.secretKeyAlgos = make(map[secretKeyInfo]struct{})
 	bags := 0
 	for _, safe := range safes {
 		var contents []byte
@@ -219,18 +278,81 @@ func readPKCS12Safes(safes []pfxContentInfo, password pkcs12Password, macVerifie
 			store.complete = false
 			continue
 		}
-		if err := readSafeContents(contents, &store, &bags, 0); err != nil {
+		if err := readSafeContents(contents, &store, &bags, 0, password, macVerified); err != nil {
 			if !macVerified && errors.Is(err, errPKCS12Decrypt) {
 				return store, true
 			}
 			store.complete = false
 		}
 	}
+	store.resolvePairings()
+	store.resolveSecretKeys()
 	return store, false
 }
 
-// readSafeContents reads SafeContents ::= SEQUENCE OF SafeBag.
-func readSafeContents(contents []byte, store *pkcs12Store, bags *int, depth int) error {
+// bagAttrs is what the attributes of a SafeBag tell the reader: the local key
+// identifier that ties a key to its certificate (RFC 2985
+// pkcs-9-at-localKeyID) and the friendly name, the alias a tool shows for the
+// entry. An attribute whose value cannot be decoded leaves its field empty.
+type bagAttrs struct {
+	localKeyID   []byte
+	friendlyName string
+}
+
+// readBagAttrs reads the SET OF PKCS#9Attribute of a SafeBag. Unknown
+// attribute types are skipped; an attribute set that does not decode leaves
+// both fields empty.
+func readBagAttrs(raw asn1.RawValue) bagAttrs {
+	var attrs bagAttrs
+	if len(raw.FullBytes) == 0 {
+		return attrs
+	}
+	// Attribute ::= SEQUENCE { type OBJECT IDENTIFIER, values SET OF ANY }
+	var list []struct {
+		Type   asn1.ObjectIdentifier
+		Values []asn1.RawValue `asn1:"set"`
+	}
+	if _, err := asn1.UnmarshalWithParams(raw.FullBytes, &list, "set"); err != nil {
+		return attrs
+	}
+	for _, attribute := range list {
+		for _, value := range attribute.Values {
+			switch {
+			case attribute.Type.Equal(oidAttrLocalKeyID) && value.Tag == asn1.TagOctetString && len(attrs.localKeyID) == 0:
+				attrs.localKeyID = append([]byte{}, value.Bytes...)
+			case attribute.Type.Equal(oidAttrFriendlyName) && value.Tag == tagBMPString && attrs.friendlyName == "":
+				attrs.friendlyName = bmpString(value.Bytes)
+			}
+		}
+	}
+	return attrs
+}
+
+// bmpString decodes a BMPString (ASN.1 universal tag 30): UCS-2 big-endian,
+// without the terminator RFC 7292 appendix B.1 keeps inside the PKCS#12
+// password encoding only. Lone surrogates decode to U+FFFD, like Go's UTF-16
+// decoder always does.
+func bmpString(content []byte) string {
+	if len(content)%2 != 0 {
+		content = content[:len(content)-1]
+	}
+	units := make([]uint16, 0, len(content)/2)
+	for i := 0; i+1 < len(content); i += 2 {
+		units = append(units, uint16(content[i])<<8|uint16(content[i+1]))
+	}
+	decoded := []rune(string(utf16.Decode(units)))
+	if len(decoded) > maxFriendlyNameRunes {
+		decoded = decoded[:maxFriendlyNameRunes]
+	}
+	return string(decoded)
+}
+
+// readSafeContents reads SafeContents ::= SEQUENCE OF SafeBag. macVerified
+// says whether the store's MAC verified with this password; without a MAC, a
+// decryption failure (of a safe or of a secret-key bag's shrouded value) is
+// how a wrong password shows, and readSafeContents hands errPKCS12Decrypt
+// back so the caller tries the next one.
+func readSafeContents(contents []byte, store *pkcs12Store, bags *int, depth int, password pkcs12Password, macVerified bool) error {
 	var sequence asn1.RawValue
 	if rest, err := asn1.Unmarshal(contents, &sequence); err != nil || len(rest) != 0 || sequence.Tag != asn1.TagSequence || sequence.Class != asn1.ClassUniversal {
 		return errPKCS12Decrypt
@@ -259,13 +381,42 @@ func readSafeContents(contents []byte, store *pkcs12Store, bags *int, depth int)
 		}
 		switch {
 		case bag.ID.Equal(oidBagKey), bag.ID.Equal(oidBagShroudedKey):
-			// Counted, never decrypted or decoded.
+			// Counted, never decrypted or decoded. The attributes are read so
+			// the entry can be paired with its certificate by localKeyId.
+			attrs := readBagAttrs(bag.Attributes)
+			store.keyBags = append(store.keyBags, attrs)
 			store.privateKeys++
 		case bag.ID.Equal(oidBagCert):
-			readCertBag(bag.Value, store)
+			readCertBag(bag.Value, readBagAttrs(bag.Attributes), store)
+		case bag.ID.Equal(oidBagSecretKey):
+			// Counted. The bag's value names the secret key's algorithm when
+			// the password opens it; the key bytes are zeroed once the algorithm is read. A
+			// value the password does not open, or whose cost is over the
+			// limit, still counts the entry.
+			store.secretKeys++
+			if store.secretKeys > maxSecretKeyDecrypts {
+				// Counted only: a store with many secret keys does not get
+				// to spend the scan's iteration budget on each of them.
+				continue
+			}
+			info, err := readSecretBagInfo(bag.Value, password)
+			if errors.Is(err, errPKCS12TooCostly) {
+				store.complete, store.err = false, err
+				return err
+			}
+			if err != nil {
+				store.complete = false
+				if !macVerified && errors.Is(err, errPKCS12Decrypt) {
+					return err
+				}
+				continue
+			}
+			if info.algorithm != "" {
+				store.secretKeyAlgos[info] = struct{}{}
+			}
 		case bag.ID.Equal(oidBagSafeContents):
 			if depth < maxSafeContentsDepth {
-				if err := readSafeContents(bag.Value.Bytes, store, bags, depth+1); err != nil {
+				if err := readSafeContents(bag.Value.Bytes, store, bags, depth+1, password, macVerified); err != nil {
 					store.complete = false
 				}
 			} else {
@@ -276,9 +427,153 @@ func readSafeContents(contents []byte, store *pkcs12Store, bags *int, depth int)
 	return nil
 }
 
+// secretKeyInfo is the algorithm and size one secret-key bag gave up.
+type secretKeyInfo struct {
+	algorithm string
+	size      int
+}
+
+// resolvePairings pairs every key bag with the certificate carrying the same
+// localKeyId, in bag order: the first certificate bag with that identifier
+// wins, and a row with no match keeps only its localKeyId and alias.
+func (s *pkcs12Store) resolvePairings() {
+	certByLocalKeyID := make(map[string]certEntry, len(s.certs))
+	for index, entry := range s.certs {
+		attrs := s.certAttrs[index]
+		if attrs.localKeyID == nil {
+			continue
+		}
+		id := hex.EncodeToString(attrs.localKeyID)
+		if _, seen := certByLocalKeyID[id]; !seen {
+			certByLocalKeyID[id] = entry
+		}
+	}
+	for _, attrs := range s.keyBags {
+		pair := keystoreKeyPair{}
+		if attrs.friendlyName != "" {
+			pair.Alias = attrs.friendlyName
+		}
+		if len(attrs.localKeyID) > 0 {
+			pair.LocalKeyID = hex.EncodeToString(attrs.localKeyID)
+			if cert, ok := certByLocalKeyID[pair.LocalKeyID]; ok {
+				pair.CertSHA256 = cert.sha256
+			}
+		}
+		s.keyPairings = append(s.keyPairings, pair)
+	}
+}
+
+// resolveSecretKeys fills secretKeyAlgorithm and secretKeySize when exactly
+// one algorithm describes every readable secret key of the store; keys whose
+// value the password did not open stay counted without narrowing the name.
+func (s *pkcs12Store) resolveSecretKeys() {
+	if len(s.secretKeyAlgos) != 1 {
+		return
+	}
+	for info := range s.secretKeyAlgos {
+		s.secretKeyAlgorithm, s.secretKeySize = info.algorithm, info.size
+	}
+}
+
+// readSecretBagInfo reads the algorithm and size of a SecretBag value without
+// keeping any key byte. The bag value is a SecretBag ::= SEQUENCE { typeId,
+// secretValue [0] EXPLICIT }: Java's keytool writes the secret key shrouded
+// (typeId pkcs8ShroudedKeyBag, the value an EncryptedPrivateKeyInfo), older
+// writers leave it as a plain PrivateKeyInfo. Only the PrivateKeyInfo's
+// algorithm identifier is read. The error is errPKCS12TooCostly when the
+// value's decryption is over the limit, errPKCS12Decrypt when the password
+// does not open the value (or the value is damaged), and nil when the
+// algorithm was read or the value names none this table knows.
+func readSecretBagInfo(value asn1.RawValue, password pkcs12Password) (secretKeyInfo, error) {
+	var secretBag struct {
+		TypeID      asn1.ObjectIdentifier
+		SecretValue asn1.RawValue `asn1:"tag:0,explicit"`
+	}
+	if _, err := asn1.Unmarshal(value.Bytes, &secretBag); err != nil {
+		return secretKeyInfo{}, errPKCS12Decrypt
+	}
+	var der []byte
+	// secretValue [0] EXPLICIT holds an OCTET STRING.
+	if _, err := asn1.Unmarshal(secretBag.SecretValue.Bytes, &der); err != nil || len(der) == 0 {
+		return secretKeyInfo{}, errPKCS12Decrypt
+	}
+	if secretBag.TypeID.Equal(oidBagShroudedKey) {
+		var encrypted struct {
+			Algorithm pkix.AlgorithmIdentifier
+			Data      []byte
+		}
+		if _, err := asn1.Unmarshal(der, &encrypted); err != nil || len(encrypted.Data) == 0 {
+			return secretKeyInfo{}, errPKCS12Decrypt
+		}
+		plain, err := decryptPBE(encrypted.Algorithm, encrypted.Data, password)
+		if err != nil {
+			return secretKeyInfo{}, err
+		}
+		der = plain
+	}
+	var privateKeyInfo struct {
+		Version    int
+		Algorithm  pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}
+	if _, err := asn1.Unmarshal(der, &privateKeyInfo); err != nil {
+		return secretKeyInfo{}, errPKCS12Decrypt
+	}
+	algorithm, size := secretKeyAlgorithmName(privateKeyInfo.Algorithm.Algorithm, len(privateKeyInfo.PrivateKey))
+	clear(privateKeyInfo.PrivateKey)
+	clear(der)
+	return secretKeyInfo{algorithm: algorithm, size: size}, nil
+}
+
+// hmacAlgorithms maps the HMAC identifiers of RFC 8018 appendix B.1.2 (the
+// digestAlgorithm arc 1.2.840.113549.2) to the names Java's keytool uses.
+var hmacAlgorithms = map[string]struct {
+	name string
+	bits int
+}{
+	"1.2.840.113549.2.7":  {"HmacSHA1", 160},
+	"1.2.840.113549.2.8":  {"HmacSHA224", 224},
+	"1.2.840.113549.2.9":  {"HmacSHA256", 256},
+	"1.2.840.113549.2.10": {"HmacSHA384", 384},
+	"1.2.840.113549.2.11": {"HmacSHA512", 512},
+}
+
+// secretKeyAlgorithmName names a secret key algorithm from its PrivateKeyInfo
+// OID, with the key size in bits when it is derivable. Most OIDs fix the size
+// themselves (an AES OID names the key size, a three-key DESede key is 168
+// bits); keytool writes plain AES keys under the generic aes OID with no
+// parameters, where only the length of the encoded key tells it, and RC2 keys
+// are variable, so their encoded length is their size. An OID this table does
+// not know stays dotted, with no size claimed.
+func secretKeyAlgorithmName(oid asn1.ObjectIdentifier, keyBytes int) (string, int) {
+	switch {
+	case oid.Equal(oidAES128CBC):
+		return "AES", 128
+	case oid.Equal(oidAES192CBC):
+		return "AES", 192
+	case oid.Equal(oidAES256CBC):
+		return "AES", 256
+	case oid.Equal(asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1}):
+		return "AES", keyBytes * 8
+	case oid.Equal(oidDESEDE3CBC), oid.Equal(asn1.ObjectIdentifier{1, 3, 14, 3, 2, 17}):
+		return "DESede", 168
+	case oid.Equal(asn1.ObjectIdentifier{1, 3, 14, 3, 2, 7}):
+		return "DES", 56
+	case oid.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 3, 2}):
+		return "RC2", keyBytes * 8
+	default:
+		if name, ok := hmacAlgorithms[oid.String()]; ok {
+			return name.name, name.bits
+		}
+		return oid.String(), 0
+	}
+}
+
 // readCertBag reads CertBag ::= SEQUENCE { certId, certValue [0] EXPLICIT }.
 // Only x509Certificate is a certificate entry; an sdsiCertificate is ignored.
-func readCertBag(value asn1.RawValue, store *pkcs12Store) {
+// The bag's attributes (its localKeyId, when it carries one) are kept aligned
+// with the entry so key bags can find the certificate that belongs to them.
+func readCertBag(value asn1.RawValue, attrs bagAttrs, store *pkcs12Store) {
 	var certBag struct {
 		ID    asn1.ObjectIdentifier
 		Value asn1.RawValue `asn1:"tag:0,explicit"`
@@ -286,6 +581,7 @@ func readCertBag(value asn1.RawValue, store *pkcs12Store) {
 	var der []byte
 	if _, err := asn1.Unmarshal(value.Bytes, &certBag); err != nil {
 		store.certs = append(store.certs, unreadableEntry(value.FullBytes))
+		store.certAttrs = append(store.certAttrs, attrs)
 		store.complete = false
 		return
 	}
@@ -294,6 +590,7 @@ func readCertBag(value asn1.RawValue, store *pkcs12Store) {
 	}
 	if _, err := asn1.Unmarshal(certBag.Value.Bytes, &der); err != nil {
 		store.certs = append(store.certs, unreadableEntry(value.FullBytes))
+		store.certAttrs = append(store.certAttrs, attrs)
 		store.complete = false
 		return
 	}
@@ -302,6 +599,7 @@ func readCertBag(value asn1.RawValue, store *pkcs12Store) {
 		store.complete = false
 	}
 	store.certs = append(store.certs, entry)
+	store.certAttrs = append(store.certAttrs, attrs)
 }
 
 type digestInfo struct {

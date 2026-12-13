@@ -42,6 +42,28 @@ type keystoreMaterial struct {
 	// privateKeyEntries counts the private-key entries; the keys themselves
 	// are never read.
 	privateKeyEntries int
+	// secretKeyEntries counts the secret-key entries (a PKCS#12 reader only:
+	// a JCEKS secret-key entry stops the walk before it can be counted).
+	// secretKeyAlgorithm and secretKeySize describe them when every readable
+	// one carries the same algorithm.
+	secretKeyEntries   int
+	secretKeyAlgorithm string
+	secretKeySize      int
+	// keyPairings pairs private-key entries with their certificates
+	// (PKCS#12 localKeyId; see keystoreKeyPair).
+	keyPairings []keystoreKeyPair
+}
+
+// keystoreKeyPair is one private-key entry of a PKCS#12 store and the
+// certificate that carries the same localKeyId attribute (RFC 2985
+// pkcs-9-at-localKeyID): in PKCS#12 that is how a key and a certificate
+// belong to one alias. alias is the bag's friendlyName when the store gives
+// one. certSha256 is the matched certificate's entry digest, absent when no
+// certificate bag in the store matches.
+type keystoreKeyPair struct {
+	LocalKeyID string `json:"localKeyId,omitempty"`
+	Alias      string `json:"alias,omitempty"`
+	CertSHA256 string `json:"certSha256,omitempty"`
 }
 
 // errNotTrustMaterial marks input that is not parseable as any known format;
@@ -68,7 +90,16 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 	}
 	if cost, ok := pkcs12Iterations(data); ok {
 		store := readPKCS12Store(data, cost)
-		result.keystores = append(result.keystores, keystoreMaterial{format: "PKCS12", complete: store.complete, certs: store.certs, privateKeyEntries: store.privateKeys})
+		result.keystores = append(result.keystores, keystoreMaterial{
+			format:             "PKCS12",
+			complete:           store.complete,
+			certs:              store.certs,
+			privateKeyEntries:  store.privateKeys,
+			secretKeyEntries:   store.secretKeys,
+			secretKeyAlgorithm: store.secretKeyAlgorithm,
+			secretKeySize:      store.secretKeySize,
+			keyPairings:        store.keyPairings,
+		})
 		switch {
 		case errors.Is(store.err, errPKCS12TooCostly):
 			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s is over the iteration limit or budget and was not opened", label))
@@ -77,7 +108,7 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 		case errors.Is(store.err, errPKCS12TooManySafes):
 			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s has more than %d safes", label, maxPKCS12Safes))
 		case errors.Is(store.err, errPKCS12Password):
-			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s: no default password opens it", label))
+			result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s: no default or configured password opens it", label))
 		}
 		result.noteUnreadable(label, store.certs)
 		return result, nil
