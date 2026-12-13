@@ -121,9 +121,30 @@ type trustMaterial struct {
 	RSAPublicExponent string `json:"rsaPublicExponent,omitempty"`
 	// PrivateKeyEntries counts the private-key entries of a keystore; the
 	// entries themselves are never read.
-	PrivateKeyEntries     int      `json:"privateKeyEntries,omitempty"`
-	TrustAcceptedPurposes []string `json:"trustAcceptedPurposes,omitempty"`
-	TrustRejectedPurposes []string `json:"trustRejectedPurposes,omitempty"`
+	PrivateKeyEntries int `json:"privateKeyEntries,omitempty"`
+	// SecretKeyEntries counts the secret-key entries of a keystore (the
+	// PKCS#12 secret-key bags, OID 1.2.840.113549.1.12.10.1.5, that keytool
+	// -genseckey writes). SecretKeyAlgorithm and SecretKeySize describe them
+	// when the store was opened and every readable secret key carries the
+	// same algorithm (for example AES and 256); the key bytes are decrypted
+	// only to read that algorithm identifier and are then zeroed, never
+	// decoded or reported.
+	SecretKeyEntries   int    `json:"secretKeyEntries,omitempty"`
+	SecretKeyAlgorithm string `json:"secretKeyAlgorithm,omitempty"`
+	SecretKeySize      int    `json:"secretKeySize,omitempty"`
+	// KeyPairings pairs each private-key entry of a PKCS#12 store with the
+	// certificate that carries the same localKeyId attribute (RFC 2985
+	// pkcs-9-at-localKeyID): in PKCS#12 that is how a key and a certificate
+	// belong to one alias. Every key or shrouded-key bag yields one row,
+	// with certSha256 absent when no certificate matches. The key is never
+	// decrypted or exported.
+	KeyPairings           []keystoreKeyPair `json:"keyPairings,omitempty"`
+	TrustAcceptedPurposes []string          `json:"trustAcceptedPurposes,omitempty"`
+	TrustRejectedPurposes []string          `json:"trustRejectedPurposes,omitempty"`
+
+	// Curve is the elliptic curve an OpenPGP public-key material's key works
+	// on ("Ed25519", "P-256"), when the key material reveals one.
+	Curve string `json:"curve,omitempty"`
 
 	node *certNode `json:"-"`
 	// dedupID overrides the dedup identity of materials that have no
@@ -619,6 +640,7 @@ func parseOpenPGPMaterials(data []byte, relPath, sha1Value, sha256Value, trustDo
 			SHA256:        sha256Value,
 			KeyID:         entity.KeyID,
 			Algorithm:     entity.Algorithm,
+			Curve:         entity.Curve,
 			KeyStrength:   entity.KeyStrength,
 			CreatedAt:     entity.CreatedAt,
 			ExpiresAt:     entity.ExpiresAt,
@@ -633,6 +655,9 @@ type openPGPEntity struct {
 	Fingerprint string
 	KeyID       string
 	Algorithm   string
+	// Curve is the elliptic curve of the key ("Ed25519", "P-256", ...),
+	// empty for a key that works on no curve.
+	Curve       string
 	KeyStrength int
 	CreatedAt   string
 	ExpiresAt   string
@@ -665,12 +690,13 @@ func readOpenPGPEntities(data []byte) ([]openPGPEntity, error) {
 		}
 		switch value := pkt.(type) {
 		case *packet.PublicKey:
-			bitLength, _ := value.BitLength()
+			curve, _ := openPGPCurve(value)
 			entity := openPGPEntity{
 				Fingerprint: strings.ToUpper(hex.EncodeToString(value.Fingerprint[:])),
 				KeyID:       fmt.Sprintf("%016X", value.KeyId),
 				Algorithm:   publicKeyAlgorithm(value.PubKeyAlgo),
-				KeyStrength: int(bitLength),
+				Curve:       curve.name,
+				KeyStrength: openPGPKeyStrength(value),
 				CreatedAt:   value.CreationTime.UTC().Format(time.RFC3339),
 			}
 			entities = append(entities, entity)
@@ -703,19 +729,113 @@ func currentCreatedAt(value string) time.Time {
 	return parsed
 }
 
+// openPGPAlgorithm is how the report names one OpenPGP public-key algorithm.
+type openPGPAlgorithm struct {
+	name string
+	// postQuantum marks the ML-DSA, SLH-DSA and ML-KEM algorithms, whose key
+	// size is not a strength comparable with a classical one.
+	postQuantum bool
+}
+
+// openPGPAlgorithms names the packet.PublicKeyAlgorithm constants of the
+// go-crypto version this module vendors. Ids 1 to 28 are those of RFC 4880
+// and RFC 9580; ids 30 to 36 are the post-quantum algorithms of
+// draft-ietf-openpgp-pqc. ML-KEM and ML-DSA carry both of their component
+// schemes, SLH-DSA carries its parameter set.
+var openPGPAlgorithms = map[packet.PublicKeyAlgorithm]openPGPAlgorithm{
+	packet.PubKeyAlgoRSA:             {name: "RSA"},
+	packet.PubKeyAlgoRSAEncryptOnly:  {name: "RSA"},
+	packet.PubKeyAlgoRSASignOnly:     {name: "RSA"},
+	packet.PubKeyAlgoElGamal:         {name: "ElGamal"},
+	packet.PubKeyAlgoDSA:             {name: "DSA"},
+	packet.PubKeyAlgoECDH:            {name: "ECDH"},
+	packet.PubKeyAlgoECDSA:           {name: "ECDSA"},
+	packet.PubKeyAlgoEdDSA:           {name: "EdDSA"},
+	packet.PubKeyAlgoX25519:          {name: "X25519"},
+	packet.PubKeyAlgoX448:            {name: "X448"},
+	packet.PubKeyAlgoEd25519:         {name: "Ed25519"},
+	packet.PubKeyAlgoEd448:           {name: "Ed448"},
+	packet.PubKeyAlgoMldsa65Ed25519:  {name: "ML-DSA-65+Ed25519", postQuantum: true},
+	packet.PubKeyAlgoMldsa87Ed448:    {name: "ML-DSA-87+Ed448", postQuantum: true},
+	packet.PubKeyAlgoSlhdsaShake128s: {name: "SLH-DSA-SHAKE-128s", postQuantum: true},
+	packet.PubKeyAlgoSlhdsaShake128f: {name: "SLH-DSA-SHAKE-128f", postQuantum: true},
+	packet.PubKeyAlgoSlhdsaShake256s: {name: "SLH-DSA-SHAKE-256s", postQuantum: true},
+	packet.PubKeyAlgoMlkem768X25519:  {name: "ML-KEM-768+X25519", postQuantum: true},
+	packet.PubKeyAlgoMlkem1024X448:   {name: "ML-KEM-1024+X448", postQuantum: true},
+}
+
+// publicKeyAlgorithm names an OpenPGP public-key algorithm. An id the table
+// does not know stays "ALGO-<n>", so a future id is still visible and never
+// silently renamed.
 func publicKeyAlgorithm(algo packet.PublicKeyAlgorithm) string {
-	switch algo {
-	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSAEncryptOnly, packet.PubKeyAlgoRSASignOnly:
-		return "RSA"
-	case packet.PubKeyAlgoDSA:
-		return "DSA"
-	case packet.PubKeyAlgoECDH:
-		return "ECDH"
-	case packet.PubKeyAlgoECDSA:
-		return "ECDSA"
-	default:
-		return fmt.Sprintf("ALGO-%d", int(algo))
+	if known, ok := openPGPAlgorithms[algo]; ok {
+		return known.name
 	}
+	return fmt.Sprintf("ALGO-%d", int(algo))
+}
+
+// openPGPCurveInfo is a curve's report name, in the spelling of the
+// CycloneDX cryptography registry and cdxgen's own curve names, and its field
+// size in bits.
+type openPGPCurveInfo struct {
+	name string
+	bits int
+}
+
+// openPGPCurves maps go-crypto's curve names to the report's.
+var openPGPCurves = map[packet.Curve]openPGPCurveInfo{
+	packet.CurveNistP256:      {"P-256", 256},
+	packet.CurveNistP384:      {"P-384", 384},
+	packet.CurveNistP521:      {"P-521", 521},
+	packet.CurveSecP256k1:     {"secp256k1", 256},
+	packet.CurveBrainpoolP256: {"brainpoolP256r1", 256},
+	packet.CurveBrainpoolP384: {"brainpoolP384r1", 384},
+	packet.CurveBrainpoolP512: {"brainpoolP512r1", 512},
+	packet.Curve25519:         {"Curve25519", 256},
+	packet.Curve448:           {"Curve448", 448},
+}
+
+// openPGPCurve names the elliptic curve an OpenPGP public key works with.
+// The native v6 algorithms name their curve in the algorithm itself, and
+// legacy EdDSA is implemented by go-crypto on Ed25519 alone (which it reports
+// under the Montgomery name Curve25519); the others read the curve from the
+// key material through go-crypto's Curve accessor.
+func openPGPCurve(pk *packet.PublicKey) (openPGPCurveInfo, bool) {
+	switch pk.PubKeyAlgo {
+	case packet.PubKeyAlgoEdDSA, packet.PubKeyAlgoEd25519:
+		return openPGPCurveInfo{"Ed25519", 256}, true
+	case packet.PubKeyAlgoX25519:
+		return openPGPCurveInfo{"X25519", 256}, true
+	case packet.PubKeyAlgoEd448:
+		return openPGPCurveInfo{"Ed448", 456}, true
+	case packet.PubKeyAlgoX448:
+		return openPGPCurveInfo{"X448", 448}, true
+	case packet.PubKeyAlgoECDH, packet.PubKeyAlgoECDSA:
+		curve, err := pk.Curve()
+		if err != nil {
+			return openPGPCurveInfo{}, false
+		}
+		info, ok := openPGPCurves[curve]
+		return info, ok
+	}
+	return openPGPCurveInfo{}, false
+}
+
+// openPGPKeyStrength reports the public key's size in bits, or 0 when none
+// is stated. A key with a known curve reports the curve's field size (the
+// wire encoding of a point BitLength measures runs one to two octets over
+// it); RSA, DSA and ElGamal report go-crypto's BitLength. A post-quantum key
+// states no size: its public key length is not comparable with a classical
+// key size.
+func openPGPKeyStrength(pk *packet.PublicKey) int {
+	if known, ok := openPGPAlgorithms[pk.PubKeyAlgo]; ok && known.postQuantum {
+		return 0
+	}
+	if curve, ok := openPGPCurve(pk); ok {
+		return curve.bits
+	}
+	bitLength, _ := pk.BitLength()
+	return int(bitLength)
 }
 
 // publicKeyType names the key's algorithm for the report. Go's table lags

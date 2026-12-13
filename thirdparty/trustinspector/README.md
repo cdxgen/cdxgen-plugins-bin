@@ -73,24 +73,45 @@ go-pkcs12's `DecodeTrustStore`, which failed the whole store when one
 certificate did not parse, when a certificate lacked the Java trust
 attribute, when the store held any key, or when it had more than one safe.
 The reader verifies the MAC with the public JDK default password
-`changeit` and then the empty password (a store written without a MAC, as JDK
-`cacerts` since Java 9 is, needs no password to list its certificates, but one
-that encrypts them is tried with both), walks every safe of the store
+`changeit`, then the empty password, then every password the environment
+variable `CDXGEN_KEYSTORE_PASSWORDS` carries (a comma-separated list;
+whitespace around an item is trimmed and empty items are skipped, so a dozen
+passwords or more work; a password that contains a comma, or that begins or
+ends with a space, cannot be given this way; the values are never logged, and the warning for a
+store nothing opens speaks of "no default or configured password" without
+them). A store written without a MAC, as JDK `cacerts` since Java 9 is, needs
+no password to list its certificates, but one that encrypts them is tried
+with each password in turn. The reader walks every safe of the store
 (at most 64), decrypts `encryptedData` safes (PBES2 with PBKDF2 and AES-CBC or
 DES-EDE3-CBC, and the PKCS#12 PBE schemes with 3DES, RC2-128 and RC2-40), and
 reads every `x509Certificate` bag, whether or not it carries the Java trust
 attribute. A `keyBag` or `pkcs8ShroudedKeyBag` is **counted and never
-decrypted or decoded**; other bag types are ignored, and `safeContentsBag` is
-followed two levels deep. PBKDF2 parameters without a `prf` field mean
+decrypted or decoded**; each one is paired with the certificate carrying the
+same `localKeyId` attribute (RFC 2985), reported in `keyPairings` with the
+bag's `friendlyName` alias and the matched certificate's entry digest
+(`certSha256`), so a consumer can tie a key entry to its certificate without
+any key material leaving the store. A secret-key bag (`secretBag`, the OID
+1.2.840.113549.1.12.10.1.5 bag `keytool -genseckey` writes) is counted in
+`secretKeyEntries`, separately from `privateKeyEntries`, and its algorithm
+and size are reported in `secretKeyAlgorithm` and `secretKeySize` (for
+example `AES` and `256`) when the password opened the bag's shrouded value
+and every readable secret key carries the same algorithm; the key bytes are
+decrypted only to read the algorithm identifier and are zeroed, never
+decoded or exported. At most 16 secret-key bags of one store are decrypted,
+because each one costs its own key derivation; the rest are counted only, so
+a store with more than 16 secret keys may report no algorithm. A `friendlyName`
+is cut at 128 characters. The other bag types are ignored, and `safeContentsBag`
+is followed two levels deep. PBKDF2 parameters without a `prf` field mean
 hmacWithSHA1 (RFC 8018 appendix A.2), which is how keytool writes
-`PBEWithHmacSHA1AndAES_256`. A store that no default password opens, or that
-declares more than 200,000 key-derivation iterations for its MAC or an
-encrypted safe (the same limit for every scheme; keytool writes 10,000,
-OpenSSL 2,048), is reported as `kind: "keystore"` with
+`PBEWithHmacSHA1AndAES_256`. A store that no default or configured password
+opens, or that declares more than 200,000 key-derivation iterations for its
+MAC or an encrypted safe (the same limit for every scheme; keytool writes
+10,000, OpenSSL 2,048), is reported as `kind: "keystore"` with
 `cdx:crypto:keystoreReadable=false` and a warning. A file that is not a
 readable PFX, or has more than 64 safes, gets a warning that says so rather
 than one about passwords. One scan spends at most 20 million iterations on
-PKCS#12 decoding, and the budget is charged per output block: a derivation
+PKCS#12 decoding (the secret-key bag's own decryption is charged against the
+same budget), and the budget is charged per output block: a derivation
 that needs several hash blocks (a 32-byte key from PBKDF2-HMAC-SHA1, a 3DES
 key plus its IV from the PKCS#12 KDF) costs its iteration count once per
 block. RC2 is not in
@@ -108,9 +129,33 @@ secret-key entry, which `JceKeyStore` writes as a Java-serialized
 **Keystore materials.** The store itself is a `kind: "keystore"` material when
 it was not read in full (`cdx:crypto:keystoreReadable` is `false` when nothing
 was read, `partial` when some certificates were) or when it holds private-key
-entries. `privateKeyEntries` counts those entries, and a store read in full
-that holds some has `keystoreReadable=true`. A store with only certificates,
-read in full, is not a material: its certificates are.
+entries or secret-key entries. `privateKeyEntries` counts the private-key
+entries, `secretKeyEntries` the secret-key ones, and a store read in full
+that holds either has `keystoreReadable=true`. A store with only
+certificates, read in full, is not a material: its certificates are.
+
+**OpenPGP public keys.** Every key packet of a keyring (primary keys and
+subkeys alike) becomes one `kind: "public-key"` material. `algorithm` names
+the OpenPGP public-key algorithm from the `packet.PublicKeyAlgorithm`
+constants of the go-crypto version the module vendors: RSA, ElGamal, DSA,
+ECDH, ECDSA, EdDSA, X25519, X448, Ed25519, Ed448, and the post-quantum
+schemes of draft-ietf-openpgp-pqc this go-crypto knows (ML-DSA-65+Ed25519,
+ML-DSA-87+Ed448, SLH-DSA-SHAKE-128s, SLH-DSA-SHAKE-128f, SLH-DSA-SHAKE-256s,
+ML-KEM-768+X25519, ML-KEM-1024+X448). An id this go-crypto does not define
+stays `ALGO-<n>`. `curve` names the elliptic curve where the key
+material reveals one, in the spelling of the CycloneDX registry: `P-256`,
+`P-384`, `P-521`, `secp256k1`, `brainpoolP256r1`, `brainpoolP384r1`,
+`brainpoolP512r1`, `Curve25519` and `Curve448` for ECDH and ECDSA keys, and
+`Ed25519`, `X25519`, `Ed448` and `X448` for the native algorithms (legacy
+EdDSA reports `Ed25519`, the only curve go-crypto implements for it).
+`keyStrength` is the key size in bits: for a key with a known curve the
+curve's field size (a P-256 key is 256 bits, not the 515 bits its encoded
+point occupies), and for RSA, DSA and ElGamal go-crypto's own length (2048
+for a 2048-bit RSA key). The ML-DSA, SLH-DSA and ML-KEM algorithms report no
+`keyStrength` and no `curve`: the length of a post-quantum public key is not
+comparable with a classical key size. `createdAt` and
+`expiresAt` follow the key's creation time and the key-lifetime signature
+subpacket.
 
 **Bounds.** Files over 16 MiB are skipped (and reads are capped, so a file
 cannot grow past the check), a walk reads at most 20,000 files and visits
