@@ -1,0 +1,31 @@
+thirdparty/trustinspector/README.md
+  s_803b5491920623::t_d2ec1e47bb374a 79-80,99-103,142,145-156
+thirdparty/trustinspector/keystores_pkcs12_test.go
+  s_803b5491920623::t_29ee157813030c 5,9,341-415
+thirdparty/trustinspector/main.go
+  s_803b5491920623::t_b13d2c6f7f6844 130,698,732-769,771-806,808,810-819,821,824-829,831-835
+thirdparty/trustinspector/openpgp_test.go
+  s_803b5491920623::t_da390cf28f2eac 43-46,113,139-140,147-149,151-177,179,181-189,191-198,201-203,230-231
+thirdparty/trustinspector/pkcs12.go
+  s_803b5491920623::t_40a2439d49627b 46,53-59,108,302-304,310-315,318-319,343-347,387,393,397-401,451,453-454,456-457,523-524,528-540,558,565-567
+thirdparty/trustinspector/testdata/keystores/README.md
+  s_803b5491920623::t_a71b4bc496ce71 36
+thirdparty/trustinspector/testdata/keystores/gen.sh
+  s_803b5491920623::t_788c69488278e8 37-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "38a248005f378a9f9f089006a844060e9d0c2b24",
+  "prompts": {},
+  "sessions": {
+    "s_803b5491920623": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f55a615c-2f88-48d1-bd36-c2c3bb746e7c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
