@@ -8,6 +8,7 @@ This page is the reference for the build system. For a guided walkthrough with e
 | --------------------- | ------------------------------------- |
 | Go 1.27+              | golem, trustinspector, trivy-cdxgen   |
 | Rust stable toolchain | rusi, cdxui, cdxrs                    |
+| JDK 21+ and GraalVM   | kosi (Gradle build and native images) |
 | Swift 5.9+ (macOS)    | sourcekitten (macOS packages only)    |
 | Node.js 20+           | metadata generation and check scripts |
 | upx                   | optional compression in `build.sh`    |
@@ -36,9 +37,16 @@ Each custom helper builds from its own directory:
 ```bash
 cd thirdparty/golem && make all          # Go cross-builds into build/
 cd thirdparty/rusi && make all           # cargo cross-builds into build/
+cd thirdparty/kosi && make all           # Gradle build, GraalVM native images
 cd thirdparty/cdxrs && make all
 cd thirdparty/cdxui && make all
 cd thirdparty/trustinspector && make all
+```
+
+kosi is the Gradle outlier: `make all` drives the Gradle build and stages the GraalVM native images, `make native` builds the image for the host platform alone, and the architecture-independent `kosi-portable.jar` is published as a release asset rather than packed into the platform packages. The shared memory-safety contract has its own test suite that needs nothing but Node.js:
+
+```bash
+node --test scripts/memsafe/memsafe.test.js
 ```
 
 Every Makefile emits the same artifact convention into `build/`:
@@ -87,16 +95,23 @@ bash scripts/publish-helper-oras.sh <helper> <platform-tuple>
 
 ## CI workflows
 
-| Workflow                    | Job                                                            |
-| --------------------------- | -------------------------------------------------------------- |
-| `test.yml`                  | repository-level checks, script tests                          |
-| `native-builds.yml`         | cross-platform builds of the custom helpers                    |
-| `release.yml`               | staged release: packaging, coverage, size, npm, releases, ORAS |
-| `golem-e2e.yml`             | end-to-end golem analysis against sample Go projects           |
-| `cdxrs-test.yml`            | cdxrs unit and integration tests                               |
-| `cdxui-test.yml`            | cdxui checks                                                   |
-| `rusi-test.yml`             | rusi test suite                                                |
-| `trivy-cdxgen-sbom-e2e.yml` | trivy-cdxgen SBOM assertions against sample images and rootfs  |
+| Workflow                    | Job                                                                |
+| --------------------------- | ------------------------------------------------------------------ |
+| `test.yml`                  | repository-level checks, script tests                              |
+| `native-builds.yml`         | cross-platform builds of the custom helpers                        |
+| `release.yml`               | staged release: packaging, coverage, size, npm, releases, ORAS     |
+| `golem-e2e.yml`             | end-to-end golem analysis against sample Go projects               |
+| `go-test.yml`               | Go helper unit tests (golem, trustinspector, trivy-cdxgen)         |
+| `kosi-test.yml`             | kosi Gradle build, corpus ratchet and golden gates                 |
+| `kosi-eap.yml`              | kosi against the Kotlin EAP compiler, tracked but not releasing    |
+| `cdxrs-test.yml`            | cdxrs unit and integration tests                                   |
+| `cdxui-test.yml`            | cdxui checks                                                       |
+| `rusi-test.yml`             | rusi test suite, with the rolling nightly job for the wrapper      |
+| `trivy-cdxgen-sbom-e2e.yml` | trivy-cdxgen SBOM assertions against sample images and rootfs      |
+| `docs.yml`                  | deploys the documentation site                                     |
+| `verify-actions-lock.yml`   | verifies workflow actions against `.github/workflows/actions.lock` |
+
+The workflows pin their third-party actions through `actions.lock`, so a tag reference in a workflow must match the locked release; `verify-actions-lock` is the gate that keeps a stray `uses:` from drifting. The rusi suite runs a matrix over stable, beta, a pinned nightly and the rolling nightly, and the rolling nightly gates the required check: the embedded rustc wrapper compiles against a moving compiler, so a break should surface in CI the day the nightly changes, not in a user's terminal weeks later.
 
 ## Troubleshooting builds
 

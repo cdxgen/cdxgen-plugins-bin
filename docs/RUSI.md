@@ -49,9 +49,9 @@ The compiler backend adds an embedded rustc wrapper and MIR/HIR-derived evidence
 
 ### Toolchain requirements for the compiler backend
 
-The backend needs `rustc` 1.98 or newer with the `rustc-dev` and `rust-src` components. A nightly channel is _not_ required — a stable toolchain carrying those components works, because the wrapper builds with `RUSTC_BOOTSTRAP=1` to unlock `#![feature(rustc_private)]`. The wrapper compiles against a narrow window of compiler versions, currently 1.98 through stable 1.100 and the 1.101 nightlies. The wrapper's build script probes the toolchain for each `rustc_private` API change inside that window, so no flags are needed on any of them; [the rusi README](../thirdparty/rusi/README.md) lists the probed changes and the macOS `libLLVM` caveat.
+The backend needs `rustc` 1.98 or newer with the `rustc-dev` and `rust-src` components. A nightly channel is _not_ required, because a stable toolchain carrying those components works: the wrapper builds with `RUSTC_BOOTSTRAP=1` to unlock `#![feature(rustc_private)]`. The wrapper compiles against a narrow window of compiler versions, currently 1.98 through stable 1.100 and the 1.101 and 1.102 nightlies. The wrapper's build script probes the toolchain for each `rustc_private` API change inside that window, so no flags are needed on any of them; [the rusi README](../thirdparty/rusi/README.md) lists the probed changes and the macOS `libLLVM` caveat.
 
-The first backend run compiles the embedded wrapper on your machine with the resolved toolchain — which is also why `rusi-rustc-wrapper` and `rusi-schema` pin `rust-version = "1.98"` in their manifests instead of inheriting the workspace's 1.99: the embedded build must keep working on the oldest toolchain the window supports.
+The first backend run compiles the embedded wrapper on your machine with the resolved toolchain, which is also why `rusi-rustc-wrapper` and `rusi-schema` pin `rust-version = "1.98"` in their manifests instead of inheriting the workspace's 1.99: the embedded build must keep working on the oldest toolchain the window supports.
 
 ## Data flow and custom patterns
 
@@ -97,6 +97,20 @@ Request values a client can choose through the `Forwarded` and `X-Forwarded-*` h
 ## Crypto inventory
 
 `rusi cryptos` filters the report down to cryptographic evidence for CBOM-style review. Recognized families include sha2, sha1, md5, blake3, aes-gcm, chacha20poly1305, hmac, pbkdf2, argon2, rsa, ed25519-dalek, rustls, and jsonwebtoken. The compiler backend enriches these with type-resolved call sites where the toolchain evidence allows.
+
+## Memory-safety analysis
+
+The `memory-safety` command reports where `unsafe` code trusts something it does not control:
+
+```bash
+rusi memory-safety --dir crates/my-crate --format json --out findings.json
+rusi memory-safety --dir crates/my-crate --format sarif --out findings.sarif
+rusi memory-safety --dir . --backend stable --api-inventory inventory.json
+```
+
+The compiler backend is the default, because MIR is what its fact passes read; the run needs the same toolchain as the analysis backend. Findings follow ten `RUSI-MS-*` rules in four families. `SEND-001` flags an `unsafe impl Send`/`Sync` for a type parameter with no such bound. `TRUST-001` to `TRUST-003` flag values from trait calls the code does not control used as a length or an index, called twice on one value so the second result bounds the first, or passed to an API that requires UTF-8. `PANIC-001` to `PANIC-003` flag an invariant broken across a call that may unwind, including through the drop of a type that reads `MaybeUninit` fields. `SYS-001` to `SYS-003` flag a process-wide write under a read lock, an `exit` reachable from a drop path, and a process-wide release a spawned thread can reach. Suppression is evidence-based: a guard that dominates the risky use, a drop guard such as the standard library's `SetLenOnDrop`, a restore of the broken value, or a wrap in `mem::forget` or `ManuallyDrop` silences the finding.
+
+`--backend stable` runs without the wrapper and prints only `SEND-001` findings at low confidence, since a syntax tree says nothing about unwinding or value flow. The stable arm also matches calls against a built-in unsafe API inventory and writes each match as a low-confidence record with `--api-inventory <file>`; the records are leads, not findings, and a configuration file (`--memory-api-config`) adds project APIs the built-in inventory does not know. The finding shape, the rule registry, the golden SARIF and the scorer are shared with golem and kosi in `scripts/memsafe/` at the top of this repository, and [Lesson 11](LESSON11.md) walks how the rules are measured, including the advisory corpus that checks them against real fixes.
 
 ## Fan-out control
 

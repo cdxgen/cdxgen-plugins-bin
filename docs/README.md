@@ -52,7 +52,7 @@ The [upstream helpers overview](HELPERS.md) explains why trivy is a fork while s
 
 If you are deciding where to look first, the helpers fall into four groups.
 
-**Deep source analysis.** golem, rusi, and kosi load a real toolchain or parser, resolve types, and report the kind of evidence a reviewer cannot get from a manifest file: type-resolved library usage, call graphs with reachability, source-to-sink data flows, HTTP endpoint tables, and a cryptographic inventory suitable for CBOM work.
+**Deep source analysis.** golem, rusi, and kosi load a real toolchain or parser, resolve types, and report the kind of evidence a reviewer cannot get from a manifest file: type-resolved library usage, call graphs with reachability, source-to-sink data flows, HTTP endpoint tables, a cryptographic inventory suitable for CBOM work, and memory-safety findings for the places where each language opts out of its own safety, emitted in one shared shape and scored by one framework.
 
 **Fast paths on the BOM itself.** cdxrs accelerates BOM validation and registry metadata fetch inside cdxgen, and cdxui turns a finished BOM into something a human can browse, search, and present.
 
@@ -68,4 +68,4 @@ For regulatory work under NIST SSDF or the EU Cyber Resilience Act, trustinspect
 
 ## Learn more
 
-The [lessons](LESSON1.md) are hands-on and sequential: a first golem report, call graphs and data flow, Rust evidence with rusi, exploring BOMs in cdxui, validating with cdxrs, trust posture with trustinspector, a full build-and-publish walkthrough, Kotlin evidence with kosi, the fixpoint discipline behind rusi's deep flows, and the provenance bundle each helper ships. The [build reference](BUILD.md) covers prerequisites, per-helper builds, staging, and the three publishing channels.
+The [lessons](LESSON1.md) are hands-on and sequential: a first golem report, call graphs and data flow, Rust evidence with rusi, exploring BOMs in cdxui, validating with cdxrs, trust posture with trustinspector, a full build-and-publish walkthrough, Kotlin evidence with kosi, the fixpoint discipline behind rusi's deep flows, the provenance bundle each helper ships, and the shared contract that measures the memory-safety rules across golem, rusi and kosi. The [build reference](BUILD.md) covers prerequisites, per-helper builds, staging, and the three publishing channels.
