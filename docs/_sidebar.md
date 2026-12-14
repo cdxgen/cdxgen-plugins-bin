@@ -26,3 +26,4 @@
 - [8. Kotlin evidence with kosi](LESSON8.md)
 - [9. Flows that only a fixpoint finds, in rusi](LESSON9.md)
 - [10. Where each helper's own SBOM comes from](LESSON10.md)
+- [11. Measuring memory-safety rules with the shared contract](LESSON11.md)

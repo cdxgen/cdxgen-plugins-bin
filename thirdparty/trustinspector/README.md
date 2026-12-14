@@ -380,7 +380,7 @@ report-1 example below is kept as the compatibility reference.
 Report-2 adds an `options` object (`{embedded, extraDirs}`) and a `warnings`
 array, and certificate materials gain identity fields: `certSha256` (the
 lowercase digest behind `fingerprint`), `spkiSha256` and
-`spkiSha256Base64` (SHA-256 over the DER `SubjectPublicKeyInfo` — the value
+`spkiSha256Base64` (SHA-256 over the DER `SubjectPublicKeyInfo`, the value
 a SPKI-based distrust list such as Go's CVE-2026-111943 set matches, and the
 base64 form is the RFC 7469 pin format), `serialHex`, `version`, `role`
 (`root`/`intermediate`/`leaf`), `selfSigned`, `pathLen`, `subjectKeyId`/
@@ -390,7 +390,9 @@ intermediate is visible downstream), `dnsNames` (capped at 20 with
 `dnsNamesTruncated`), AIA/OCSP/CRL URLs, `policyOids`,
 `hasNameConstraints`, `trustRejectedPurposes`, `keyName` (`RSA-2048`,
 `ECDSA-P256`, `Ed25519`, `ML-DSA-65`, …), `keyBits` (absent for post-quantum
-keys), `keyAlgorithmOid`, and `issuers`: the `certSha256` list of
+keys), `keyAlgorithmOid`, `keyParameterSet` (the parameter set a stateful
+key states in its key body, `HSS-LMS-SHA256-N12-W4-H10` or
+`XMSS-SHA2_10_256` for example), and `issuers`: the `certSha256` list of
 certificates in the same report whose subject is this one's issuer and whose
 key verified this one's signature (SHA-1 signatures included; the link means
 "signed by this key"). Cross-signed twins share one `spkiSha256` and stay
@@ -414,7 +416,28 @@ forms too (HashML-DSA, HashSLH-DSA, RFC 9881 and RFC 9909) and the
 composite ML-DSA registrations of RFC 10073, and the stateful hash-based
 schemes of RFC 9708 and RFC 9802 (HSS-LMS, XMSS, XMSSMT). A key or
 signature algorithm with no known name is named by its dotted OID
-(pre-standard algorithms).
+(pre-standard algorithms), and the table's rows carry the NIST IR 8547
+categories.
+
+**Signature verification.** `crypto/x509` verifies only the classical and
+pure ML-DSA signatures, so every SLH-DSA, stateful and SM2 root used to be
+reported as self-signed but unverified (`selfSignedUnverified: true`) with
+its leaves linked by key identifier only. trustinspector now verifies the
+rest itself: SLH-DSA and HashSLH-DSA through CIRCL, HSS/LMS (RFC 8554 with
+the SP 800-208 and RFC 9858 parameter sets) and XMSS/XMSS^MT (RFC 8391)
+through small verify-only implementations written for the purpose, since no
+maintained Go library covers them, and SM2withSM3 and SM3withRSA through
+`github.com/emmansun/gmsm`. A verified root loses `selfSignedUnverified`
+and its leaves link into `issuers` for real, so a post-quantum PKI reads
+like a working PKI. Two deliberate limits: a HashML-DSA signature stays
+unchecked, because RFC 9881 section 8.3 forbids that key form in a
+certificate (the SPKI gets the `hash-ml-dsa-key-in-certificate` parse
+issue), and an SM2 failure reads as uncheckable rather than as damage,
+because the certificate does not state the signer's distinguishing ID.
+The verifier is tested against the RFC 9858 vectors, a two-level HSS chain
+and the Bouncy Castle fixtures, and the certificate fixture scan asserts
+that every SLH-DSA, stateful and SM2 root verifies and its leaves link to
+it.
 
 One history note for bisects: the commit that vendored the stateful rows
 (`6da74315`) copied the table before its test was widened, so that commit

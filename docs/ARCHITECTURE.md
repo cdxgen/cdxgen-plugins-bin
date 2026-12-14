@@ -11,6 +11,8 @@ Two properties make this safe to evolve:
 1. Every helper is optional at runtime. cdxgen degrades gracefully when a binary is missing, the wrong major version, or disabled by environment variable. cdxrs makes this contract explicit with a byte-identical JavaScript fallback; golem and rusi are invoked by cdxgen's evinse layer, which also works without them.
 2. Helpers are data sources, not decision makers. They report evidence: symbols, flows, endpoints, trust material. Policy lives in cdxgen and in whatever consumes the BOM.
 
+A second contract sits across the three source analyzers. golem, rusi and kosi emit memory-safety findings in one JSON shape, render one golden SARIF 2.1.0 layout, carry their rule metadata in one shared registry, and are measured by one scorer against fixture markers and a real-advisory corpus. The contract lives in `scripts/memsafe/` and is described on the [golem](GOLEM.md), [rusi](RUSI.md) and [kosi](KOSI.md) pages and in [Lesson 11](LESSON11.md); keeping it in one place is what lets a finding move between tools and a score move between rounds without renaming anything.
+
 ## How cdxgen finds a helper
 
 cdxgen normalizes the runtime platform and architecture into a target tuple (with musl detection for Linux and a `.exe` extension for Windows), then resolves each helper in three steps:
@@ -46,6 +48,7 @@ cdxgen-plugins-bin/
 ├── thirdparty/               # source (or pinned upstream source) for each helper
 │   ├── golem/                # Go analyzer, own module, tests, and docs
 │   ├── rusi/                 # Rust analyzer workspace
+│   ├── kosi/                 # Kotlin/Java analyzer, Gradle multi-module
 │   ├── cdxrs/                # Rust BOM validation and fetch
 │   ├── cdxui/                # Rust terminal UI
 │   ├── trustinspector/       # Go trust inspector
@@ -63,10 +66,13 @@ cdxgen-plugins-bin/
     ├── generate-metadata.js
     ├── prune-go-sbom.js      # Go helper SBOMs, cut to the modules the binaries link
     ├── dotnet-bundle-sbom.js # dosai's SBOM, from the deps.json its binary bundles
-    └── publish-helper-oras.sh
+    ├── publish-helper-oras.sh
+    └── memsafe/              # the shared memory-safety contract: schemas, rule
+                              # registry, golden SARIF, marker scanner, scorer,
+                              # and the advisory-corpus generator
 ```
 
-Helpers whose upstream lives elsewhere (trivy, sourcekitten, dosai, osquery) are either thin forks with a replaced `main` (trivy) or downloaded and repackaged release artifacts (sourcekitten, dosai, osquery). The custom helpers (golem, rusi, cdxui, cdxrs, trustinspector) live here in full and carry their own tests, docs, and threat models.
+Helpers whose upstream lives elsewhere (trivy, sourcekitten, dosai, osquery) are either thin forks with a replaced `main` (trivy) or downloaded and repackaged release artifacts (sourcekitten, dosai, osquery). The custom helpers (golem, rusi, kosi, cdxui, cdxrs, trustinspector) live here in full and carry their own tests, docs, and threat models.
 
 ## Build and packaging pipeline
 

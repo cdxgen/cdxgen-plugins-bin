@@ -2,7 +2,7 @@
 
 Binary plugins that extend the capabilities of [cdxgen](https://github.com/cdxgen/cdxgen), the open-source BOM (Bill of Materials) generator. This repository builds, packages, and distributes native helper binaries that cdxgen invokes to perform deep analysis tasks that require language-specific tooling, operating system instrumentation, or cryptographic inspection.
 
-> **Documentation**: the guides and tutorials in this README are expanded in the [documentation site](https://cdxgen.github.io/cdxgen-plugins-bin/), with a dedicated guide for each helper: golem, rusi, kosi, cdxrs, cdxui, trustinspector, trivy-cdxgen, sourcekitten, dosai, and osquery, plus an architecture overview, a build reference, and ten hands-on lessons. The site source lives in [docs/](./docs/).
+> **Documentation**: the guides and tutorials in this README are expanded in the [documentation site](https://cdxgen.github.io/cdxgen-plugins-bin/), with a dedicated guide for each helper: golem, rusi, kosi, cdxrs, cdxui, trustinspector, trivy-cdxgen, sourcekitten, dosai, and osquery, plus an architecture overview, a build reference, and eleven hands-on lessons. The site source lives in [docs/](./docs/).
 
 ## Purpose
 
@@ -92,17 +92,21 @@ A custom cdxgen-maintained helper that performs trust-oriented OS and root files
 
 **What it does:**
 
-- **rootfs mode**: Inspects trust anchors inside an unpacked root filesystem, including trusted keyring material and certificate stores
+- **rootfs mode**: Inspects trust anchors inside an unpacked root filesystem, including trusted keyring material, certificate stores, and OpenPGP keyrings
 - **paths mode**: Inspects code-signing and notarization state for selected application or binary paths
 - **host mode**: Inspects host trust posture such as Gatekeeper (macOS) or WDAC active policies (Windows)
 
+Every certificate entry becomes one material, including entries `crypto/x509` refuses: a certificate Go rejects still lands in the report as `lenient` (structurally read, with fixed `parseIssues` codes naming why Go refused it) or `unreadable` rather than vanishing. Post-quantum and stateful signatures are both named and verified: SLH-DSA and HashSLH-DSA through CIRCL, HSS/LMS and XMSS/XMSS^MT through verify-only implementations, and SM2withSM3 through gmsm, so a post-quantum root verifies and its leaves link to it instead of reading as a broken chain. PKCS#12 stores open with `changeit`, the empty password, and any passwords listed in `CDXGEN_KEYSTORE_PASSWORDS`; key bags are paired with their certificates by `localKeyId` without any key material leaving the store. Algorithm names come from a table vendored byte-identically from cdxgen, so both sides call the same key `ML-DSA-65`.
+
 **JSON output structure:**
 
-The tool returns a single JSON object with three possible top-level keys:
+The tool returns a single JSON object with an envelope (`schema`, `tool`, `toolVersion`, `features`) and five payload keys:
 
-- `materials` - trust material (keyrings, certificates) with SHA1, SHA256, algorithm, key strength, fingerprint, and trust domain metadata
+- `materials` - trust material (certificates, keyrings, keystores, public keys) with SHA1, SHA256, algorithm, key strength, fingerprint, and trust domain metadata
 - `inspections` - code-signing/notarization state for specific binary paths, with properties like `cdx:darwin:codesign:*`, `cdx:darwin:notarization:*`, `cdx:windows:authenticode:*`
 - `hostFindings` - host trust posture findings with properties like `cdx:windows:wdac:activePolicyCount`, `cdx:darwin:gatekeeper:*`
+- `options` - the scan options (`embedded`, `extraDirs`)
+- `warnings` - bound hits, skipped issuer linking, unreadable stores and certificate entries
 
 **Supported platforms:** linux-amd64, linux-arm64, linuxmusl-amd64, linuxmusl-arm64, darwin-arm64, darwin-amd64, windows-amd64, windows-arm64
 
@@ -169,7 +173,7 @@ Rusi can merge custom JSON modeling with the built-in stable data-flow pack thro
 
 ### kosi
 
-Kotlin Source Inspector (kosi) is a Kotlin/JVM code analysis engine for evidence collection, the Kotlin sibling of golem (Go) and rusi (Rust). It answers, for a Kotlin project, which sources/modules/source sets exist (Gradle, Maven, Android variants, Kotlin Multiplatform, all parsed as text and never executed), which imports, declarations and library calls occur, which functions call which, which untrusted data reaches dangerous calls, which endpoints the application exposes, and what crypto it uses. Two tiers, syntax and resolved, share one `kosi/1` report contract.
+Kotlin Source Inspector (kosi) is a Kotlin/JVM code analysis engine for evidence collection, the Kotlin sibling of golem (Go) and rusi (Rust). It answers, for a Kotlin project, which sources/modules/source sets exist (Gradle, Maven, Android variants, Kotlin Multiplatform, all parsed as text and never executed), which imports, declarations and library calls occur, which functions call which, which untrusted data reaches dangerous calls, which endpoints the application exposes, and what crypto it uses. Two tiers, syntax and resolved, emit one report shape, and the reports carry no schema version field; `tool.version` names the build that wrote the report.
 
 **What it does:**
 
@@ -236,6 +240,30 @@ See [thirdparty/cdxrs/README.md](thirdparty/cdxrs/README.md) for the command
 surface, the protocol and exit codes.
 
 **Supported platforms:** linux-amd64, linux-arm64, linux-arm, linux-riscv64, linuxmusl-amd64, linuxmusl-arm64, darwin-amd64, darwin-arm64, windows-amd64, windows-arm64
+
+## The shared memory-safety contract
+
+Go, Rust and Kotlin are memory-safe languages, and each one has a small, enumerable set of places where code opts out of that safety. The three source analyzers report whether that opt-out code follows the rules, and they do it in one voice: golem with `--memory-safety`, rusi through its `memory-safety` subcommand, and kosi on the resolved tier, all writing findings in one JSON shape with one rule registry, one golden SARIF layout, and fingerprints that survive unrelated edits. `scripts/memsafe/` owns the shared half of that contract: the JSON Schemas, the rule registry (`GOLEM-MS-*`, `RUSI-MS-*`, `KOSI-MS-*`), the golden files, the fixture marker grammar, the scorer, and the advisory corpus that checks the rules against real published fixes.
+
+```
+                 scripts/memsafe/  (the shared contract)
+        ┌──────────────────────────────────────────────────────┐
+        │  finding.schema.json   rules.json   golden-sarif.json │
+        │  scan-markers.js       score.js      advisory-corpus.js│
+        └───────────┬──────────────────┬──────────────────┬─────┘
+                    │                  │                  │
+             GOLEM-MS-*         RUSI-MS-*          KOSI-MS-*
+             unsafe, cgo,       unsafe, Send/Sync, native, FFM,
+             reflect, mmap      trait calls, panic  JNA, cinterop
+                    │                  │                  │
+                 golem --memory-safety  rusi memory-safety  kosi resolved
+                    └──────────────────┼──────────────────┘
+                                       ▼
+                    one finding shape, one SARIF layout, one scorer,
+                    fixture markers + advisory corpus as ground truth
+```
+
+A finding carries the rule id, one CWE, severity and confidence, the site, an evidence flow, and a fingerprint computed without line numbers so a run can be baselined against another. The measurement discipline matters as much as the rules: every rule has negative controls (look-alikes that must stay silent), a false positive on one fails the run outright, and the advisory arm regenerates vulnerable and fixed checkouts of real advisories so the rules are scored against code that actually shipped a defect. The [golem](docs/GOLEM.md), [rusi](docs/RUSI.md) and [kosi](docs/KOSI.md) pages describe each analyzer's rules, [Lesson 11](docs/LESSON11.md) walks the discipline end to end, and `scripts/memsafe/README.md` is the contract reference.
 
 ## Installation
 

@@ -21,10 +21,10 @@ hard way, every one of them the scar of a shipped defect.
 flowchart LR
   src[Your Kotlin project] --> kosi
   deps[Dependency jars<br/>--deps] --> kosi
-  kosi[kosi analyze<br/>one IR, one summariser] --> report[kosi/1 JSON report]
+  kosi[kosi analyze<br/>one IR, one summariser] --> report[JSON report]
   report --> sarif[--sarif-out<br/>SARIF 2.1.0]
   report --> evinse[cdxgen/evinse -l kotlin]
-  evinse --> bom[BOM: occurrence, callstack,<br/>reachability, data-flow,<br/>crypto-flow, services[]]
+  evinse --> bom["BOM: occurrence, callstack,<br/>reachability, data-flow,<br/>crypto-flow, services"]
 ```
 
 ## Analyze a project

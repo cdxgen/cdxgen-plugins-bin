@@ -56,7 +56,7 @@ flowchart TB
   DF --> R
 ```
 
-The report schema is versioned and documented field by field in [JSON_ATTRIBUTE_REFERENCE.md](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md) in `thirdparty/golem`.
+The report carries no schema version field: the shapes are still moving, and a version string only gave a consumer something to refuse a report on. `tool.version` in the report names the build that wrote it. The fields are documented one by one in [JSON_ATTRIBUTE_REFERENCE.md](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md) in `thirdparty/golem`.
 
 ## Call graphs
 
@@ -85,7 +85,7 @@ golem analyze --dir . --dataflow security --dataflow-graph-out flows.graphml --o
 
 Modes: `security` tracks input-to-execution and input-to-response style flows; `crypto` tracks key material into crypto APIs; `all` adds third-party module cache paths. Data flow uses the call graph when `--dataflow-callgraph` is not `none`, indexing dynamic callees by call site and replaying method summaries through them. Custom sources, sinks, passthroughs, and sanitizers merge with the built-in rules through `--dataflow-patterns <file>`, and `--dataflow-pattern-packs` selects among the built-in families (http, crypto, filesystem, process, and friends).
 
-Every slice carries `reachableFromRoots`: true when any function the slice traverses is reachable from the entry roots, false for a flow that lives entirely in code the application never drives into. The verdict is computed on an RTA graph regardless of `--callgraph` — static and VTA miss interface, func-value and driver-registration dispatch, and CHA over-reaches into every implementation of a used interface — before any view is applied, and no slice is dropped to produce it. It is absent for libraries (no entry root beyond package initializers) and when no graph could be built; `dataFlow.sliceReachability` says which, along with the algorithm, root kinds and counts. "Reachable" is function-level, so a rooted slice is not proof that a caller passes tainted data.
+Every slice carries `reachableFromRoots`: true when any function the slice traverses is reachable from the entry roots, false for a flow that lives entirely in code the application never drives into. The verdict is computed on an RTA graph regardless of `--callgraph` (static and VTA miss interface, func-value and driver-registration dispatch, and CHA over-reaches into every implementation of a used interface) before any view is applied, and no slice is dropped to produce it. It is absent for libraries (no entry root beyond package initializers) and when no graph could be built; `dataFlow.sliceReachability` says which, along with the algorithm, root kinds and counts. "Reachable" is function-level, so a rooted slice is not proof that a caller passes tainted data.
 
 ### Forwarded headers
 
@@ -104,6 +104,10 @@ Three rules keep the output honest. Matching works on resolved package paths and
 ## Cryptographic evidence
 
 The AST and types pass classifies crypto imports into families, resolves selector expressions like `crypto/md5.Sum` or `crypto/tls.LoadX509KeyPair` through type information, flags `InsecureSkipVerify: true` as a critical finding, and detects string literals bound to names that look like key material without copying the literal. The `crypto` section emits `libraries`, `assets`, `operations`, `materials`, `protocols`, and `findings`, with a `confidence` field separating type-resolved evidence from name-based indicators.
+
+The OIDs on assets and operations come from the standards registries, and every row cites the assignment it carries. SHA-1 is `1.3.14.3.2.26`, the OIW value RFC 3370 names, so a weak-hash finding joins the SHA-1 component other producers build instead of carrying a Novell-arc OID nothing resolves; `hmac.New` reads its hash function from the argument and names HMAC-SHA-256 for `sha256.New`; the `crypto/mldsa` constructors read the parameter set from the argument and stay family-level without an OID when the call does not state one. A test registry in the golem tree fails when a row drifts from its cited assignment.
+
+TLS configurations get per-site records. A `crypto/tls.Config` literal, or a field assignment to one, produces one TLS record whose range names the literal or the assignment, so two configuration sites are two records; the properties carry what that site sets: `minVersion`/`maxVersion` (with `GOLEM-CRYPTO-TLS-LEGACY-VERSION` firing per field that resolves below TLS 1.2), the key-exchange groups in `curvePreferences`, and the post-quantum GODEBUG settings (`tlsmlkem`, `tlssecpmlkem`) read where Go reads them, the main module's `go.mod` and `//go:debug` directives. Function literals are named the way the call graph names them (`pkg/path.Name$1`, an initializer literal `pkg/path.init$N`), so a crypto item attributed to a literal and a call-graph node for the same code join on one string.
 
 This is a finding aid for CBOM work. It is strong on direct use of known Go crypto APIs and weak primitives, and intentionally weak on custom wrappers, reflection-heavy code, and questions about key lifetime.
 
@@ -192,6 +196,19 @@ were pinned. The corpus and fixture suites run
 the whole analysis in both cgo modes; the `golem:want signal` annotation
 grammar carries `cgo=textual` / `cgo=compiled` guards for the expectations
 that differ by mode.
+
+## Memory-safety findings
+
+Go is memory-safe until code opts out of it, and the opt-outs are exactly the places a reviewer wants enumerated: `unsafe`, cgo, `syscall` memory mappings, `reflect`'s pointer methods. The memory-safety mode reports whether that opt-out code follows the rules:
+
+```bash
+golem analyze --dir . --memory-safety --out golem.json
+golem analyze --dir . --memory-safety --sarif-out findings.sarif --out golem.json
+```
+
+Findings land in the report's `memorySafetyFindings` section under eleven `GOLEM-MS-*` rules: a `uintptr` round trip through an `unsafe.Pointer`, unbounded pointer arithmetic and `unsafe.Slice`/`unsafe.String` lengths, hand-built `reflect.SliceHeader` values, a string alias outliving the byte slice it was made from, C memory that is never freed or freed twice, Go pointers handed to C, use of an `Mmap` slice after `Munmap`, a finalizer-released field used without `runtime.KeepAlive`, and `reflect` raw addresses feeding arithmetic. Each finding carries the rule id, one CWE, a kind, severity and confidence, the site, an evidence flow with one step per contributing site, and a fingerprint computed without line numbers, so it survives unrelated edits and a run can be baselined against another. A finding in a `_test.go` file drops one confidence level.
+
+`--format sarif` or `--sarif-out <file>` renders SARIF 2.1.0 beside the JSON, and that SARIF is where the shared contract pays off: golem, rusi and kosi emit findings in one shape, render one golden SARIF layout, and are measured against one corpus grammar, so a finding can move between tools and a score can move between rounds without renaming anything. The contract, the rule registry and the scorer live in `scripts/memsafe/` at the top of this repository; [Lesson 11](LESSON11.md) walks the measurement discipline. Every rule has a negative control in golem's corpus, one case with the defect and a good look-alike beside it, because a rule that cannot tell them apart is a false-positive machine.
 
 ## Output formats
 

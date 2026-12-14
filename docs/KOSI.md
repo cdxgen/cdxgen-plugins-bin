@@ -11,7 +11,7 @@ Everything kosi reports is produced at one of two tiers, and the tier decides wh
 - **syntax** (the default) parses sources with the embedded Kotlin compiler's PSI. No classpath and no build execution; build files are read as text and never run. It yields modules, packages, files, imports, declarations and name-level usages, and reports rather than hides what it cannot resolve.
 - **resolved** runs the Kotlin Analysis API in standalone mode against a real classpath. The call graph, reachability, taint, endpoints, services and crypto evidence come from this tier, and their quality is bounded by the classpath it is given.
 
-Both tiers emit the same report contract (`schemaVersion: kosi/1`), so a consumer can upgrade a run from syntax to resolved without changing how it reads the report.
+Both tiers emit the same report shape, so a consumer can upgrade a run from syntax to resolved without changing how it reads the report. The reports carry no schema version field: a version string only gives a consumer something to refuse a report on, and `tool.version` names the build that wrote it.
 
 ## Running it
 
@@ -53,6 +53,12 @@ literal read such as `getHeader("X-Forwarded-For")` stays `untrusted-input`:
 the pack matches callee names and has no argument-literal channel. Neither category means a deployment is vulnerable:
 the values are spoofable only behind a proxy that passes the headers through,
 which no source scan can see.
+
+## Memory-safety findings and Java bodies
+
+The JVM hands addresses and lengths to code that trusts them in a small, enumerable set of places: Java `native` and Kotlin `external` methods, `sun.misc.Unsafe`, the FFM restricted methods, JNA's `Pointer`, Kotlin/Native's `kotlinx.cinterop` markers, and a direct ByteBuffer's reflected address. The ten `KOSI-MS-*` rules read the lowered KIR's facts at those boundaries and stay silent where a fact is unknown; findings land in `memorySafetyFindings` in the shape golem and rusi also emit, `--sarif-out` renders them beside the taint slices, and boundary sites no rule flagged stay visible as `unsafe-interop` security signals. The rules, the shared schemas and the scorer live in `scripts/memsafe/` at the top of this repository, and [Lesson 11](LESSON11.md) walks the measurement.
+
+The same KIR lowers Java bodies as well as Kotlin ones, which is what lets the rules run over real JVM code: method, constructor and initializer bodies, local, anonymous and nested classes, lambdas that capture locals, `try`/`catch`/`finally` (including the finally on return, break and throw paths), `switch` statements and expressions in both arrow and colon form with fallthrough, labelled `break` and `continue`, the conditional operator, compound assignment, static imports, enum constants and record components. A construct no lowerer handles calls `fail()` and is counted in `stats.loweringFailures{}`, method references being the main one; nothing is silently skipped. The negative-control corpus for this arm runs the openjdk/jdk `test/jdk/java/foreign` suite at a pinned tag, and its vacuity gate checks, per language, that most of the parsed callables actually lowered (`stats.functionsLoweredJava` against `stats.javaFunctionsAttempted`), so a tree whose bodies never lowered fails the row instead of reporting a clean zero.
 
 ## Exit codes and output
 
