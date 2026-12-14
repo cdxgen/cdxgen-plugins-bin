@@ -287,14 +287,25 @@ jobs:
         # instead of rebuilding (native-image cannot cross-compile).
         # darwin-amd64 is absent by design: no GraalVM for JDK 25 ships a
         # macOS x64 build, so that platform takes the jar fallback.
+        # Each tag's layers carry the directory the pusher ran in: the
+        # native-builds pushes name the files at the top level, while a
+        # re-push from the staged plugins/kosi directory names them
+        # plugins/kosi/... . Pull into a scratch directory and flatten,
+        # because build.sh decides between `make sbom` and a full from-source
+        # kosi build by looking for kosi-* files one level down build/, and
+        # this job has no GraalVM to survive the fallback.
+        cache_dir=thirdparty/kosi/cache
+        rm -rf "$cache_dir" && mkdir -p "$cache_dir" thirdparty/kosi/build
         for platform in linux-amd64 linux-arm64 linuxmusl-amd64 darwin-arm64; do
-          oras pull "ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-$platform" -o thirdparty/kosi/build
+          oras pull "ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-$platform" -o "$cache_dir"
         done
         # The architecture-independent jar fallback for the platforms with no
         # native. It is staged into plugins/kosi and published to ghcr and the
         # GitHub release, but never into an npm flavour package: the flavour
         # staging matches on a platform fragment, which this name has not.
-        oras pull ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-portable -o thirdparty/kosi/build
+        oras pull ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-portable -o "$cache_dir"
+        find "$cache_dir" -type f -exec mv {} thirdparty/kosi/build/ \;
+        rm -rf "$cache_dir"
         ls -l thirdparty/kosi/build/
     - name: Release
       run: |
