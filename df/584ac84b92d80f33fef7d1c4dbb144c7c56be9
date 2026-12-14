@@ -1,0 +1,19 @@
+.github/workflows/release.yml
+  s_f3cfab9bbacf23::t_27d3efdaf4c7c6 290-298,300,306-308
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "df584ac84b92d80f33fef7d1c4dbb144c7c56be9",
+  "prompts": {},
+  "sessions": {
+    "s_f3cfab9bbacf23": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_bffde821-8fbd-4dd6-a2d0-0d482e421e67",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
