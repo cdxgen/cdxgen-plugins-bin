@@ -1,0 +1,73 @@
+docs/KOSI.md
+  s_f3cfab9bbacf23::t_2bcb0bfcecbb55 57-62
+  s_f3cfab9bbacf23::t_82147e10a498e0 14
+docs/LESSON11.md
+  s_f3cfab9bbacf23::t_681fb3931b6e52 1-118
+docs/RUSI.md
+  s_f3cfab9bbacf23::t_e51daeb20bd8a2 52,54
+  s_f3cfab9bbacf23::t_edb170db8c14a0 101-114
+docs/GOLEM.md
+  s_f3cfab9bbacf23::t_fc9909b08c3551 88
+  s_f3cfab9bbacf23::t_e93bea1b2e55a4 110
+  s_f3cfab9bbacf23::t_62bd629f06dff4 108-109,111
+  s_f3cfab9bbacf23::t_740316d90ae1fa 200-212
+  s_f3cfab9bbacf23::t_cdd23b242ee484 59
+docs/LESSON8.md
+  s_f3cfab9bbacf23::t_80b06f75769d1c 24
+  s_f3cfab9bbacf23::t_7e4f16632e1c99 27
+docs/BUILD.md
+  s_f3cfab9bbacf23::t_b29c8d27bfce29 98-113
+  s_f3cfab9bbacf23::t_9dab54641c766a 114
+  s_f3cfab9bbacf23::t_08546af53600f6 40,46-49
+  s_f3cfab9bbacf23::t_8ef33a9bd726b9 11
+  s_f3cfab9bbacf23::t_26b799b05c6775 50-51
+docs/_sidebar.md
+  s_f3cfab9bbacf23::t_a97d9889193c28 29
+thirdparty/trustinspector/README.md
+  s_f3cfab9bbacf23::t_cc4e17cfe180c3 383
+  s_f3cfab9bbacf23::t_8f76d146752b01 393-395
+  s_f3cfab9bbacf23::t_dc43f86db86d20 419-440
+README.md
+  s_f3cfab9bbacf23::t_3fa810de4bf5dd 5
+  s_f3cfab9bbacf23::t_4b5f7ecdcad87e 95,99
+  s_f3cfab9bbacf23::t_8583ffa0ec26ef 103,105,108-109
+  s_f3cfab9bbacf23::t_4dcbcd530ebe1c 176
+  s_f3cfab9bbacf23::t_cf08385434a68b 244-267
+  s_f3cfab9bbacf23::t_1d5b76ae2b02b7 100
+docs/ARCHITECTURE.md
+  s_f3cfab9bbacf23::t_5d29a5bc070aba 14-15
+  s_f3cfab9bbacf23::t_c2a80cccdef319 51,69-72,75
+docs/TRUSTINSPECTOR.md
+  s_f3cfab9bbacf23::t_f899488c745623 30,34,36,38-45,48,51-57,59-62,64-65,67-69,76-91,93
+  s_f3cfab9bbacf23::t_fff6060bf67d41 16,22
+  s_f3cfab9bbacf23::t_2ab94694b43a47 26
+  s_f3cfab9bbacf23::t_16963dc96201ea 46-47,49-50
+  s_f3cfab9bbacf23::t_30144e3875b7a4 70-75
+  s_f3cfab9bbacf23::t_40f6102295cf5d 107
+  s_f3cfab9bbacf23::t_5f663be93ac544 58
+  s_f3cfab9bbacf23::t_9ce459772ab15c 66
+docs/README.md
+  s_f3cfab9bbacf23::t_d33a3f4d22f062 71
+  s_f3cfab9bbacf23::t_6c9c83ce3ec739 55
+docs/LESSON6.md
+  s_f3cfab9bbacf23::t_e409b75f3a60fe 5,48-104,123,129
+docs/LESSON3.md
+  s_f3cfab9bbacf23::t_90bbd7750c7557 97
+  s_f3cfab9bbacf23::t_ae54da979d4455 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b400e2728ade0c63994a47d112e16ae22f7c1d14",
+  "prompts": {},
+  "sessions": {
+    "s_f3cfab9bbacf23": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_bffde821-8fbd-4dd6-a2d0-0d482e421e67",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
