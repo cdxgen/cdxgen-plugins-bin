@@ -44,10 +44,10 @@
 //!
 //! Nothing outside this module may depend on how the values are encoded.
 //!
-//! The encoding is `serde_json`. A format that does not describe itself, such
-//! as `postcard`, cannot decode these values: the schema types inside them
-//! carry `#[serde(default, skip_serializing_if)]` attributes for the report
-//! JSON, and such a format reads a skipped field as the bytes of the next one.
+//! The encoding is a compact self-describing binary tree of the same value
+//! shape the schema types serialize to. It is not JSON text and does not rely
+//! on JSON whitespace or escaping; omitted optional fields decode through the
+//! schema's defaults as before.
 
 use std::path::PathBuf;
 
@@ -65,7 +65,7 @@ use crate::{AnalyzedFile, HashMap};
 /// an error, which a cache treats as a miss rather than as a failed run.
 /// Version 2 carries the components behind every path-dependent record id,
 /// which a loading run recomputes when it rebases the stored paths.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 3;
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 4;
 
 /// The analysis values of one dependency package.
 ///
@@ -102,20 +102,150 @@ struct PackageAnalysisPayload {
     package: PackageAnalysis,
 }
 
-/// Encodes one package's values.
-///
-/// The bytes depend only on the values: the map fields of the unit are
-/// ordered types, and everything else encodes in field order, so the same
-/// package encodes to the same bytes on every run and with any thread count.
-/// The fields that hold paths are encoded with the paths as the producing run
-/// spelled them; whether a cache key covers them or a loader rewrites them is
-/// a decision for the deliverables that add those.
+/// Encodes one package's values into a compact binary tree.
 pub(crate) fn encode(package: &PackageAnalysis) -> Result<Vec<u8>> {
     let payload = PackageAnalysisRef {
         format_version: PAYLOAD_FORMAT_VERSION,
         package,
     };
-    serde_json::to_vec(&payload).context("failed to encode a package's analysis values")
+    let value =
+        serde_json::to_value(&payload).context("failed to encode a package's analysis values")?;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RUSIBIN1");
+    encode_value(&value, &mut out).context("failed to encode a package's analysis values")?;
+    Ok(out)
+}
+
+const TAG_NULL: u8 = 0;
+const TAG_FALSE: u8 = 1;
+const TAG_TRUE: u8 = 2;
+const TAG_I64: u8 = 3;
+const TAG_U64: u8 = 4;
+const TAG_F64: u8 = 5;
+const TAG_STR: u8 = 6;
+const TAG_ARRAY: u8 = 7;
+const TAG_MAP: u8 = 8;
+
+fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<()> {
+    match value {
+        serde_json::Value::Null => out.push(TAG_NULL),
+        serde_json::Value::Bool(false) => out.push(TAG_FALSE),
+        serde_json::Value::Bool(true) => out.push(TAG_TRUE),
+        serde_json::Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                out.push(TAG_I64);
+                out.extend_from_slice(&value.to_le_bytes());
+            } else if let Some(value) = number.as_u64() {
+                out.push(TAG_U64);
+                out.extend_from_slice(&value.to_le_bytes());
+            } else {
+                let value = number.as_f64().unwrap_or(0.0);
+                out.push(TAG_F64);
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        serde_json::Value::String(text) => {
+            out.push(TAG_STR);
+            encode_bytes(text.as_bytes(), out)?;
+        }
+        serde_json::Value::Array(items) => {
+            out.push(TAG_ARRAY);
+            encode_len(items.len() as u64, out)?;
+            for item in items {
+                encode_value(item, out)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            out.push(TAG_MAP);
+            encode_len(map.len() as u64, out)?;
+            for (key, item) in map {
+                encode_bytes(key.as_bytes(), out)?;
+                encode_value(item, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_len(length: u64, out: &mut Vec<u8>) -> Result<()> {
+    out.extend_from_slice(&length.to_le_bytes());
+    Ok(())
+}
+
+fn encode_bytes(bytes: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    encode_len(bytes.len() as u64, out)?;
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn decode_value(bytes: &[u8], position: &mut usize) -> Result<serde_json::Value> {
+    let take = |position: &mut usize, count: usize| -> Result<&[u8]> {
+        let end = position
+            .checked_add(count)
+            .ok_or_else(|| anyhow!("binary payload length overflow"))?;
+        if end > bytes.len() {
+            return Err(anyhow!("truncated binary payload"));
+        }
+        let slice = &bytes[*position..end];
+        *position = end;
+        Ok(slice)
+    };
+    let read_len = |position: &mut usize| -> Result<u64> {
+        let raw = take(position, 8)?;
+        Ok(u64::from_le_bytes(raw.try_into().expect("eight bytes")))
+    };
+    let tag = take(position, 1)?[0];
+    match tag {
+        TAG_NULL => Ok(serde_json::Value::Null),
+        TAG_FALSE => Ok(serde_json::Value::Bool(false)),
+        TAG_TRUE => Ok(serde_json::Value::Bool(true)),
+        TAG_I64 => {
+            let raw = take(position, 8)?;
+            let value = i64::from_le_bytes(raw.try_into().expect("eight bytes"));
+            Ok(serde_json::Value::from(value))
+        }
+        TAG_U64 => {
+            let raw = take(position, 8)?;
+            let value = u64::from_le_bytes(raw.try_into().expect("eight bytes"));
+            Ok(serde_json::Value::from(value))
+        }
+        TAG_F64 => {
+            let raw = take(position, 8)?;
+            let value = f64::from_le_bytes(raw.try_into().expect("eight bytes"));
+            Ok(serde_json::Value::from(value))
+        }
+        TAG_STR => {
+            let length = usize::try_from(read_len(position)?)
+                .map_err(|_| anyhow!("binary string length is too large"))?;
+            let raw = take(position, length)?;
+            let text = std::str::from_utf8(raw).context("binary string is not UTF-8")?;
+            Ok(serde_json::Value::String(text.to_string()))
+        }
+        TAG_ARRAY => {
+            let length = usize::try_from(read_len(position)?)
+                .map_err(|_| anyhow!("binary array length is too large"))?;
+            let mut items = Vec::with_capacity(length.min(1024));
+            for _ in 0..length {
+                items.push(decode_value(bytes, position)?);
+            }
+            Ok(serde_json::Value::Array(items))
+        }
+        TAG_MAP => {
+            let length = usize::try_from(read_len(position)?)
+                .map_err(|_| anyhow!("binary map length is too large"))?;
+            let mut map = serde_json::Map::new();
+            for _ in 0..length {
+                let key_length = usize::try_from(read_len(position)?)
+                    .map_err(|_| anyhow!("binary key length is too large"))?;
+                let raw = take(position, key_length)?;
+                let key = std::str::from_utf8(raw).context("binary key is not UTF-8")?;
+                let value = decode_value(bytes, position)?;
+                map.insert(key.to_string(), value);
+            }
+            Ok(serde_json::Value::Object(map))
+        }
+        other => Err(anyhow!("unknown binary payload tag {other}")),
+    }
 }
 
 /// Decodes bytes [`encode`] wrote.
@@ -125,8 +255,17 @@ pub(crate) fn encode(package: &PackageAnalysis) -> Result<Vec<u8>> {
 /// caller; what a failed decode costs a run is that package being analyzed
 /// from source again, never a wrong report.
 pub(crate) fn decode(bytes: &[u8]) -> Result<PackageAnalysis> {
+    if !bytes.starts_with(b"RUSIBIN1") {
+        return Err(anyhow!("package analysis payload has an unknown header"));
+    }
+    let mut position = b"RUSIBIN1".len();
+    let value = decode_value(bytes, &mut position)
+        .context("failed to decode a package's analysis values")?;
+    if position != bytes.len() {
+        return Err(anyhow!("package analysis payload has trailing bytes"));
+    }
     let payload: PackageAnalysisPayload =
-        serde_json::from_slice(bytes).context("failed to decode a package's analysis values")?;
+        serde_json::from_value(value).context("failed to decode a package's analysis values")?;
     if payload.format_version != PAYLOAD_FORMAT_VERSION {
         return Err(anyhow!(
             "package analysis payload has format version {}, expected {}",
@@ -208,8 +347,15 @@ pub(crate) fn decode_rebased(
     // fields added later. A source literal that merely starts with a stored
     // root would be rewritten too; on a run whose roots did not move the
     // pass does not happen at all.
-    let mut payload: serde_json::Value =
-        serde_json::from_slice(bytes).context("failed to decode a package's analysis values")?;
+    if !bytes.starts_with(b"RUSIBIN1") {
+        return Err(anyhow!("package analysis payload has an unknown header"));
+    }
+    let mut position = b"RUSIBIN1".len();
+    let mut payload = decode_value(bytes, &mut position)
+        .context("failed to decode a package's analysis values")?;
+    if position != bytes.len() {
+        return Err(anyhow!("package analysis payload has trailing bytes"));
+    }
     // The display path of each analyzed file, as the storing run spelled it.
     // The rebase rewrites the field, and the record ids hashed that string as
     // a component, so the ids are recomputed from the rewritten path below.
@@ -721,9 +867,11 @@ mod tests {
     fn a_payload_of_another_format_version_is_an_error() {
         let package = fixture_package();
         let bytes = encode(&package).expect("encode");
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let mut position = b"RUSIBIN1".len();
+        let mut value = decode_value(&bytes, &mut position).expect("binary value");
         value["format_version"] = serde_json::Value::from(PAYLOAD_FORMAT_VERSION + 1);
-        let corrupted = serde_json::to_vec(&value).expect("serialize");
+        let mut corrupted = b"RUSIBIN1".to_vec();
+        encode_value(&value, &mut corrupted).expect("encode binary");
         assert!(decode(&corrupted).is_err());
     }
 

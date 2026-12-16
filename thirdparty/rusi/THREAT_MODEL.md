@@ -95,6 +95,18 @@ rusi analyze from a forged metadata answer for a project they can also
 change; `--no-cache` and `RUSI_NO_CACHE` turn the metadata cache off along
 with the package cache.
 
+### File content hash cache
+
+The dependency key cache keeps a per-package record of relative file paths,
+sizes, modification times and SHA-256 digests under `<cache base>/file-hashes/`
+with the same owner-only and no-symlink directory rules. Registry and git
+sources, which are read-only once checked out, reuse a recorded digest when a
+file's size and modification time match; path dependencies always hash their
+files in full, and `RUSI_FULL_FILE_HASH=1` forces full hashing. A forged
+record can make a key reuse a stored package for changed files on a source
+whose tree the attacker can already write; `--no-cache` and `RUSI_NO_CACHE`
+turn the whole cache off.
+
 ### Compiler payload cache and the embedded build directory
 
 The embedded backend keeps two new things between runs. The first is the

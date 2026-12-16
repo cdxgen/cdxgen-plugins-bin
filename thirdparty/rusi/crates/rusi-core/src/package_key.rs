@@ -39,9 +39,9 @@
 //! 5. the cfg facts: sorted atoms, sorted `key = value` pairs, sorted
 //!    build-script cfg names, and whether build scripts may set arbitrary
 //!    cfgs: the complete set the evaluator resolved for the package;
-//! 6. the crate names of every package in the resolved graph, sorted: the
-//!    scope table answers invocation paths by crate name across the whole
-//!    run, so the set itself is an input to every file's analysis;
+//! 6. the crate names of the package's direct dependencies, sorted: the
+//!    scope table answers bare and imported macro paths by crate name, and a
+//!    crate can name only its direct extern dependencies;
 //! 7. the package's Cargo targets: name, kinds, and root-relative source
 //!    path, which is the list `crate_roots` reads when it decides what
 //!    discovery walks;
@@ -84,7 +84,11 @@ use crate::PackageAnalysisPlan;
 /// per-file expansion work the budgets now derive their cuts from, and a
 /// package's analyzed files are no longer those of every platform, so an
 /// entry written by a build without these changes must not load.
-pub(crate) const KEY_FORMAT_VERSION: u64 = 3;
+///
+/// Version 4 narrows the crate-name input to the package's direct
+/// dependencies and changes the key to use cached content hashes for
+/// read-only registry and git sources.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 4;
 
 /// The domain the hashed bytes start with, so keys of other producers can
 /// never collide with these by accident.
@@ -158,24 +162,33 @@ pub(crate) fn compute_keys(
     scope: KeyScope,
 ) -> PackageKeys {
     let packages_by_manifest = packages_by_manifest(metadata);
-    // The crate names of the whole resolved graph reach every file's
-    // analysis through the scope table, so they are hashed into every key.
-    let mut resolved_crate_names: Vec<String> = metadata
+    let packages_by_id: HashMap<PackageId, &Package> = metadata
         .packages
         .iter()
-        .map(|package| package.name.replace('-', "_"))
+        .map(|package| (package.id.clone(), package))
         .collect();
-    resolved_crate_names.sort_unstable();
-    resolved_crate_names.dedup();
-
+    let resolve_nodes: HashMap<PackageId, &cargo_metadata::Node> = metadata
+        .resolve
+        .as_ref()
+        .map(|resolve| {
+            resolve
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), node))
+                .collect()
+        })
+        .unwrap_or_default();
     let plans_by_manifest: HashMap<PathBuf, &PackageAnalysisPlan> = plans
         .iter()
         .map(|plan| (plan.package_ctx.manifest_path.clone(), plan))
         .collect();
+    let hash_cache = FileHashCache::open();
     let mut state = KeyState {
         packages_by_manifest,
+        packages_by_id,
+        resolve_nodes,
         plans_by_manifest,
-        resolved_crate_names,
+        hash_cache,
         rusi_version,
         scope,
         computed: HashMap::with_hasher(Default::default()),
@@ -212,8 +225,10 @@ pub(crate) fn compute_keys(
 
 struct KeyState<'a> {
     packages_by_manifest: HashMap<PathBuf, &'a Package>,
+    packages_by_id: HashMap<PackageId, &'a Package>,
+    resolve_nodes: HashMap<PackageId, &'a cargo_metadata::Node>,
     plans_by_manifest: HashMap<PathBuf, &'a PackageAnalysisPlan>,
-    resolved_crate_names: Vec<String>,
+    hash_cache: Option<FileHashCache>,
     rusi_version: &'a str,
     scope: KeyScope,
     /// Every package the walk finished, with its key or `None` when it has
@@ -305,12 +320,12 @@ fn build_key(
         &[u8::from(facts.build_script_dynamic)],
     );
 
-    for name in &state.resolved_crate_names {
+    for name in visible_crate_names(package, state) {
         hasher.field("resolved-crate-name", name.as_bytes());
     }
 
     write_target_hashes(&mut hasher, package, &plan.package_ctx.root_dir);
-    write_enumerated_file_hashes(&mut hasher, &plan.package_ctx.root_dir)?;
+    write_enumerated_file_hashes(&mut hasher, package, plan, state)?;
     write_build_script_hash(&mut hasher, package)?;
 
     let Some(mut dependency_keys) = dependency_keys(metadata, package, state) else {
@@ -351,32 +366,243 @@ fn write_target_hashes(hasher: &mut KeyHasher, package: &Package, root: &Path) {
     }
 }
 
+/// The crate names a package's files can name in `use`, `extern crate` or a
+/// macro path: its direct dependencies in the resolve graph, or its manifest
+/// dependencies when no resolved graph is present, sorted and deduplicated.
+fn visible_crate_names(package: &Package, state: &KeyState<'_>) -> Vec<String> {
+    let mut names: Vec<String> = if let Some(node) = state.resolve_nodes.get(&package.id) {
+        node.deps
+            .iter()
+            .filter_map(|dep| state.packages_by_id.get(&dep.pkg))
+            .map(|dependency| dependency.name.replace('-', "_"))
+            .collect()
+    } else {
+        package
+            .dependencies
+            .iter()
+            .map(|dependency| dependency.name.replace('-', "_"))
+            .collect()
+    };
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[derive(Default)]
+struct FileHashCache {
+    dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct FileHashRecord {
+    size: u64,
+    modified_nanos: u128,
+    digest: String,
+}
+
+impl FileHashCache {
+    fn open() -> Option<Self> {
+        let base = crate::cache_dir::rusi_cache_base().ok()?;
+        let dir = base.join("file-hashes");
+        match std::fs::symlink_metadata(&dir) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_dir()
+                    || !crate::cache_dir::owned_by_current_user(&metadata)
+                {
+                    return None;
+                }
+            }
+            Err(_) => {
+                if std::fs::symlink_metadata(&base).is_err() {
+                    crate::cache_dir::create_owner_only_dir(&base).ok()?;
+                }
+                if crate::cache_dir::create_owner_only_dir(&dir).is_err() {
+                    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+                    if metadata.file_type().is_symlink()
+                        || !metadata.is_dir()
+                        || !crate::cache_dir::owned_by_current_user(&metadata)
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(Self { dir: Some(dir) })
+    }
+
+    fn cache_path(&self, root: &Path) -> Option<PathBuf> {
+        let dir = self.dir.as_ref()?;
+        let mut hasher = Sha256::new();
+        hasher.update(root.to_string_lossy().as_bytes());
+        let digest = hasher.finalize();
+        let mut key = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            key.push_str(&format!("{byte:02x}"));
+        }
+        Some(dir.join(key))
+    }
+
+    fn load(&self, root: &Path) -> HashMap<String, FileHashRecord> {
+        let Some(path) = self.cache_path(root) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > 64 * 1024 * 1024
+        {
+            return HashMap::with_hasher(Default::default());
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("rusi-file-hashes-v1") {
+            return HashMap::with_hasher(Default::default());
+        }
+        let mut records = HashMap::with_hasher(Default::default());
+        for line in lines {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 4 {
+                continue;
+            }
+            let (Ok(size), Ok(modified_nanos)) = (parts[1].parse(), parts[2].parse()) else {
+                continue;
+            };
+            records.insert(
+                parts[0].to_string(),
+                FileHashRecord {
+                    size,
+                    modified_nanos,
+                    digest: parts[3].to_string(),
+                },
+            );
+        }
+        records
+    }
+
+    fn store(&self, root: &Path, records: &HashMap<String, FileHashRecord>) {
+        let Some(path) = self.cache_path(root) else {
+            return;
+        };
+        let mut text = String::from("rusi-file-hashes-v1\n");
+        let mut keys: Vec<&String> = records.keys().collect();
+        keys.sort();
+        for key in keys {
+            let record = &records[key];
+            text.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                key, record.size, record.modified_nanos, record.digest
+            ));
+        }
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp = path.with_file_name(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let write = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp)?;
+            file.write_all(text.as_bytes())?;
+            file.flush()?;
+            std::fs::rename(&temp, &path)
+        })();
+        if write.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
 /// Every file under the package root that a module path, a `#[path]`
 /// attribute or an `include!` could name, in package-root-relative path
 /// order, each hashed with its content.
-///
-/// The set is deliberately a superset of what discovery reads: discovery
-/// reads regular, non-symlink files whose canonical path stays inside the
-/// package root, and reaches them as crate roots, as `mod` children, or as
-/// orphan files under `src/` (plus `tests/` with `--include-tests`), all of
-/// which the enumeration covers. Hashing more than discovery reads only
-/// costs a miss when an unrelated file changes, and registry and git
-/// packages do not change; hashing fewer would let a stored value describe
-/// files the key never saw. Symlinked entries are skipped the way discovery
-/// skips them, and the two directories the orphan sweep never enters,
-/// `target` and `.git` at the package root, are skipped here too: a build
-/// tree under a path package would otherwise change its key on every
-/// rebuild.
-fn write_enumerated_file_hashes(hasher: &mut KeyHasher, root: &Path) -> Result<()> {
+fn write_enumerated_file_hashes(
+    hasher: &mut KeyHasher,
+    package: &Package,
+    plan: &PackageAnalysisPlan,
+    state: &KeyState<'_>,
+) -> Result<()> {
+    let root = &plan.package_ctx.root_dir;
     let mut files = Vec::new();
     enumerate_files(root, root, &mut files)?;
     files.sort();
+    let read_only_source = package.source.is_some();
+    let force_full = std::env::var("RUSI_FULL_FILE_HASH")
+        .ok()
+        .is_some_and(|value| !value.is_empty() && value != "0");
+    let cache = state.hash_cache.as_ref();
+    let mut cached = if read_only_source && !force_full {
+        cache.map(|cache| cache.load(root)).unwrap_or_default()
+    } else {
+        HashMap::with_hasher(Default::default())
+    };
+    let mut updated: HashMap<String, FileHashRecord> = HashMap::with_hasher(Default::default());
     for relative in files {
         let path = root.join(&relative);
+        let relative_key = relative.to_string_lossy().into_owned();
         hasher.field("file-path", relative.to_string_lossy().as_bytes());
-        let bytes =
-            std::fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        hasher.field("file-content", &Sha256::digest(&bytes));
+        let metadata = std::fs::metadata(&path)
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        let size = metadata.len();
+        let modified_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let reusable = read_only_source
+            && !force_full
+            && cached.get(&relative_key).is_some_and(|record| {
+                record.size == size && record.modified_nanos == modified_nanos
+            });
+        let digest = if reusable {
+            cached
+                .remove(&relative_key)
+                .expect("record checked just above")
+                .digest
+        } else {
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            hex(&Sha256::digest(&bytes))
+        };
+        if read_only_source {
+            updated.insert(
+                relative_key,
+                FileHashRecord {
+                    size,
+                    modified_nanos,
+                    digest: digest.clone(),
+                },
+            );
+        }
+        let digest_bytes: Vec<u8> = digest
+            .as_bytes()
+            .chunks(2)
+            .filter_map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|text| u8::from_str_radix(text, 16).ok())
+            })
+            .collect();
+        hasher.field("file-content", &digest_bytes);
+    }
+    if read_only_source
+        && !force_full
+        && !updated.is_empty()
+        && let Some(cache) = cache
+    {
+        cache.store(root, &updated);
     }
     Ok(())
 }
@@ -445,11 +671,7 @@ fn dependency_keys(
     package: &Package,
     state: &mut KeyState<'_>,
 ) -> Option<Vec<String>> {
-    let Some(node) = metadata
-        .resolve
-        .as_ref()
-        .and_then(|resolve| resolve.nodes.iter().find(|node| node.id == package.id))
-    else {
+    let Some(node) = state.resolve_nodes.get(&package.id).copied() else {
         // No resolve graph: the run has no dependencies planned, so the
         // closure is empty.
         return Some(Vec::new());
@@ -474,7 +696,7 @@ fn dependency_keys(
         // A planned dependency computes fully here, recursing into its own
         // closure; an unplanned one contributes no analysis (its crate name
         // is already hashed into every key above), so it adds nothing.
-        let Some(dependency) = metadata.packages.iter().find(|p| p.id == id) else {
+        let Some(dependency) = state.packages_by_id.get(&id).copied() else {
             continue;
         };
         let manifest = std::fs::canonicalize(dependency.manifest_path.as_std_path())
@@ -1026,5 +1248,48 @@ resolver = "2"
                 std::fs::copy(entry.path(), target).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn an_unrelated_lockfile_change_does_not_move_a_package_key() {
+        let _guard = serial();
+        let ws = temp_workspace("unrelated-lock");
+        let before = dependency_key(&ws, "dep-lib");
+        std::fs::create_dir_all(ws.join("extra-lib/src")).unwrap();
+        std::fs::write(
+            ws.join("extra-lib/Cargo.toml"),
+            "[package]\nname = \"extra-lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(ws.join("extra-lib/src/lib.rs"), "pub fn extra() {}\n").unwrap();
+        let root_manifest = ws.join("Cargo.toml");
+        let text = std::fs::read_to_string(&root_manifest).unwrap();
+        std::fs::write(
+            &root_manifest,
+            text.replace(
+                "members = [\"app\", \"dep-lib\", \"other-lib\"]",
+                "members = [\"app\", \"dep-lib\", \"other-lib\", \"extra-lib\"]",
+            ),
+        )
+        .unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_eq!(
+            before, after,
+            "adding an unrelated crate to the lockfile leaves dep-lib's key valid"
+        );
+        // A relevant dependency change does move the key.
+        let manifest = ws.join("dep-lib/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace(
+                "[features]",
+                "[dependencies]\nother-lib = { path = \"../other-lib\" }\n\n[features]",
+            ),
+        )
+        .unwrap();
+        let relevant = dependency_key(&ws, "dep-lib");
+        assert_ne!(before, relevant, "a new dependency moves the key");
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

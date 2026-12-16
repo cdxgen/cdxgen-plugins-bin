@@ -826,12 +826,56 @@ fn analyze_directories(args: &AnalysisArgs, scope: AnalysisScope) -> Result<Repo
         None if args.discover && roots.len() == 1 => roots.remove(0),
         None => common_root(&dirs).context("no directory to analyze")?,
     };
-    let mut parts = Vec::new();
-    for dir in dirs {
-        let prefix = root_relative_prefix(&root, &dir)?;
-        let report = analyze_directory(args, dir, scope)?;
-        parts.push(CrateReport { prefix, report });
-    }
+    let prefixes: Vec<String> = dirs
+        .iter()
+        .map(|dir| root_relative_prefix(&root, dir))
+        .collect::<Result<_>>()?;
+    let reports: Vec<Report> = if dirs.len() <= 1 {
+        dirs.into_iter()
+            .map(|dir| analyze_directory(args, dir, scope))
+            .collect::<Result<_>>()?
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(dirs.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope_ref| {
+            for _ in 0..workers {
+                let sender = sender.clone();
+                let next = &next;
+                let dirs = &dirs;
+                scope_ref.spawn(move || {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(dir) = dirs.get(index) else {
+                            break;
+                        };
+                        let result = analyze_directory(args, dir.clone(), scope);
+                        if sender.send((index, result)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+        });
+        let mut slots: Vec<Option<Result<Report>>> = (0..dirs.len()).map(|_| None).collect();
+        for (index, result) in receiver {
+            slots[index] = Some(result);
+        }
+        let mut reports = Vec::with_capacity(dirs.len());
+        for slot in slots {
+            reports.push(slot.context("directory analysis did not report a result")??);
+        }
+        reports
+    };
+    let parts = prefixes
+        .into_iter()
+        .zip(reports)
+        .map(|(prefix, report)| CrateReport { prefix, report })
+        .collect();
     merge_reports(&root, parts)
 }
 

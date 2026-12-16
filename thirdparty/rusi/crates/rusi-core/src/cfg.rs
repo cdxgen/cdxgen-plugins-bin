@@ -23,7 +23,7 @@
 
 use std::collections::BTreeSet;
 
-use cargo_metadata::{Metadata, Package};
+use cargo_metadata::Package;
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Meta, Token};
 
@@ -125,18 +125,16 @@ impl CfgOptions {
     /// Adds `feature = "..."` entries for the features Cargo actually resolved
     /// for `package`. Falls back to the manifest's `default` feature closure
     /// when the metadata carries no resolve graph (`--no-deps`).
-    pub(crate) fn insert_package_features(&mut self, metadata: &Metadata, package: &Package) {
-        let resolved = metadata.resolve.as_ref().and_then(|resolve| {
-            resolve
-                .nodes
+    pub(crate) fn insert_package_features_from_node(
+        &mut self,
+        package: &Package,
+        node: Option<&cargo_metadata::Node>,
+    ) {
+        let resolved = node.map(|node| {
+            node.features
                 .iter()
-                .find(|node| node.id == package.id)
-                .map(|node| {
-                    node.features
-                        .iter()
-                        .map(|feature| feature.to_string())
-                        .collect::<Vec<String>>()
-                })
+                .map(|feature| feature.to_string())
+                .collect::<Vec<String>>()
         });
         // An empty resolved set is an answer, not missing data: a dependency
         // pulled in with `default-features = false` legitimately has no

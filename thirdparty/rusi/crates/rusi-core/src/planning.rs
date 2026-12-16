@@ -168,13 +168,19 @@ pub(crate) fn plan_packages(
             )
         })
         .collect();
+    let resolve_nodes: HashMap<&cargo_metadata::PackageId, &cargo_metadata::Node> = metadata
+        .resolve
+        .as_ref()
+        .map(|resolve| resolve.nodes.iter().map(|node| (&node.id, node)).collect())
+        .unwrap_or_default();
     // The cheap half of planning: one package context and one resolved cfg
     // environment per package, with no file read yet.
     let mut plans: Vec<PackageAnalysisPlan> = Vec::with_capacity(packages.len());
     for (package, workspace_member) in &packages {
         let package_ctx = package_context(package, *workspace_member)?;
         let mut cfg_options = host_cfg.clone();
-        cfg_options.insert_package_features(metadata, package);
+        cfg_options
+            .insert_package_features_from_node(package, resolve_nodes.get(&package.id).copied());
         cfg_options.insert_build_script_cfgs(package);
         let evaluator = CfgEvaluator::new(cfg_options, include_tests);
         plans.push(PackageAnalysisPlan {
