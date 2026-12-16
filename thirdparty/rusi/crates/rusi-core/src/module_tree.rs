@@ -16,7 +16,7 @@
 //! old path-derived module path, so switching to this discovery cannot silently
 //! lose evidence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::PackageContext;
 use crate::cfg::CfgEvaluator;
 use crate::macro_expand::{self, MacroFilePrepass};
+use crate::{HashMap, HashSet};
 
 /// A crate root belonging to one Cargo target.
 #[derive(Debug, Clone)]
@@ -74,6 +75,9 @@ pub(crate) struct ModuleTree {
     /// again. `None` where the file could not be read here, which sends the
     /// analysis pass back to disk so the failure is reported there as before.
     pub(crate) sources: Vec<Option<String>>,
+    /// The worker-local parsed syntax id of each file, when the file was parsed
+    /// in this run. A package loaded from the dependency cache has no id.
+    pub(crate) parse_ids: Vec<Option<u64>>,
     /// Human-readable notes (unresolved `mod` declarations, orphan files) for
     /// the caller to turn into report diagnostics.
     pub(crate) notes: Vec<ModuleTreeNote>,
@@ -153,19 +157,12 @@ pub(crate) fn discover(
 
 /// Walks every crate root of the package, then sweeps for orphan files.
 ///
-/// Each file is read and parsed once; the parse feeds both the `mod` walk
-/// and the macro pre-pass, and the text is kept for the analysis pass.
-/// `analysis_root` is the directory the report's file paths are relative to,
-/// and `edition_2021` is the package's edition as the macro pre-pass reads
-/// patterns.
-///
-/// The per-file half of the walk (read, parse, extract, resolve children)
-/// runs on `pool`, which a planning phase shares across every package it
-/// walks, so one huge crate does not serialize the front of the pipeline
-/// behind it. Which file belongs to which root and module path, and the
-/// notes, are decided afterwards on the caller's thread in depth-first
-/// order (see [`walk_root`]), so the returned tree and notes do not depend
-/// on the order the workers finished in.
+/// Every `.rs` file under the package's source tree (and its test tree when
+/// tests are included) is parsed as soon as the package is planned, on the
+/// package's shared workers. The module walk resolves `mod` declarations from
+/// the retained syntax trees, then the macro pre-pass runs over the trees in
+/// parallel once each file's module path is known. A file the tree reaches
+/// outside the walked set is parsed on demand.
 pub(crate) fn discover_with_pool(
     package_ctx: &PackageContext,
     roots: &[CrateRoot],
@@ -175,25 +172,26 @@ pub(crate) fn discover_with_pool(
     edition_2021: bool,
     pool: &DiscoveryPool,
 ) -> Result<ModuleTree> {
-    let mut tree = ModuleTree::default();
-    // A file can legitimately be reached by several roots (a module shared by a
-    // lib and a bin). We analyze it once, under the first root that claims it,
-    // so evidence is not duplicated.
-    let mut claimed: HashSet<PathBuf> = HashSet::new();
-    // Every module file must resolve inside the package directory. A `#[path]`
-    // attribute or a symlinked `src/` can otherwise point at code outside the
-    // package under analysis, which the previous directory walk also refused to
-    // follow.
     let allowed_root = crate::canonical_path(&package_ctx.root_dir);
-    // What each walk task produced, keyed by path; replayed into the tree in
-    // walk order once every root has drained.
-    let mut walked: HashMap<PathBuf, WalkedFile> = HashMap::new();
-    // The files and directories that `mod` items turned off by `cfg` name.
+    let package_files =
+        walk_package_rust_files(&package_ctx.root_dir, &allowed_root, include_tests);
+    let root_paths: HashSet<PathBuf> = roots
+        .iter()
+        .filter_map(|root| contained_file(&root.path, &allowed_root))
+        .collect();
+    let parsed = pool.parse_files(
+        &package_files,
+        &root_paths,
+        evaluator,
+        &allowed_root,
+        &package_ctx.root_dir,
+        analysis_root,
+        edition_2021,
+    );
+    let parse_map: HashMap<PathBuf, ParsedFileMeta> = parsed.into_iter().collect();
+    let mut claimed: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+    let mut walked: HashMap<PathBuf, WalkedFile> = HashMap::with_hasher(Default::default());
     let mut disabled: Vec<(PathBuf, PathBuf)> = Vec::new();
-    // The notes of each root's subtree, in walk order. The walk notes have to
-    // wait here rather than go straight into the tree, because a root whose
-    // root file is missing pushes its note before the next root's subtree
-    // notes, exactly as the sequential walk did.
     let mut root_notes: Vec<Vec<ModuleTreeNote>> = Vec::new();
 
     for root in roots {
@@ -220,25 +218,27 @@ pub(crate) fn discover_with_pool(
             }]);
             continue;
         };
-        root_notes.push(walk_root(
+        let mut notes = Vec::new();
+        visit_reached_file(
             pool,
-            root,
             &root_path,
+            Vec::new(),
+            root,
             evaluator,
             edition_2021,
-            analysis_root,
             &allowed_root,
+            &package_ctx.root_dir,
+            analysis_root,
+            &parse_map,
             &mut claimed,
             &mut walked,
             &mut disabled,
-        ));
+            &mut notes,
+        );
+        root_notes.push(notes);
     }
 
     let mut orphans = collect_orphans(package_ctx, &claimed, include_tests)?;
-    // A dependency's file that only a turned-off `mod` item reaches is not
-    // part of what the dependency compiles to, so it is not swept up as
-    // evidence. A workspace member's is, so platform-specific code of the
-    // analyzed project stays visible.
     if !package_ctx.workspace_member {
         orphans.retain(|path| {
             !disabled
@@ -246,64 +246,70 @@ pub(crate) fn discover_with_pool(
                 .any(|(file, dir)| path == file || path.starts_with(dir))
         });
     }
-    // An orphan's one read and parse also feed the macro pre-pass, exactly as
-    // a reached file's do, and it runs on the pool like everything else: a
-    // dependency closure usually sweeps up more files than its `mod` trees
-    // reach, so the orphan sweep is most of the files of the run. A file that
-    // cannot be read stays on the `None` slot so the analysis pass reads it
-    // again and reports the failure there, as it does for a reached file.
-    let (reply, replies) = std::sync::mpsc::channel::<WalkOutcome>();
-    let evaluator = std::sync::Arc::new(evaluator.clone());
-    let analysis_root = std::sync::Arc::new(analysis_root.to_path_buf());
-    let allowed_root = std::sync::Arc::new(allowed_root.to_path_buf());
-    let mut outstanding = 0usize;
+    let mut orphan_notes = Vec::with_capacity(orphans.len());
     for path in &orphans {
         if !claimed.insert(path.clone()) {
             continue;
         }
-        outstanding += 1;
-        pool.send(WalkJob {
-            path: path.clone(),
-            module_path: crate::module_path_for_file(package_ctx, path),
-            target_name: package_ctx.package_name.clone(),
-            target_kind: "unknown".to_string(),
-            orphan: true,
-            evaluator: std::sync::Arc::clone(&evaluator),
-            analysis_root: std::sync::Arc::clone(&analysis_root),
-            allowed_root: std::sync::Arc::clone(&allowed_root),
-            edition_2021,
-            reply: reply.clone(),
-        });
-    }
-    let mut orphan_notes = Vec::with_capacity(outstanding);
-    while outstanding > 0 {
-        match replies.recv() {
-            Ok(WalkOutcome::Done(file)) => {
-                outstanding -= 1;
-                let file = *file;
-                walked.insert(file.path.clone(), file);
-            }
-            // A worker that panicked on a file re-raises here, the way the
-            // analysis pool's joins do.
-            Ok(WalkOutcome::Panicked(panic)) => std::panic::resume_unwind(panic),
-            Err(_) => break,
-        }
-    }
-    for path in &orphans {
         orphan_notes.push(ModuleTreeNote {
             message: "file is not reachable from any crate root; module path derived from the \
                       file path"
                 .to_string(),
             file_path: Some(path.clone()),
         });
+        let meta = parse_map.get(path).cloned().unwrap_or_else(|| {
+            pool.parse_one(
+                path,
+                false,
+                evaluator,
+                &allowed_root,
+                &package_ctx.root_dir,
+                analysis_root,
+                edition_2021,
+            )
+        });
+        let module_path = crate::module_path_for_file(package_ctx, path);
+        walked.insert(
+            path.clone(),
+            WalkedFile {
+                path: path.clone(),
+                module_path,
+                target_name: package_ctx.package_name.clone(),
+                target_kind: "unknown".to_string(),
+                orphan: true,
+                source: meta.source,
+                parse_id: meta.parse_id,
+                prepass: meta.prepass,
+                prepass_ready: true,
+            },
+        );
     }
     root_notes.push(orphan_notes);
 
-    // The tree is returned in path order, as before; the notes come out in
-    // walk order, roots and orphans included.
+    let mut tree = ModuleTree::default();
     let mut files: Vec<WalkedFile> = walked.into_values().collect();
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    for file in files {
+    let prepass_requests: Vec<(usize, u64, Vec<String>, String)> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| !file.prepass_ready)
+        .map(|(index, file)| {
+            (
+                index,
+                file.parse_id,
+                file.module_path.clone(),
+                crate::relative_display_path(analysis_root, &file.path),
+            )
+        })
+        .collect();
+    let prepasses = pool.prepasse_files(prepass_requests, evaluator, edition_2021);
+    let mut prepasses_by_index: HashMap<usize, MacroFilePrepass> = prepasses.into_iter().collect();
+    for (index, file) in files.into_iter().enumerate() {
+        let prepass = if file.prepass_ready {
+            file.prepass
+        } else {
+            prepasses_by_index.remove(&index).unwrap_or_default()
+        };
         tree.files.push(DiscoveredFile {
             path: file.path,
             module_path: file.module_path,
@@ -312,7 +318,8 @@ pub(crate) fn discover_with_pool(
             orphan: file.orphan,
         });
         tree.sources.push(file.source);
-        tree.prepasses.push(file.prepass);
+        tree.prepasses.push(prepass);
+        tree.parse_ids.push(Some(file.parse_id));
     }
     for notes in root_notes {
         tree.notes.extend(notes);
@@ -320,401 +327,1097 @@ pub(crate) fn discover_with_pool(
     Ok(tree)
 }
 
-/// Walks one crate root to its end and returns its notes in the order the
-/// sequential depth-first walk pushed them.
-///
-/// The pool reads and parses every file the root can reach, each once,
-/// under the module path of whichever `mod` item reached it first in
-/// completion order. Nothing is claimed while the pool runs: once it has
-/// drained, [`replay_file`] walks the results depth first, claims each file
-/// at the point the sequential walk claimed it, and keeps it under that
-/// module path. A file shared with an earlier root is therefore left to that
-/// root, and a file reachable along two paths belongs to the path the
-/// depth-first order reaches first, whatever order the workers finished in.
-#[allow(clippy::too_many_arguments)]
-fn walk_root(
-    pool: &DiscoveryPool,
-    root: &CrateRoot,
-    root_path: &Path,
-    evaluator: &CfgEvaluator,
-    edition_2021: bool,
-    analysis_root: &Path,
-    allowed_root: &Path,
-    claimed: &mut HashSet<PathBuf>,
-    walked: &mut HashMap<PathBuf, WalkedFile>,
-    disabled: &mut Vec<(PathBuf, PathBuf)>,
-) -> Vec<ModuleTreeNote> {
-    let (reply, replies) = std::sync::mpsc::channel::<WalkOutcome>();
-    let shared_evaluator = std::sync::Arc::new(evaluator.clone());
-    let shared_analysis_root = std::sync::Arc::new(analysis_root.to_path_buf());
-    let shared_allowed_root = std::sync::Arc::new(allowed_root.to_path_buf());
-    let job = |path: PathBuf, module_path: Vec<String>| WalkJob {
-        path,
-        module_path,
-        target_name: root.target_name.clone(),
-        target_kind: root.target_kind.clone(),
-        orphan: false,
-        evaluator: std::sync::Arc::clone(&shared_evaluator),
-        analysis_root: std::sync::Arc::clone(&shared_analysis_root),
-        allowed_root: std::sync::Arc::clone(&shared_allowed_root),
-        edition_2021,
-        reply: reply.clone(),
-    };
-
-    // Each reachable file is parsed once, under the first module path the
-    // coordinator saw for it. Files an earlier root claimed are not parsed
-    // again: the replay stops at them.
-    let mut parsed: HashMap<PathBuf, WalkedFile> = HashMap::new();
-    let mut enqueued: HashSet<PathBuf> = HashSet::new();
-    let mut outstanding = 0usize;
-    if !claimed.contains(root_path) {
-        enqueued.insert(root_path.to_path_buf());
-        outstanding += 1;
-        pool.send(job(root_path.to_path_buf(), Vec::new()));
-    }
-    while outstanding > 0 {
-        match replies.recv() {
-            Ok(WalkOutcome::Done(file)) => {
-                outstanding -= 1;
-                let file = *file;
-                let mut to_visit: Vec<(Vec<String>, PathBuf)> = Vec::new();
-                collect_file_children(&file.children, &file.module_path, &mut to_visit);
-                for (module_path, path) in to_visit {
-                    if !claimed.contains(&path) && enqueued.insert(path.clone()) {
-                        outstanding += 1;
-                        pool.send(job(path, module_path));
-                    }
-                }
-                parsed.insert(file.path.clone(), file);
-            }
-            // A worker that panicked on a file re-raises here, the way the
-            // analysis pool's joins do.
-            Ok(WalkOutcome::Panicked(panic)) => std::panic::resume_unwind(panic),
-            Err(_) => break,
-        }
-    }
-
-    let mut replay = Replay {
-        root,
-        evaluator,
-        edition_2021,
-        analysis_root,
-        allowed_root,
-        claimed,
-        parsed,
-        walked,
-        disabled,
-        notes: Vec::new(),
-    };
-    replay.file(root_path, Vec::new());
-    replay.notes
-}
-
-/// Collects the out-of-line children a walk would visit next, in walk
-/// order, each with the module path it is visited under.
-fn collect_file_children(
-    children: &[WalkedChild],
-    module_path: &[String],
-    out: &mut Vec<(Vec<String>, PathBuf)>,
-) {
-    for child in children {
-        match child {
-            WalkedChild::Inline { name, nested } => {
-                let mut nested_path = module_path.to_vec();
-                nested_path.push(name.clone());
-                collect_file_children(nested, &nested_path, out);
-            }
-            WalkedChild::File { name, path } => {
-                let mut child_path = module_path.to_vec();
-                child_path.push(name.clone());
-                out.push((child_path, path.clone()));
-            }
-            WalkedChild::Disabled { .. } | WalkedChild::Unresolved { .. } => {}
-        }
-    }
-}
-
-/// The depth-first pass over one root's parsed files that decides which
-/// files the root owns and under which module path, and records the notes
-/// in the order the sequential walk pushed them.
-struct Replay<'a> {
-    root: &'a CrateRoot,
-    evaluator: &'a CfgEvaluator,
-    edition_2021: bool,
-    analysis_root: &'a Path,
-    allowed_root: &'a Path,
-    claimed: &'a mut HashSet<PathBuf>,
-    parsed: HashMap<PathBuf, WalkedFile>,
-    walked: &'a mut HashMap<PathBuf, WalkedFile>,
-    /// The files and directories of every `mod` item a `cfg` turned off.
-    disabled: &'a mut Vec<(PathBuf, PathBuf)>,
-    notes: Vec<ModuleTreeNote>,
-}
-
-impl Replay<'_> {
-    /// Claims `path` under `module_path` unless an earlier walk claimed it,
-    /// then records its read failure and descends into its `mod` items.
-    fn file(&mut self, path: &Path, module_path: Vec<String>) {
-        if !self.claimed.insert(path.to_path_buf()) {
-            return;
-        }
-        let mut file = match self.parsed.remove(path) {
-            Some(file) if file.module_path == module_path => file,
-            // The pool parsed this file under another `mod` item that the
-            // depth-first order reaches later. The pre-pass and the notes
-            // depend on the module path, so the file is walked again here
-            // under the path it keeps. This second parse is left out of the
-            // file work counters, which would otherwise depend on the order
-            // the workers finished in.
-            _ => {
-                let (source, prepass, children, read_error) = walk_one_file(
-                    path,
-                    &module_path,
-                    self.evaluator,
-                    self.analysis_root,
-                    self.allowed_root,
-                    self.edition_2021,
-                    false,
-                );
-                WalkedFile {
-                    path: path.to_path_buf(),
-                    module_path,
-                    target_name: self.root.target_name.clone(),
-                    target_kind: self.root.target_kind.clone(),
-                    orphan: false,
-                    source,
-                    prepass,
-                    children,
-                    read_error,
-                }
-            }
-        };
-        if let Some(error) = &file.read_error {
-            self.notes.push(ModuleTreeNote {
-                message: format!("could not read module file: {error}"),
-                file_path: Some(file.path.clone()),
-            });
-        }
-        let children = std::mem::take(&mut file.children);
-        let module_path = file.module_path.clone();
-        self.walked.insert(path.to_path_buf(), file);
-        self.children(path, &children, &module_path);
-    }
-
-    fn children(&mut self, owner: &Path, children: &[WalkedChild], module_path: &[String]) {
-        for child in children {
-            match child {
-                WalkedChild::Inline { name, nested } => {
-                    let mut nested_path = module_path.to_vec();
-                    nested_path.push(name.clone());
-                    self.children(owner, nested, &nested_path);
-                }
-                WalkedChild::Disabled { file, dir } => {
-                    self.disabled.push((file.clone(), dir.clone()));
-                }
-                WalkedChild::Unresolved { name, declared_in } => self.notes.push(ModuleTreeNote {
-                    message: format!(
-                        "could not resolve `mod {name};` declared in module path `{}`",
-                        if declared_in.is_empty() {
-                            "<crate root>".to_string()
-                        } else {
-                            declared_in.join("::")
-                        }
-                    ),
-                    file_path: Some(owner.to_path_buf()),
-                }),
-                WalkedChild::File { name, path } => {
-                    let mut child_path = module_path.to_vec();
-                    child_path.push(name.clone());
-                    self.file(path, child_path);
-                }
-            }
-        }
-    }
-}
-
-/// One `mod` item a walk task saw, in declaration order, with what the walk
-/// would have done about it.
-enum WalkedChild {
-    /// An inline module: its `mod` items live in the same file.
-    Inline {
-        name: String,
-        nested: Vec<WalkedChild>,
-    },
-    /// An out-of-line module resolved to a file.
-    File { name: String, path: PathBuf },
-    /// An out-of-line module a `cfg` predicate turns off for every target (an
-    /// unset feature or custom cfg, say, but not `cfg(windows)`): the file it
-    /// names and the directory its own children would live in.
-    Disabled { file: PathBuf, dir: PathBuf },
-    /// An out-of-line module that resolved to no file.
-    Unresolved {
-        name: String,
-        declared_in: Vec<String>,
-    },
-}
-
-/// What one walk task produced for its file.
 struct WalkedFile {
     path: PathBuf,
     module_path: Vec<String>,
     target_name: String,
     target_kind: String,
     orphan: bool,
-    /// The file's text, `None` where it could not be read, so the analysis
-    /// pass reads it again and reports the failure there.
     source: Option<String>,
+    parse_id: u64,
     prepass: MacroFilePrepass,
-    /// The file's `mod` items in declaration order.
-    children: Vec<WalkedChild>,
-    /// The read error, when the file could not be read.
+    prepass_ready: bool,
+}
+
+#[derive(Clone)]
+struct ParsedFileMeta {
+    parse_id: u64,
+    source: Option<String>,
     read_error: Option<String>,
+    children: Vec<WalkedChild>,
+    prepass: MacroFilePrepass,
+    guessed_module_path: Vec<String>,
 }
 
-/// A read, parse, and pre-pass of one discovered file.
-struct WalkJob {
-    path: PathBuf,
+#[derive(Clone)]
+enum WalkedChild {
+    Inline {
+        name: String,
+        nested: Vec<WalkedChild>,
+    },
+    File {
+        name: String,
+        path: PathBuf,
+    },
+    Disabled {
+        file: PathBuf,
+        dir: PathBuf,
+    },
+    Unresolved {
+        name: String,
+        declared_in: Vec<String>,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_reached_file(
+    pool: &DiscoveryPool,
+    path: &Path,
     module_path: Vec<String>,
-    target_name: String,
-    target_kind: String,
-    /// True for a file the orphan sweep picked up, which no crate root
-    /// reached and whose module path is derived from its location.
-    orphan: bool,
-    evaluator: std::sync::Arc<CfgEvaluator>,
-    analysis_root: std::sync::Arc<PathBuf>,
-    allowed_root: std::sync::Arc<PathBuf>,
+    root: &CrateRoot,
+    evaluator: &CfgEvaluator,
     edition_2021: bool,
-    reply: std::sync::mpsc::Sender<WalkOutcome>,
+    allowed_root: &Path,
+    package_root: &Path,
+    analysis_root: &Path,
+    parse_map: &HashMap<PathBuf, ParsedFileMeta>,
+    claimed: &mut HashSet<PathBuf>,
+    walked: &mut HashMap<PathBuf, WalkedFile>,
+    disabled: &mut Vec<(PathBuf, PathBuf)>,
+    notes: &mut Vec<ModuleTreeNote>,
+) {
+    if !claimed.insert(path.to_path_buf()) {
+        return;
+    }
+    let meta = parse_map.get(path).cloned().unwrap_or_else(|| {
+        pool.parse_one(
+            path,
+            module_path.is_empty(),
+            evaluator,
+            allowed_root,
+            package_root,
+            analysis_root,
+            edition_2021,
+        )
+    });
+    if let Some(error) = &meta.read_error {
+        notes.push(ModuleTreeNote {
+            message: format!("could not read module file: {error}"),
+            file_path: Some(path.to_path_buf()),
+        });
+    }
+    let children = shift_children(meta.children, &module_path);
+    let prepass_ready = meta.guessed_module_path == module_path;
+    walked.insert(
+        path.to_path_buf(),
+        WalkedFile {
+            path: path.to_path_buf(),
+            module_path: module_path.clone(),
+            target_name: root.target_name.clone(),
+            target_kind: root.target_kind.clone(),
+            orphan: false,
+            source: meta.source,
+            parse_id: meta.parse_id,
+            prepass: meta.prepass,
+            prepass_ready,
+        },
+    );
+    visit_children(
+        pool,
+        path,
+        &children,
+        &module_path,
+        root,
+        evaluator,
+        edition_2021,
+        allowed_root,
+        package_root,
+        analysis_root,
+        parse_map,
+        claimed,
+        walked,
+        disabled,
+        notes,
+    );
 }
 
-/// What a worker sends back for one [`WalkJob`]. The result is boxed so the
-/// rare panic variant does not carry the size of a whole file's walk.
-enum WalkOutcome {
-    Done(Box<WalkedFile>),
-    /// The worker panicked on this file. The coordinator re-raises the way
-    /// the analysis pool's joins do.
+#[allow(clippy::too_many_arguments)]
+fn visit_children(
+    pool: &DiscoveryPool,
+    owner: &Path,
+    children: &[WalkedChild],
+    module_path: &[String],
+    root: &CrateRoot,
+    evaluator: &CfgEvaluator,
+    edition_2021: bool,
+    allowed_root: &Path,
+    package_root: &Path,
+    analysis_root: &Path,
+    parse_map: &HashMap<PathBuf, ParsedFileMeta>,
+    claimed: &mut HashSet<PathBuf>,
+    walked: &mut HashMap<PathBuf, WalkedFile>,
+    disabled: &mut Vec<(PathBuf, PathBuf)>,
+    notes: &mut Vec<ModuleTreeNote>,
+) {
+    for child in children {
+        match child {
+            WalkedChild::Inline { name, nested } => {
+                let mut nested_path = module_path.to_vec();
+                nested_path.push(name.clone());
+                visit_children(
+                    pool,
+                    owner,
+                    nested,
+                    &nested_path,
+                    root,
+                    evaluator,
+                    edition_2021,
+                    allowed_root,
+                    package_root,
+                    analysis_root,
+                    parse_map,
+                    claimed,
+                    walked,
+                    disabled,
+                    notes,
+                );
+            }
+            WalkedChild::Disabled { file, dir } => {
+                disabled.push((file.clone(), dir.clone()));
+            }
+            WalkedChild::Unresolved { name, declared_in } => notes.push(ModuleTreeNote {
+                message: format!(
+                    "could not resolve `mod {name};` declared in module path `{}`",
+                    if declared_in.is_empty() {
+                        "<crate root>".to_string()
+                    } else {
+                        declared_in.join("::")
+                    }
+                ),
+                file_path: Some(owner.to_path_buf()),
+            }),
+            WalkedChild::File { name, path } => {
+                let mut child_path = module_path.to_vec();
+                child_path.push(name.clone());
+                visit_reached_file(
+                    pool,
+                    path,
+                    child_path,
+                    root,
+                    evaluator,
+                    edition_2021,
+                    allowed_root,
+                    package_root,
+                    analysis_root,
+                    parse_map,
+                    claimed,
+                    walked,
+                    disabled,
+                    notes,
+                );
+            }
+        }
+    }
+}
+
+fn shift_children(children: Vec<WalkedChild>, prefix: &[String]) -> Vec<WalkedChild> {
+    children
+        .into_iter()
+        .map(|child| match child {
+            WalkedChild::Inline { name, nested } => WalkedChild::Inline {
+                name,
+                nested: shift_children(nested, prefix),
+            },
+            WalkedChild::Unresolved { name, declared_in } => {
+                let mut full = prefix.to_vec();
+                full.extend(declared_in);
+                WalkedChild::Unresolved {
+                    name,
+                    declared_in: full,
+                }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn walk_package_rust_files(
+    root_dir: &Path,
+    allowed_root: &Path,
+    include_tests: bool,
+) -> Vec<PathBuf> {
+    fn visit(dir: &Path, allowed_root: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(metadata) = fs::symlink_metadata(dir) else {
+            return;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return;
+        }
+        let Ok(canonical_dir) = fs::canonicalize(dir) else {
+            return;
+        };
+        if !canonical_dir.starts_with(allowed_root) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&canonical_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                if name == "target" || name == ".git" {
+                    continue;
+                }
+                visit(&path, allowed_root, files);
+            } else if metadata.is_file()
+                && path.extension().is_some_and(|ext| ext == "rs")
+                && let Ok(canonical) = fs::canonicalize(&path)
+                && canonical.starts_with(allowed_root)
+            {
+                files.push(canonical);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    visit(&root_dir.join("src"), allowed_root, &mut files);
+    if include_tests {
+        visit(&root_dir.join("tests"), allowed_root, &mut files);
+    }
+    files.sort();
+    files
+}
+
+struct ParsedEntry {
+    syntax: Option<syn::File>,
+    analysis_error: Option<String>,
+}
+
+struct ParseJob {
+    parse_id: u64,
+    path: PathBuf,
+    is_crate_root: bool,
+    evaluator: std::sync::Arc<CfgEvaluator>,
+    allowed_root: std::sync::Arc<PathBuf>,
+    package_root: std::sync::Arc<PathBuf>,
+    analysis_root: std::sync::Arc<PathBuf>,
+    edition_2021: bool,
+    reply: std::sync::mpsc::Sender<(u64, usize, ParseOutcome)>,
+}
+
+enum ParseOutcome {
+    Done(Box<ParsedFileMeta>),
     Panicked(Box<dyn std::any::Any + Send>),
 }
 
-impl WalkJob {
-    fn run(self) {
-        let WalkJob {
+struct PrepassJob {
+    parse_id: u64,
+    slot: usize,
+    module_path: Vec<String>,
+    relative_path: String,
+    evaluator: std::sync::Arc<CfgEvaluator>,
+    edition_2021: bool,
+    reply: std::sync::mpsc::Sender<(usize, PrepassOutcome)>,
+}
+
+enum PrepassOutcome {
+    Done(Option<MacroFilePrepass>),
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
+struct AnalyzeJob {
+    slot: usize,
+    parse_id: u64,
+    task: crate::planning::FileAnalysisTask,
+    analysis_root: std::sync::Arc<PathBuf>,
+    macro_table: std::sync::Arc<macro_expand::MacroScopeTable>,
+    reply: std::sync::mpsc::Sender<(usize, AnalyzeOutcome)>,
+}
+
+pub(crate) enum AnalyzeOutcome {
+    Done(Box<Result<crate::AnalyzedFile, String>>),
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
+struct ApiJob {
+    slot: usize,
+    parse_id: u64,
+    request: crate::api_discovery::ApiCollectRequest,
+    reply: std::sync::mpsc::Sender<(usize, ApiOutcome)>,
+}
+
+enum ApiOutcome {
+    Done(crate::api_discovery::ApiDiscoveryFacts),
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
+enum PoolJob {
+    Parse(Box<ParseJob>),
+    Prepass(Box<PrepassJob>),
+    Analyze(Box<AnalyzeJob>),
+    Api(Box<ApiJob>),
+    Clear(std::sync::mpsc::Sender<()>),
+}
+
+enum WorkerJob {
+    Pool(PoolJob),
+    Task(crate::runtime::ErasedTask, TaskDone),
+}
+
+impl ParseJob {
+    fn run(self, worker: usize, parsed_store: &mut HashMap<u64, ParsedEntry>) {
+        let ParseJob {
+            parse_id,
             path,
-            module_path,
-            target_name,
-            target_kind,
-            orphan,
+            is_crate_root,
             evaluator,
-            analysis_root,
             allowed_root,
+            package_root,
+            analysis_root,
             edition_2021,
             reply,
         } = self;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            walk_one_file(
-                &path,
-                &module_path,
-                &evaluator,
-                &analysis_root,
+            let source = match fs::read_to_string(&path) {
+                Ok(source) => {
+                    crate::stats::FileWorkPhase::Discovery.count_read();
+                    source
+                }
+                Err(error) => {
+                    parsed_store.insert(
+                        parse_id,
+                        ParsedEntry {
+                            syntax: None,
+                            analysis_error: Some(format!("failed to read {}", path.display())),
+                        },
+                    );
+                    return ParsedFileMeta {
+                        parse_id,
+                        source: None,
+                        read_error: Some(error.to_string()),
+                        children: Vec::new(),
+                        prepass: MacroFilePrepass::default(),
+                        guessed_module_path: Vec::new(),
+                    };
+                }
+            };
+            let syntax = match syn::parse_file(&source) {
+                Ok(syntax) => {
+                    crate::stats::FileWorkPhase::Discovery.count_parsed();
+                    syntax
+                }
+                Err(_) => {
+                    parsed_store.insert(
+                        parse_id,
+                        ParsedEntry {
+                            syntax: None,
+                            analysis_error: Some(format!("failed to parse {}", path.display())),
+                        },
+                    );
+                    return ParsedFileMeta {
+                        parse_id,
+                        source: Some(source),
+                        read_error: None,
+                        children: Vec::new(),
+                        prepass: MacroFilePrepass::default(),
+                        guessed_module_path: Vec::new(),
+                    };
+                }
+            };
+            let child_dir = child_module_dir(&path, is_crate_root);
+            let attr_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let children = collect_children(
+                &syntax.items,
+                &child_dir,
+                &attr_dir,
+                &[],
                 &allowed_root,
+                &evaluator,
+            );
+            let guessed_module_path: Vec<String> =
+                crate::module_path_for_file_under(&package_root, &path);
+            let relative_path = crate::relative_display_path(&analysis_root, &path);
+            let prepass = macro_expand::prepass_from_parsed(
+                &syntax,
+                &guessed_module_path,
+                &relative_path,
+                &evaluator,
                 edition_2021,
-                true,
-            )
-        }));
-        let outcome = match outcome {
-            Ok((source, prepass, children, read_error)) => {
-                WalkOutcome::Done(Box::new(WalkedFile {
-                    path,
-                    module_path,
-                    target_name,
-                    target_kind,
-                    orphan,
-                    source,
-                    prepass,
-                    children,
-                    read_error,
-                }))
+            );
+            parsed_store.insert(
+                parse_id,
+                ParsedEntry {
+                    syntax: Some(syntax),
+                    analysis_error: None,
+                },
+            );
+            ParsedFileMeta {
+                parse_id,
+                source: Some(source),
+                read_error: None,
+                children,
+                prepass,
+                guessed_module_path,
             }
-            Err(panic) => WalkOutcome::Panicked(panic),
+        }));
+        let result = match outcome {
+            Ok(meta) => ParseOutcome::Done(Box::new(meta)),
+            Err(panic) => ParseOutcome::Panicked(panic),
         };
-        let _ = reply.send(outcome);
+        let _ = reply.send((parse_id, worker, result));
     }
 }
 
-/// Reads one module file, parses it once for both the `mod` structure and
-/// the macro pre-pass, and records what the walk would do about each `mod`
-/// item. The text is kept for the analysis pass, which parses the file a
-/// second time from it: holding the text (a few tens of megabytes for a
-/// whole dependency closure) is far cheaper than holding parsed trees,
-/// which `syn` spans could not hand across threads anyway.
-#[allow(clippy::type_complexity)]
-fn walk_one_file(
-    path: &Path,
-    module_path: &[String],
-    evaluator: &CfgEvaluator,
-    analysis_root: &Path,
-    allowed_root: &Path,
-    edition_2021: bool,
-    count: bool,
-) -> (
-    Option<String>,
-    MacroFilePrepass,
-    Vec<WalkedChild>,
-    Option<String>,
-) {
-    // An unreadable or non-UTF-8 file must not abort the whole run: the file
-    // itself is recorded, discovery just cannot descend through it, exactly
-    // as for a parse failure below.
-    let source = match fs::read_to_string(path) {
-        Ok(source) => {
-            if count {
-                crate::stats::FileWorkPhase::Discovery.count_read();
+impl PrepassJob {
+    fn run(self, parsed_store: &HashMap<u64, ParsedEntry>) {
+        let PrepassJob {
+            parse_id,
+            slot,
+            module_path,
+            relative_path,
+            evaluator,
+            edition_2021,
+            reply,
+        } = self;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parsed_store
+                .get(&parse_id)
+                .and_then(|entry| entry.syntax.as_ref())
+                .map(|syntax| {
+                    macro_expand::prepass_from_parsed(
+                        syntax,
+                        &module_path,
+                        &relative_path,
+                        &evaluator,
+                        edition_2021,
+                    )
+                })
+        }));
+        let result = match outcome {
+            Ok(prepass) => PrepassOutcome::Done(prepass),
+            Err(panic) => PrepassOutcome::Panicked(panic),
+        };
+        let _ = reply.send((slot, result));
+    }
+}
+
+impl AnalyzeJob {
+    fn run(self, parsed_store: &HashMap<u64, ParsedEntry>) {
+        let AnalyzeJob {
+            slot,
+            parse_id,
+            task,
+            analysis_root,
+            macro_table,
+            reply,
+        } = self;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(entry) = parsed_store.get(&parse_id) else {
+                return Err("the parsed syntax tree for this file is not available".to_string());
+            };
+            let Some(syntax) = entry.syntax.as_ref() else {
+                return Err(entry
+                    .analysis_error
+                    .clone()
+                    .unwrap_or_else(|| "failed to parse source".to_string()));
+            };
+            crate::pipeline::analyze_parsed(&task, &analysis_root, syntax, &macro_table)
+                .map_err(|error| error.to_string())
+        }));
+        let result = match outcome {
+            Ok(result) => AnalyzeOutcome::Done(Box::new(result)),
+            Err(panic) => AnalyzeOutcome::Panicked(panic),
+        };
+        let _ = reply.send((slot, result));
+    }
+}
+
+impl ApiJob {
+    fn run(self, parsed_store: &HashMap<u64, ParsedEntry>) {
+        let ApiJob {
+            slot,
+            parse_id,
+            request,
+            reply,
+        } = self;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(syntax) = parsed_store
+                .get(&parse_id)
+                .and_then(|entry| entry.syntax.as_ref())
+            else {
+                return crate::api_discovery::ApiDiscoveryFacts::default();
+            };
+            crate::api_discovery::collect_facts_from_parsed(request, syntax)
+        }));
+        let result = match outcome {
+            Ok(facts) => ApiOutcome::Done(facts),
+            Err(panic) => ApiOutcome::Panicked(panic),
+        };
+        let _ = reply.send((slot, result));
+    }
+}
+
+type TaskDone = std::sync::mpsc::Sender<Result<(), Box<dyn std::any::Any + Send>>>;
+
+struct PoolState {
+    parse_queue: VecDeque<PoolJob>,
+    task_queue: VecDeque<(crate::runtime::ErasedTask, TaskDone)>,
+    worker_queues: Vec<VecDeque<PoolJob>>,
+    owners: HashMap<u64, usize>,
+    shutdown: bool,
+}
+
+pub(crate) struct DiscoveryPool {
+    state: std::sync::Arc<(std::sync::Mutex<PoolState>, std::sync::Condvar)>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl DiscoveryPool {
+    pub(crate) fn spawn(workers: usize) -> Self {
+        let workers = workers.max(1);
+        let state = std::sync::Arc::new((
+            std::sync::Mutex::new(PoolState {
+                parse_queue: VecDeque::new(),
+                task_queue: VecDeque::new(),
+                worker_queues: (0..workers).map(|_| VecDeque::new()).collect(),
+                owners: HashMap::with_hasher(Default::default()),
+                shutdown: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let state = std::sync::Arc::clone(&state);
+            let handle = std::thread::Builder::new()
+                .name("rusi-discovery".to_string())
+                .stack_size(crate::analysis_stack_size())
+                .spawn(move || {
+                    let mut parsed_store: HashMap<u64, ParsedEntry> =
+                        HashMap::with_hasher(Default::default());
+                    let (lock, condvar) = &*state;
+                    loop {
+                        let job = {
+                            let mut guard = match lock.lock() {
+                                Ok(guard) => guard,
+                                Err(_) => return,
+                            };
+                            loop {
+                                if let Some(job) = guard.worker_queues[worker].pop_front() {
+                                    break Some(WorkerJob::Pool(job));
+                                }
+                                if let Some(job) = guard.parse_queue.pop_front() {
+                                    break Some(WorkerJob::Pool(job));
+                                }
+                                if let Some((task, done)) = guard.task_queue.pop_front() {
+                                    break Some(WorkerJob::Task(task, done));
+                                }
+                                if guard.shutdown {
+                                    break None;
+                                }
+                                guard = match condvar.wait(guard) {
+                                    Ok(guard) => guard,
+                                    Err(_) => return,
+                                };
+                            }
+                        };
+                        let Some(job) = job else {
+                            return;
+                        };
+                        match job {
+                            WorkerJob::Pool(PoolJob::Parse(job)) => {
+                                job.run(worker, &mut parsed_store)
+                            }
+                            WorkerJob::Pool(PoolJob::Prepass(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Analyze(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Api(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Clear(reply)) => {
+                                parsed_store.clear();
+                                let _ = reply.send(());
+                            }
+                            WorkerJob::Task(task, done) => {
+                                let outcome = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| unsafe { task.execute() }),
+                                );
+                                let _ = done.send(outcome);
+                            }
+                        }
+                    }
+                })
+                .expect("failed to spawn a discovery worker");
+            handles.push(handle);
+        }
+        Self {
+            state,
+            handles,
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn enqueue_parses(&self, jobs: Vec<ParseJob>) {
+        let (lock, condvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            for job in jobs {
+                guard.parse_queue.push_back(PoolJob::Parse(Box::new(job)));
             }
-            source
+            condvar.notify_all();
         }
-        Err(error) => {
-            return (
-                None,
-                MacroFilePrepass::default(),
-                Vec::new(),
-                Some(error.to_string()),
-            );
-        }
-    };
-    // A parse failure here is reported by the analysis pass, which parses
-    // the same file; discovery just cannot descend any further.
-    let syntax = match syn::parse_file(&source) {
-        Ok(syntax) => {
-            if count {
-                crate::stats::FileWorkPhase::Discovery.count_parsed();
+    }
+
+    fn send_batch(&self, jobs: Vec<PoolJob>) {
+        let (lock, condvar) = &*self.state;
+        let mut unowned = Vec::new();
+        let guard = lock.lock();
+        match guard {
+            Ok(mut guard) => {
+                let mut pushed = false;
+                for job in jobs {
+                    let parse_id = match &job {
+                        PoolJob::Prepass(job) => Some(job.parse_id),
+                        PoolJob::Analyze(job) => Some(job.parse_id),
+                        PoolJob::Api(job) => Some(job.parse_id),
+                        PoolJob::Parse(_) | PoolJob::Clear(_) => None,
+                    };
+                    match parse_id.and_then(|id| guard.owners.get(&id).copied()) {
+                        Some(worker) => {
+                            guard.worker_queues[worker].push_back(job);
+                            pushed = true;
+                        }
+                        None => unowned.push(job),
+                    }
+                }
+                if pushed {
+                    condvar.notify_all();
+                }
             }
-            syntax
+            Err(_) => {
+                unowned = jobs;
+            }
         }
-        Err(_) => return (Some(source), MacroFilePrepass::default(), Vec::new(), None),
-    };
-    let relative = crate::relative_display_path(analysis_root, path);
-    let prepass =
-        macro_expand::prepass_from_parsed(&syntax, module_path, &relative, evaluator, edition_2021);
-    // Only `walk_root` starts with an empty module path, so this is exactly
-    // the crate-root test, and rustc's rule is positional, not by filename:
-    // a crate root owns its own directory whatever it is called.
-    let child_dir = child_module_dir(path, module_path.is_empty());
-    // `#[path]` on a module *not* inside an inline block is relative to the
-    // directory the declaring file sits in, which is not the directory its
-    // pathless children live in: for `src/foo.rs` those are `src/foo/` but a
-    // `#[path = "explicit.rs"]` there means `src/explicit.rs`. The two
-    // coincide for crate roots and `mod.rs`, which is why the distinction
-    // stayed invisible.
-    let attr_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let children = collect_children(
-        &syntax.items,
-        &child_dir,
-        &attr_dir,
-        module_path,
-        allowed_root,
-        evaluator,
-    );
-    (Some(source), prepass, children, None)
+        for job in unowned {
+            match job {
+                PoolJob::Prepass(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        PrepassOutcome::Panicked(Box::new(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        )),
+                    ));
+                }
+                PoolJob::Analyze(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        AnalyzeOutcome::Done(Box::new(Err(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        ))),
+                    ));
+                }
+                PoolJob::Api(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        ApiOutcome::Panicked(Box::new(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        )),
+                    ));
+                }
+                PoolJob::Parse(_) | PoolJob::Clear(_) => {}
+            }
+        }
+    }
+
+    fn record_owner(&self, parse_id: u64, worker: usize) {
+        let (lock, _) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.owners.insert(parse_id, worker);
+        }
+    }
+
+    fn send_to_owner(&self, parse_id: u64, job: PoolJob) -> bool {
+        let (lock, condvar) = &*self.state;
+        let Ok(mut guard) = lock.lock() else {
+            return false;
+        };
+        let Some(worker) = guard.owners.get(&parse_id).copied() else {
+            return false;
+        };
+        guard.worker_queues[worker].push_back(job);
+        condvar.notify_all();
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_files(
+        &self,
+        paths: &[PathBuf],
+        root_paths: &HashSet<PathBuf>,
+        evaluator: &CfgEvaluator,
+        allowed_root: &Path,
+        package_root: &Path,
+        analysis_root: &Path,
+        edition_2021: bool,
+    ) -> Vec<(PathBuf, ParsedFileMeta)> {
+        let (reply, replies) = std::sync::mpsc::channel();
+        let evaluator = std::sync::Arc::new(evaluator.clone());
+        let allowed_root = std::sync::Arc::new(allowed_root.to_path_buf());
+        let package_root = std::sync::Arc::new(package_root.to_path_buf());
+        let analysis_root = std::sync::Arc::new(analysis_root.to_path_buf());
+        let sizes: Vec<u64> = paths
+            .iter()
+            .map(|path| fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+            .collect();
+        let mut order: Vec<usize> = (0..paths.len()).collect();
+        order.sort_by(|&left, &right| {
+            sizes[right]
+                .cmp(&sizes[left])
+                .then_with(|| paths[left].cmp(&paths[right]))
+        });
+        let mut pending = Vec::with_capacity(paths.len());
+        let mut jobs = Vec::with_capacity(paths.len());
+        for index in order {
+            let path = &paths[index];
+            let id = self.next_id();
+            let job = ParseJob {
+                parse_id: id,
+                path: path.clone(),
+                is_crate_root: root_paths.contains(path),
+                evaluator: std::sync::Arc::clone(&evaluator),
+                allowed_root: std::sync::Arc::clone(&allowed_root),
+                package_root: std::sync::Arc::clone(&package_root),
+                analysis_root: std::sync::Arc::clone(&analysis_root),
+                edition_2021,
+                reply: reply.clone(),
+            };
+            jobs.push(job);
+            pending.push((path.clone(), id));
+        }
+        self.enqueue_parses(jobs);
+        drop(reply);
+        let expected = pending.len();
+        let mut by_id: HashMap<u64, PathBuf> = pending.into_iter().map(|(p, id)| (id, p)).collect();
+        let mut parsed = Vec::with_capacity(expected);
+        for _ in 0..expected {
+            match replies.recv() {
+                Ok((id, worker, ParseOutcome::Done(meta))) => {
+                    self.record_owner(id, worker);
+                    if let Some(path) = by_id.remove(&id) {
+                        parsed.push((path, *meta));
+                    }
+                }
+                Ok((_, _, ParseOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
+                Err(_) => break,
+            }
+        }
+        for (id, path) in by_id {
+            parsed.push((
+                path,
+                ParsedFileMeta {
+                    parse_id: id,
+                    source: None,
+                    read_error: Some("discovery worker stopped".to_string()),
+                    children: Vec::new(),
+                    prepass: MacroFilePrepass::default(),
+                    guessed_module_path: Vec::new(),
+                },
+            ));
+        }
+        parsed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_one(
+        &self,
+        path: &Path,
+        is_crate_root: bool,
+        evaluator: &CfgEvaluator,
+        allowed_root: &Path,
+        package_root: &Path,
+        analysis_root: &Path,
+        edition_2021: bool,
+    ) -> ParsedFileMeta {
+        let id = self.next_id();
+        let (reply, replies) = std::sync::mpsc::channel();
+        let job = ParseJob {
+            parse_id: id,
+            path: path.to_path_buf(),
+            is_crate_root,
+            evaluator: std::sync::Arc::new(evaluator.clone()),
+            allowed_root: std::sync::Arc::new(allowed_root.to_path_buf()),
+            package_root: std::sync::Arc::new(package_root.to_path_buf()),
+            analysis_root: std::sync::Arc::new(analysis_root.to_path_buf()),
+            edition_2021,
+            reply,
+        };
+        self.enqueue_parses(vec![job]);
+        match replies.recv() {
+            Ok((_, worker, ParseOutcome::Done(meta))) => {
+                self.record_owner(id, worker);
+                *meta
+            }
+            Ok((_, _, ParseOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
+            Err(_) => ParsedFileMeta {
+                parse_id: id,
+                source: None,
+                read_error: Some("discovery worker stopped".to_string()),
+                children: Vec::new(),
+                prepass: MacroFilePrepass::default(),
+                guessed_module_path: Vec::new(),
+            },
+        }
+    }
+
+    fn prepasse_files(
+        &self,
+        requests: Vec<(usize, u64, Vec<String>, String)>,
+        evaluator: &CfgEvaluator,
+        edition_2021: bool,
+    ) -> Vec<(usize, MacroFilePrepass)> {
+        let (reply, replies) = std::sync::mpsc::channel();
+        let expected = requests.len();
+        let shared_evaluator = std::sync::Arc::new(evaluator.clone());
+        let mut jobs = Vec::with_capacity(requests.len());
+        for (slot, parse_id, module_path, relative_path) in requests {
+            let job = PrepassJob {
+                parse_id,
+                slot,
+                module_path,
+                relative_path,
+                evaluator: std::sync::Arc::clone(&shared_evaluator),
+                edition_2021,
+                reply: reply.clone(),
+            };
+            jobs.push(PoolJob::Prepass(Box::new(job)));
+        }
+        self.send_batch(jobs);
+        drop(reply);
+        let mut results = Vec::with_capacity(expected);
+        let mut panic = None;
+        for _ in 0..expected {
+            match replies.recv() {
+                Ok((slot, PrepassOutcome::Done(Some(prepass)))) => results.push((slot, prepass)),
+                Ok((_, PrepassOutcome::Done(None))) => {}
+                Ok((_, PrepassOutcome::Panicked(payload))) => {
+                    if panic.is_none() {
+                        panic = Some(payload);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if let Some(panic) = panic {
+            std::panic::resume_unwind(panic);
+        }
+        results
+    }
+
+    pub(crate) fn analyze_batch(
+        &self,
+        requests: Vec<(
+            usize,
+            u64,
+            crate::planning::FileAnalysisTask,
+            std::sync::Arc<macro_expand::MacroScopeTable>,
+        )>,
+        analysis_root: &Path,
+    ) -> Vec<(usize, Result<crate::AnalyzedFile, String>)> {
+        let (reply, replies) = std::sync::mpsc::channel();
+        let shared_root = std::sync::Arc::new(analysis_root.to_path_buf());
+        let mut expected = 0usize;
+        let mut jobs = Vec::with_capacity(requests.len());
+        for (slot, parse_id, task, macro_table) in requests {
+            let job = AnalyzeJob {
+                slot,
+                parse_id,
+                task,
+                analysis_root: std::sync::Arc::clone(&shared_root),
+                macro_table,
+                reply: reply.clone(),
+            };
+            jobs.push(PoolJob::Analyze(Box::new(job)));
+            expected += 1;
+        }
+        self.send_batch(jobs);
+        drop(reply);
+        let mut results = Vec::with_capacity(expected);
+        for _ in 0..expected {
+            match replies.recv() {
+                Ok((slot, AnalyzeOutcome::Done(result))) => results.push((slot, *result)),
+                Ok((_, AnalyzeOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
+                Err(_) => break,
+            }
+        }
+        results
+    }
+
+    pub(crate) fn analyze_one(
+        &self,
+        parse_id: u64,
+        task: crate::planning::FileAnalysisTask,
+        analysis_root: &Path,
+        macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
+    ) -> Result<crate::AnalyzedFile, String> {
+        let (reply, replies) = std::sync::mpsc::channel();
+        let job = AnalyzeJob {
+            slot: 0,
+            parse_id,
+            task,
+            analysis_root: std::sync::Arc::new(analysis_root.to_path_buf()),
+            macro_table: std::sync::Arc::clone(macro_table),
+            reply,
+        };
+        if !self.send_to_owner(parse_id, PoolJob::Analyze(Box::new(job))) {
+            return Err("the parsed syntax tree for this file is not available".to_string());
+        }
+        match replies.recv() {
+            Ok((_, AnalyzeOutcome::Done(result))) => *result,
+            Ok((_, AnalyzeOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
+            Err(_) => Err("the analysis worker stopped before this file".to_string()),
+        }
+    }
+
+    pub(crate) fn fill_api_facts(
+        &self,
+        analyzed_files: &mut [crate::AnalyzedFile],
+        tasks: &[crate::planning::FileAnalysisTask],
+        analysis_root: &Path,
+        collect: bool,
+    ) {
+        if !collect {
+            return;
+        }
+        let frameworks = std::sync::Arc::new(crate::api_discovery::all_frameworks());
+        let tasks_by_path: HashMap<String, &crate::planning::FileAnalysisTask> = tasks
+            .iter()
+            .map(|task| {
+                (
+                    crate::relative_display_path(analysis_root, &task.path),
+                    task,
+                )
+            })
+            .collect();
+        let mut pending: Vec<std::sync::mpsc::Receiver<(usize, ApiOutcome)>> = Vec::new();
+        let mut jobs = Vec::new();
+        for (index, analyzed) in analyzed_files.iter().enumerate() {
+            let Some(task) = tasks_by_path.get(&analyzed.file.path) else {
+                continue;
+            };
+            let Some(parse_id) = task.parse_id else {
+                continue;
+            };
+            let (slot_reply, slot_replies) = std::sync::mpsc::channel();
+            let request = crate::api_discovery::ApiCollectRequest {
+                package_path: task.package_ctx.crate_name.clone(),
+                module_segments: crate::module_path_for_file(&task.package_ctx, &task.path),
+                file_path: analyzed.file.path.clone(),
+                frameworks: std::sync::Arc::clone(&frameworks),
+            };
+            let job = ApiJob {
+                slot: index,
+                parse_id,
+                request,
+                reply: slot_reply,
+            };
+            jobs.push(PoolJob::Api(Box::new(job)));
+            pending.push(slot_replies);
+        }
+        self.send_batch(jobs);
+        for slot_replies in pending {
+            match slot_replies.recv() {
+                Ok((slot, ApiOutcome::Done(facts))) => {
+                    if let Some(file) = analyzed_files.get_mut(slot) {
+                        file.api_facts = facts;
+                    }
+                }
+                Ok((_, ApiOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Runs a batch of pool tasks on the run's workers and waits for all of
+    /// them, re-raising a worker panic. Tasks are claimed from one queue, so
+    /// fast workers take more items than slow ones.
+    pub(crate) fn run_tasks(&self, tasks: Vec<crate::runtime::ErasedTask>) {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let count = tasks.len();
+        let (lock, condvar) = &*self.state;
+        {
+            let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for task in tasks {
+                guard.task_queue.push_back((task, done_tx.clone()));
+            }
+            condvar.notify_all();
+        }
+        drop(done_tx);
+        let mut first_panic = None;
+        let mut completed = 0usize;
+        for _ in 0..count {
+            match done_rx.recv() {
+                Ok(Ok(())) => completed += 1,
+                Ok(Err(payload)) => {
+                    completed += 1;
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if let Some(panic) = first_panic {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(
+            completed, count,
+            "the worker pool stopped after {completed} of {count} tasks"
+        );
+    }
+
+    pub(crate) fn release_parsed(&self) {
+        let (reply, replies) = std::sync::mpsc::channel();
+        let (lock, condvar) = &*self.state;
+        let workers = if let Ok(mut guard) = lock.lock() {
+            for queue in &mut guard.worker_queues {
+                queue.push_back(PoolJob::Clear(reply.clone()));
+            }
+            condvar.notify_all();
+            guard.worker_queues.len()
+        } else {
+            0
+        };
+        for _ in 0..workers {
+            if replies.recv().is_err() {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for DiscoveryPool {
+    fn drop(&mut self) {
+        let (lock, condvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.shutdown = true;
+            condvar.notify_all();
+        }
+        for worker in self.handles.drain(..) {
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
 }
 
 /// Records what the walk would do about each `mod` item, in declaration
@@ -836,80 +1539,6 @@ fn resolve_module_file(
         return Some(flat);
     }
     contained_file(&child_dir.join(name).join("mod.rs"), allowed_root)
-}
-
-/// Workers that read, parse, and pre-pass one discovered file per task.
-///
-/// One pool is shared by every package of a planning phase, so a package
-/// with a single huge crate no longer serializes the front of the pipeline
-/// behind it. The workers own no state: each task carries everything it
-/// needs and sends its result to the coordinator that enqueued it.
-pub(crate) struct DiscoveryPool {
-    tx: Option<std::sync::mpsc::Sender<WalkJob>>,
-    workers: Vec<std::thread::JoinHandle<()>>,
-}
-
-impl DiscoveryPool {
-    /// Spawns `workers` walk workers.
-    pub(crate) fn spawn(workers: usize) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<WalkJob>();
-        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-        let workers = (0..workers.max(1))
-            .map(|_| {
-                let rx = std::sync::Arc::clone(&rx);
-                std::thread::Builder::new()
-                    .name("rusi-discovery".to_string())
-                    .stack_size(crate::analysis_stack_size())
-                    .spawn(move || {
-                        loop {
-                            let received = match rx.lock() {
-                                Ok(received) => received,
-                                // The queue mutex is only poisoned by another
-                                // worker dying while holding it; this worker
-                                // exits and the pool's drop reports the panic.
-                                Err(_) => return,
-                            };
-                            let job = match received.recv() {
-                                Ok(job) => job,
-                                Err(_) => return,
-                            };
-                            drop(received);
-                            job.run();
-                        }
-                    })
-                    .expect("failed to spawn a discovery worker")
-            })
-            .collect();
-        Self {
-            tx: Some(tx),
-            workers,
-        }
-    }
-
-    /// Hands one file task to a worker. A worker that died mid-run closes
-    /// the queue and the send returns the job, which then runs on the
-    /// caller's thread so discovery still completes; the pool's drop
-    /// reports the panic that closed the queue.
-    fn send(&self, job: WalkJob) {
-        if let Some(tx) = &self.tx
-            && let Err(failed) = tx.send(job)
-        {
-            failed.0.run();
-        }
-    }
-}
-
-impl Drop for DiscoveryPool {
-    fn drop(&mut self) {
-        // Closing the queue lets the workers finish and exit; the joins
-        // surface a worker panic the way the analysis pool does.
-        self.tx = None;
-        for worker in self.workers.drain(..) {
-            if let Err(panic) = worker.join() {
-                std::panic::resume_unwind(panic);
-            }
-        }
-    }
 }
 
 /// The directory that holds a module file's out-of-line children. A crate root
@@ -1630,5 +2259,106 @@ mod tests {
             .filter(|note| note.message.contains("mod missing;"))
             .count();
         assert_eq!(unresolved, 1);
+    }
+
+    #[test]
+    fn a_prewalked_file_reached_through_path_attribute_uses_its_early_parse() {
+        let fixture = Fixture::new("prewalk-path");
+        fixture.write(
+            "src/lib.rs",
+            "#[path = \"generated/impl_v2.rs\"]\nmod api;\n",
+        );
+        let target = fixture.write("src/generated/impl_v2.rs", "pub fn call() {}\n");
+        let allowed = crate::canonical_path(&fixture.root);
+        assert!(
+            walk_package_rust_files(&fixture.root, &allowed, false).contains(&target),
+            "the path-attribute target is in the pre-walked set"
+        );
+
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &CfgEvaluator::permissive(),
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+        let index = tree
+            .files
+            .iter()
+            .position(|file| file.path == target)
+            .expect("the pre-walked file was reached");
+        assert_eq!(
+            tree.files[index].module_path,
+            vec!["api".to_string()],
+            "the #[path] attribute still decides the module path"
+        );
+        assert!(tree.parse_ids[index].is_some());
+    }
+
+    #[test]
+    fn a_prewalked_unreached_file_keeps_the_orphan_diagnostic() {
+        let fixture = Fixture::new("prewalk-orphan");
+        fixture.write("src/lib.rs", "pub fn root() {}\n");
+        let stray = fixture.write("src/stray/nested.rs", "pub fn stray() {}\n");
+        let allowed = crate::canonical_path(&fixture.root);
+        assert!(
+            walk_package_rust_files(&fixture.root, &allowed, false).contains(&stray),
+            "the unreached file is in the pre-walked set"
+        );
+
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &CfgEvaluator::permissive(),
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+        let entry = tree
+            .files
+            .iter()
+            .find(|file| file.path == stray)
+            .expect("the unreached file is still analyzed as an orphan");
+        assert!(entry.orphan);
+        assert_eq!(
+            entry.module_path,
+            vec!["stray".to_string(), "nested".to_string()]
+        );
+        let note = tree
+            .notes
+            .iter()
+            .find(|note| note.file_path.as_deref() == Some(stray.as_path()))
+            .expect("the orphan note names the file");
+        assert_eq!(
+            note.message,
+            "file is not reachable from any crate root; module path derived from the file path"
+        );
+        assert!(tree.parse_ids.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_path_module_outside_src_is_parsed_on_demand_with_package_roots() {
+        let fixture = Fixture::new("outside-src");
+        fixture.write("src/lib.rs", "#[path = \"../outside.rs\"]\nmod outside;\n");
+        let target = fixture.write("outside.rs", "pub fn outside_fn() {}\n");
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &CfgEvaluator::permissive(),
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+        let index = tree
+            .files
+            .iter()
+            .position(|file| file.path == target)
+            .expect("the #[path] file outside src is reached");
+        assert_eq!(tree.files[index].module_path, vec!["outside".to_string()]);
+        assert!(tree.parse_ids[index].is_some());
     }
 }

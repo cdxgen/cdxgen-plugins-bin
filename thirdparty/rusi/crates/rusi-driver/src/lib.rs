@@ -897,7 +897,7 @@ const EMBEDDED_WRAPPER_WORKSPACE_MANIFEST: &str = concat!(
     "anyhow = \"1\"\n",
     "indexmap = { version = \"2\", features = [\"serde\"] }\n",
     "serde = { version = \"1\", features = [\"derive\"] }\n",
-    "serde_json = \"1\"\n",
+    "serde_json = { version = \"1\", features = [\"preserve_order\"] }\n",
     "sha2 = \"0.11\"\n\n",
     wrapper_profile_toml!(),
 );
@@ -2017,14 +2017,21 @@ fn diagnostic_key(diagnostic: &Diagnostic) -> String {
 }
 
 fn merge_file_evidence(target: &mut Vec<FileEvidence>, incoming: Vec<FileEvidence>) {
+    let mut by_path: HashMap<String, usize> = target
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (file.path.clone(), index))
+        .collect();
     for file in incoming {
-        if let Some(existing) = target.iter_mut().find(|entry| entry.path == file.path) {
+        if let Some(&index) = by_path.get(&file.path) {
+            let existing = &mut target[index];
             extend_unique_imports(&mut existing.imports, file.imports);
             extend_unique_declarations(&mut existing.declarations, file.declarations);
             extend_unique_usages(&mut existing.usages, file.usages);
             extend_unique_security_signals(&mut existing.security_signals, file.security_signals);
             merge_crypto_evidence(&mut existing.crypto, file.crypto);
         } else {
+            by_path.insert(file.path.clone(), target.len());
             target.push(file);
         }
     }
@@ -2181,8 +2188,10 @@ fn combined_purls(source_purl: &str, target_purl: &str) -> Vec<String> {
 }
 
 fn extend_unique_crypto_libraries(target: &mut Vec<CryptoLibrary>, incoming: Vec<CryptoLibrary>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for library in incoming {
-        if !target.iter().any(|existing| existing.id == library.id) {
+        if seen.insert(library.id.clone()) {
             target.push(library);
         }
     }
@@ -2192,62 +2201,79 @@ fn extend_unique_crypto_components(
     target: &mut Vec<CryptoComponent>,
     incoming: Vec<CryptoComponent>,
 ) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for component in incoming {
-        if !target.iter().any(|existing| existing.id == component.id) {
+        if seen.insert(component.id.clone()) {
             target.push(component);
         }
     }
 }
 
 fn extend_unique_crypto_materials(target: &mut Vec<CryptoMaterial>, incoming: Vec<CryptoMaterial>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for material in incoming {
-        if !target.iter().any(|existing| existing.id == material.id) {
+        if seen.insert(material.id.clone()) {
             target.push(material);
         }
     }
 }
 
 fn extend_unique_crypto_findings(target: &mut Vec<CryptoFinding>, incoming: Vec<CryptoFinding>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for finding in incoming {
-        if !target.iter().any(|existing| existing.id == finding.id) {
+        if seen.insert(finding.id.clone()) {
             target.push(finding);
         }
     }
 }
 
 fn extend_unique_imports(target: &mut Vec<ImportUsage>, incoming: Vec<ImportUsage>) {
+    let key = |import: &ImportUsage| {
+        (
+            import.path.clone(),
+            import.alias.clone(),
+            import.package_path.clone(),
+            import.position.filename.clone(),
+            import.position.line,
+            import.position.column,
+        )
+    };
+    let mut seen: std::collections::HashSet<_> = target.iter().map(key).collect();
     for import_usage in incoming {
-        let exists = target.iter().any(|existing| {
-            existing.path == import_usage.path
-                && existing.alias == import_usage.alias
-                && existing.package_path == import_usage.package_path
-                && existing.position == import_usage.position
-        });
-        if !exists {
+        if seen.insert(key(&import_usage)) {
             target.push(import_usage);
         }
     }
 }
 
 fn extend_unique_declarations(target: &mut Vec<Declaration>, incoming: Vec<Declaration>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for declaration in incoming {
-        if !target.iter().any(|existing| existing.id == declaration.id) {
+        if seen.insert(declaration.id.clone()) {
             target.push(declaration);
         }
     }
 }
 
 fn extend_unique_usages(target: &mut Vec<LibraryUsage>, incoming: Vec<LibraryUsage>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for usage in incoming {
-        if !target.iter().any(|existing| existing.id == usage.id) {
+        if seen.insert(usage.id.clone()) {
             target.push(usage);
         }
     }
 }
 
 fn extend_unique_security_signals(target: &mut Vec<SecuritySignal>, incoming: Vec<SecuritySignal>) {
+    let mut seen: std::collections::HashSet<String> =
+        target.iter().map(|entry| entry.id.clone()).collect();
     for signal in incoming {
-        if !target.iter().any(|existing| existing.id == signal.id) {
+        if seen.insert(signal.id.clone()) {
             target.push(signal);
         }
     }

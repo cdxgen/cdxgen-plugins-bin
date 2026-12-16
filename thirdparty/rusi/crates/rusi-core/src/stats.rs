@@ -166,9 +166,10 @@ struct FileWorkCounters {
     /// Reads and parses of the combined module-discovery and macro pre-pass.
     discovery_files_read: AtomicU64,
     discovery_files_parsed: AtomicU64,
-    /// Reads and parses of the per-file analysis pass. It parses from the
-    /// text discovery kept, so its read count stays at zero unless a file
-    /// could not be read during discovery and is tried once more.
+    /// Reads and parses of the fallback per-file analysis path (the repair
+    /// pass of a cache-loaded file, or the body stage's full-file parse).
+    /// The main analysis pass consumes discovery's parse, so these stay at
+    /// zero for it.
     analysis_files_read: AtomicU64,
     analysis_files_parsed: AtomicU64,
     /// Reads and parses of the body stage, which reads each file it lowers

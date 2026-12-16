@@ -248,7 +248,7 @@ fn run_cache_command(command: CacheCommand) -> Result<()> {
                 }
             }
             if args.json {
-                let mut object = serde_json::Map::new();
+                let mut object = std::collections::BTreeMap::new();
                 object.insert(
                     "directory".to_string(),
                     serde_json::Value::from(stats.directory.display().to_string()),
@@ -291,11 +291,9 @@ fn run_cache_command(command: CacheCommand) -> Result<()> {
                     "other_files".to_string(),
                     serde_json::Value::from(stats.other_files),
                 );
-                // `Map` is a sorted map here, so the keys print in order.
-                println!(
-                    "{}",
-                    serde_json::to_string(&serde_json::Value::Object(object))?
-                );
+                // A `BTreeMap` keeps the output sorted even when serde_json
+                // preserves insertion order for JSON object values.
+                println!("{}", serde_json::to_string(&object)?);
             } else {
                 println!("directory: {}", stats.directory.display());
                 println!("entries: {}", stats.entries);
@@ -351,6 +349,16 @@ fn run_cache_command(command: CacheCommand) -> Result<()> {
                     println!("bytes_after: {}", report.bytes_after);
                     if report.failed != 0 {
                         println!("failed: {}", report.failed);
+                    }
+                    if args.all
+                        && let Ok(base) = rusi_core::cache_dir::rusi_cache_base()
+                    {
+                        let (removed, problems) =
+                            rusi_core::cache_dir::prune_auxiliary_caches(&base);
+                        println!("auxiliary_removed: {removed}");
+                        for problem in problems {
+                            eprintln!("warning: {problem}");
+                        }
                     }
                     Ok(())
                 }
@@ -414,6 +422,14 @@ fn run_analysis_command(args: AnalysisArgs, scope: AnalysisScope) -> Result<()> 
         rusi_core::stats::write_stats_json(path)
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
+    // The report and stats are on disk; freeing the analysis state before the
+    // process exits only costs time proportional to the report size. Unit
+    // tests call this function repeatedly, so only the one-shot CLI path
+    // skips the drop.
+    #[cfg(not(test))]
+    std::mem::forget(report);
+    #[cfg(test)]
+    drop(report);
     Ok(())
 }
 
@@ -823,12 +839,59 @@ fn analyze_directories(args: &AnalysisArgs, scope: AnalysisScope) -> Result<Repo
         None if args.discover && roots.len() == 1 => roots.remove(0),
         None => common_root(&dirs).context("no directory to analyze")?,
     };
-    let mut parts = Vec::new();
-    for dir in dirs {
-        let prefix = root_relative_prefix(&root, &dir)?;
-        let report = analyze_directory(args, dir, scope)?;
-        parts.push(CrateReport { prefix, report });
-    }
+    let prefixes: Vec<String> = dirs
+        .iter()
+        .map(|dir| root_relative_prefix(&root, dir))
+        .collect::<Result<_>>()?;
+    let reports: Vec<Report> = if dirs.len() <= 1 {
+        dirs.into_iter()
+            .map(|dir| analyze_directory(args, dir, scope))
+            .collect::<Result<_>>()?
+    } else {
+        let available = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1);
+        let workers = available.max(1).min(dirs.len());
+        let per_directory = (available / workers).max(1);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope_ref| {
+            for _ in 0..workers {
+                let sender = sender.clone();
+                let next = &next;
+                let dirs = &dirs;
+                scope_ref.spawn(move || {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(dir) = dirs.get(index) else {
+                            break;
+                        };
+                        let result = rusi_core::with_worker_limit(per_directory, || {
+                            analyze_directory(args, dir.clone(), scope)
+                        });
+                        if sender.send((index, result)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+        });
+        let mut slots: Vec<Option<Result<Report>>> = (0..dirs.len()).map(|_| None).collect();
+        for (index, result) in receiver {
+            slots[index] = Some(result);
+        }
+        let mut reports = Vec::with_capacity(dirs.len());
+        for slot in slots {
+            reports.push(slot.context("directory analysis did not report a result")??);
+        }
+        reports
+    };
+    let parts = prefixes
+        .into_iter()
+        .zip(reports)
+        .map(|(prefix, report)| CrateReport { prefix, report })
+        .collect();
     merge_reports(&root, parts)
 }
 
@@ -849,7 +912,7 @@ fn write_report_json(report: &Report, out: Option<&Path>, pretty: bool) -> Resul
         Some(path) => {
             let file = fs::File::create(path)
                 .with_context(|| format!("failed to create {}", path.display()))?;
-            let buffered = BufWriter::new(file);
+            let buffered = BufWriter::with_capacity(256 * 1024, file);
             if report.hygiene_renamed {
                 let mut writer = SuffixStripWriter::new(buffered);
                 write_json(&mut writer, report, pretty)

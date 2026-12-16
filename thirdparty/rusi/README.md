@@ -681,7 +681,7 @@ Two commands maintain the store:
 cargo run -p rusi-cli -- cache stats            # directory, entries, size, last-use times
 cargo run -p rusi-cli -- cache stats --json     # the same, as a sorted JSON object
 cargo run -p rusi-cli -- cache prune            # remove entries by age and total size
-cargo run -p rusi-cli -- cache prune --all      # remove every entry
+cargo run -p rusi-cli -- cache prune --all      # remove every entry and auxiliary caches
 cargo run -p rusi-cli -- cache prune --max-size 1G --max-age 604800
 ```
 
@@ -750,3 +750,28 @@ make darwin sbom
 ```
 
 `make all` builds the targets supported by the current host.
+
+## crates.io sweep and macro property tests
+
+The crates.io sweep script uses the most-downloaded crates pinned in
+`scripts/corpus/crates-io-top.toml` (name, version and SHA-256 digest),
+downloads any missing archive into the rusi cache directory, verifies its
+digest, unpacks it, and runs `rusi analyze` in structure mode and in default
+mode on each one with a timeout. A timeout kills the whole process tree, not
+only the direct child. It records panics, timeouts, errors, wall time, peak
+RSS (from `/usr/bin/time` on Unix), file counts and a summary sorted by time
+per line. Crates are never stored in the repository. Python 3.11 or newer is
+required; on Windows the default binary is `rusi.exe` and the cache lives
+under `%LOCALAPPDATA%`.
+
+```bash
+python3 scripts/corpus/crates_sweep.py --fetch-manifest --count 1000
+python3 scripts/corpus/crates_sweep.py --rusi-bin target/release/rusi
+```
+
+The macro matcher and transcriber have proptest property tests in
+`crates/rusi-core/src/macro_expand/proptest_tests.rs`; run them with
+`cargo test -p rusi-core proptest_tests`. A cargo fuzz target lives under
+`fuzz/` with seed inputs and a dictionary, and builds with
+`cargo fuzz build macro_expand` when cargo-fuzz is installed, or checks with
+`cargo check --manifest-path fuzz/Cargo.toml`.

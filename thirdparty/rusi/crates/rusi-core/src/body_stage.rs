@@ -24,7 +24,7 @@
 //! at the workspace ceiling, so a slice that the pass could build from a
 //! workspace function through any dependency function is still built.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusi_schema::CallGraph;
@@ -36,6 +36,7 @@ use super::{
     collect_callee_texts, debug_log, parallel_map_prefix_until, resolve_call_target, stats,
 };
 use super::{ImportResolution, Operation, SimpleExpr, is_global_name, relative_display_path};
+use crate::{HashMap, HashSet};
 
 /// What the stage read from the item stage and the options.
 pub(crate) struct BodyStageInput<'a> {
@@ -128,7 +129,7 @@ pub(crate) fn run(
         // member's own dev-dependency, or one function under two cfg gates. A
         // target names an id, so it names every record that carries it, and a
         // lowered record belongs to the record of the file it was lowered from.
-        let mut same_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut same_id: HashMap<&str, Vec<usize>> = HashMap::with_hasher(Default::default());
         for (index, function) in functions.iter().enumerate() {
             same_id
                 .entry(function.declaration.id.as_str())
@@ -166,7 +167,8 @@ pub(crate) fn run(
             .collect();
         let no_texts = FileTexts::new(Vec::new());
         // A file whose lowering failed is kept as `None`, so it is attempted once.
-        let mut lowered: HashMap<String, Option<LoweredFile>> = HashMap::new();
+        let mut lowered: HashMap<String, Option<LoweredFile>> =
+            HashMap::with_hasher(Default::default());
 
         // Round zero reads the workspace's own functions; later rounds read
         // the dependency functions the previous round lowered.
@@ -190,9 +192,9 @@ pub(crate) fn run(
             let mut global_reads: BTreeSet<String> = BTreeSet::new();
             for record in &records {
                 collect_global_reads(record, &mut global_reads);
-                if let Some(builder) = builder.as_mut() {
-                    builder.add_function(record, Some(&mut targets));
-                }
+            }
+            if let Some(builder) = builder.as_mut() {
+                targets.extend(builder.add_functions_parallel(&records, true));
             }
             data_flow_targets(
                 &records,
@@ -287,7 +289,7 @@ pub(crate) fn run(
             summary.rounds += 1;
             summary.files_lowered += to_lower.len() as u64;
             let before_statics = static_initializers.len();
-            let mut first_time: HashSet<&str> = HashSet::new();
+            let mut first_time: HashSet<&str> = HashSet::with_hasher(Default::default());
             for (path, result) in to_lower.iter().zip(fresh) {
                 first_time.insert(path);
                 let Some((file, initializers)) = result.flatten() else {
@@ -388,7 +390,7 @@ fn lower_file(
     .ok()?;
     apply_import_resolution(&mut analyzed, input.import_resolutions);
     let static_initializers = std::mem::take(&mut analyzed.static_initializers);
-    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::with_hasher(Default::default());
     for (index, record) in analyzed.functions.iter().enumerate() {
         by_id
             .entry(record.declaration.id.clone())
@@ -428,7 +430,7 @@ fn take_records(
     };
     let mut unmatched = 0u64;
     let mut selected: Vec<usize> = Vec::new();
-    let mut taken: HashSet<usize> = HashSet::new();
+    let mut taken: HashSet<usize> = HashSet::with_hasher(Default::default());
     for target in wanted {
         let id = functions[*target].declaration.id.as_str();
         let occurrence = light_in_file(id)
@@ -515,7 +517,7 @@ fn data_flow_targets(
     max_call_candidates: usize,
     out: &mut Vec<usize>,
 ) {
-    let mut seen: HashSet<(&str, String)> = HashSet::new();
+    let mut seen: HashSet<(&str, String)> = HashSet::with_hasher(Default::default());
     let mut callees: Vec<String> = Vec::new();
     for record in records {
         callees.clear();

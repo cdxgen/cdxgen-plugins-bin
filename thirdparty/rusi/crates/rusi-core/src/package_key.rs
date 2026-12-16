@@ -39,9 +39,9 @@
 //! 5. the cfg facts: sorted atoms, sorted `key = value` pairs, sorted
 //!    build-script cfg names, and whether build scripts may set arbitrary
 //!    cfgs: the complete set the evaluator resolved for the package;
-//! 6. the crate names of every package in the resolved graph, sorted: the
-//!    scope table answers invocation paths by crate name across the whole
-//!    run, so the set itself is an input to every file's analysis;
+//! 6. the crate names of the package's direct dependencies, sorted: the
+//!    scope table answers bare and imported macro paths by crate name, and a
+//!    crate can name only its direct extern dependencies;
 //! 7. the package's Cargo targets: name, kinds, and root-relative source
 //!    path, which is the list `crate_roots` reads when it decides what
 //!    discovery walks;
@@ -64,7 +64,7 @@
 //! are visited in sorted package-id order, so the cut lands on the same
 //! edge whatever entered the cycle first, and the keys stay stable.
 
-use std::collections::{HashMap, HashSet};
+use crate::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -84,7 +84,13 @@ use crate::PackageAnalysisPlan;
 /// per-file expansion work the budgets now derive their cuts from, and a
 /// package's analyzed files are no longer those of every platform, so an
 /// entry written by a build without these changes must not load.
-pub(crate) const KEY_FORMAT_VERSION: u64 = 3;
+///
+/// Version 4 narrows the crate-name input to the package's direct
+/// dependencies and changes the key to use cached content hashes for
+/// read-only registry and git sources. Version 5 also covers the
+/// endpoint-discovery fact mode, because a stored dependency's `api_facts`
+/// are collected only for runs that can need them.
+pub(crate) const KEY_FORMAT_VERSION: u64 = 5;
 
 /// The domain the hashed bytes start with, so keys of other producers can
 /// never collide with these by accident.
@@ -156,30 +162,41 @@ pub(crate) fn compute_keys(
     plans: &[PackageAnalysisPlan],
     rusi_version: &str,
     scope: KeyScope,
+    api_facts_enabled: bool,
 ) -> PackageKeys {
     let packages_by_manifest = packages_by_manifest(metadata);
-    // The crate names of the whole resolved graph reach every file's
-    // analysis through the scope table, so they are hashed into every key.
-    let mut resolved_crate_names: Vec<String> = metadata
+    let packages_by_id: HashMap<PackageId, &Package> = metadata
         .packages
         .iter()
-        .map(|package| package.name.replace('-', "_"))
+        .map(|package| (package.id.clone(), package))
         .collect();
-    resolved_crate_names.sort_unstable();
-    resolved_crate_names.dedup();
-
+    let resolve_nodes: HashMap<PackageId, &cargo_metadata::Node> = metadata
+        .resolve
+        .as_ref()
+        .map(|resolve| {
+            resolve
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), node))
+                .collect()
+        })
+        .unwrap_or_default();
     let plans_by_manifest: HashMap<PathBuf, &PackageAnalysisPlan> = plans
         .iter()
         .map(|plan| (plan.package_ctx.manifest_path.clone(), plan))
         .collect();
+    let hash_cache = FileHashCache::open();
     let mut state = KeyState {
         packages_by_manifest,
+        packages_by_id,
+        resolve_nodes,
         plans_by_manifest,
-        resolved_crate_names,
+        hash_cache,
         rusi_version,
         scope,
-        computed: HashMap::new(),
-        visiting: HashSet::new(),
+        api_facts_enabled,
+        computed: HashMap::with_hasher(Default::default()),
+        visiting: HashSet::with_hasher(Default::default()),
         unkeyed: Vec::new(),
     };
     for plan in plans {
@@ -212,10 +229,13 @@ pub(crate) fn compute_keys(
 
 struct KeyState<'a> {
     packages_by_manifest: HashMap<PathBuf, &'a Package>,
+    packages_by_id: HashMap<PackageId, &'a Package>,
+    resolve_nodes: HashMap<PackageId, &'a cargo_metadata::Node>,
     plans_by_manifest: HashMap<PathBuf, &'a PackageAnalysisPlan>,
-    resolved_crate_names: Vec<String>,
+    hash_cache: Option<FileHashCache>,
     rusi_version: &'a str,
     scope: KeyScope,
+    api_facts_enabled: bool,
     /// Every package the walk finished, with its key or `None` when it has
     /// none.
     computed: HashMap<PackageId, Option<String>>,
@@ -305,12 +325,13 @@ fn build_key(
         &[u8::from(facts.build_script_dynamic)],
     );
 
-    for name in &state.resolved_crate_names {
+    for name in visible_crate_names(package, state) {
         hasher.field("resolved-crate-name", name.as_bytes());
     }
+    hasher.field("api-facts-enabled", &[u8::from(state.api_facts_enabled)]);
 
     write_target_hashes(&mut hasher, package, &plan.package_ctx.root_dir);
-    write_enumerated_file_hashes(&mut hasher, &plan.package_ctx.root_dir)?;
+    write_enumerated_file_hashes(&mut hasher, package, plan, state)?;
     write_build_script_hash(&mut hasher, package)?;
 
     let Some(mut dependency_keys) = dependency_keys(metadata, package, state) else {
@@ -351,32 +372,218 @@ fn write_target_hashes(hasher: &mut KeyHasher, package: &Package, root: &Path) {
     }
 }
 
+/// The crate names a package's files can name in `use`, `extern crate` or a
+/// macro path: its direct dependencies in the resolve graph, or its manifest
+/// dependencies when no resolved graph is present, sorted and deduplicated.
+/// A renamed dependency contributes both its visible extern alias and the
+/// package name the macro scope table knows.
+fn visible_crate_names(package: &Package, state: &KeyState<'_>) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(node) = state.resolve_nodes.get(&package.id) {
+        for dep in &node.deps {
+            names.push(dep.name.replace('-', "_"));
+            if let Some(dependency) = state.packages_by_id.get(&dep.pkg) {
+                names.push(dependency.name.replace('-', "_"));
+            }
+        }
+    } else {
+        for dependency in &package.dependencies {
+            let local = dependency.rename.as_deref().unwrap_or(&dependency.name);
+            names.push(local.replace('-', "_"));
+            names.push(dependency.name.replace('-', "_"));
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[derive(Default)]
+struct FileHashCache {
+    dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct FileHashRecord {
+    size: u64,
+    modified_nanos: u128,
+    digest: String,
+}
+
+impl FileHashCache {
+    fn open() -> Option<Self> {
+        let base = crate::cache_dir::rusi_cache_base().ok()?;
+        crate::cache_dir::ensure_owner_only_cache_dir(&base).ok()?;
+        let dir = base.join("file-hashes");
+        crate::cache_dir::ensure_owner_only_cache_dir(&dir).ok()?;
+        Some(Self { dir: Some(dir) })
+    }
+
+    fn cache_path(&self, root: &Path) -> Option<PathBuf> {
+        let dir = self.dir.as_ref()?;
+        let mut hasher = Sha256::new();
+        hasher.update(root.to_string_lossy().as_bytes());
+        let digest = hasher.finalize();
+        let mut key = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            key.push_str(&format!("{byte:02x}"));
+        }
+        Some(dir.join(key))
+    }
+
+    fn load(&self, root: &Path) -> HashMap<String, FileHashRecord> {
+        let Some(path) = self.cache_path(root) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > 64 * 1024 * 1024
+        {
+            return HashMap::with_hasher(Default::default());
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return HashMap::with_hasher(Default::default());
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("rusi-file-hashes-v1") {
+            return HashMap::with_hasher(Default::default());
+        }
+        let mut records = HashMap::with_hasher(Default::default());
+        for line in lines {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 4 || !is_hex_digest(parts[3]) {
+                continue;
+            }
+            let (Ok(size), Ok(modified_nanos)) = (parts[1].parse(), parts[2].parse()) else {
+                continue;
+            };
+            records.insert(
+                parts[0].to_string(),
+                FileHashRecord {
+                    size,
+                    modified_nanos,
+                    digest: parts[3].to_string(),
+                },
+            );
+        }
+        records
+    }
+
+    fn store(&self, root: &Path, records: &HashMap<String, FileHashRecord>) {
+        let Some(path) = self.cache_path(root) else {
+            return;
+        };
+        let mut text = String::from("rusi-file-hashes-v1\n");
+        let mut keys: Vec<&String> = records.keys().collect();
+        keys.sort();
+        for key in keys {
+            let record = &records[key];
+            text.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                key, record.size, record.modified_nanos, record.digest
+            ));
+        }
+        let temp = crate::cache_dir::temporary_path(
+            path.parent().unwrap_or_else(|| Path::new(".")),
+            ".tmp-",
+        );
+        let write = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp)?;
+            file.write_all(text.as_bytes())?;
+            file.flush()?;
+            crate::cache_dir::replace_cache_file(&temp, &path)
+        })();
+        if write.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
 /// Every file under the package root that a module path, a `#[path]`
 /// attribute or an `include!` could name, in package-root-relative path
 /// order, each hashed with its content.
-///
-/// The set is deliberately a superset of what discovery reads: discovery
-/// reads regular, non-symlink files whose canonical path stays inside the
-/// package root, and reaches them as crate roots, as `mod` children, or as
-/// orphan files under `src/` (plus `tests/` with `--include-tests`), all of
-/// which the enumeration covers. Hashing more than discovery reads only
-/// costs a miss when an unrelated file changes, and registry and git
-/// packages do not change; hashing fewer would let a stored value describe
-/// files the key never saw. Symlinked entries are skipped the way discovery
-/// skips them, and the two directories the orphan sweep never enters,
-/// `target` and `.git` at the package root, are skipped here too: a build
-/// tree under a path package would otherwise change its key on every
-/// rebuild.
-fn write_enumerated_file_hashes(hasher: &mut KeyHasher, root: &Path) -> Result<()> {
+fn write_enumerated_file_hashes(
+    hasher: &mut KeyHasher,
+    package: &Package,
+    plan: &PackageAnalysisPlan,
+    state: &KeyState<'_>,
+) -> Result<()> {
+    let root = &plan.package_ctx.root_dir;
     let mut files = Vec::new();
     enumerate_files(root, root, &mut files)?;
     files.sort();
+    let read_only_source = package.source.is_some();
+    let force_full = std::env::var("RUSI_FULL_FILE_HASH")
+        .ok()
+        .is_some_and(|value| !value.is_empty() && value != "0");
+    let cache = state.hash_cache.as_ref();
+    let mut cached = if read_only_source && !force_full {
+        cache.map(|cache| cache.load(root)).unwrap_or_default()
+    } else {
+        HashMap::with_hasher(Default::default())
+    };
+    let mut updated: HashMap<String, FileHashRecord> = HashMap::with_hasher(Default::default());
     for relative in files {
         let path = root.join(&relative);
+        let relative_key = relative.to_string_lossy().into_owned();
+        let cache_safe_key = !relative_key.contains(['\t', '\n', '\r']);
         hasher.field("file-path", relative.to_string_lossy().as_bytes());
-        let bytes =
-            std::fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        hasher.field("file-content", &Sha256::digest(&bytes));
+        let metadata = std::fs::metadata(&path)
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        let size = metadata.len();
+        let modified_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let reusable = read_only_source
+            && !force_full
+            && cache_safe_key
+            && cached.get(&relative_key).is_some_and(|record| {
+                record.size == size && record.modified_nanos == modified_nanos
+            });
+        let digest = if reusable {
+            cached
+                .remove(&relative_key)
+                .expect("record checked just above")
+                .digest
+        } else {
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            hex(&Sha256::digest(&bytes))
+        };
+        if read_only_source && cache_safe_key {
+            updated.insert(
+                relative_key,
+                FileHashRecord {
+                    size,
+                    modified_nanos,
+                    digest: digest.clone(),
+                },
+            );
+        }
+        let digest_bytes = decode_hex_digest(&digest)
+            .with_context(|| format!("invalid digest for {}", path.display()))?;
+        hasher.field("file-content", &digest_bytes);
+    }
+    if read_only_source
+        && !force_full
+        && !updated.is_empty()
+        && let Some(cache) = cache
+    {
+        cache.store(root, &updated);
     }
     Ok(())
 }
@@ -445,11 +652,7 @@ fn dependency_keys(
     package: &Package,
     state: &mut KeyState<'_>,
 ) -> Option<Vec<String>> {
-    let Some(node) = metadata
-        .resolve
-        .as_ref()
-        .and_then(|resolve| resolve.nodes.iter().find(|node| node.id == package.id))
-    else {
+    let Some(node) = state.resolve_nodes.get(&package.id).copied() else {
         // No resolve graph: the run has no dependencies planned, so the
         // closure is empty.
         return Some(Vec::new());
@@ -474,7 +677,7 @@ fn dependency_keys(
         // A planned dependency computes fully here, recursing into its own
         // closure; an unplanned one contributes no analysis (its crate name
         // is already hashed into every key above), so it adds nothing.
-        let Some(dependency) = metadata.packages.iter().find(|p| p.id == id) else {
+        let Some(dependency) = state.packages_by_id.get(&id).copied() else {
             continue;
         };
         let manifest = std::fs::canonicalize(dependency.manifest_path.as_std_path())
@@ -509,6 +712,26 @@ pub(crate) fn debug_keys_enabled() -> bool {
         .is_some_and(|value| matches!(value.trim(), "1" | "true"))
 }
 
+/// Whether a string is a lowercase SHA-256 hex digest.
+fn is_hex_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn decode_hex_digest(text: &str) -> Result<Vec<u8>> {
+    if !is_hex_digest(text) {
+        anyhow::bail!("digest must be 64 lowercase hex characters");
+    }
+    let mut bytes = Vec::with_capacity(32);
+    for pair in text.as_bytes().as_chunks::<2>().0 {
+        let pair = std::str::from_utf8(pair).expect("ASCII hex digest");
+        bytes.push(u8::from_str_radix(pair, 16).expect("validated hex digits"));
+    }
+    Ok(bytes)
+}
+
 /// Hex-encodes a digest, lowercase, the form the debug log prints.
 fn hex(digest: &[u8]) -> String {
     let mut text = String::with_capacity(digest.len() * 2);
@@ -520,21 +743,19 @@ fn hex(digest: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
     use cargo_metadata::PackageId;
 
     use super::{KeyScope, compute_keys};
-    use crate::{load_metadata, plan_packages};
+    use crate::{HashMap, load_metadata, plan_packages};
 
     /// Every test here plans fixture workspaces and reads `RUSTFLAGS`, and
-    /// cargo metadata and the environment are process-global, so the module
-    /// runs its tests one at a time.
+    /// cargo metadata and the environment are process-global, so these tests
+    /// hold the crate's process-state lock.
     fn serial() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::process_state_test_lock()
     }
 
     /// Writes one fixture workspace: an `app` member that depends on two
@@ -622,10 +843,22 @@ edition = "2021"
     fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
         let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
         let analysis_root = std::fs::canonicalize(root).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .expect("planning succeeds")
-            .plans;
-        compute_keys(&metadata, &plans, rusi_version, KeyScope::All).keys
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .expect("planning succeeds")
+        .plans;
+        compute_keys(&metadata, &plans, rusi_version, KeyScope::All, false).keys
     }
 
     /// The key of the metadata package whose name is exactly `name`; the
@@ -772,11 +1005,23 @@ resolver = "2"
         let ws = temp_workspace("version");
         let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
-        let one = compute_keys(&metadata, &plans, "4.5.0", KeyScope::All).keys;
-        let other = compute_keys(&metadata, &plans, "9.9.9", KeyScope::All).keys;
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
+        let one = compute_keys(&metadata, &plans, "4.5.0", KeyScope::All, false).keys;
+        let other = compute_keys(&metadata, &plans, "9.9.9", KeyScope::All, false).keys;
         for (id, key_a) in &one {
             let key_b = other.get(id).expect("the other run keyed the same set");
             assert_ne!(key_a, key_b, "the version changes the key of {}", id.repr);
@@ -904,11 +1149,30 @@ resolver = "2"
         let ws = temp_workspace("order");
         let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
 
-        let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION"), KeyScope::All).keys;
+        let first = compute_keys(
+            &metadata,
+            &plans,
+            env!("CARGO_PKG_VERSION"),
+            KeyScope::All,
+            false,
+        )
+        .keys;
         let mut reversed = plans;
         reversed.reverse();
         let second = compute_keys(
@@ -916,22 +1180,46 @@ resolver = "2"
             &reversed,
             env!("CARGO_PKG_VERSION"),
             KeyScope::All,
+            false,
         )
         .keys;
         assert_eq!(first, second, "plan order does not reach the keys");
         unsafe {
             std::env::set_var("RUSI_THREADS", "1");
         }
-        let plans_single =
-            plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-                .unwrap()
-                .plans;
+        let plans_single = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
         unsafe {
             std::env::set_var("RUSI_THREADS", "17");
         }
-        let plans_many = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
+        let plans_many = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
         unsafe {
             std::env::remove_var("RUSI_THREADS");
         }
@@ -940,6 +1228,7 @@ resolver = "2"
             &plans_single,
             env!("CARGO_PKG_VERSION"),
             KeyScope::All,
+            false,
         )
         .keys;
         let many_threads = compute_keys(
@@ -947,6 +1236,7 @@ resolver = "2"
             &plans_many,
             env!("CARGO_PKG_VERSION"),
             KeyScope::All,
+            false,
         )
         .keys;
         assert_eq!(
@@ -968,5 +1258,102 @@ resolver = "2"
                 std::fs::copy(entry.path(), target).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn an_unrelated_lockfile_change_does_not_move_a_package_key() {
+        let _guard = serial();
+        let ws = temp_workspace("unrelated-lock");
+        let before = dependency_key(&ws, "dep-lib");
+        std::fs::create_dir_all(ws.join("extra-lib/src")).unwrap();
+        std::fs::write(
+            ws.join("extra-lib/Cargo.toml"),
+            "[package]\nname = \"extra-lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(ws.join("extra-lib/src/lib.rs"), "pub fn extra() {}\n").unwrap();
+        let root_manifest = ws.join("Cargo.toml");
+        let text = std::fs::read_to_string(&root_manifest).unwrap();
+        std::fs::write(
+            &root_manifest,
+            text.replace(
+                "members = [\"app\", \"dep-lib\", \"other-lib\"]",
+                "members = [\"app\", \"dep-lib\", \"other-lib\", \"extra-lib\"]",
+            ),
+        )
+        .unwrap();
+        let after = dependency_key(&ws, "dep-lib");
+        assert_eq!(
+            before, after,
+            "adding an unrelated crate to the lockfile leaves dep-lib's key valid"
+        );
+        // A relevant dependency change does move the key.
+        let manifest = ws.join("dep-lib/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace(
+                "[features]",
+                "[dependencies]\nother-lib = { path = \"../other-lib\" }\n\n[features]",
+            ),
+        )
+        .unwrap();
+        let relevant = dependency_key(&ws, "dep-lib");
+        assert_ne!(before, relevant, "a new dependency moves the key");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_renamed_dependency_moves_the_package_key() {
+        let _guard = serial();
+        let ws = temp_workspace("rename");
+        let before = member_key(&ws, "app");
+        let manifest = ws.join("app/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace(
+                "dep-lib = { path = \"../dep-lib\", features = [\"extra\"] }",
+                "alias-lib = { package = \"dep-lib\", path = \"../dep-lib\", features = [\"extra\"] }",
+            ),
+        )
+        .unwrap();
+        let after = member_key(&ws, "app");
+        assert_ne!(
+            before, after,
+            "renaming a dependency changes the crate name its source can spell"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn invalid_cached_file_hash_records_are_ignored() {
+        let root =
+            std::env::temp_dir().join(format!("rusi-file-hash-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache_dir = root.join("cache");
+        let package_root = root.join("package");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::create_dir_all(&package_root).unwrap();
+        let cache = super::FileHashCache {
+            dir: Some(cache_dir.clone()),
+        };
+        let path = cache.cache_path(&package_root).expect("cache path");
+        std::fs::write(
+            &path,
+            "rusi-file-hashes-v1\nsrc/lib.rs\t1\t2\tnot-a-digest\n",
+        )
+        .unwrap();
+        assert!(cache.load(&package_root).is_empty());
+        let digest = "a".repeat(64);
+        std::fs::write(
+            &path,
+            format!("rusi-file-hashes-v1\nsrc/lib.rs\t1\t2\t{digest}\n"),
+        )
+        .unwrap();
+        let records = cache.load(&package_root);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records["src/lib.rs"].digest, digest);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -82,6 +82,32 @@ suite and of the corpus evaluation. `--no-cache`, or a non-empty
 for when the directory's contents are in doubt; `rusi cache prune --all`
 empties it.
 
+### Metadata cache
+
+`cargo metadata` output is cached under `<cache base>/metadata/` in the same
+per-user cache directory, keyed by the cargo version, the metadata mode, the
+workspace root, every manifest and lockfile under it, and the cargo config
+files that can change cargo's answer. The directory follows the package
+store's rules: it is created owner-only, refused when it is a symlink or owned
+by another account, and an entry that is a symlink or fails its length and
+SHA-256 checks is a miss. Someone who can write the cache directory can make
+rusi analyze from a forged metadata answer for a project they can also
+change; `--no-cache` and `RUSI_NO_CACHE` turn the metadata cache off along
+with the package cache.
+
+### File content hash cache
+
+The dependency key cache keeps a per-package record of relative file paths,
+sizes, modification times and SHA-256 digests under `<cache base>/file-hashes/`
+with the same owner-only and no-symlink directory rules. Registry and git
+sources, which are read-only once checked out, reuse a recorded digest when a
+file's size and modification time match; path dependencies always hash their
+files in full, and `RUSI_FULL_FILE_HASH=1` forces full hashing. A forged
+record can make a key reuse a stored package for changed files on a source
+whose tree the attacker can already write; `--no-cache` and `RUSI_NO_CACHE`
+turn the whole cache off. `rusi cache prune --all` removes the package entries and these
+auxiliary caches, refusing symlinks and directories owned by another account.
+
 ### Compiler payload cache and the embedded build directory
 
 The embedded backend keeps two new things between runs. The first is the

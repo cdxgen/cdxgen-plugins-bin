@@ -1,0 +1,24 @@
+[package]
+name = "rusi-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rusi-core = { path = "../crates/rusi-core" }
+
+[[bin]]
+name = "macro_expand"
+path = "fuzz_targets/macro_expand.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+[profile.release]
+debug = 1

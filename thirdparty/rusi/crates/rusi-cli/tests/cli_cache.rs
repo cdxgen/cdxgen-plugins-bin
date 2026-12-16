@@ -132,6 +132,52 @@ fn backdate(cache: &Path, name: &str) {
 }
 
 #[test]
+fn stats_json_keys_are_sorted_and_prune_all_removes_auxiliary_caches() {
+    let cache = temp_dir("sorted-aux");
+    fs::create_dir_all(cache.join("metadata")).unwrap();
+    fs::write(cache.join("metadata").join("entry"), b"x").unwrap();
+    fs::create_dir_all(cache.join("file-hashes")).unwrap();
+    fs::write(cache.join("file-hashes").join("entry"), b"x").unwrap();
+    let output = binary()
+        .args(["cache", "stats", "--json"])
+        .env("RUSI_CACHE_DIR", &cache)
+        .output()
+        .expect("stats runs");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    let keys = [
+        "directory",
+        "entries",
+        "newest_use",
+        "oldest_use",
+        "other_files",
+        "symlinks",
+        "temp_bytes",
+        "temp_files",
+        "total_bytes",
+    ];
+    let positions: Vec<usize> = keys
+        .iter()
+        .map(|key| {
+            text.find(&format!("\"{key}\":")).unwrap_or_else(|| {
+                panic!("missing key {key} in {text}");
+            })
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "cache stats JSON is sorted: {text}"
+    );
+    prune(&cache, &["--all"]);
+    for name in ["metadata", "file-hashes"] {
+        assert!(
+            !cache.join(name).exists(),
+            "prune --all removes the {name} cache"
+        );
+    }
+}
+
+#[test]
 fn stats_answers_for_a_missing_directory() {
     let cache = temp_dir("missing");
     let _ = fs::remove_dir_all(&cache);

@@ -13,13 +13,12 @@
 //! step budget still caps one expansion, so a matcher and input rustc would
 //! reject cannot keep the analysis running.
 
-use std::collections::{HashMap, HashSet};
-
 use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
 use syn::Token;
 use syn::parse::{ParseStream, Parser};
 
 use super::{MAX_NESTING, MAX_REPETITION_ITERATIONS};
+use crate::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Patterns
@@ -295,7 +294,7 @@ pub(super) fn compile(pattern: &[MPat]) -> Compiled {
         frags: Vec::new(),
         rep_vars: Vec::new(),
     };
-    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut names: HashMap<String, usize> = HashMap::with_hasher(Default::default());
     let mut rep_stack = Vec::new();
     compile_seq(pattern, &mut compiled, &mut names, &mut rep_stack);
     compiled.locs.push(Loc::Eof);
@@ -689,7 +688,7 @@ fn close_over(
 ) -> Result<(Vec<Thread>, Vec<usize>), MatchError> {
     let mut settled: Vec<Thread> = Vec::new();
     let mut duplicates: Vec<usize> = Vec::new();
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::with_hasher(Default::default());
     let mut stack: Vec<Thread> = threads;
     stack.reverse();
     while let Some(thread) = stack.pop() {
@@ -807,7 +806,7 @@ fn rebuild(compiled: &Compiled, input: &FlatInput, arena: &[(Ev, usize)], head: 
     let mut stack = vec![Frame {
         rep: usize::MAX,
         iterations: Vec::new(),
-        current: Bindings::new(),
+        current: Bindings::with_hasher(Default::default()),
     }];
     for event in events {
         match event {
@@ -825,7 +824,7 @@ fn rebuild(compiled: &Compiled, input: &FlatInput, arena: &[(Ev, usize)], head: 
             Ev::Enter(rep) => stack.push(Frame {
                 rep,
                 iterations: Vec::new(),
-                current: Bindings::new(),
+                current: Bindings::with_hasher(Default::default()),
             }),
             Ev::Next => {
                 if let Some(top) = stack.last_mut() {
