@@ -414,6 +414,9 @@ fn run_analysis_command(args: AnalysisArgs, scope: AnalysisScope) -> Result<()> 
         rusi_core::stats::write_stats_json(path)
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
+    // The report and stats are on disk; freeing the analysis state before the
+    // process exits only costs time proportional to the report size.
+    std::mem::forget(report);
     Ok(())
 }
 
@@ -849,7 +852,7 @@ fn write_report_json(report: &Report, out: Option<&Path>, pretty: bool) -> Resul
         Some(path) => {
             let file = fs::File::create(path)
                 .with_context(|| format!("failed to create {}", path.display()))?;
-            let buffered = BufWriter::new(file);
+            let buffered = BufWriter::with_capacity(256 * 1024, file);
             if report.hygiene_renamed {
                 let mut writer = SuffixStripWriter::new(buffered);
                 write_json(&mut writer, report, pretty)

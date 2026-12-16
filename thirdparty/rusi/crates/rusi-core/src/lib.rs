@@ -40,6 +40,7 @@ mod endpoint_auth;
 mod import_resolution;
 mod macro_expand;
 mod memsafe_stable;
+mod metadata_cache;
 mod modeling;
 mod module_tree;
 pub mod multi;
@@ -340,7 +341,20 @@ fn analyze_on_this_thread(
         } else {
             "host"
         };
-    let metadata = match load_metadata(&analysis_root, platform_filter.as_deref()) {
+    let metadata_no_deps = !options.include_dependencies
+        && options.call_graph_mode == "none"
+        && options.data_flow_mode == "none"
+        && compiler_payload.is_none()
+        && !options.memory_safety;
+    let metadata_cache_enabled = !options.no_cache && !package_store::disabled_by_env();
+    let request_no_deps =
+        metadata_no_deps && metadata_cache::single_package_manifest(&analysis_root);
+    let mut metadata = match metadata_cache::load_metadata_cached(
+        &analysis_root,
+        platform_filter.as_deref(),
+        request_no_deps,
+        metadata_cache_enabled,
+    ) {
         Ok(metadata) => metadata,
         Err(error) if platform_filter.is_some() => {
             platforms_planned = "all";
@@ -351,10 +365,23 @@ fn analyze_on_this_thread(
                      read --filter-platform"
                 ),
             );
-            load_metadata(&analysis_root, None)?
+            metadata_cache::load_metadata_cached(
+                &analysis_root,
+                None,
+                false,
+                metadata_cache_enabled,
+            )?
         }
         Err(error) => return Err(error),
     };
+    if request_no_deps && metadata_cache::metadata_requires_resolved(&metadata) {
+        metadata = metadata_cache::load_metadata_cached(
+            &analysis_root,
+            platform_filter.as_deref(),
+            false,
+            metadata_cache_enabled,
+        )?;
+    }
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref());
     let mut diagnostics = Vec::new();

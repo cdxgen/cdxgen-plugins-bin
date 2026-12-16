@@ -82,6 +82,19 @@ suite and of the corpus evaluation. `--no-cache`, or a non-empty
 for when the directory's contents are in doubt; `rusi cache prune --all`
 empties it.
 
+### Metadata cache
+
+`cargo metadata` output is cached under `<cache base>/metadata/` in the same
+per-user cache directory, keyed by the cargo version, the metadata mode, the
+workspace root, every manifest and lockfile under it, and the cargo config
+files that can change cargo's answer. The directory follows the package
+store's rules: it is created owner-only, refused when it is a symlink or owned
+by another account, and an entry that is a symlink or fails its length and
+SHA-256 checks is a miss. Someone who can write the cache directory can make
+rusi analyze from a forged metadata answer for a project they can also
+change; `--no-cache` and `RUSI_NO_CACHE` turn the metadata cache off along
+with the package cache.
+
 ### Compiler payload cache and the embedded build directory
 
 The embedded backend keeps two new things between runs. The first is the

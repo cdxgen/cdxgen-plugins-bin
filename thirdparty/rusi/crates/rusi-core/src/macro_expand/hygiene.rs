@@ -70,29 +70,32 @@ fn strip_suffixes_in_place(text: String) -> String {
 /// through it, so a serialized report can be stripped on its way to the
 /// destination without the document ever being held in memory.
 ///
-/// The suffix is the marker [`MARK`] followed by the invocation's digits, and
-/// both always sit inside one JSON string, so removing them keeps the
-/// surrounding JSON valid whatever the schema carries. A marker is never
-/// matched across chunk boundaries blindly: bytes that could be the start of
-/// one are held back (never more than `MARK.len() - 1` of them) until the
-/// next write settles them, and [`finish`](Self::finish) flushes what is
-/// still held. After a full marker the writer drops the digits that follow
-/// it, even when the digit run continues into later writes.
+/// Bytes are collected in a buffer and scanned in bulk, because the JSON
+/// serializer writes many small fragments and a per-call scan and write would
+/// run for every token. The suffix is the marker [`MARK`] followed by the
+/// invocation's digits, and both always sit inside one JSON string, so
+/// removing them keeps the surrounding JSON valid whatever the schema
+/// carries. A marker is never matched across chunk boundaries blindly: bytes
+/// that could be the start of one are held back (never more than
+/// `MARK.len() - 1` of them) until the next write settles them, and
+/// [`finish`](Self::finish) flushes what is still held. After a full marker
+/// the writer drops the digits that follow it, even when the digit run
+/// continues into later writes.
 pub struct SuffixStripWriter<W> {
     inner: W,
-    /// Bytes held back because they could start a marker the next write
-    /// completes. Always a proper prefix of the marker.
-    pending: Vec<u8>,
+    buffer: Vec<u8>,
     /// Whether a full marker was just removed and the bytes arriving next are
     /// still the digits that end the suffix.
     after_marker: bool,
 }
 
+const STRIP_BUFFER: usize = 64 * 1024;
+
 impl<W: io::Write> SuffixStripWriter<W> {
     pub fn new(inner: W) -> Self {
         Self {
             inner,
-            pending: Vec::new(),
+            buffer: Vec::with_capacity(STRIP_BUFFER),
             after_marker: false,
         }
     }
@@ -101,88 +104,90 @@ impl<W: io::Write> SuffixStripWriter<W> {
     /// once the document is complete; `flush` alone cannot emit the pending
     /// bytes because a later write may still turn them into a marker.
     pub fn finish(mut self) -> io::Result<W> {
-        if !self.pending.is_empty() {
-            let pending = std::mem::take(&mut self.pending);
-            self.inner.write_all(&pending)?;
-        }
+        self.drain(true)?;
         self.inner.flush()?;
         Ok(self.inner)
+    }
+
+    fn drain(&mut self, final_chunk: bool) -> io::Result<()> {
+        let bytes = &mut self.buffer;
+        let mut read = 0usize;
+        let mut write = 0usize;
+        if self.after_marker {
+            while read < bytes.len() && bytes[read].is_ascii_digit() {
+                read += 1;
+            }
+            if read < bytes.len() {
+                self.after_marker = false;
+            }
+        }
+        let marker = MARK.as_bytes();
+        let len = bytes.len();
+        while read < len {
+            match bytes[read..].iter().position(|&byte| byte == b'_') {
+                None => {
+                    if write != read {
+                        bytes.copy_within(read..len, write);
+                    }
+                    write += len - read;
+                    read = len;
+                }
+                Some(offset) => {
+                    let at = read + offset;
+                    if at + marker.len() <= len && &bytes[at..at + marker.len()] == marker {
+                        if write != read {
+                            bytes.copy_within(read..at, write);
+                        }
+                        write += at - read;
+                        read = at + marker.len();
+                        while read < len && bytes[read].is_ascii_digit() {
+                            read += 1;
+                        }
+                        if read >= len {
+                            self.after_marker = true;
+                        }
+                    } else {
+                        if write != read {
+                            bytes.copy_within(read..at + 1, write);
+                        }
+                        write += at + 1 - read;
+                        read = at + 1;
+                    }
+                }
+            }
+        }
+        bytes.truncate(write);
+        if final_chunk {
+            if !bytes.is_empty() {
+                self.inner.write_all(bytes)?;
+            }
+            bytes.clear();
+            return Ok(());
+        }
+        let keep = marker_prefix_tail(bytes);
+        let emit_to = bytes.len() - keep;
+        if emit_to > 0 {
+            self.inner.write_all(&bytes[..emit_to])?;
+            bytes.copy_within(emit_to.., 0);
+        }
+        bytes.truncate(keep);
+        Ok(())
     }
 }
 
 impl<W: io::Write> io::Write for SuffixStripWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut pos = 0usize;
-        if self.after_marker {
-            while pos < buf.len() && buf[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            // Digits that run into the next write keep dropping there.
-            if pos < buf.len() {
-                self.after_marker = false;
-            }
+        self.buffer.extend_from_slice(buf);
+        if self.buffer.len() >= STRIP_BUFFER {
+            self.drain(false)?;
         }
-        if !self.pending.is_empty() {
-            // Settle the held-back candidate against the fresh bytes by
-            // scanning the joined buffer. The join happens once per marker
-            // boundary, not per write: `pending` is empty again afterwards.
-            let mut joined = std::mem::take(&mut self.pending);
-            joined.extend_from_slice(&buf[pos..]);
-            self.strip(&joined)?;
-            return Ok(buf.len());
-        }
-        self.strip(&buf[pos..])?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.drain(false)?;
         self.inner.flush()
     }
-}
-
-impl<W: io::Write> SuffixStripWriter<W> {
-    /// The scan over bytes no longer held back. `buf` starts with the whole
-    /// pending candidate, which is a marker prefix, or nothing.
-    fn strip(&mut self, buf: &[u8]) -> io::Result<()> {
-        let mut pos = 0usize;
-        while pos < buf.len() {
-            match find_marker(&buf[pos..]) {
-                Some(at) => {
-                    self.inner.write_all(&buf[pos..pos + at])?;
-                    pos += at + MARK.len();
-                    while pos < buf.len() && buf[pos].is_ascii_digit() {
-                        pos += 1;
-                    }
-                    self.after_marker = pos >= buf.len();
-                }
-                None => {
-                    let keep = marker_prefix_tail(&buf[pos..]);
-                    let emit_to = buf.len() - keep;
-                    self.inner.write_all(&buf[pos..emit_to])?;
-                    self.pending.extend_from_slice(&buf[emit_to..]);
-                    pos = buf.len();
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The offset of the first full marker in `buf`, if one is complete inside it.
-/// The scan skips past any byte that cannot start a marker: the report text is
-/// mostly not an underscore, and comparing six bytes at every offset was
-/// measurable over a dependency closure's report.
-fn find_marker(buf: &[u8]) -> Option<usize> {
-    let marker = MARK.as_bytes();
-    let first = marker[0];
-    let mut at = 0usize;
-    while at + marker.len() <= buf.len() {
-        if buf[at] == first && &buf[at..at + marker.len()] == marker {
-            return Some(at);
-        }
-        at += 1;
-    }
-    None
 }
 
 /// How many of the trailing bytes of `buf` are a prefix of the marker, so the
