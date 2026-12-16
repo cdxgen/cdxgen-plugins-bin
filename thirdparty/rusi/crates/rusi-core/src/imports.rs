@@ -1,8 +1,12 @@
 use super::*;
 
 pub(crate) fn module_path_for_file(package_ctx: &PackageContext, file_path: &Path) -> Vec<String> {
+    module_path_for_file_under(&package_ctx.root_dir, file_path)
+}
+
+pub(crate) fn module_path_for_file_under(root_dir: &Path, file_path: &Path) -> Vec<String> {
     let relative = file_path
-        .strip_prefix(&package_ctx.root_dir)
+        .strip_prefix(root_dir)
         .unwrap_or(file_path)
         .to_string_lossy()
         .replace('\\', "/");
