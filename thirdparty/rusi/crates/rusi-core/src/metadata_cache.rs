@@ -23,22 +23,26 @@ const METADATA_MAGIC: &[u8; 8] = b"rusimeta";
 const METADATA_FORMAT_VERSION: u32 = 1;
 const METADATA_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
+// Counted per thread: the metadata cache tests run beside other tests that
+// also call cargo, and cargo is always run on the calling thread.
 #[cfg(test)]
-static SUBPROCESS_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static SUBPROCESS_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(crate) fn subprocess_runs() -> usize {
-    SUBPROCESS_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+    SUBPROCESS_RUNS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
 pub(crate) fn reset_subprocess_runs() {
-    SUBPROCESS_RUNS.store(0, std::sync::atomic::Ordering::Relaxed);
+    SUBPROCESS_RUNS.with(|runs| runs.set(0));
 }
 
 fn record_subprocess() {
     #[cfg(test)]
-    SUBPROCESS_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SUBPROCESS_RUNS.with(|runs| runs.set(runs.get() + 1));
 }
 
 /// The metadata cache directory, opened with the package store's directory
@@ -666,11 +670,10 @@ mod tests {
         dir
     }
 
-    /// The subprocess counter and the process environment are global, so
-    /// tests that read them run one at a time.
+    /// The metadata cache key hashes the process environment, which the
+    /// package key tests change, so these tests share their lock.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::process_state_test_lock()
     }
 
     #[test]

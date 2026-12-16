@@ -744,7 +744,7 @@ fn hex(digest: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
     use cargo_metadata::PackageId;
 
@@ -752,11 +752,10 @@ mod tests {
     use crate::{HashMap, load_metadata, plan_packages};
 
     /// Every test here plans fixture workspaces and reads `RUSTFLAGS`, and
-    /// cargo metadata and the environment are process-global, so the module
-    /// runs its tests one at a time.
+    /// cargo metadata and the environment are process-global, so these tests
+    /// hold the crate's process-state lock.
     fn serial() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::process_state_test_lock()
     }
 
     /// Writes one fixture workspace: an `app` member that depends on two

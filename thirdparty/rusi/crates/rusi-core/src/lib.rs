@@ -239,6 +239,16 @@ pub(crate) use resolution::*;
 pub(crate) use runtime::*;
 pub(crate) use summaries::*;
 
+/// Serializes the tests that set or read process-wide state: environment
+/// variables such as `RUSTFLAGS` and `RUSI_THREADS`, and the cargo metadata
+/// cache keyed on them. Every module with such tests takes this one lock, so a
+/// test in one module never sees a variable another module set.
+#[cfg(test)]
+pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod determinism_tests;
 #[cfg(test)]
