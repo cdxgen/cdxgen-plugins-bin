@@ -407,6 +407,7 @@ fn analyze_on_this_thread(
         plans: mut package_plans,
         keys,
         mut loaded,
+        pool,
     } = plan_packages(
         &metadata,
         &analysis_root,
@@ -549,6 +550,7 @@ fn analyze_on_this_thread(
                 crate_path: module_tree::crate_path(package_ctx, file),
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
+                parse_id: plan.module_tree.parse_ids.get(index).copied().flatten(),
                 record_id_components,
                 expansion_scope: if package_ctx.workspace_member {
                     macro_expand::ExpansionScope::Workspace
@@ -616,6 +618,7 @@ fn analyze_on_this_thread(
             package_count,
             &analysis_root,
             &file_texts,
+            &pool,
             &macro_table,
             &precomputed,
             &mut diagnostics,
@@ -983,7 +986,9 @@ fn analyze_on_this_thread(
         all_functions.reserve_exact(function_count);
         static_initializers.reserve_exact(total_static_initializers);
     }
+    let mut api_facts = Vec::with_capacity(analyzed_files.len());
     for mut analyzed in analyzed_files {
+        api_facts.push((analyzed.file.path.clone(), analyzed.api_facts));
         merge_crypto_evidence(&mut report.crypto, analyzed.file.crypto.clone());
         report.files.push(analyzed.file);
         report.imports.append(&mut analyzed.imports);
@@ -1211,6 +1216,7 @@ fn analyze_on_this_thread(
             discover_api_endpoints(
                 &package_contexts,
                 &analysis_root,
+                &api_facts,
                 &report.imports,
                 &framework_purls,
             )

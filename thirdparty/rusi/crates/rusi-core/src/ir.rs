@@ -1102,6 +1102,9 @@ pub(crate) struct AnalyzedFile {
     /// the report keeps only in memory-safety mode.
     #[serde(default)]
     pub(crate) memory_api_signals: Vec<SecuritySignal>,
+    /// Endpoint-discovery facts collected while the parsed file was alive.
+    #[serde(default)]
+    pub(crate) api_facts: crate::api_discovery::ApiDiscoveryFacts,
 }
 
 #[derive(Debug, Clone)]

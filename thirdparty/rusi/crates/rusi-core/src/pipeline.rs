@@ -87,33 +87,28 @@ pub(crate) fn build_macro_table(
 /// order: the analyzed project's own budget, one budget per dependency
 /// package, and a run-wide guard over the dependency packages together.
 ///
-/// The workers claim files in path order under unbounded measurement
-/// ledgers, so a file's recorded expansion work is what its own file ceiling
-/// allows, and they stop claiming once every budget has passed its ceiling.
-/// A file whose budgets have already crossed is analyzed with a closed table
-/// right away, so it never expands, and its result needs no repair. The
-/// claimed files always form a prefix in path order and their recorded work
-/// adds up to the claim ledgers, so the file whose running total crosses a
-/// budget is among the measured files of that budget. Everything from that
-/// file on is analysed again in a repair pass: the cut file with whatever
-/// work is left before the line, its ledgers reporting the crossing once at
-/// the invocation that crosses it, and the files after it without expansion.
-/// Which invocations keep their expansions is therefore a function of the
-/// input alone, not of the order the workers finish in.
+/// Every file is measured once with its own file ceiling, and its recorded
+/// expansion work is summed in path order. The first file whose running total
+/// crosses a budget is that budget's cut. Everything from that file on is
+/// analysed again in a repair pass: the cut file with whatever work is left
+/// before the line, its ledgers reporting the crossing once at the invocation
+/// that crosses it, and the files after it without expansion. Which
+/// invocations keep their expansions is therefore a function of the input
+/// alone, not of the order the workers finish in.
 ///
 /// A budget that stays under its ceiling expands exactly what it would with
 /// no ceiling and analyses each of its files once. A budget that crosses it
-/// re-analyses the cut file and the measured files past it, and the work
-/// spent past the ceiling is at most one file ceiling per worker, the files
-/// in flight when the total crossed it. A dependency package under its own
+/// re-analyses the cut file and the files past it with closed tables. A dependency package under its own
 /// budget keeps every expansion whatever the other packages spent, which is
 /// what makes the package's result independent of the run it was analysed
 /// in.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_files_in_path_order(
     analysis_tasks: &[FileAnalysisTask],
     package_count: usize,
     analysis_root: &Path,
     file_texts: &FileTexts,
+    pool: &module_tree::DiscoveryPool,
     macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
     precomputed: &HashMap<String, AnalyzedFile>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -123,13 +118,8 @@ pub(crate) fn analyze_files_in_path_order(
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
         .collect();
     tasks.sort_by(|left, right| left.0.cmp(&right.0));
-    // The claim ledgers carry the real ceilings, so the claim test below and
-    // the cuts re-derived in path order afterwards read the same crossing.
-    // A file whose budgets have crossed is closed by the claim pass, which
-    // is the result its repair would produce anyway.
-    let claim_ledgers = macro_expand::ExpansionLedgers::with_package_count(package_count);
-    // The closed tables the claim pass analyzes past-cut files with, built
-    // once and shared: a table clone carries every crate's definitions.
+    // The closed tables are built once and shared: a table clone carries every
+    // crate's definitions.
     let workspace_closed = {
         let mut table = (**macro_table).clone();
         table.replace_ledger(
@@ -166,59 +156,81 @@ pub(crate) fn analyze_files_in_path_order(
             // them.
             return Ok(file.clone());
         }
-        analyze_file(
-            task,
-            analysis_root,
-            file_texts,
-            table,
-            stats::FileWorkPhase::Analysis,
-        )
-        .map_err(|error| {
-            // Boxed so the per-file result stays small: a parse failure is
-            // the rare path, while every successfully analyzed file would
-            // otherwise carry the unused Diagnostic's footprint.
+        match task.parse_id {
+            Some(parse_id) => pool
+                .analyze_one(parse_id, task.clone(), analysis_root, table)
+                .map_err(|message| {
+                    Box::new(Diagnostic {
+                        kind: "parse".to_string(),
+                        message,
+                        package_path: Some(task.package_ctx.crate_name.clone()),
+                        file_path: Some(path.to_string()),
+                        position: None,
+                    })
+                }),
+            None => analyze_file(
+                task,
+                analysis_root,
+                file_texts,
+                table,
+                stats::FileWorkPhase::Analysis,
+            )
+            .map_err(|error| {
+                // Boxed so the per-file result stays small: a parse failure is
+                // the rare path, while every successfully analyzed file would
+                // otherwise carry the unused Diagnostic's footprint.
+                Box::new(Diagnostic {
+                    kind: "parse".to_string(),
+                    message: error.to_string(),
+                    package_path: Some(task.package_ctx.crate_name.clone()),
+                    file_path: Some(path.to_string()),
+                    position: None,
+                })
+            }),
+        }
+    };
+    // Every file is analyzed once under the measurement table, on the worker
+    // that holds its syntax tree. Files whose budgets cross are re-analyzed by
+    // the repair pass below, which replaces their measurement results.
+    type Slot = (Result<AnalyzedFile, Box<Diagnostic>>, bool);
+    let mut slots: Vec<Option<Slot>> = (0..tasks.len()).map(|_| None).collect();
+    let mut requests = Vec::new();
+    for (index, (path, task)) in tasks.iter().enumerate() {
+        if let Some(file) = precomputed.get(path) {
+            slots[index] = Some((Ok(file.clone()), false));
+            continue;
+        }
+        if let Some(parse_id) = task.parse_id {
+            requests.push((
+                index,
+                parse_id,
+                (*task).clone(),
+                std::sync::Arc::clone(macro_table),
+            ));
+        } else {
+            let result = analyze(path, task, macro_table, false);
+            slots[index] = Some((result, false));
+        }
+    }
+    for (index, result) in pool.analyze_batch(requests, analysis_root) {
+        let (path, task) = &tasks[index];
+        let result = result.map_err(|message| {
             Box::new(Diagnostic {
                 kind: "parse".to_string(),
-                message: error.to_string(),
+                message,
                 package_path: Some(task.package_ctx.crate_name.clone()),
-                file_path: Some(path.to_string()),
+                file_path: Some(path.clone()),
                 position: None,
             })
-        })
-    };
-    // Analyzes one file of the measurement pass: a file whose budgets have
-    // room expands up to its own file ceiling and records the work it truly
-    // needs, which then charges the claim ledgers; a file whose budgets have
-    // crossed is past a cut and is analyzed without expansion right away.
-    let measure = |(path, task): &(String, &FileAnalysisTask)| {
-        let scope = task.expansion_scope;
-        if claim_ledgers.exhausted(scope) {
-            let closed = match scope {
-                macro_expand::ExpansionScope::Workspace => &workspace_closed,
-                macro_expand::ExpansionScope::Dependency { .. } => &dep_closed,
-            };
-            return (analyze(path, task, closed, false), true);
-        }
-        let result = analyze(path, task, macro_table, true);
-        if let Ok(file) = result.as_ref() {
-            claim_ledgers.charge(scope, file.macro_expansion_work);
-        }
-        (result, false)
-    };
+        });
+        slots[index] = Some((result, false));
+    }
     let work_of = |result: &Result<AnalyzedFile, Box<Diagnostic>>| {
         result
             .as_ref()
             .map(|file| file.macro_expansion_work)
             .unwrap_or(0)
     };
-    // Claiming stops once every budget has crossed, because no later file
-    // can keep an expansion whatever its own work turns out to be.
-    let mut slots = parallel_map_prefix_until(&tasks, measure, || {
-        claim_ledgers.exhausted(macro_expand::ExpansionScope::Workspace)
-            && (0..package_count).all(|package_slot| {
-                claim_ledgers.exhausted(macro_expand::ExpansionScope::Dependency { package_slot })
-            })
-    });
     // The deterministic cut of every budget: the first file it covers, in
     // path order, whose running total crosses its ceiling, with the work of
     // its files before it. Files a claim found already past their cuts carry
@@ -241,7 +253,7 @@ pub(crate) fn analyze_files_in_path_order(
     let mut package_totals = vec![0usize; package_count];
     for (index, (_, task)) in tasks.iter().enumerate() {
         let Some((result, _)) = &slots[index] else {
-            break;
+            continue;
         };
         let work = work_of(result);
         match task.expansion_scope {
@@ -425,6 +437,8 @@ pub(crate) fn analyze_files_in_path_order(
         }
     }
     parsed.sort_by(|left, right| left.file.path.cmp(&right.file.path));
+    pool.fill_api_facts(&mut parsed, analysis_tasks, analysis_root);
+    pool.release_parsed();
     (parsed, decisions)
 }
 
@@ -500,8 +514,9 @@ impl ExpansionDecisions {
     }
 }
 
-/// Analyzes one file from the text discovery read, parsing it here so the
-/// file is parsed at most twice: once during discovery, once below.
+/// Analyzes one file from the text discovery read, parsing it here so a
+/// fallback path (a cache-loaded file re-analyzed by the repair pass, or the
+/// body stage) still reports its own read and parse counts.
 pub(crate) fn analyze_file(
     task: &FileAnalysisTask,
     root: &Path,
@@ -510,20 +525,10 @@ pub(crate) fn analyze_file(
     phase: stats::FileWorkPhase,
 ) -> Result<AnalyzedFile> {
     let FileAnalysisTask {
-        package_ctx,
-        evaluator,
         path: file_path,
-        module_path,
-        crate_path,
-        collect_bodies,
         source_slot,
-        record_id_components,
-        expansion_scope,
-        memory_apis,
         ..
     } = task;
-    EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
-    EXPANSION_SEQUENCE.with(|sequence| sequence.set(0));
     // Discovery read the file once and left the text here; only a file it
     // could not read is read again, so the failure is reported as before.
     let source = match texts.take(*source_slot) {
@@ -537,6 +542,31 @@ pub(crate) fn analyze_file(
     let syntax = syn::parse_file(&source)
         .with_context(|| format!("failed to parse {}", file_path.display()))?;
     phase.count_parsed();
+    analyze_parsed(task, root, &syntax, macro_table)
+}
+
+/// Lowers one parsed file into its analyzed form. The syntax tree stays on
+/// the thread that parsed it; the owned result is what leaves the worker.
+pub(crate) fn analyze_parsed(
+    task: &FileAnalysisTask,
+    root: &Path,
+    syntax: &syn::File,
+    macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
+) -> Result<AnalyzedFile> {
+    let FileAnalysisTask {
+        package_ctx,
+        evaluator,
+        path: file_path,
+        module_path,
+        crate_path,
+        collect_bodies,
+        record_id_components,
+        expansion_scope,
+        memory_apis,
+        ..
+    } = task;
+    EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
+    EXPANSION_SEQUENCE.with(|sequence| sequence.set(0));
     let relative_file_path = relative_display_path(root, file_path);
     let file_ctx = FileContext {
         package_name: package_ctx.package_name.clone(),
@@ -557,7 +587,7 @@ pub(crate) fn analyze_file(
     collector.record_id_components = *record_id_components;
     // The task's cfg environment is shared across the package's files, so the
     // collector holds a handle rather than a copy.
-    collector.visit_file(&syntax);
+    collector.visit_file(syntax);
 
     // The per-file `imports`/`declarations`/`usages`/`security_signals` are
     // deliberately left empty: the canonical copies are the flattened top-level
@@ -600,6 +630,7 @@ pub(crate) fn analyze_file(
         global_writes: collector.global_writes,
         unsafe_impl_facts: collector.unsafe_impl_facts,
         memory_api_signals: collector.memory_api_signals,
+        api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
     })
 }

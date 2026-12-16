@@ -26,6 +26,9 @@ pub(crate) struct FileAnalysisTask {
     pub(crate) collect_bodies: bool,
     /// Position of the file's text in [`FileTexts`], where discovery left it.
     pub(crate) source_slot: usize,
+    /// The worker-local parsed syntax id of the file, when discovery parsed it
+    /// in this run. A package loaded from the dependency cache has none.
+    pub(crate) parse_id: Option<u64>,
     /// Whether the file's result may be stored in the package cache, which
     /// is when it keeps [`AnalyzedFile::id_components`]: a dependency file
     /// in a run with the cache on. Every other run skips the copies.
@@ -109,6 +112,9 @@ pub(crate) struct PlanningOutcome {
     /// The analyzed files of every package a cache hit substituted, by
     /// package id.
     pub(crate) loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>>,
+    /// The discovery pool whose workers retain the syntax trees discovery
+    /// parsed, for the analysis and endpoint-fact passes.
+    pub(crate) pool: module_tree::DiscoveryPool,
 }
 
 /// Resolves cfg options and the module tree for every package to analyze.
@@ -304,6 +310,7 @@ pub(crate) fn plan_packages(
             tree.prepasses = decoded.prepasses;
             tree.notes = decoded.notes;
             tree.sources = vec![None; tree.files.len()];
+            tree.parse_ids = vec![None; tree.files.len()];
             loaded.insert(package_ctx.package_id.clone(), decoded.analyzed_files);
             cache.hits += 1;
         }
@@ -347,7 +354,6 @@ pub(crate) fn plan_packages(
         })
     });
     let walked = planned.into_iter().collect::<Result<Vec<_>>>()?;
-    drop(pool);
     for (index, module_tree) in to_walk.into_iter().zip(walked) {
         plans[index].module_tree = module_tree;
     }
@@ -360,6 +366,7 @@ pub(crate) fn plan_packages(
         plans,
         keys,
         loaded,
+        pool,
     })
 }
 

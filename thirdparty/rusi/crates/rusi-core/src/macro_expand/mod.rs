@@ -30,9 +30,11 @@ pub use hygiene::SuffixStripWriter;
 #[cfg(test)]
 pub(crate) use hygiene::strip_suffixes;
 use matcher::MatchError;
+#[cfg(test)]
+pub(crate) use scope::ExpansionLedgers;
 pub(crate) use scope::{
-    CratePrepass, ExpansionLedgers, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable,
-    Pos, is_std_macro, prepass_from_parsed,
+    CratePrepass, InvocationTarget, MacroFilePrepass, MacroRef, MacroScopeTable, Pos, is_std_macro,
+    prepass_from_parsed,
 };
 /// The members of [`MacroFilePrepass`] itself, for the tests that build one
 /// by hand; the analysis reads them through the pre-pass value.
@@ -434,6 +436,7 @@ impl WorkLedger {
     /// all of it while the ledger has room, the room that was left for the
     /// charge that crosses, and nothing after. Summed over any order of
     /// charges, the result is the smaller of the total and the ceiling.
+    #[allow(dead_code)]
     pub(crate) fn charge_kept(&self, work: usize) -> usize {
         let before = self
             .spent

@@ -66,7 +66,7 @@ use crate::module_tree::{DiscoveredFile, ModuleTreeNote};
 /// an error, which a cache treats as a miss rather than as a failed run.
 /// Version 2 carries the components behind every path-dependent record id,
 /// which a loading run recomputes when it rebases the stored paths.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 2;
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 3;
 
 /// The analysis values of one dependency package.
 ///
@@ -680,6 +680,7 @@ mod tests {
             global_writes: vec![("dec-1".to_string(), "TOKEN".to_string())],
             id_components: Vec::new(),
             unsafe_impl_facts: Vec::new(),
+            api_facts: Default::default(),
             memory_api_signals: Vec::new(),
         };
         PackageAnalysis {

@@ -40,12 +40,12 @@
 //!   shapes, or the plain return type).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::path::Path;
 
 use indexmap::IndexMap;
 use quote::ToTokens;
 use rusi_schema::{ApiEndpoint, EndpointParameter, ImportUsage, Position};
+use serde::{Deserialize, Serialize};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
@@ -54,7 +54,7 @@ use syn::{
     Stmt, Type, UseTree,
 };
 
-use crate::{PackageContext, position_from_span, relative_display_path, stable_id};
+use crate::{PackageContext, position_from_span, stable_id};
 
 pub(crate) const FRAMEWORK_AXUM: &str = "axum";
 pub(crate) const FRAMEWORK_ACTIX: &str = "actix-web";
@@ -85,22 +85,22 @@ const HTTP_METHOD_NAMES: &[&str] = &[
 /// or `.service()`/`.scope()` (actix) or `.mount(...)` (rocket) method
 /// calls; nesting is resolved later by following references in `Nest`
 /// fragments.
-#[derive(Debug, Clone)]
-struct RouterBuilder {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RouterBuilder {
     /// Key used by `Nest` fragments to refer to this builder. For
     /// functions this is the function's qualified name; for local bindings
     /// it is `qualified_fn_name::local_name`. For attribute-macro
     /// handlers (rocket/actix), the builder key is the handler's
     /// qualified name itself.
-    key: String,
-    file_path: String,
-    package_path: String,
-    framework: String,
-    fragments: Vec<RouteFragment>,
+    pub(crate) key: String,
+    pub(crate) file_path: String,
+    pub(crate) package_path: String,
+    pub(crate) framework: String,
+    pub(crate) fragments: Vec<RouteFragment>,
 }
 
-#[derive(Debug, Clone)]
-enum RouteFragment {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum RouteFragment {
     Route {
         method: String,
         path: String,
@@ -129,18 +129,34 @@ enum RouteFragment {
 
 /// Captured handler-function signature, indexed by qualified name. Used
 /// during endpoint resolution to populate the request/response shape.
-#[derive(Debug, Clone)]
-struct CapturedFunction {
-    qualified_name: String,
-    file_path: String,
-    parameters: Vec<CapturedParameter>,
-    return_type: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct CapturedFunction {
+    pub(crate) qualified_name: String,
+    pub(crate) file_path: String,
+    pub(crate) parameters: Vec<CapturedParameter>,
+    pub(crate) return_type: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct CapturedParameter {
-    pattern_text: String,
-    type_text: String,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct CapturedParameter {
+    pub(crate) pattern_text: String,
+    pub(crate) type_text: String,
+}
+
+/// Endpoint-discovery facts of one parsed file, kept with the analyzed file
+/// so the export pass does not read or parse the file again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ApiDiscoveryFacts {
+    pub(crate) builders: Vec<RouterBuilder>,
+    pub(crate) functions: Vec<CapturedFunction>,
+}
+
+/// The per-file inputs the endpoint collector needs besides the syntax tree.
+pub(crate) struct ApiCollectRequest {
+    pub(crate) package_path: String,
+    pub(crate) module_segments: Vec<String>,
+    pub(crate) file_path: String,
+    pub(crate) frameworks: std::sync::Arc<BTreeSet<String>>,
 }
 
 /// Public entry point. Returns the fully resolved endpoint list for the
@@ -157,6 +173,7 @@ struct CapturedParameter {
 pub(crate) fn discover_api_endpoints(
     package_contexts: &[PackageContext],
     analysis_root: &Path,
+    analyzed_facts: &[(String, ApiDiscoveryFacts)],
     imports: &[ImportUsage],
     framework_purls: &BTreeMap<String, String>,
 ) -> Vec<ApiEndpoint> {
@@ -165,62 +182,69 @@ pub(crate) fn discover_api_endpoints(
         return Vec::new();
     }
 
-    // Every file is read and parsed on the analysis workers; the results come
-    // back in file order, so the maps below are filled exactly as a single
-    // pass would fill them (a later declaration of a key replaces an earlier
-    // one).
-    let mut files: Vec<(&PackageContext, std::path::PathBuf)> = Vec::new();
-    for package_ctx in package_contexts {
-        let Ok(package_files) = crate::discover_rust_files(package_ctx, false) else {
-            continue;
-        };
-        files.extend(package_files.into_iter().map(|path| (package_ctx, path)));
-    }
-    let collected = crate::parallel_map_prefix_until(
-        &files,
-        |(package_ctx, file_path)| collect_file(package_ctx, analysis_root, file_path, &frameworks),
-        || false,
-    );
-
+    // Facts are emitted in the order the package contexts are ordered and,
+    // within a package, in the order of the source files under its `src`
+    // directory, which is the order a later declaration replaces an earlier
+    // one.
+    let facts_by_path: HashMap<std::path::PathBuf, &ApiDiscoveryFacts> = analyzed_facts
+        .iter()
+        .map(|(file_path, facts)| {
+            let path = std::path::Path::new(file_path);
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                analysis_root.join(path)
+            };
+            (absolute, facts)
+        })
+        .collect();
     let mut builders: BTreeMap<String, RouterBuilder> = BTreeMap::new();
     let mut functions: BTreeMap<String, CapturedFunction> = BTreeMap::new();
-    for (file_builders, file_functions) in collected.into_iter().flatten().flatten() {
-        for builder in file_builders {
-            builders.insert(builder.key.clone(), builder);
-        }
-        for function in file_functions {
-            functions.insert(function.qualified_name.clone(), function);
+    for package_ctx in package_contexts {
+        let mut package_paths: Vec<std::path::PathBuf> = facts_by_path
+            .keys()
+            .filter(|path| {
+                path.starts_with(&package_ctx.root_dir) && path.starts_with(&package_ctx.src_dir)
+            })
+            .cloned()
+            .collect();
+        package_paths.sort();
+        for path in package_paths {
+            if let Some(facts) = facts_by_path.get(&path) {
+                for builder in &facts.builders {
+                    builders.insert(builder.key.clone(), builder.clone());
+                }
+                for function in &facts.functions {
+                    functions.insert(function.qualified_name.clone(), function.clone());
+                }
+            }
         }
     }
 
     resolve_endpoints(&builders, &functions, framework_purls)
 }
 
-/// Reads and parses one file and returns the router builders and function
-/// signatures found in it, or `None` when the file cannot be read or parsed.
-fn collect_file(
-    package_ctx: &PackageContext,
-    analysis_root: &Path,
-    file_path: &Path,
-    frameworks: &BTreeSet<String>,
-) -> Option<(Vec<RouterBuilder>, Vec<CapturedFunction>)> {
-    let relative = relative_display_path(analysis_root, file_path);
-    let module_segments = crate::module_path_for_file(package_ctx, file_path);
-    let source = fs::read_to_string(file_path).ok()?;
-    let syntax = syn::parse_file(&source).ok()?;
-    let file_attr_framework = detect_file_attribute_framework(&syntax);
+/// Collects one parsed file's endpoint-discovery facts from the syntax tree.
+pub(crate) fn collect_facts_from_parsed(
+    request: ApiCollectRequest,
+    syntax: &syn::File,
+) -> ApiDiscoveryFacts {
+    let file_attr_framework = detect_file_attribute_framework(syntax);
     let mut collector = BuilderCollector::new(
-        package_ctx.crate_name.clone(),
-        module_segments,
-        relative,
-        frameworks.clone(),
+        request.package_path,
+        request.module_segments,
+        request.file_path,
+        (*request.frameworks).clone(),
         file_attr_framework,
     );
-    collector.visit_file(&syntax);
-    Some((collector.builders, collector.functions))
+    collector.visit_file(syntax);
+    ApiDiscoveryFacts {
+        builders: collector.builders,
+        functions: collector.functions,
+    }
 }
 
-fn detect_frameworks(imports: &[ImportUsage]) -> BTreeSet<String> {
+pub(crate) fn detect_frameworks(imports: &[ImportUsage]) -> BTreeSet<String> {
     let mut frameworks = BTreeSet::new();
     for import in imports {
         let path = &import.path;

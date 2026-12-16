@@ -491,6 +491,7 @@ impl ExpansionLedgers {
     /// a worker can measure such a file before the claim sees the cut, so
     /// counting it would let the order the workers finish in move the
     /// guard. This is the same measure the path-order cut applies.
+    #[allow(dead_code)]
     pub(crate) fn charge(&self, scope: super::ExpansionScope, work: usize) {
         match scope {
             super::ExpansionScope::Workspace => {
