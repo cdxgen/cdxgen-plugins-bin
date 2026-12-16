@@ -1,0 +1,19 @@
+thirdparty/rusi/crates/rusi-core/src/metadata_cache.rs
+  s_c193a0607dc37f::t_7bffe9e722affb 9-10,12,18-20,52-53,55-60,105,119,167-386,391,394,396,401,403,406-407,410-416,419-443,446-453,455,459,479-489,495-502,504-511,521-526,529,532-536,540-543,545-553,558-563,566,573-578,614-617,669-675,678,724-820
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cfe9ab59dee022ba9c0c4607628815fa9b40f9b0",
+  "prompts": {},
+  "sessions": {
+    "s_c193a0607dc37f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "25cd0ca2-d082-4cc2-bcde-c09493ee425a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
