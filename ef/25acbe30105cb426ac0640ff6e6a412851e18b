@@ -1,0 +1,36 @@
+thirdparty/rusi/.corpus-cache
+  h_0926447d100ad2 1
+thirdparty/rusi/crates/rusi-core/src/api_discovery.rs
+  h_0926447d100ad2 48,57,88-89,95-99,102-103,132-151,154-159,176,185-200,203-220,227-232,234-237,240-244,247
+thirdparty/rusi/crates/rusi-core/src/ir.rs
+  h_0926447d100ad2 1105-1107
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  h_0926447d100ad2 410,553,621,989,991,1219
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  h_0926447d100ad2 33-34,36-37,439
+thirdparty/rusi/crates/rusi-core/src/macro_expand/scope.rs
+  h_0926447d100ad2 494
+thirdparty/rusi/crates/rusi-core/src/module_tree.rs
+  h_0926447d100ad2 77-79,269,320,357,404,448,473-477,491,495-518,587-588,603-618,623,647-708,710,712,736-742,749-753,762-863,866,875,887-894,897-898,906-915,939-946,1070-1072,1076-1077,1079-1083,1089-1108,1110-1264,1267-1301,1305-1346,1353,1355-1356
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  h_0926447d100ad2 69,683
+thirdparty/rusi/crates/rusi-core/src/pipeline.rs
+  h_0926447d100ad2 90-97,101,105,111,121-122,159-217,220,222,225-227,256,440-441,517-519,545-569,590,633
+thirdparty/rusi/crates/rusi-core/src/planning.rs
+  h_0926447d100ad2 29-31,115-117,313,369
+thirdparty/rusi/crates/rusi-core/src/stats.rs
+  h_0926447d100ad2 169-172
+thirdparty/rusi/scripts/eval/runs
+  h_0926447d100ad2 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef25acbe30105cb426ac0640ff6e6a412851e18b",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
