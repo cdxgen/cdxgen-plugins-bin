@@ -1,0 +1,50 @@
+package-lock.json
+  h_0926447d100ad2 3,9
+package.json
+  h_0926447d100ad2 3
+packages/darwin-amd64/package.json
+  h_0926447d100ad2 3
+packages/darwin-arm64/package.json
+  h_0926447d100ad2 3
+packages/linux-amd64/package.json
+  h_0926447d100ad2 3
+packages/linux-arm/package.json
+  h_0926447d100ad2 3
+packages/linux-arm64/package.json
+  h_0926447d100ad2 3
+packages/linux-riscv64/package.json
+  h_0926447d100ad2 3
+packages/linuxmusl-amd64/package.json
+  h_0926447d100ad2 3
+packages/linuxmusl-arm64/package.json
+  h_0926447d100ad2 3
+packages/ppc64/package.json
+  h_0926447d100ad2 3
+packages/windows-amd64/package.json
+  h_0926447d100ad2 3
+packages/windows-arm64/package.json
+  h_0926447d100ad2 3
+thirdparty/cdxrs/Cargo.lock
+  h_0926447d100ad2 215
+thirdparty/cdxrs/Cargo.toml
+  h_0926447d100ad2 3
+thirdparty/cdxui/Cargo.lock
+  h_0926447d100ad2 175
+thirdparty/cdxui/Cargo.toml
+  h_0926447d100ad2 3
+thirdparty/rusi/Cargo.lock
+  h_0926447d100ad2 346,360,379,397,408
+thirdparty/rusi/Cargo.toml
+  h_0926447d100ad2 25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af64a9046722be1fc6b96214db2cdb310e12928d",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
