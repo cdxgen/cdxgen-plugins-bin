@@ -299,6 +299,12 @@ pub fn analyze_with_optional_compiler(
 /// spawned thread by default gave out on a 1,000-deep expression, and the main
 /// thread's 8 MiB (1 MiB on Windows) was not much better. `RUST_MIN_STACK`
 /// overrides the size, as it does for rustc.
+/// Hidden fuzzing entry point for the macro matcher and transcriber.
+#[doc(hidden)]
+pub fn fuzz_expand_macro(input: &str) {
+    macro_expand::fuzz_expand_macro(input);
+}
+
 pub fn analysis_stack_size() -> usize {
     const DEFAULT_STACK_SIZE: usize = 16 * 1024 * 1024;
     std::env::var("RUST_MIN_STACK")

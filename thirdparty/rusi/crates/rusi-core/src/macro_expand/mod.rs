@@ -298,6 +298,8 @@ pub(crate) fn expand_with_budget(
 }
 
 #[cfg(test)]
+mod proptest_tests;
+#[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
 mod tests;
@@ -458,4 +460,35 @@ impl WorkLedger {
             .reported
             .swap(true, std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// Fuzzing entry point: splits `input` into a rule body and an invocation at
+/// a NUL byte, parses the rule and runs the matcher and transcriber without
+/// catching panics.
+pub(crate) fn fuzz_expand_macro(input: &str) {
+    let Some((body, invocation)) = input.split_once('\0') else {
+        return;
+    };
+    let source = format!("macro_rules! m {{ {body} }}");
+    let Ok(item) = syn::parse_str::<syn::ItemMacro>(&source) else {
+        return;
+    };
+    let Some(rules) = scope::parse_rules(&item.mac.tokens) else {
+        return;
+    };
+    let definition = MacroDefinition {
+        name: "m".to_string(),
+        module_path: Vec::new(),
+        file_path: "src/lib.rs".to_string(),
+        line: 1,
+        column: 0,
+        exported: false,
+        edition_2021: true,
+        block: None,
+        rules,
+    };
+    let Ok(tokens) = invocation.parse::<TokenStream>() else {
+        return;
+    };
+    let _ = expand_with_budget(&definition, "krate", tokens, "fuzz", MAX_MATCH_STEPS);
 }

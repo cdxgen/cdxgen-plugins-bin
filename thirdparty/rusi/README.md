@@ -750,3 +750,23 @@ make darwin sbom
 ```
 
 `make all` builds the targets supported by the current host.
+
+## crates.io sweep and macro property tests
+
+The crates.io sweep script downloads the most-downloaded crates pinned in
+`scripts/corpus/crates-io-top.toml` (name, version and SHA-256 digest),
+unpacks them in the rusi cache directory, and runs `rusi analyze` in
+structure mode and in default mode on each one with a timeout. It records
+panics, timeouts, errors, wall time, peak RSS, file counts and a summary
+sorted by time per line. Crates are never stored in the repository.
+
+```bash
+python3 scripts/corpus/crates_sweep.py --fetch-manifest --count 1000
+python3 scripts/corpus/crates_sweep.py --rusi-bin target/release/rusi
+```
+
+The macro matcher and transcriber have proptest property tests in
+`crates/rusi-core/src/macro_expand/proptest_tests.rs`; run them with
+`cargo test -p rusi-core proptest_tests`. A cargo fuzz target lives under
+`fuzz/` and builds with `cargo fuzz build macro_expand` when cargo-fuzz is
+installed, or checks with `cargo check --manifest-path fuzz/Cargo.toml`.
