@@ -138,8 +138,6 @@ fn stats_json_keys_are_sorted_and_prune_all_removes_auxiliary_caches() {
     fs::write(cache.join("metadata").join("entry"), b"x").unwrap();
     fs::create_dir_all(cache.join("file-hashes")).unwrap();
     fs::write(cache.join("file-hashes").join("entry"), b"x").unwrap();
-    fs::create_dir_all(cache.join("file-units")).unwrap();
-    fs::write(cache.join("file-units").join("entry"), b"x").unwrap();
     let output = binary()
         .args(["cache", "stats", "--json"])
         .env("RUSI_CACHE_DIR", &cache)
@@ -171,7 +169,7 @@ fn stats_json_keys_are_sorted_and_prune_all_removes_auxiliary_caches() {
         "cache stats JSON is sorted: {text}"
     );
     prune(&cache, &["--all"]);
-    for name in ["metadata", "file-hashes", "file-units"] {
+    for name in ["metadata", "file-hashes"] {
         assert!(
             !cache.join(name).exists(),
             "prune --all removes the {name} cache"

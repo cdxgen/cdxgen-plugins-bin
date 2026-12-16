@@ -113,7 +113,7 @@ pub(crate) struct PlanningOutcome {
     /// package id.
     pub(crate) loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>>,
     /// Whether endpoint-discovery facts should be collected and stored. The
-    /// value is part of dependency and file-unit cache keys so an entry
+    /// value is part of the dependency cache key so an entry
     /// stored without facts can never answer a run that needs them.
     pub(crate) api_facts_enabled: bool,
 }

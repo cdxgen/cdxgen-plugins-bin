@@ -261,29 +261,6 @@ fn decode_value_at(bytes: &[u8], position: &mut usize, depth: usize) -> Result<s
     }
 }
 
-/// Encodes one analyzed file for the incremental file-unit cache.
-pub(crate) fn encode_analyzed_file(file: &crate::AnalyzedFile) -> Result<Vec<u8>> {
-    let value = serde_json::to_value(file).context("failed to encode an analyzed file's values")?;
-    let mut out = Vec::new();
-    out.extend_from_slice(b"RUSIBIN1");
-    encode_value(&value, &mut out).context("failed to encode an analyzed file's values")?;
-    Ok(out)
-}
-
-/// Decodes one analyzed file written by [`encode_analyzed_file`].
-pub(crate) fn decode_analyzed_file(bytes: &[u8]) -> Result<crate::AnalyzedFile> {
-    if !bytes.starts_with(b"RUSIBIN1") {
-        return Err(anyhow!("analyzed file payload has an unknown header"));
-    }
-    let mut position = b"RUSIBIN1".len();
-    let value =
-        decode_value(bytes, &mut position).context("failed to decode an analyzed file's values")?;
-    if position != bytes.len() {
-        return Err(anyhow!("analyzed file payload has trailing bytes"));
-    }
-    serde_json::from_value(value).context("failed to decode an analyzed file's values")
-}
-
 /// Decodes bytes [`encode`] wrote.
 ///
 /// A payload whose format version is not the current one, or that does not

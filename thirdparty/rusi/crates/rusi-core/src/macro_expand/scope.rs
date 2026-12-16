@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use syn::visit::Visit;
 
 use super::{MAX_NESTING, MacroDefinition, MacroRule};
@@ -423,8 +422,6 @@ struct CrateMacros {
 #[derive(Debug, Clone)]
 pub(crate) struct MacroScopeTable {
     crates: BTreeMap<String, CrateMacros>,
-    /// Digest of the pre-pass inputs, used to key incremental file units.
-    fingerprint: String,
     /// Crate names (underscores) in the workspace's resolve graph.
     dependency_crates: HashSet<String>,
     /// Expansion work spent so far, one ledger per side of the analysis.
@@ -579,7 +576,6 @@ impl Default for MacroScopeTable {
     fn default() -> Self {
         Self {
             crates: BTreeMap::new(),
-            fingerprint: String::new(),
             dependency_crates: HashSet::with_hasher(Default::default()),
             ledgers: ExpansionLedgers::with_package_count(0),
         }
@@ -620,50 +616,9 @@ impl MacroScopeTable {
     /// Builds the table from every crate's pre-pass results. Path-based names
     /// are resolved to a fixed point over the `use` items, so a macro
     /// re-exported through a chain of modules is reachable through every link.
-    pub(crate) fn build(mut crates: Vec<CratePrepass>, dependency_crates: HashSet<String>) -> Self {
-        crates.sort_by(|left, right| left.crate_path.cmp(&right.crate_path));
-        let mut hasher = sha2::Sha256::new();
-        for entry in &crates {
-            hasher.update(b"crate");
-            hasher.update([0]);
-            hasher.update(entry.crate_path.as_bytes());
-            hasher.update([0]);
-            match serde_json::to_vec(&entry.module_keys) {
-                Ok(bytes) => {
-                    hasher.update(b"module-keys");
-                    hasher.update((bytes.len() as u64).to_le_bytes());
-                    hasher.update(&bytes);
-                }
-                Err(_) => hasher.update(b"module-keys-error"),
-            }
-            match serde_json::to_vec(&entry.prepasses) {
-                Ok(bytes) => {
-                    hasher.update(b"prepasses");
-                    hasher.update((bytes.len() as u64).to_le_bytes());
-                    hasher.update(&bytes);
-                }
-                Err(_) => hasher.update(b"prepasses-error"),
-            }
-        }
-        let mut dependencies: Vec<&String> = dependency_crates.iter().collect();
-        dependencies.sort();
-        hasher.update(b"dependency-crates");
-        hasher.update((dependencies.len() as u64).to_le_bytes());
-        for name in dependencies {
-            hasher.update(name.as_bytes());
-            hasher.update([0]);
-        }
-        let fingerprint = {
-            let digest = hasher.finalize();
-            let mut hex = String::with_capacity(64);
-            for byte in digest {
-                hex.push_str(&format!("{byte:02x}"));
-            }
-            hex
-        };
+    pub(crate) fn build(crates: Vec<CratePrepass>, dependency_crates: HashSet<String>) -> Self {
         let mut table = MacroScopeTable {
             dependency_crates,
-            fingerprint,
             ..MacroScopeTable::default()
         };
         for entry in crates {
@@ -700,11 +655,6 @@ impl MacroScopeTable {
             }
         }
         table
-    }
-
-    /// Digest of the pre-pass inputs this table was built from.
-    pub(crate) fn fingerprint(&self) -> &str {
-        &self.fingerprint
     }
 
     /// The names the imports of one crate add, given what is known now.

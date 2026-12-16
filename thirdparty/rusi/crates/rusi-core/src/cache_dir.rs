@@ -139,14 +139,14 @@ pub(crate) fn temporary_path(dir: &std::path::Path, prefix: &str) -> std::path::
 }
 
 /// Removes the auxiliary caches that live beside `packages/`: metadata
-/// answers, file hash records and the hidden file-unit cache. `cache prune
+/// answers and file hash records. `cache prune
 /// --all` calls this after clearing package entries so one command empties
 /// the whole rusi cache directory. Symlinks and directories owned by another
 /// account are refused rather than followed.
 pub fn prune_auxiliary_caches(base: &std::path::Path) -> (u64, Vec<String>) {
     let mut removed = 0u64;
     let mut problems = Vec::new();
-    for name in ["metadata", "file-hashes", "file-units"] {
+    for name in ["metadata", "file-hashes"] {
         let dir = base.join(name);
         match std::fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
