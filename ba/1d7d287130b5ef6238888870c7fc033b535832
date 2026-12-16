@@ -1,0 +1,24 @@
+thirdparty/rusi/README.md
+  h_0926447d100ad2 684,756,758-765,775-777
+thirdparty/rusi/THREAT_MODEL.md
+  h_0926447d100ad2 108-110
+thirdparty/rusi/docs/INCREMENTAL_REUSE.md
+  h_0926447d100ad2 42-48
+thirdparty/rusi/fuzz/macro_expand.dict
+  h_0926447d100ad2 1-9
+thirdparty/rusi/scripts/corpus/crates_sweep.py
+  h_0926447d100ad2 22-23,27,32,49-56,69-74,94,106-107,143-145,157-158,161-165,167-172,175-194,197-207,232-239,243-276,287,290-292,295,300-310,462-463,469-470
+thirdparty/rusi/scripts/eval/incremental_reuse.py
+  h_0926447d100ad2 4-6,11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ba1d7d287130b5ef6238888870c7fc033b535832",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
