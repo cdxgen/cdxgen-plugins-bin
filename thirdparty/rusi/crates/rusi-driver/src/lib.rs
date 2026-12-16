@@ -897,7 +897,7 @@ const EMBEDDED_WRAPPER_WORKSPACE_MANIFEST: &str = concat!(
     "anyhow = \"1\"\n",
     "indexmap = { version = \"2\", features = [\"serde\"] }\n",
     "serde = { version = \"1\", features = [\"derive\"] }\n",
-    "serde_json = \"1\"\n",
+    "serde_json = { version = \"1\", features = [\"preserve_order\"] }\n",
     "sha2 = \"0.11\"\n\n",
     wrapper_profile_toml!(),
 );
