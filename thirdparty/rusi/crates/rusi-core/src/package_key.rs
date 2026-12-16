@@ -622,9 +622,21 @@ edition = "2021"
     fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
         let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
         let analysis_root = std::fs::canonicalize(root).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .expect("planning succeeds")
-            .plans;
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .expect("planning succeeds")
+        .plans;
         compute_keys(&metadata, &plans, rusi_version, KeyScope::All).keys
     }
 
@@ -772,9 +784,21 @@ resolver = "2"
         let ws = temp_workspace("version");
         let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
         let one = compute_keys(&metadata, &plans, "4.5.0", KeyScope::All).keys;
         let other = compute_keys(&metadata, &plans, "9.9.9", KeyScope::All).keys;
         for (id, key_a) in &one {
@@ -904,9 +928,21 @@ resolver = "2"
         let ws = temp_workspace("order");
         let metadata = load_metadata(&ws, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
-        let plans = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
+        let plans = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
 
         let first = compute_keys(&metadata, &plans, env!("CARGO_PKG_VERSION"), KeyScope::All).keys;
         let mut reversed = plans;
@@ -922,16 +958,39 @@ resolver = "2"
         unsafe {
             std::env::set_var("RUSI_THREADS", "1");
         }
-        let plans_single =
-            plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-                .unwrap()
-                .plans;
+        let plans_single = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
         unsafe {
             std::env::set_var("RUSI_THREADS", "17");
         }
-        let plans_many = plan_packages(&metadata, &analysis_root, false, true, None, false, false)
-            .unwrap()
-            .plans;
+        let plans_many = {
+            let pool = crate::module_tree::DiscoveryPool::spawn(1);
+            plan_packages(
+                &metadata,
+                &analysis_root,
+                false,
+                true,
+                None,
+                false,
+                false,
+                &pool,
+            )
+        }
+        .unwrap()
+        .plans;
         unsafe {
             std::env::remove_var("RUSI_THREADS");
         }

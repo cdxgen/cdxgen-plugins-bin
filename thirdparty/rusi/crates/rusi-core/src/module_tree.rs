@@ -650,6 +650,11 @@ enum PoolJob {
     Clear(std::sync::mpsc::Sender<()>),
 }
 
+enum WorkerJob {
+    Pool(PoolJob),
+    Task(crate::runtime::ErasedTask, TaskDone),
+}
+
 impl ParseJob {
     fn run(self, worker: usize, parsed_store: &mut HashMap<u64, ParsedEntry>) {
         let ParseJob {
@@ -837,8 +842,11 @@ impl ApiJob {
     }
 }
 
+type TaskDone = std::sync::mpsc::Sender<Result<(), Box<dyn std::any::Any + Send>>>;
+
 struct PoolState {
     parse_queue: VecDeque<PoolJob>,
+    task_queue: VecDeque<(crate::runtime::ErasedTask, TaskDone)>,
     worker_queues: Vec<VecDeque<PoolJob>>,
     owners: HashMap<u64, usize>,
     shutdown: bool,
@@ -856,6 +864,7 @@ impl DiscoveryPool {
         let state = std::sync::Arc::new((
             std::sync::Mutex::new(PoolState {
                 parse_queue: VecDeque::new(),
+                task_queue: VecDeque::new(),
                 worker_queues: (0..workers).map(|_| VecDeque::new()).collect(),
                 owners: HashMap::new(),
                 shutdown: false,
@@ -879,10 +888,13 @@ impl DiscoveryPool {
                             };
                             loop {
                                 if let Some(job) = guard.worker_queues[worker].pop_front() {
-                                    break Some(job);
+                                    break Some(WorkerJob::Pool(job));
                                 }
                                 if let Some(job) = guard.parse_queue.pop_front() {
-                                    break Some(job);
+                                    break Some(WorkerJob::Pool(job));
+                                }
+                                if let Some((task, done)) = guard.task_queue.pop_front() {
+                                    break Some(WorkerJob::Task(task, done));
                                 }
                                 if guard.shutdown {
                                     break None;
@@ -897,13 +909,21 @@ impl DiscoveryPool {
                             return;
                         };
                         match job {
-                            PoolJob::Parse(job) => job.run(worker, &mut parsed_store),
-                            PoolJob::Prepass(job) => job.run(&parsed_store),
-                            PoolJob::Analyze(job) => job.run(&parsed_store),
-                            PoolJob::Api(job) => job.run(&parsed_store),
-                            PoolJob::Clear(reply) => {
+                            WorkerJob::Pool(PoolJob::Parse(job)) => {
+                                job.run(worker, &mut parsed_store)
+                            }
+                            WorkerJob::Pool(PoolJob::Prepass(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Analyze(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Api(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Clear(reply)) => {
                                 parsed_store.clear();
                                 let _ = reply.send(());
+                            }
+                            WorkerJob::Task(task, done) => {
+                                let outcome = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| unsafe { task.execute() }),
+                                );
+                                let _ = done.send(outcome);
                             }
                         }
                     }
@@ -1259,6 +1279,29 @@ impl DiscoveryPool {
                 }
                 Ok((_, ApiOutcome::Panicked(panic))) => std::panic::resume_unwind(panic),
                 Err(_) => {}
+            }
+        }
+    }
+
+    /// Runs a batch of pool tasks on the run's workers and waits for all of
+    /// them, re-raising a worker panic. Tasks are claimed from one queue, so
+    /// fast workers take more items than slow ones.
+    pub(crate) fn run_tasks(&self, tasks: Vec<crate::runtime::ErasedTask>) {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let count = tasks.len();
+        let (lock, condvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            for task in tasks {
+                guard.task_queue.push_back((task, done_tx.clone()));
+            }
+            condvar.notify_all();
+        }
+        drop(done_tx);
+        for _ in 0..count {
+            match done_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Err(_) => break,
             }
         }
     }

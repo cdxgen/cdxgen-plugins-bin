@@ -180,7 +180,7 @@ impl CandidateCaps<'_> {
 /// emitted edges name, which is how it finds the next functions to lower.
 pub(crate) struct CallGraphBuilder<'a> {
     pub(crate) functions: &'a [FunctionRecord],
-    pub(crate) tables: CallResolutionTables<'a>,
+    pub(crate) tables: std::sync::Arc<CallResolutionTables<'a>>,
     pub(crate) trait_index: &'a TraitImplIndex,
     pub(crate) field_types: &'a HashMap<String, String>,
     pub(crate) field_element_types: &'a HashMap<String, String>,
@@ -228,9 +228,33 @@ impl<'a> CallGraphBuilder<'a> {
         type_scopes: &'a HashMap<String, TypeScope>,
         caps: CandidateCaps<'a>,
     ) -> Self {
+        let tables = std::sync::Arc::new(CallResolutionTables::build(functions, trait_index));
+        Self::from_tables(
+            functions,
+            trait_index,
+            field_types,
+            field_element_types,
+            local_types,
+            type_scopes,
+            caps,
+            tables,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_tables(
+        functions: &'a [FunctionRecord],
+        trait_index: &'a TraitImplIndex,
+        field_types: &'a HashMap<String, String>,
+        field_element_types: &'a HashMap<String, String>,
+        local_types: &'a HashSet<String>,
+        type_scopes: &'a HashMap<String, TypeScope>,
+        caps: CandidateCaps<'a>,
+        tables: std::sync::Arc<CallResolutionTables<'a>>,
+    ) -> Self {
         Self {
             functions,
-            tables: CallResolutionTables::build(functions, trait_index),
+            tables,
             trait_index,
             field_types,
             field_element_types,
@@ -533,6 +557,127 @@ impl<'a> CallGraphBuilder<'a> {
         }
     }
 
+    /// Resolves the given functions on the run worker pool, one function per
+    /// work item, sharing the index tables. The partial results merge in input
+    /// order so the finished graph is the same as resolving them in a loop.
+    pub(crate) fn add_functions_parallel(
+        &mut self,
+        records: &[&FunctionRecord],
+        collect_targets: bool,
+    ) -> Vec<usize> {
+        if records.is_empty() {
+            return Vec::new();
+        }
+        let tables = std::sync::Arc::clone(&self.tables);
+        let functions = self.functions;
+        let trait_index = self.trait_index;
+        let field_types = self.field_types;
+        let field_element_types = self.field_element_types;
+        let local_types = self.local_types;
+        let type_scopes = self.type_scopes;
+        let caps = CandidateCaps {
+            workspace: self.caps.workspace,
+            dependency: self.caps.dependency,
+            workspace_packages: self.caps.workspace_packages,
+        };
+        // The per-function receiver bindings are cached by declaration id in
+        // input order, so two records that share an id read the bindings the
+        // first one produced. Compute them here in order, then resolve each
+        // function on the pool with its precomputed bindings.
+        let return_types = &tables.return_types;
+        let mut prepared = Vec::with_capacity(records.len());
+        for record in records {
+            let id = record.declaration.id.clone();
+            let bindings = self
+                .type_bindings_cache
+                .entry(id.clone())
+                .or_insert_with(|| {
+                    infer_type_bindings(record, field_types, field_element_types, return_types)
+                })
+                .clone();
+            let element = self
+                .element_bindings_cache
+                .entry(id.clone())
+                .or_insert_with(|| infer_element_bindings(record))
+                .clone();
+            let dyn_names = self
+                .dyn_bindings_cache
+                .entry(id.clone())
+                .or_insert_with(|| trait_object_binding_names(record))
+                .clone();
+            let dyn_types = self
+                .dyn_type_texts_cache
+                .entry(id.clone())
+                .or_insert_with(|| trait_object_binding_types(record))
+                .clone();
+            prepared.push((*record, (bindings, element, dyn_names, dyn_types)));
+        }
+        let partials = parallel_map_collect(&prepared, |(record, precomputed)| {
+            let mut builder = CallGraphBuilder::from_tables(
+                functions,
+                trait_index,
+                field_types,
+                field_element_types,
+                local_types,
+                type_scopes,
+                CandidateCaps {
+                    workspace: caps.workspace,
+                    dependency: caps.dependency,
+                    workspace_packages: caps.workspace_packages,
+                },
+                std::sync::Arc::clone(&tables),
+            );
+            let id = record.declaration.id.clone();
+            builder
+                .type_bindings_cache
+                .insert(id.clone(), precomputed.0.clone());
+            builder
+                .element_bindings_cache
+                .insert(id.clone(), precomputed.1.clone());
+            builder
+                .dyn_bindings_cache
+                .insert(id.clone(), precomputed.2.clone());
+            builder
+                .dyn_type_texts_cache
+                .insert(id, precomputed.3.clone());
+            let mut targets = Vec::new();
+            builder.add_function(
+                record,
+                if collect_targets {
+                    Some(&mut targets)
+                } else {
+                    None
+                },
+            );
+            FunctionPartial {
+                nodes: builder.nodes,
+                edges: builder.edges,
+                diagnostics: builder.diagnostics,
+                truncated_sites: builder.truncated_sites,
+                truncated_candidates: builder.truncated_candidates,
+                dependency_truncated_sites: builder.dependency_truncated_sites,
+                dependency_truncated_candidates: builder.dependency_truncated_candidates,
+                targets,
+            }
+        });
+        let mut all_targets = Vec::new();
+        for partial in partials {
+            for node in partial.nodes {
+                if self.seen_nodes.insert(node.id.clone()) {
+                    self.nodes.push(node);
+                }
+            }
+            self.edges.extend(partial.edges);
+            self.diagnostics.extend(partial.diagnostics);
+            self.truncated_sites += partial.truncated_sites;
+            self.truncated_candidates += partial.truncated_candidates;
+            self.dependency_truncated_sites += partial.dependency_truncated_sites;
+            self.dependency_truncated_candidates += partial.dependency_truncated_candidates;
+            all_targets.extend(partial.targets);
+        }
+        all_targets
+    }
+
     /// Adds a node for every record and returns the finished graph.
     pub(crate) fn finish(mut self) -> CallGraph {
         for function in self.functions {
@@ -598,6 +743,17 @@ impl<'a> CallGraphBuilder<'a> {
     }
 }
 
+struct FunctionPartial {
+    nodes: Vec<CallGraphNode>,
+    edges: Vec<CallGraphEdge>,
+    diagnostics: Vec<Diagnostic>,
+    truncated_sites: usize,
+    truncated_candidates: usize,
+    dependency_truncated_sites: usize,
+    dependency_truncated_candidates: usize,
+    targets: Vec<usize>,
+}
+
 pub(crate) fn build_call_graph(
     functions: &[FunctionRecord],
     trait_index: &TraitImplIndex,
@@ -620,9 +776,8 @@ pub(crate) fn build_call_graph(
             workspace_packages: None,
         },
     );
-    for function in functions {
-        builder.add_function(function, None);
-    }
+    let records: Vec<&FunctionRecord> = functions.iter().collect();
+    builder.add_functions_parallel(&records, false);
     builder.finish()
 }
 

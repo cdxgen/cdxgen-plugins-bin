@@ -112,9 +112,6 @@ pub(crate) struct PlanningOutcome {
     /// The analyzed files of every package a cache hit substituted, by
     /// package id.
     pub(crate) loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>>,
-    /// The discovery pool whose workers retain the syntax trees discovery
-    /// parsed, for the analysis and endpoint-fact passes.
-    pub(crate) pool: module_tree::DiscoveryPool,
 }
 
 /// Resolves cfg options and the module tree for every package to analyze.
@@ -130,6 +127,7 @@ pub(crate) struct PlanningOutcome {
 /// from an enumeration of the package's files that does not need the module
 /// tree walk, and a hit substitutes the stored values for the walk; only
 /// missed packages walk. Workspace members always walk.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_packages(
     metadata: &Metadata,
     analysis_root: &Path,
@@ -138,6 +136,7 @@ pub(crate) fn plan_packages(
     cache: Option<&mut PackageCacheRun>,
     want_keys: bool,
     debug: bool,
+    pool: &module_tree::DiscoveryPool,
 ) -> Result<PlanningOutcome> {
     let mut host_cfg = CfgOptions::from_host();
     host_cfg.insert_rustflags_cfgs(metadata.workspace_root.as_std_path());
@@ -321,7 +320,6 @@ pub(crate) fn plan_packages(
     // The per-file work runs on one shared pool so the walk of a package with
     // a single huge crate does not serialize the phase behind it. A package
     // the cache substituted has its tree already and walks not at all.
-    let pool = module_tree::DiscoveryPool::spawn(analysis_worker_count());
     let to_walk: Vec<usize> = plans
         .iter()
         .enumerate()
@@ -329,29 +327,32 @@ pub(crate) fn plan_packages(
         .map(|(index, _)| index)
         .collect();
     let planned = stats::time_phase("module_tree_macro_prepass", || {
-        parallel_map_collect(&to_walk, |&index| {
-            let plan = &plans[index];
-            let (package, workspace_member) = packages[index];
-            // A dependency contributes only its library; test targets of a
-            // dependency are never built here either.
-            let roots = module_tree::crate_roots(
-                package,
-                include_tests && workspace_member,
-                !workspace_member,
-            );
-            module_tree::discover_with_pool(
-                &plan.package_ctx,
-                &roots,
-                &plan.evaluator,
-                include_tests,
-                analysis_root,
-                edition_2021
-                    .get(package.name.as_str())
-                    .copied()
-                    .unwrap_or(true),
-                &pool,
-            )
-        })
+        to_walk
+            .iter()
+            .map(|&index| {
+                let plan = &plans[index];
+                let (package, workspace_member) = packages[index];
+                // A dependency contributes only its library; test targets of a
+                // dependency are never built here either.
+                let roots = module_tree::crate_roots(
+                    package,
+                    include_tests && workspace_member,
+                    !workspace_member,
+                );
+                module_tree::discover_with_pool(
+                    &plan.package_ctx,
+                    &roots,
+                    &plan.evaluator,
+                    include_tests,
+                    analysis_root,
+                    edition_2021
+                        .get(package.name.as_str())
+                        .copied()
+                        .unwrap_or(true),
+                    pool,
+                )
+            })
+            .collect::<Vec<_>>()
     });
     let walked = planned.into_iter().collect::<Result<Vec<_>>>()?;
     for (index, module_tree) in to_walk.into_iter().zip(walked) {
@@ -366,7 +367,6 @@ pub(crate) fn plan_packages(
         plans,
         keys,
         loaded,
-        pool,
     })
 }
 
@@ -544,19 +544,27 @@ pub(crate) fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> ResolvedIm
             .extend(analyzed.use_records.iter().cloned());
     }
 
+    let crates: Vec<(String, Vec<Declaration>, Vec<UseRecord>)> = declarations_by_package
+        .into_iter()
+        .map(|(package_path, declarations)| {
+            let records = use_records_by_package
+                .remove(&package_path)
+                .unwrap_or_default();
+            (package_path, declarations, records)
+        })
+        .collect();
+    let built = parallel_map_collect(&crates, |(package_path, declarations, records)| {
+        let items = ItemTable::from_declarations(declarations);
+        let resolution = ImportResolution::build(package_path, &items, records);
+        (package_path.clone(), resolution)
+    });
     let mut resolutions: HashMap<String, ImportResolution> = HashMap::new();
     let mut unexpanded_globs = BTreeSet::new();
-    for (package_path, declarations) in &declarations_by_package {
-        let items = ItemTable::from_declarations(declarations);
-        let records = use_records_by_package
-            .get(package_path)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let resolution = ImportResolution::build(package_path, &items, records);
+    for (package_path, resolution) in built {
         for glob in resolution.unexpanded_globs() {
             unexpanded_globs.insert(glob.to_string());
         }
-        resolutions.insert(package_path.clone(), resolution);
+        resolutions.insert(package_path, resolution);
     }
 
     for analyzed in analyzed_files.iter_mut() {

@@ -317,6 +317,8 @@ fn analyze_on_this_thread(
 ) -> Result<Report> {
     let analysis_root = fs::canonicalize(&options.dir)
         .with_context(|| format!("failed to resolve {}", options.dir.display()))?;
+    let pool = module_tree::DiscoveryPool::spawn(analysis_worker_count());
+    let _pool_guard = set_current_pool(&pool);
     debug_log(
         options.debug,
         format_args!("pass=metadata root={}", analysis_root.display()),
@@ -434,7 +436,6 @@ fn analyze_on_this_thread(
         plans: mut package_plans,
         keys,
         mut loaded,
-        pool,
     } = plan_packages(
         &metadata,
         &analysis_root,
@@ -443,6 +444,7 @@ fn analyze_on_this_thread(
         cache_run.as_mut(),
         want_keys,
         options.debug,
+        &pool,
     )?;
     if debug_roundtrip {
         roundtrip_module_trees(&mut package_plans, options.debug)?;

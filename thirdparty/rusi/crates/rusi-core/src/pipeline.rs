@@ -416,15 +416,43 @@ pub(crate) fn analyze_files_in_path_order(
         .collect();
     let repair_decisions = &decisions;
     let repaired = stats::time_phase("expansion_repair", || {
-        parallel_map_collect(&repair_targets, |&index| {
+        let mut repaired = Vec::with_capacity(repair_targets.len());
+        let mut requests = Vec::new();
+        let mut local = Vec::new();
+        for &index in &repair_targets {
             let (path, task) = &tasks[index];
             let closed = match task.expansion_scope {
                 macro_expand::ExpansionScope::Workspace => &repair_decisions.workspace_closed,
                 macro_expand::ExpansionScope::Dependency { .. } => &repair_decisions.dep_closed,
             };
             let table = repair_decisions.repair_tables.get(path).unwrap_or(closed);
-            (index, analyze(path, task, table, false))
-        })
+            match task.parse_id {
+                Some(parse_id) => requests.push((
+                    index,
+                    parse_id,
+                    (*task).clone(),
+                    std::sync::Arc::clone(table),
+                )),
+                None => local.push((index, path.clone(), task, table)),
+            }
+        }
+        for (index, result) in pool.analyze_batch(requests, analysis_root) {
+            let (path, task) = &tasks[index];
+            let result = result.map_err(|message| {
+                Box::new(Diagnostic {
+                    kind: "parse".to_string(),
+                    message,
+                    package_path: Some(task.package_ctx.crate_name.clone()),
+                    file_path: Some(path.clone()),
+                    position: None,
+                })
+            });
+            repaired.push((index, result));
+        }
+        for (index, path, task, table) in local {
+            repaired.push((index, analyze(&path, task, table, false)));
+        }
+        repaired
     });
     for (index, result) in repaired {
         slots[index] = Some((result, true));

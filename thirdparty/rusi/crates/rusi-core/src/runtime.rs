@@ -80,7 +80,79 @@ pub(crate) fn capture_command_output(binary: &str, args: &[&str]) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-pub(crate) fn parallel_map_collect<T, U, F>(items: &[T], func: F) -> Vec<U>
+/// A job submitted to the run's worker pool. The job borrows caller data
+/// that outlives the pool's completion wait; the caller guarantees every job
+/// has finished before those borrows end.
+pub(crate) struct ErasedTask {
+    data: *mut (),
+    run: unsafe fn(*mut ()),
+}
+
+unsafe impl Send for ErasedTask {}
+
+impl ErasedTask {
+    pub(crate) fn new<F: FnOnce() + Send>(func: F) -> Self {
+        unsafe fn run_boxed<F: FnOnce()>(data: *mut ()) {
+            let func = unsafe { Box::from_raw(data as *mut F) };
+            func();
+        }
+        Self {
+            data: Box::into_raw(Box::new(func)) as *mut (),
+            run: run_boxed::<F>,
+        }
+    }
+
+    pub(crate) unsafe fn execute(self) {
+        let run = self.run;
+        let data = self.data;
+        unsafe { run(data) };
+        // The raw pointer was consumed by `run`, which rebuilt and dropped
+        // the box; nothing remains to release here.
+    }
+}
+
+thread_local! {
+    static CURRENT_POOL: std::cell::Cell<*const crate::module_tree::DiscoveryPool> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Installs a pool as the one parallel stages of the current run use, and
+/// restores the previous pool when the guard drops.
+pub(crate) struct CurrentPoolGuard {
+    previous: *const crate::module_tree::DiscoveryPool,
+}
+
+pub(crate) fn set_current_pool(pool: &crate::module_tree::DiscoveryPool) -> CurrentPoolGuard {
+    let pointer = pool as *const crate::module_tree::DiscoveryPool;
+    let previous = CURRENT_POOL.with(|cell| {
+        let previous = cell.get();
+        cell.set(pointer);
+        previous
+    });
+    CurrentPoolGuard { previous }
+}
+
+impl Drop for CurrentPoolGuard {
+    fn drop(&mut self) {
+        CURRENT_POOL.with(|cell| cell.set(self.previous));
+    }
+}
+
+fn current_pool() -> Option<&'static crate::module_tree::DiscoveryPool> {
+    let pointer = CURRENT_POOL.with(|cell| cell.get());
+    if pointer.is_null() {
+        None
+    } else {
+        // The pointer names the pool installed by `set_current_pool`, whose
+        // guard lives for the whole analysis on this thread and joins all
+        // workers before dropping.
+        Some(unsafe { &*pointer })
+    }
+}
+
+/// The thread-scoped fallback used when no run worker pool is installed, and
+/// by callers whose jobs may call back into the run pool.
+pub(crate) fn parallel_map_collect_local<T, U, F>(items: &[T], func: F) -> Vec<U>
 where
     T: Sync,
     U: Send,
@@ -90,7 +162,6 @@ where
     if workers <= 1 || items.len() <= 1 {
         return items.iter().map(&func).collect();
     }
-
     let chunk_size = items.len().div_ceil(workers);
     let mut flattened = Vec::with_capacity(items.len());
     let stack_size = analysis_stack_size();
@@ -113,6 +184,50 @@ where
         }
     });
     flattened
+}
+
+pub(crate) fn parallel_map_collect<T, U, F>(items: &[T], func: F) -> Vec<U>
+where
+    T: Sync,
+    U: Send,
+    F: Fn(&T) -> U + Sync,
+{
+    let workers = analysis_worker_count().min(items.len().max(1));
+    if workers <= 1 || items.len() <= 1 {
+        return items.iter().map(&func).collect();
+    }
+    if let Some(pool) = current_pool() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = std::sync::Arc::new(AtomicUsize::new(0));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut tasks = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = std::sync::Arc::clone(&next);
+            let func_ref = &func;
+            tasks.push(ErasedTask::new(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = func_ref(item);
+                    if sender.send((index, result)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(sender);
+        pool.run_tasks(tasks);
+        let mut slots: Vec<Option<U>> = (0..items.len()).map(|_| None).collect();
+        for (index, result) in receiver {
+            slots[index] = Some(result);
+        }
+        return slots.into_iter().flatten().collect();
+    }
+
+    parallel_map_collect_local(items, func)
 }
 
 /// Maps `func` over a prefix of `items` on the analysis workers.
@@ -149,6 +264,39 @@ where
             slots[index] = Some(result);
         }
     };
+    if let Some(pool) = current_pool() {
+        if workers <= 1 {
+            place(claim_and_run());
+            return slots;
+        }
+        let next = std::sync::Arc::new(AtomicUsize::new(0));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut tasks = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = std::sync::Arc::clone(&next);
+            let func_ref = &func;
+            let stop_ref = &stop;
+            tasks.push(ErasedTask::new(move || {
+                while !stop_ref() {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = func_ref(item);
+                    if sender.send((index, result)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(sender);
+        pool.run_tasks(tasks);
+        for (index, result) in receiver {
+            slots[index] = Some(result);
+        }
+        return slots;
+    }
     if workers <= 1 {
         place(claim_and_run());
         return slots;

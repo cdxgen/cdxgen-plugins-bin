@@ -190,9 +190,9 @@ pub(crate) fn run(
             let mut global_reads: BTreeSet<String> = BTreeSet::new();
             for record in &records {
                 collect_global_reads(record, &mut global_reads);
-                if let Some(builder) = builder.as_mut() {
-                    builder.add_function(record, Some(&mut targets));
-                }
+            }
+            if let Some(builder) = builder.as_mut() {
+                targets.extend(builder.add_functions_parallel(&records, true));
             }
             data_flow_targets(
                 &records,
