@@ -105,7 +105,9 @@ file's size and modification time match; path dependencies always hash their
 files in full, and `RUSI_FULL_FILE_HASH=1` forces full hashing. A forged
 record can make a key reuse a stored package for changed files on a source
 whose tree the attacker can already write; `--no-cache` and `RUSI_NO_CACHE`
-turn the whole cache off.
+turn the whole cache off. The hidden file-unit cache is also off under those
+switches. `rusi cache prune --all` removes the package entries and these
+auxiliary caches, refusing symlinks and directories owned by another account.
 
 ### Compiler payload cache and the embedded build directory
 

@@ -39,7 +39,10 @@ cost is dependency body lowering, call graph construction and report writing.
 
 Do not extend this reuse to import resolution, the call graph and the concrete
 pass, and do not enable the per-file unit cache by default. The measurement
-script is kept as `scripts/eval/incremental_reuse.py`, and the per-file unit
-implementation stays behind the hidden `RUSI_INCREMENTAL_FILE_CACHE=1`
-option for further experiments. A later incremental design should target the
-body stage and the call graph, which dominate the measured time.
+script is kept as `scripts/eval/incremental_reuse.py`; set
+`RUSI_EVAL_SCRATCH` for its output directory and `RUSI_INCREMENTAL_PROJECTS`
+to a directory containing the `axum` and `mini-redis` checkouts. The per-file
+unit implementation stays behind the hidden
+`RUSI_INCREMENTAL_FILE_CACHE=1` option for further experiments. A later
+incremental design should target the body stage and the call graph, which
+dominate the measured time.

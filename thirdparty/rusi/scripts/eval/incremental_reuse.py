@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
-SCRATCH=Path('/private/var/folders/sj/g0xj1gyn05qcvc6r3j3syg6h0000gn/T/opencode')
+REPO_ROOT=Path(__file__).resolve().parents[4]
+SCRATCH=Path(os.environ.get('RUSI_EVAL_SCRATCH', REPO_ROOT / '.eval-scratch'))
+PROJECTS_ROOT=Path(os.environ.get('RUSI_INCREMENTAL_PROJECTS', SCRATCH / 'rusi-scratch' / 'corpus-cache'))
 bin=Path(sys.argv[1]); label=sys.argv[2]
 extra_env={}
 if len(sys.argv)>3 and sys.argv[3]:
     k,v=sys.argv[3].split('=',1); extra_env[k]=v
-projects={'axum':SCRATCH/'rusi-scratch/corpus-cache/axum','mini-redis':SCRATCH/'rusi-scratch/corpus-cache/mini-redis'}
+projects={'axum':PROJECTS_ROOT/'axum','mini-redis':PROJECTS_ROOT/'mini-redis'}
 def find_edit(project_dir):
     # find first file under axum/src or src with pub fn and a simple signature
     cands=sorted(project_dir.rglob('*.rs'))

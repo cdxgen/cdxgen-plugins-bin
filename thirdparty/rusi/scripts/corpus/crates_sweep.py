@@ -14,20 +14,22 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import gzip
 import hashlib
 import json
 import os
 import platform
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import tomllib
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = REPO_ROOT / "scripts" / "corpus" / "crates-io-top.toml"
@@ -44,6 +46,14 @@ def cache_dir(explicit: str | None) -> Path:
     base = os.environ.get("RUSI_CACHE_DIR")
     if base:
         return Path(base).expanduser().resolve() / "crates-sweep"
+    if sys.platform == "win32":
+        home = os.environ.get("LOCALAPPDATA")
+        if home:
+            return Path(home) / "rusi" / "crates-sweep"
+    else:
+        xdg = os.environ.get("XDG_CACHE_HOME")
+        if xdg:
+            return Path(xdg).expanduser().resolve() / "rusi" / "crates-sweep"
     return Path.home() / ".cache" / "rusi" / "crates-sweep"
 
 
@@ -56,7 +66,12 @@ def request_json(url: str) -> dict:
 def download_crate(name: str, version: str, dest: Path) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        return hashlib.sha256(dest.read_bytes()).hexdigest()
+        try:
+            with tarfile.open(dest, "r:gz") as tar:
+                tar.getmembers()
+            return hashlib.sha256(dest.read_bytes()).hexdigest()
+        except (OSError, tarfile.TarError):
+            dest.unlink(missing_ok=True)
     url = f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(4):
@@ -76,6 +91,7 @@ def download_crate(name: str, version: str, dest: Path) -> str:
 
 def fetch_manifest(path: Path, count: int, cache: Path) -> None:
     entries = []
+    seen = set()
     page = 1
     while len(entries) < count:
         payload = request_json(
@@ -87,7 +103,8 @@ def fetch_manifest(path: Path, count: int, cache: Path) -> None:
         for crate in crates:
             name = crate.get("id") or crate.get("name")
             version = crate.get("max_stable_version") or crate.get("max_version")
-            if name and version:
+            if name and version and (name, version) not in seen:
+                seen.add((name, version))
                 entries.append((name, version, crate.get("downloads", 0)))
             if len(entries) >= count:
                 break
@@ -123,7 +140,9 @@ def fetch_manifest(path: Path, count: int, cache: Path) -> None:
                 "",
             ]
         )
-    path.write_text("\n".join(lines))
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text("\n".join(lines))
+    temp.replace(path)
 
 
 def load_manifest(path: Path) -> list[dict]:
@@ -135,31 +154,59 @@ def ensure_extracted(cache: Path, item: dict) -> Path:
     name = item["name"]
     version = item["version"]
     archive = cache / "crates" / f"{name}-{version}.crate"
+    if not archive.exists():
+        download_crate(name, version, archive)
     actual = hashlib.sha256(archive.read_bytes()).hexdigest()
     if actual != item["sha256"]:
-        raise RuntimeError(f"digest mismatch for {name}-{version}")
+        archive.unlink(missing_ok=True)
+        download_crate(name, version, archive)
+        actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if actual != item["sha256"]:
+            raise RuntimeError(f"digest mismatch for {name}-{version}")
     target = cache / "unpacked" / f"{name}-{version}"
-    if not target.exists():
-        temp = cache / "unpacked" / f".tmp-{name}-{version}-{os.getpid()}"
-        if temp.exists():
-            import shutil
-
-            shutil.rmtree(temp)
-        temp.mkdir(parents=True)
+    if target.exists():
+        return target
+    unpacked_root = cache / "unpacked"
+    unpacked_root.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(prefix=f".tmp-{name}-{version}-", dir=unpacked_root))
+    try:
         with tarfile.open(archive, "r:gz") as tar:
             for member in tar.getmembers():
-                member.name = member.name.lstrip("./")
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
-                    continue
-                tar.extract(member, temp, filter="data")
+                member_name = member.name
+                while member_name.startswith("./"):
+                    member_name = member_name[2:]
+                if (
+                    not member_name
+                    or member_name.startswith("/")
+                    or "\\" in member_name
+                    or re.match(r"^[A-Za-z]:", member_name)
+                    or member.issym()
+                    or member.islnk()
+                ):
+                    raise RuntimeError(f"unsafe tar member {member.name!r} in {name}-{version}")
+                posix = PurePosixPath(member_name)
+                if posix.is_absolute() or ".." in posix.parts:
+                    raise RuntimeError(f"unsafe tar member {member.name!r} in {name}-{version}")
+                member.name = member_name
+                try:
+                    tar.extract(member, temp, filter="data")
+                except TypeError:
+                    tar.extract(member, temp)
         children = [child for child in temp.iterdir() if child.is_dir()]
         source = children[0] if len(children) == 1 else temp
-        source.rename(target)
+        try:
+            if source == temp:
+                if target.exists():
+                    return target
+                temp.rename(target)
+            else:
+                source.rename(target)
+        except FileExistsError:
+            pass
+        return target
+    finally:
         if temp.exists():
-            import shutil
-
             shutil.rmtree(temp, ignore_errors=True)
-    return target
 
 
 def count_lines(root: Path) -> tuple[int, int]:
@@ -182,13 +229,49 @@ def count_lines(root: Path) -> tuple[int, int]:
 def parse_peak_rss(stderr: str) -> int | None:
     for line in stderr.splitlines():
         low = line.lower()
-        if "maximum resident set size" in low:
-            try:
-                value = int(low.split("=", 1)[1].strip()) if "=" in low else int(low.split()[0])
-                return value // 1024 if platform.system() == "Darwin" else value
-            except (ValueError, IndexError):
-                continue
+        match = re.search(r"maximum resident set size(?:\s*\(kbytes\))?[:\s=]+(\d+)", low)
+        if match is None:
+            match = re.search(r"(\d+)\s+maximum resident set size", low)
+        if match is None:
+            match = re.search(r"peak memory footprint[:\s=]+(\d+)", low)
+        if match is not None:
+            value = int(match.group(1))
+            return value // 1024 if platform.system() == "Darwin" else value
     return None
+
+
+def run_with_timeout(command: list[str], timeout: int) -> tuple[int, str, bool]:
+    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        start_new_session=os.name != "nt",
+        creationflags=creationflags,
+    )
+    try:
+        _, stderr = process.communicate(timeout=timeout)
+        return process.returncode, stderr, False
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+            )
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            _, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            _, stderr = process.communicate()
+        return -1, stderr or "", True
 
 
 def analyze_mode(rusi: Path, target: Path, mode: str, timeout: int) -> dict:
@@ -197,43 +280,34 @@ def analyze_mode(rusi: Path, target: Path, mode: str, timeout: int) -> dict:
         "analyze",
         "--dir",
         str(target),
-        "--out",
-        "/dev/null",
         "--no-cache",
         *MODES[mode],
     ]
     time_bin = "/usr/bin/time"
-    if Path(time_bin).exists():
+    if sys.platform != "win32" and Path(time_bin).exists():
         command = [time_bin, "-l" if platform.system() == "Darwin" else "-v", *command]
     started = time.perf_counter()
-    try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            errors="replace",
-        )
-        elapsed = time.perf_counter() - started
-        status = "ok"
-        panic = "panicked at" in result.stderr or result.returncode == 101
-        if result.returncode != 0:
-            status = "panic" if panic else "error"
-        return {
-            "status": status,
-            "seconds": round(elapsed, 3),
-            "returncode": result.returncode,
-            "peak_rss_kb": parse_peak_rss(result.stderr),
-            "stderr": result.stderr[-2000:] if status != "ok" else "",
-        }
-    except subprocess.TimeoutExpired:
+    returncode, stderr, timed_out = run_with_timeout(command, timeout)
+    elapsed = time.perf_counter() - started
+    if timed_out:
         return {
             "status": "timeout",
-            "seconds": round(time.perf_counter() - started, 3),
+            "seconds": round(elapsed, 3),
             "returncode": None,
             "peak_rss_kb": None,
             "stderr": "",
         }
+    status = "ok"
+    panic = "panicked at" in stderr or returncode == 101
+    if returncode != 0:
+        status = "panic" if panic else "error"
+    return {
+        "status": status,
+        "seconds": round(elapsed, 3),
+        "returncode": returncode,
+        "peak_rss_kb": parse_peak_rss(stderr),
+        "stderr": stderr[-2000:] if status != "ok" else "",
+    }
 
 
 def sweep(args) -> int:
@@ -385,12 +459,15 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--fetch-manifest", action="store_true")
     parser.add_argument("--cache-dir", default=None)
-    parser.add_argument("--rusi-bin", default=str(REPO_ROOT / "target" / "release" / "rusi"))
+    default_bin = "rusi.exe" if sys.platform == "win32" else "rusi"
+    parser.add_argument("--rusi-bin", default=str(REPO_ROOT / "target" / "release" / default_bin))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--out", default=None)
     parser.add_argument("--markdown", default=None)
     args = parser.parse_args()
+    if args.count < 1 or args.limit < 0 or args.workers < 1 or args.timeout < 1:
+        parser.error("--count, --workers and --timeout must be positive and --limit non-negative")
     return sweep(args)
 
 
