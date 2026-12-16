@@ -212,6 +212,7 @@ mod dataflow;
 mod discovery;
 mod evidence;
 mod fast_hash;
+mod file_unit_cache;
 mod imports;
 mod ir;
 mod lowering;
@@ -600,6 +601,10 @@ fn analyze_on_this_thread(
             });
         }
     }
+    let file_content_hashes: Vec<Option<String>> = kept_texts
+        .iter()
+        .map(|text| text.as_deref().map(file_unit_cache::content_hash))
+        .collect();
     let file_texts = FileTexts::new(kept_texts);
 
     debug_log(
@@ -652,6 +657,43 @@ fn analyze_on_this_thread(
             );
         }
     }
+    let unit_cache = if file_unit_cache::enabled() {
+        Some(file_unit_cache::FileUnitCache::open())
+    } else {
+        None
+    };
+    let mut unit_keys: HashMap<String, String> = HashMap::with_hasher(Default::default());
+    if let Some(cache) = unit_cache.as_ref() {
+        for task in &analysis_tasks {
+            if !task.package_ctx.workspace_member {
+                continue;
+            }
+            let Some(Some(content_hash)) = file_content_hashes.get(task.source_slot) else {
+                continue;
+            };
+            let report_path = relative_display_path(&analysis_root, &task.path);
+            let cfg_facts = format!("{:?}", task.evaluator.cfg_facts());
+            let scope = match task.expansion_scope {
+                macro_expand::ExpansionScope::Workspace => "workspace".to_string(),
+                macro_expand::ExpansionScope::Dependency { package_slot } => {
+                    format!("dependency-{package_slot}")
+                }
+            };
+            let key = cache.key(
+                &report_path,
+                content_hash,
+                &cfg_facts,
+                macro_table.fingerprint(),
+                task.collect_bodies,
+                task.record_id_components,
+                &scope,
+            );
+            unit_keys.insert(report_path.clone(), key.clone());
+            if let Some(file) = cache.get(&key) {
+                precomputed.insert(report_path, file);
+            }
+        }
+    }
     let (mut analyzed_files, expansion_decisions) = stats::time_phase("parse", || {
         analyze_files_in_path_order(
             &analysis_tasks,
@@ -666,6 +708,30 @@ fn analyze_on_this_thread(
     });
     if debug_roundtrip {
         roundtrip_analyzed_files(&mut analyzed_files, &workspace_packages, options.debug)?;
+    }
+    if let Some(cache) = unit_cache.as_ref() {
+        for analyzed in &analyzed_files {
+            let Some(key) = unit_keys.get(&analyzed.file.path) else {
+                continue;
+            };
+            let path = analyzed.file.path.as_str();
+            let cut = expansion_decisions
+                .workspace_cut
+                .as_ref()
+                .is_some_and(|cut| path >= cut.path.as_str())
+                || expansion_decisions
+                    .guard_cut
+                    .as_ref()
+                    .is_some_and(|cut| path >= cut.path.as_str())
+                || expansion_decisions
+                    .package_cuts
+                    .iter()
+                    .flatten()
+                    .any(|cut| path >= cut.path.as_str());
+            if !cut {
+                cache.put(key, analyzed);
+            }
+        }
     }
     // Store what the run produced, one entry per missed dependency package,
     // before anything rewrites the values: import resolution is the first

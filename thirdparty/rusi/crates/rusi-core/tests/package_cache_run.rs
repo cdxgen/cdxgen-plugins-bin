@@ -641,3 +641,57 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn incremental_file_unit_cache_edit_matches_cold_run() {
+    let _guard = guard();
+    let root = temp_dir("incremental-units");
+    let app = root.join("app");
+    let src = app.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"inc-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "mod helper;\npub fn run(x: String) -> String { helper::pass(x) }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("helper.rs"),
+        "pub fn pass(value: String) -> String { let _ = 1usize; value }\n",
+    )
+    .unwrap();
+    let cache = root.join("cache");
+    unsafe {
+        std::env::set_var("RUSI_CACHE_DIR", &cache);
+        std::env::set_var("RUSI_INCREMENTAL_FILE_CACHE", "1");
+    }
+    let options = || AnalyzeOptionsInput {
+        dir: app.clone(),
+        ..AnalyzeOptionsInput::default()
+    };
+    let _ = analyze(options()).expect("first run succeeds");
+    fs::write(
+        src.join("helper.rs"),
+        "pub fn pass(value: String) -> String { let _ = 2usize; value }\n",
+    )
+    .unwrap();
+    let warm = analyze(options()).expect("warm run succeeds");
+    unsafe {
+        std::env::remove_var("RUSI_INCREMENTAL_FILE_CACHE");
+        std::env::set_var("RUSI_CACHE_DIR", root.join("cold-cache"));
+    }
+    let cold = analyze(options()).expect("cold run succeeds");
+    unsafe {
+        std::env::remove_var("RUSI_CACHE_DIR");
+    }
+    assert_eq!(
+        serde_json::to_vec(&warm).unwrap(),
+        serde_json::to_vec(&cold).unwrap(),
+        "warm run after an edit must match a cold run on the edited fixture"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
