@@ -1,0 +1,16 @@
+thirdparty/rusi/Cargo.lock
+  h_0926447d100ad2 326-331,688-689
+thirdparty/rusi/Cargo.toml
+  h_0926447d100ad2 40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80edbbdc0471801c4059c4308830097a9aa39ca3",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
