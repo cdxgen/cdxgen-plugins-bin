@@ -624,16 +624,34 @@ impl MacroScopeTable {
         crates.sort_by(|left, right| left.crate_path.cmp(&right.crate_path));
         let mut hasher = sha2::Sha256::new();
         for entry in &crates {
+            hasher.update(b"crate");
+            hasher.update([0]);
             hasher.update(entry.crate_path.as_bytes());
             hasher.update([0]);
-            if let Ok(bytes) = serde_json::to_vec(&entry.module_keys) {
-                hasher.update((bytes.len() as u64).to_le_bytes());
-                hasher.update(&bytes);
+            match serde_json::to_vec(&entry.module_keys) {
+                Ok(bytes) => {
+                    hasher.update(b"module-keys");
+                    hasher.update((bytes.len() as u64).to_le_bytes());
+                    hasher.update(&bytes);
+                }
+                Err(_) => hasher.update(b"module-keys-error"),
             }
-            if let Ok(bytes) = serde_json::to_vec(&entry.prepasses) {
-                hasher.update((bytes.len() as u64).to_le_bytes());
-                hasher.update(&bytes);
+            match serde_json::to_vec(&entry.prepasses) {
+                Ok(bytes) => {
+                    hasher.update(b"prepasses");
+                    hasher.update((bytes.len() as u64).to_le_bytes());
+                    hasher.update(&bytes);
+                }
+                Err(_) => hasher.update(b"prepasses-error"),
             }
+        }
+        let mut dependencies: Vec<&String> = dependency_crates.iter().collect();
+        dependencies.sort();
+        hasher.update(b"dependency-crates");
+        hasher.update((dependencies.len() as u64).to_le_bytes());
+        for name in dependencies {
+            hasher.update(name.as_bytes());
+            hasher.update([0]);
         }
         let fingerprint = {
             let digest = hasher.finalize();

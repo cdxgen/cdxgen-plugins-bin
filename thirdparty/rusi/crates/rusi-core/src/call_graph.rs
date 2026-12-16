@@ -89,6 +89,9 @@ pub(crate) struct CallResolutionTables<'a> {
     /// A candidate's decl id back to its qualified name, so truncated
     /// candidate lists sort by it.
     pub(crate) id_to_qualified: HashMap<&'a str, &'a str>,
+    /// Method name -> its local and trait candidate handles, built once per
+    /// call-graph build and shared by all workers.
+    pub(crate) method_candidates: HashMap<String, MethodCandidates>,
 }
 
 impl<'a> CallResolutionTables<'a> {
@@ -144,6 +147,37 @@ impl<'a> CallResolutionTables<'a> {
                 )
             })
             .collect();
+        let empty_types: HashMap<String, String> = HashMap::default();
+        let empty_locals: HashSet<String> = HashSet::default();
+        let empty_returns = ReturnTypeIndex::default();
+        let context = ResolutionContext {
+            local_index: &local_index,
+            trait_index,
+            trait_method_candidates: &trait_method_candidates,
+            blanket_method_candidates: &blanket_method_candidates,
+            trait_dispatch_sets: &trait_dispatch_sets,
+            interner: &interner,
+            name_facts: &name_facts,
+            field_types: &empty_types,
+            field_element_types: &empty_types,
+            return_types: &empty_returns,
+            local_types: &empty_locals,
+        };
+        let mut methods = HashSet::default();
+        for function in functions {
+            for call in &function.direct_calls {
+                if let Some(method) = call.method_name.as_deref() {
+                    methods.insert(method.to_string());
+                }
+            }
+        }
+        let method_candidates = methods
+            .into_iter()
+            .map(|method| {
+                let candidates = build_method_candidates(&method, &context);
+                (method, candidates)
+            })
+            .collect();
         Self {
             local_index,
             return_types,
@@ -153,6 +187,7 @@ impl<'a> CallResolutionTables<'a> {
             blanket_method_candidates,
             trait_dispatch_sets,
             id_to_qualified,
+            method_candidates,
         }
     }
 }
@@ -192,7 +227,6 @@ pub(crate) struct CallGraphBuilder<'a> {
     pub(crate) local_types: &'a HashSet<String>,
     pub(crate) type_scopes: &'a HashMap<String, TypeScope>,
     pub(crate) caps: CandidateCaps<'a>,
-    pub(crate) method_candidates_cache: HashMap<String, MethodCandidates>,
     // Per-function receiver-type bindings, keyed by declaration id, so two
     // records that share an id (one function under two cfg gates) read the
     // bindings the first of them produced. Computed lazily because most
@@ -266,7 +300,6 @@ impl<'a> CallGraphBuilder<'a> {
             local_types,
             type_scopes,
             caps,
-            method_candidates_cache: HashMap::with_hasher(Default::default()),
             type_bindings_cache: HashMap::with_hasher(Default::default()),
             element_bindings_cache: HashMap::with_hasher(Default::default()),
             dyn_bindings_cache: HashMap::with_hasher(Default::default()),
@@ -298,7 +331,6 @@ impl<'a> CallGraphBuilder<'a> {
             field_element_types,
             local_types,
             type_scopes,
-            method_candidates_cache,
             type_bindings_cache,
             element_bindings_cache,
             dyn_bindings_cache,
@@ -361,7 +393,7 @@ impl<'a> CallGraphBuilder<'a> {
                 dyn_bindings,
                 dyn_type_texts,
                 &function.generic_params,
-                method_candidates_cache,
+                &tables.method_candidates,
             );
 
             if candidates.is_empty() {

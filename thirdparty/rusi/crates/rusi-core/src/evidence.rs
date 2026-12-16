@@ -7,11 +7,10 @@ pub(crate) fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
 }
 
 pub(crate) fn merge_file_evidence(target: &mut Vec<FileEvidence>, incoming: Vec<FileEvidence>) {
-    let mut by_path: HashMap<String, usize> = target
-        .iter()
-        .enumerate()
-        .map(|(index, file)| (file.path.clone(), index))
-        .collect();
+    let mut by_path: HashMap<String, usize> = HashMap::with_hasher(Default::default());
+    for (index, file) in target.iter().enumerate() {
+        by_path.entry(file.path.clone()).or_insert(index);
+    }
     for file in incoming {
         if let Some(&index) = by_path.get(&file.path) {
             let existing = &mut target[index];
@@ -167,9 +166,12 @@ pub(crate) fn merge_compiler_declarations(
             continue;
         }
         let key = item_key(&declaration);
-        let twin = twins
-            .get(&key)
-            .and_then(|candidates| candidates.iter().copied().find(|&index| !replaced[index]));
+        let twin = twins.get_mut(&key).and_then(|candidates| {
+            while candidates.front().is_some_and(|&index| replaced[index]) {
+                candidates.pop_front();
+            }
+            candidates.pop_front()
+        });
         match twin {
             Some(index) => {
                 if declaration.cfg_gate.is_none() {
@@ -311,13 +313,28 @@ pub(crate) fn merge_data_flow_evidence(
                     primary.summaries.push(summary);
                 }
             }
-            let mut diagnostics: HashSet<String> = primary
-                .diagnostics
-                .iter()
-                .map(|entry| format!("{:?}", entry))
-                .collect();
+            type DiagnosticKey = (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<(String, usize, usize)>,
+            );
+            let diagnostic_key = |entry: &Diagnostic| -> DiagnosticKey {
+                (
+                    entry.kind.clone(),
+                    entry.message.clone(),
+                    entry.package_path.clone(),
+                    entry.file_path.clone(),
+                    entry.position.as_ref().map(|position| {
+                        (position.filename.clone(), position.line, position.column)
+                    }),
+                )
+            };
+            let mut diagnostics: HashSet<DiagnosticKey> =
+                primary.diagnostics.iter().map(diagnostic_key).collect();
             for diagnostic in fallback.diagnostics {
-                if diagnostics.insert(format!("{:?}", diagnostic)) {
+                if diagnostics.insert(diagnostic_key(&diagnostic)) {
                     primary.diagnostics.push(diagnostic);
                 }
             }
@@ -374,6 +391,21 @@ mod tests {
         assert!(
             ratio < 8.0,
             "merge time grew superlinearly: 2000 items {small:?}, 8000 items {large:?}, ratio {ratio:.2}"
+        );
+    }
+
+    #[test]
+    fn duplicate_evidence_keeps_first_seen_order() {
+        let mut target = usages(5);
+        let all = usages(6);
+        let incoming = vec![all[2].clone(), all[5].clone()];
+        extend_unique_usages(&mut target, incoming);
+        let ids: Vec<&str> = target.iter().map(|usage| usage.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "usage-0", "usage-1", "usage-2", "usage-3", "usage-4", "usage-5"
+            ]
         );
     }
 }

@@ -34,11 +34,11 @@ proptest! {
     fn random_macro_rules_match_and_transcribe_without_panicking(
         template in 0usize..6,
         extra in prop::collection::vec(
-            prop::sample::select(vec!["x", "y", "1", "\"s\"", "+", "-", "=>", "(1)", "{x}"]),
+            prop::sample::select(vec!["x", "y", "1", "\"s\"", "+", "-", "=>", ",", "(1)", "{x}"]),
             0..6,
         ),
         invocation in prop::collection::vec(
-            prop::sample::select(vec!["x", "y", "1", "\"s\"", "+", "-", "=>", "(1)", "{x}"]),
+            prop::sample::select(vec!["x", "y", "1", "\"s\"", "+", "-", "=>", ",", "(1)", "{x}"]),
             0..10,
         ),
     ) {
@@ -76,12 +76,26 @@ proptest! {
 }
 
 #[test]
-fn malformed_rules_return_an_error_and_do_not_panic() {
+fn malformed_rules_are_rejected_without_panicking() {
+    let result = std::panic::catch_unwind(|| definition("($a:tt", "x"));
+    assert!(result.is_ok(), "parsing a malformed rule must not panic");
+    assert!(result.unwrap().is_none(), "a malformed rule is rejected");
+
     let def = definition("($a:tt)", "$missing").expect("rule parses");
     let input = tokens("x").expect("lexes");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         expand_with_budget(&def, "krate", input, "1", MAX_MATCH_STEPS)
     }))
-    .expect("must not panic");
-    assert!(result.is_err() || result.is_ok());
+    .expect("unknown metavariables must not panic");
+    assert!(result.is_ok());
+}
+
+#[test]
+fn comma_separated_rule_shapes_expand() {
+    let def = definition("($a:tt, $b:tt)", "$a $b").expect("rule parses");
+    let input = tokens("x, y").expect("lexes");
+    let result = expand_with_budget(&def, "krate", input, "1", MAX_MATCH_STEPS)
+        .expect("comma-separated invocation matches");
+    assert!(result.tokens.to_string().contains('x'));
+    assert!(result.tokens.to_string().contains('y'));
 }

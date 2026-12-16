@@ -2,18 +2,44 @@
 //!
 //! Report identifiers stay SHA-256 hashes from `stable_id`; this hasher is
 //! only for maps and sets whose keys never leave the run. It mixes whole
-//! words with a multiply-rotate step similar to rustc's FxHash so string and
-//! integer keys cost a few instructions per word.
+//! words with a multiply-rotate step similar to rustc's FxHash, seeded once
+//! per process so crafted identifiers cannot force a collision pattern while
+//! every map in one process still agrees on order.
 
-use std::hash::Hasher;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::OnceLock;
 
-#[derive(Default, Clone)]
+const MULTIPLIER: u64 = 0x517cc1b727220a95;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FastBuildHasher {
+    seed: u64,
+}
+
+impl Default for FastBuildHasher {
+    fn default() -> Self {
+        static SEED: OnceLock<u64> = OnceLock::new();
+        let seed = *SEED.get_or_init(|| {
+            let mut state = std::collections::hash_map::RandomState::new().build_hasher();
+            state.write_u64(0x9e37_79b9_7f4a_7c15);
+            state.finish()
+        });
+        Self { seed }
+    }
+}
+
+impl BuildHasher for FastBuildHasher {
+    type Hasher = FastHasher;
+
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher { hash: self.seed }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct FastHasher {
     hash: u64,
 }
-
-const SEED: u64 = 0xcbf29ce484222325;
-const MULTIPLIER: u64 = 0x517cc1b727220a95;
 
 impl FastHasher {
     #[inline]
@@ -28,22 +54,17 @@ impl Hasher for FastHasher {
         self.hash
     }
 
-    #[allow(clippy::chunks_exact_to_as_chunks)]
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        if self.hash == 0 {
-            self.hash = SEED;
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.mix(u64::from_le_bytes(*chunk));
         }
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            let word = u64::from_ne_bytes(chunk.try_into().expect("chunk has eight bytes"));
-            self.mix(word);
-        }
-        let remainder = chunks.remainder();
         if !remainder.is_empty() {
             let mut tail = [0u8; 8];
             tail[..remainder.len()].copy_from_slice(remainder);
-            self.mix(u64::from_ne_bytes(tail) ^ ((remainder.len() as u64) << 56));
+            self.mix(u64::from_le_bytes(tail));
+            self.mix(remainder.len() as u64);
         }
         self.mix(bytes.len() as u64);
     }
@@ -86,5 +107,29 @@ impl Hasher for FastHasher {
     #[inline]
     fn write_isize(&mut self, value: isize) {
         self.mix(value as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, Hasher};
+
+    use super::FastBuildHasher;
+
+    #[test]
+    fn a_hasher_keeps_its_state_across_writes() {
+        let build = FastBuildHasher { seed: 7 };
+        let mut split = build.build_hasher();
+        split.write(b"hello");
+        split.write(b" world");
+        let mut whole = build.build_hasher();
+        whole.write(b"hello world");
+        assert_ne!(split.finish(), whole.finish());
+
+        let mut zeroed = build.build_hasher();
+        zeroed.write_u64(0);
+        let after_zero = zeroed.finish();
+        zeroed.write_u64(1);
+        assert_ne!(zeroed.finish(), after_zero);
     }
 }

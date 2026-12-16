@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::hash::BuildHasherDefault;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,10 +23,8 @@ pub(crate) use rusi_schema::{relative_display_path, stable_id};
 
 /// Internal hash maps use the fast non-cryptographic hasher; report ids are
 /// still SHA-256 from `stable_id`.
-pub(crate) type HashMap<K, V> =
-    std::collections::HashMap<K, V, BuildHasherDefault<fast_hash::FastHasher>>;
-pub(crate) type HashSet<T> =
-    std::collections::HashSet<T, BuildHasherDefault<fast_hash::FastHasher>>;
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, fast_hash::FastBuildHasher>;
+pub(crate) type HashSet<T> = std::collections::HashSet<T, fast_hash::FastBuildHasher>;
 
 use serde::{Deserialize, Serialize};
 use syn::parse::Parser;
@@ -290,6 +287,12 @@ pub fn analyze_with_optional_compiler(
     on_analysis_stack(move || analyze_on_this_thread(options, compiler_payload))?
 }
 
+/// Hidden fuzzing entry point for the macro matcher and transcriber.
+#[doc(hidden)]
+pub fn fuzz_expand_macro(input: &str) {
+    macro_expand::fuzz_expand_macro(input);
+}
+
 /// Stack size, in bytes, for every thread that parses or analyzes source.
 ///
 /// `syn` parses, and rusi lowers and evaluates, expressions recursively, so
@@ -299,12 +302,6 @@ pub fn analyze_with_optional_compiler(
 /// spawned thread by default gave out on a 1,000-deep expression, and the main
 /// thread's 8 MiB (1 MiB on Windows) was not much better. `RUST_MIN_STACK`
 /// overrides the size, as it does for rustc.
-/// Hidden fuzzing entry point for the macro matcher and transcriber.
-#[doc(hidden)]
-pub fn fuzz_expand_macro(input: &str) {
-    macro_expand::fuzz_expand_macro(input);
-}
-
 pub fn analysis_stack_size() -> usize {
     const DEFAULT_STACK_SIZE: usize = 16 * 1024 * 1024;
     std::env::var("RUST_MIN_STACK")
@@ -315,12 +312,18 @@ pub fn analysis_stack_size() -> usize {
 }
 
 /// Runs `work` on a scoped thread with [`analysis_stack_size`] bytes of stack.
+pub use runtime::with_worker_limit;
+
 pub fn on_analysis_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T> {
+    let inherited_limit = runtime::current_worker_limit();
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("rusi-analysis".to_string())
             .stack_size(analysis_stack_size())
-            .spawn_scoped(scope, work)
+            .spawn_scoped(scope, move || {
+                let _limit_guard = runtime::WorkerLimitGuard::set(inherited_limit);
+                work()
+            })
             .context("failed to start the analysis thread")?;
         Ok(handle
             .join()
@@ -393,7 +396,9 @@ fn analyze_on_this_thread(
         }
         Err(error) => return Err(error),
     };
-    if request_no_deps && metadata_cache::metadata_requires_resolved(&metadata) {
+    if request_no_deps
+        && metadata_cache::metadata_requires_resolved(&metadata, options.include_tests)
+    {
         metadata = metadata_cache::load_metadata_cached(
             &analysis_root,
             platform_filter.as_deref(),
@@ -453,6 +458,7 @@ fn analyze_on_this_thread(
         plans: mut package_plans,
         keys,
         mut loaded,
+        api_facts_enabled,
     } = plan_packages(
         &metadata,
         &analysis_root,
@@ -530,9 +536,11 @@ fn analyze_on_this_thread(
     };
 
     let mut analysis_tasks = Vec::new();
-    // The text discovery read for each file, handed to the analysis pass so
-    // no file is read from disk twice.
+    // The text discovery read for each file that may need it later. Files
+    // with a retained syntax tree are analyzed from that tree, so only the
+    // content hash stays for them.
     let mut kept_texts: Vec<Option<String>> = Vec::new();
+    let mut file_content_hashes: Vec<Option<String>> = Vec::new();
     for (package_slot, plan) in package_plans.iter_mut().enumerate() {
         let package_ctx = &plan.package_ctx;
         debug_log(
@@ -587,7 +595,10 @@ fn analyze_on_this_thread(
         let shared_ctx = std::sync::Arc::new(package_ctx.clone());
         let shared_evaluator = std::sync::Arc::new(plan.evaluator.clone());
         for (index, file) in plan.module_tree.files.iter().enumerate() {
-            kept_texts.push(plan.module_tree.sources[index].take());
+            let source = plan.module_tree.sources[index].take();
+            let parse_id = plan.module_tree.parse_ids.get(index).copied().flatten();
+            file_content_hashes.push(source.as_deref().map(file_unit_cache::content_hash));
+            kept_texts.push(if parse_id.is_some() { None } else { source });
             analysis_tasks.push(FileAnalysisTask {
                 package_ctx: shared_ctx.clone(),
                 evaluator: shared_evaluator.clone(),
@@ -596,7 +607,7 @@ fn analyze_on_this_thread(
                 crate_path: module_tree::crate_path(package_ctx, file),
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
-                parse_id: plan.module_tree.parse_ids.get(index).copied().flatten(),
+                parse_id,
                 record_id_components,
                 expansion_scope: if package_ctx.workspace_member {
                     macro_expand::ExpansionScope::Workspace
@@ -607,10 +618,6 @@ fn analyze_on_this_thread(
             });
         }
     }
-    let file_content_hashes: Vec<Option<String>> = kept_texts
-        .iter()
-        .map(|text| text.as_deref().map(file_unit_cache::content_hash))
-        .collect();
     let file_texts = FileTexts::new(kept_texts);
 
     debug_log(
@@ -663,11 +670,15 @@ fn analyze_on_this_thread(
             );
         }
     }
-    let unit_cache = if file_unit_cache::enabled() {
-        Some(file_unit_cache::FileUnitCache::open())
-    } else {
-        None
-    };
+    let unit_cache =
+        if file_unit_cache::enabled() && !options.no_cache && !package_store::disabled_by_env() {
+            Some(file_unit_cache::FileUnitCache::open())
+        } else {
+            None
+        };
+    let memory_api_fingerprint = file_unit_cache::content_hash(
+        &serde_json::to_string(memory_apis.as_ref()).unwrap_or_default(),
+    );
     let mut unit_keys: HashMap<String, String> = HashMap::with_hasher(Default::default());
     if let Some(cache) = unit_cache.as_ref() {
         for task in &analysis_tasks {
@@ -685,11 +696,26 @@ fn analyze_on_this_thread(
                     format!("dependency-{package_slot}")
                 }
             };
+            let package_identity = format!(
+                "{}\0{}\0{}\0{}\0{}",
+                task.package_ctx.package_name,
+                task.package_ctx.crate_name,
+                task.package_ctx.module_ref.version,
+                task.package_ctx.source,
+                task.package_ctx.manifest_path.display()
+            );
+            let module_path = task.module_path.join("::");
             let key = cache.key(
                 &report_path,
                 content_hash,
                 &cfg_facts,
+                task.evaluator.test_included(),
                 macro_table.fingerprint(),
+                api_facts_enabled,
+                &package_identity,
+                &task.crate_path,
+                &module_path,
+                &memory_api_fingerprint,
                 task.collect_bodies,
                 task.record_id_components,
                 &scope,
@@ -710,6 +736,7 @@ fn analyze_on_this_thread(
             &macro_table,
             &precomputed,
             &mut diagnostics,
+            api_facts_enabled,
         )
     });
     if debug_roundtrip {

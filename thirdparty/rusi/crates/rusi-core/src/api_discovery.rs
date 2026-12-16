@@ -213,7 +213,9 @@ pub(crate) fn discover_api_endpoints(
         for path in package_paths {
             if let Some(facts) = facts_by_path.get(&path) {
                 for builder in &facts.builders {
-                    builders.insert(builder.key.clone(), builder.clone());
+                    if frameworks.contains(&builder.framework) {
+                        builders.insert(builder.key.clone(), builder.clone());
+                    }
                 }
                 for function in &facts.functions {
                     functions.insert(function.qualified_name.clone(), function.clone());
@@ -258,6 +260,17 @@ pub(crate) fn detect_frameworks(imports: &[ImportUsage]) -> BTreeSet<String> {
         }
     }
     frameworks
+}
+
+/// Every framework a file's syntax may mention. Collection is independent of
+/// the run's imports so a cached package carries the same facts whichever
+/// workspace later consumes it; endpoint resolution filters builders by the
+/// run's detected frameworks.
+pub(crate) fn all_frameworks() -> BTreeSet<String> {
+    [FRAMEWORK_AXUM, FRAMEWORK_ACTIX, FRAMEWORK_ROCKET]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// Visits a single parsed file, collecting router-builder fragments and

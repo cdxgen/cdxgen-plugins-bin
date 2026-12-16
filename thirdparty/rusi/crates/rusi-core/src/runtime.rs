@@ -86,6 +86,7 @@ pub(crate) fn capture_command_output(binary: &str, args: &[&str]) -> String {
 pub(crate) struct ErasedTask {
     data: *mut (),
     run: unsafe fn(*mut ()),
+    drop: unsafe fn(*mut ()),
 }
 
 unsafe impl Send for ErasedTask {}
@@ -96,18 +97,30 @@ impl ErasedTask {
             let func = unsafe { Box::from_raw(data as *mut F) };
             func();
         }
+        unsafe fn drop_boxed<F>(data: *mut ()) {
+            drop(unsafe { Box::from_raw(data as *mut F) });
+        }
         Self {
             data: Box::into_raw(Box::new(func)) as *mut (),
             run: run_boxed::<F>,
+            drop: drop_boxed::<F>,
         }
     }
 
-    pub(crate) unsafe fn execute(self) {
+    pub(crate) unsafe fn execute(mut self) {
         let run = self.run;
-        let data = self.data;
+        let data = std::mem::replace(&mut self.data, std::ptr::null_mut());
         unsafe { run(data) };
-        // The raw pointer was consumed by `run`, which rebuilt and dropped
-        // the box; nothing remains to release here.
+    }
+}
+
+impl Drop for ErasedTask {
+    fn drop(&mut self) {
+        if !self.data.is_null() {
+            let drop = self.drop;
+            let data = std::mem::replace(&mut self.data, std::ptr::null_mut());
+            unsafe { drop(data) };
+        }
     }
 }
 
@@ -319,11 +332,76 @@ where
     slots
 }
 
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::ErasedTask;
+
+    #[test]
+    fn a_task_panic_waits_for_running_siblings_before_unwinding() {
+        let pool = crate::module_tree::DiscoveryPool::spawn(2);
+        let finished = Arc::new(AtomicUsize::new(0));
+        let sibling_finished = Arc::clone(&finished);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.run_tasks(vec![
+                ErasedTask::new(|| panic!("task panic")),
+                ErasedTask::new(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    sibling_finished.fetch_add(1, Ordering::SeqCst);
+                }),
+            ]);
+        }));
+        assert!(result.is_err(), "the task panic is re-raised");
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the sibling finished before the panic unwound the caller"
+        );
+    }
+}
+
+thread_local! {
+    static WORKER_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Limits the worker threads analysis passes use on this thread and the
+/// analysis thread spawned from it. Zero means no per-run limit.
+pub struct WorkerLimitGuard {
+    previous: usize,
+}
+
+impl WorkerLimitGuard {
+    pub(crate) fn set(limit: usize) -> Self {
+        let previous = WORKER_LIMIT.with(|cell| cell.replace(limit));
+        Self { previous }
+    }
+}
+
+impl Drop for WorkerLimitGuard {
+    fn drop(&mut self) {
+        WORKER_LIMIT.with(|cell| cell.set(self.previous));
+    }
+}
+
+/// Runs `work` with the analysis worker count capped at `limit` for this
+/// call. Multi-directory runs use it so each directory's pool stays within
+/// the machine's total parallelism instead of multiplying it.
+pub fn with_worker_limit<T>(limit: usize, work: impl FnOnce() -> T) -> T {
+    let _guard = WorkerLimitGuard::set(limit.max(1));
+    work()
+}
+
+pub(crate) fn current_worker_limit() -> usize {
+    WORKER_LIMIT.with(std::cell::Cell::get)
+}
+
 /// How many worker threads the parallel passes run on. `RUSI_THREADS`
 /// overrides the machine's parallelism, the way `RUST_MIN_STACK` overrides
 /// the stack size.
 pub(crate) fn analysis_worker_count() -> usize {
-    std::env::var("RUSI_THREADS")
+    let configured = std::env::var("RUSI_THREADS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
@@ -332,5 +410,11 @@ pub(crate) fn analysis_worker_count() -> usize {
                 .map(|count| count.get())
                 .unwrap_or(1)
         })
-        .max(1)
+        .max(1);
+    let limit = current_worker_limit();
+    if limit > 0 {
+        configured.min(limit)
+    } else {
+        configured
+    }
 }

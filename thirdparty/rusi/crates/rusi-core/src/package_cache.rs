@@ -65,7 +65,9 @@ use crate::{AnalyzedFile, HashMap};
 /// an error, which a cache treats as a miss rather than as a failed run.
 /// Version 2 carries the components behind every path-dependent record id,
 /// which a loading run recomputes when it rebases the stored paths.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 4;
+/// Version 5 marks the endpoint-discovery facts as collected for all files
+/// when their package key says the run needs them.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 5;
 
 /// The analysis values of one dependency package.
 ///
@@ -125,6 +127,7 @@ const TAG_F64: u8 = 5;
 const TAG_STR: u8 = 6;
 const TAG_ARRAY: u8 = 7;
 const TAG_MAP: u8 = 8;
+const MAX_VALUE_DEPTH: usize = 256;
 
 fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<()> {
     match value {
@@ -179,6 +182,13 @@ fn encode_bytes(bytes: &[u8], out: &mut Vec<u8>) -> Result<()> {
 }
 
 fn decode_value(bytes: &[u8], position: &mut usize) -> Result<serde_json::Value> {
+    decode_value_at(bytes, position, 0)
+}
+
+fn decode_value_at(bytes: &[u8], position: &mut usize, depth: usize) -> Result<serde_json::Value> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(anyhow!("binary payload nesting is too deep"));
+    }
     let take = |position: &mut usize, count: usize| -> Result<&[u8]> {
         let end = position
             .checked_add(count)
@@ -212,6 +222,9 @@ fn decode_value(bytes: &[u8], position: &mut usize) -> Result<serde_json::Value>
         TAG_F64 => {
             let raw = take(position, 8)?;
             let value = f64::from_le_bytes(raw.try_into().expect("eight bytes"));
+            if !value.is_finite() {
+                return Err(anyhow!("binary payload contains a non-finite float"));
+            }
             Ok(serde_json::Value::from(value))
         }
         TAG_STR => {
@@ -226,7 +239,7 @@ fn decode_value(bytes: &[u8], position: &mut usize) -> Result<serde_json::Value>
                 .map_err(|_| anyhow!("binary array length is too large"))?;
             let mut items = Vec::with_capacity(length.min(1024));
             for _ in 0..length {
-                items.push(decode_value(bytes, position)?);
+                items.push(decode_value_at(bytes, position, depth + 1)?);
             }
             Ok(serde_json::Value::Array(items))
         }
@@ -239,7 +252,7 @@ fn decode_value(bytes: &[u8], position: &mut usize) -> Result<serde_json::Value>
                     .map_err(|_| anyhow!("binary key length is too large"))?;
                 let raw = take(position, key_length)?;
                 let key = std::str::from_utf8(raw).context("binary key is not UTF-8")?;
-                let value = decode_value(bytes, position)?;
+                let value = decode_value_at(bytes, position, depth + 1)?;
                 map.insert(key.to_string(), value);
             }
             Ok(serde_json::Value::Object(map))
@@ -903,5 +916,21 @@ mod tests {
         let package = fixture_package();
         let bytes = encode(&package).expect("encode");
         assert!(decode(&bytes[..bytes.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn deeply_nested_and_non_finite_payloads_are_errors() {
+        let mut nested = b"RUSIBIN1".to_vec();
+        for _ in 0..(MAX_VALUE_DEPTH + 8) {
+            nested.push(TAG_ARRAY);
+            nested.extend_from_slice(&1u64.to_le_bytes());
+        }
+        nested.push(TAG_NULL);
+        assert!(decode(&nested).is_err());
+
+        let mut nan = vec![TAG_F64];
+        nan.extend_from_slice(&f64::NAN.to_le_bytes());
+        let mut position = 0;
+        assert!(decode_value(&nan, &mut position).is_err());
     }
 }

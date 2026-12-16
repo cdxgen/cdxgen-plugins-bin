@@ -341,6 +341,9 @@ pub(crate) struct FunctionEnv<V> {
     field_key_count: usize,
     /// Changed-key bitset over the layout's handles.
     dirty: Vec<u64>,
+    /// Dirty handles in first-write order, matching the old dirty list while
+    /// the bitset removes duplicate visits.
+    dirty_order: Vec<u32>,
     dirty_len: usize,
 }
 
@@ -353,6 +356,7 @@ impl<V> FunctionEnv<V> {
             value_count: 0,
             field_key_count: 0,
             dirty: Vec::new(),
+            dirty_order: Vec::new(),
             dirty_len: 0,
         }
     }
@@ -382,6 +386,7 @@ impl<V> FunctionEnv<V> {
         }
         if self.dirty[word] & bit == 0 {
             self.dirty[word] |= bit;
+            self.dirty_order.push(id);
             self.dirty_len += 1;
         }
     }
@@ -430,6 +435,7 @@ impl<V> FunctionEnv<V> {
     /// Forgets the keys written so far.
     pub(crate) fn clear_dirty(&mut self) {
         self.dirty.fill(0);
+        self.dirty_order.clear();
         self.dirty_len = 0;
     }
 
@@ -440,14 +446,17 @@ impl<V> FunctionEnv<V> {
         }
     }
 
-    /// Records every key as changed.
+    /// Records every key as changed, in sorted name order as the old BTreeMap
+    /// walk produced.
     pub(crate) fn mark_all_dirty(&mut self) {
         self.dirty.fill(0);
+        self.dirty_order.clear();
         self.dirty_len = 0;
         let mut index = 0usize;
-        while index < self.values.len() {
-            if self.values[index].is_some() {
-                self.mark_bit(index as u32);
+        while index < self.layout.sorted.len() {
+            let id = self.layout.sorted[index];
+            if self.values.get(id as usize).is_some_and(Option::is_some) {
+                self.mark_bit(id);
             }
             index += 1;
         }
@@ -458,15 +467,12 @@ impl<V> FunctionEnv<V> {
         self.dirty_len
     }
 
-    /// The changed entries, in layout handle order.
+    /// The changed entries, in first-write order since the last clear.
     pub(crate) fn dirty_entries(&self) -> impl Iterator<Item = (&str, &V)> {
         let names = &self.layout.names;
         let values = &self.values;
-        (0..names.len()).filter_map(move |index| {
-            let word = self.dirty.get(index / 64).copied().unwrap_or(0);
-            if word & (1u64 << (index % 64)) == 0 {
-                return None;
-            }
+        self.dirty_order.iter().filter_map(move |&id| {
+            let index = id as usize;
             values
                 .get(index)?
                 .as_ref()

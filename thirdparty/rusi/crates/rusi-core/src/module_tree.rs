@@ -227,6 +227,8 @@ pub(crate) fn discover_with_pool(
             evaluator,
             edition_2021,
             &allowed_root,
+            &package_ctx.root_dir,
+            analysis_root,
             &parse_map,
             &mut claimed,
             &mut walked,
@@ -376,6 +378,8 @@ fn visit_reached_file(
     evaluator: &CfgEvaluator,
     edition_2021: bool,
     allowed_root: &Path,
+    package_root: &Path,
+    analysis_root: &Path,
     parse_map: &HashMap<PathBuf, ParsedFileMeta>,
     claimed: &mut HashSet<PathBuf>,
     walked: &mut HashMap<PathBuf, WalkedFile>,
@@ -391,8 +395,8 @@ fn visit_reached_file(
             module_path.is_empty(),
             evaluator,
             allowed_root,
-            Path::new(""),
-            Path::new(""),
+            package_root,
+            analysis_root,
             edition_2021,
         )
     });
@@ -427,6 +431,8 @@ fn visit_reached_file(
         evaluator,
         edition_2021,
         allowed_root,
+        package_root,
+        analysis_root,
         parse_map,
         claimed,
         walked,
@@ -445,6 +451,8 @@ fn visit_children(
     evaluator: &CfgEvaluator,
     edition_2021: bool,
     allowed_root: &Path,
+    package_root: &Path,
+    analysis_root: &Path,
     parse_map: &HashMap<PathBuf, ParsedFileMeta>,
     claimed: &mut HashSet<PathBuf>,
     walked: &mut HashMap<PathBuf, WalkedFile>,
@@ -465,6 +473,8 @@ fn visit_children(
                     evaluator,
                     edition_2021,
                     allowed_root,
+                    package_root,
+                    analysis_root,
                     parse_map,
                     claimed,
                     walked,
@@ -497,6 +507,8 @@ fn visit_children(
                     evaluator,
                     edition_2021,
                     allowed_root,
+                    package_root,
+                    analysis_root,
                     parse_map,
                     claimed,
                     walked,
@@ -614,7 +626,12 @@ struct PrepassJob {
     relative_path: String,
     evaluator: std::sync::Arc<CfgEvaluator>,
     edition_2021: bool,
-    reply: std::sync::mpsc::Sender<(usize, Option<MacroFilePrepass>)>,
+    reply: std::sync::mpsc::Sender<(usize, PrepassOutcome)>,
+}
+
+enum PrepassOutcome {
+    Done(Option<MacroFilePrepass>),
+    Panicked(Box<dyn std::any::Any + Send>),
 }
 
 struct AnalyzeJob {
@@ -771,19 +788,25 @@ impl PrepassJob {
             edition_2021,
             reply,
         } = self;
-        let prepass = parsed_store
-            .get(&parse_id)
-            .and_then(|entry| entry.syntax.as_ref())
-            .map(|syntax| {
-                macro_expand::prepass_from_parsed(
-                    syntax,
-                    &module_path,
-                    &relative_path,
-                    &evaluator,
-                    edition_2021,
-                )
-            });
-        let _ = reply.send((slot, prepass));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parsed_store
+                .get(&parse_id)
+                .and_then(|entry| entry.syntax.as_ref())
+                .map(|syntax| {
+                    macro_expand::prepass_from_parsed(
+                        syntax,
+                        &module_path,
+                        &relative_path,
+                        &evaluator,
+                        edition_2021,
+                    )
+                })
+        }));
+        let result = match outcome {
+            Ok(prepass) => PrepassOutcome::Done(prepass),
+            Err(panic) => PrepassOutcome::Panicked(panic),
+        };
+        let _ = reply.send((slot, result));
     }
 }
 
@@ -957,28 +980,61 @@ impl DiscoveryPool {
 
     fn send_batch(&self, jobs: Vec<PoolJob>) {
         let (lock, condvar) = &*self.state;
-        if let Ok(mut guard) = lock.lock() {
-            let mut pushed = false;
-            for job in jobs {
-                let parse_id = match &job {
-                    PoolJob::Prepass(job) => Some(job.parse_id),
-                    PoolJob::Analyze(job) => Some(job.parse_id),
-                    PoolJob::Api(job) => Some(job.parse_id),
-                    PoolJob::Parse(job) => {
-                        let _ = job;
-                        None
+        let mut unowned = Vec::new();
+        let guard = lock.lock();
+        match guard {
+            Ok(mut guard) => {
+                let mut pushed = false;
+                for job in jobs {
+                    let parse_id = match &job {
+                        PoolJob::Prepass(job) => Some(job.parse_id),
+                        PoolJob::Analyze(job) => Some(job.parse_id),
+                        PoolJob::Api(job) => Some(job.parse_id),
+                        PoolJob::Parse(_) | PoolJob::Clear(_) => None,
+                    };
+                    match parse_id.and_then(|id| guard.owners.get(&id).copied()) {
+                        Some(worker) => {
+                            guard.worker_queues[worker].push_back(job);
+                            pushed = true;
+                        }
+                        None => unowned.push(job),
                     }
-                    PoolJob::Clear(_) => None,
-                };
-                if let Some(parse_id) = parse_id
-                    && let Some(worker) = guard.owners.get(&parse_id).copied()
-                {
-                    guard.worker_queues[worker].push_back(job);
-                    pushed = true;
+                }
+                if pushed {
+                    condvar.notify_all();
                 }
             }
-            if pushed {
-                condvar.notify_all();
+            Err(_) => {
+                unowned = jobs;
+            }
+        }
+        for job in unowned {
+            match job {
+                PoolJob::Prepass(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        PrepassOutcome::Panicked(Box::new(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        )),
+                    ));
+                }
+                PoolJob::Analyze(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        AnalyzeOutcome::Done(Box::new(Err(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        ))),
+                    ));
+                }
+                PoolJob::Api(job) => {
+                    let _ = job.reply.send((
+                        job.slot,
+                        ApiOutcome::Panicked(Box::new(
+                            "the parsed syntax tree for this file is not available".to_string(),
+                        )),
+                    ));
+                }
+                PoolJob::Parse(_) | PoolJob::Clear(_) => {}
             }
         }
     }
@@ -1148,12 +1204,21 @@ impl DiscoveryPool {
         self.send_batch(jobs);
         drop(reply);
         let mut results = Vec::with_capacity(expected);
+        let mut panic = None;
         for _ in 0..expected {
             match replies.recv() {
-                Ok((slot, Some(prepass))) => results.push((slot, prepass)),
-                Ok((_, None)) => {}
+                Ok((slot, PrepassOutcome::Done(Some(prepass)))) => results.push((slot, prepass)),
+                Ok((_, PrepassOutcome::Done(None))) => {}
+                Ok((_, PrepassOutcome::Panicked(payload))) => {
+                    if panic.is_none() {
+                        panic = Some(payload);
+                    }
+                }
                 Err(_) => break,
             }
+        }
+        if let Some(panic) = panic {
+            std::panic::resume_unwind(panic);
         }
         results
     }
@@ -1228,15 +1293,12 @@ impl DiscoveryPool {
         analyzed_files: &mut [crate::AnalyzedFile],
         tasks: &[crate::planning::FileAnalysisTask],
         analysis_root: &Path,
+        collect: bool,
     ) {
-        let imports: Vec<rusi_schema::ImportUsage> = analyzed_files
-            .iter()
-            .flat_map(|file| file.imports.iter().cloned())
-            .collect();
-        let frameworks = std::sync::Arc::new(crate::api_discovery::detect_frameworks(&imports));
-        if frameworks.is_empty() {
+        if !collect {
             return;
         }
+        let frameworks = std::sync::Arc::new(crate::api_discovery::all_frameworks());
         let tasks_by_path: HashMap<String, &crate::planning::FileAnalysisTask> = tasks
             .iter()
             .map(|task| {
@@ -1292,20 +1354,35 @@ impl DiscoveryPool {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let count = tasks.len();
         let (lock, condvar) = &*self.state;
-        if let Ok(mut guard) = lock.lock() {
+        {
+            let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             for task in tasks {
                 guard.task_queue.push_back((task, done_tx.clone()));
             }
             condvar.notify_all();
         }
         drop(done_tx);
+        let mut first_panic = None;
+        let mut completed = 0usize;
         for _ in 0..count {
             match done_rx.recv() {
-                Ok(Ok(())) => {}
-                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Ok(Ok(())) => completed += 1,
+                Ok(Err(payload)) => {
+                    completed += 1;
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    }
+                }
                 Err(_) => break,
             }
         }
+        if let Some(panic) = first_panic {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(
+            completed, count,
+            "the worker pool stopped after {completed} of {count} tasks"
+        );
     }
 
     pub(crate) fn release_parsed(&self) {
@@ -2260,5 +2337,28 @@ mod tests {
             "file is not reachable from any crate root; module path derived from the file path"
         );
         assert!(tree.parse_ids.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_path_module_outside_src_is_parsed_on_demand_with_package_roots() {
+        let fixture = Fixture::new("outside-src");
+        fixture.write("src/lib.rs", "#[path = \"../outside.rs\"]\nmod outside;\n");
+        let target = fixture.write("outside.rs", "pub fn outside_fn() {}\n");
+        let tree = discover(
+            &fixture.package_ctx(),
+            &[fixture.lib_root()],
+            &CfgEvaluator::permissive(),
+            false,
+            &fixture.root,
+            true,
+        )
+        .expect("discovery succeeds");
+        let index = tree
+            .files
+            .iter()
+            .position(|file| file.path == target)
+            .expect("the #[path] file outside src is reached");
+        assert_eq!(tree.files[index].module_path, vec!["outside".to_string()]);
+        assert!(tree.parse_ids[index].is_some());
     }
 }

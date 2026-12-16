@@ -567,7 +567,7 @@ pub(crate) fn resolve_call_targets(
     dyn_bindings: &HashSet<String>,
     dyn_type_texts: &HashMap<String, String>,
     caller_generic_params: &[String],
-    method_candidates_cache: &mut HashMap<String, MethodCandidates>,
+    method_candidates_cache: &HashMap<String, MethodCandidates>,
 ) -> Vec<ResolvedCall> {
     let ResolutionContext {
         local_index,
@@ -669,11 +669,14 @@ pub(crate) fn resolve_call_targets(
 
     // 2. Method call with a receiver — apply receiver-type inference.
     if let Some(method) = call.method_name.as_deref() {
-        if !method_candidates_cache.contains_key(method) {
-            let built = build_method_candidates(method, context);
-            method_candidates_cache.insert(method.to_string(), built);
-        }
-        let method_candidates = &method_candidates_cache[method];
+        let fallback;
+        let method_candidates = match method_candidates_cache.get(method) {
+            Some(cached) => cached,
+            None => {
+                fallback = build_method_candidates(method, context);
+                &fallback
+            }
+        };
         let local_candidates = &method_candidates.local;
         let trait_candidates = &method_candidates.trait_candidates;
 

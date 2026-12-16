@@ -101,6 +101,34 @@ fn joined_field_key_order_does_not_depend_on_body_insertion_order() {
 }
 
 #[test]
+fn dirty_entries_keep_write_order_and_mark_all_uses_sorted_names() {
+    let mut env: FunctionEnv<ConcreteTaint> = FunctionEnv::new();
+    for name in ["delta", "alpha", "beta"] {
+        env.insert(
+            name.to_string(),
+            ConcreteTaint {
+                paths: vec![TaintPath {
+                    origin_key: name.to_string(),
+                    category: String::new(),
+                    steps: Vec::new(),
+                }],
+            },
+        );
+    }
+    env.clear_dirty();
+    env.mark_dirty("beta");
+    env.mark_dirty("alpha");
+    env.mark_dirty("beta");
+    let keys: Vec<&str> = env.dirty_entries().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["beta", "alpha"]);
+    assert_eq!(env.dirty_len(), 2);
+    env.mark_all_dirty();
+    let keys: Vec<&str> = env.dirty_entries().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["alpha", "beta", "delta"]);
+    assert_eq!(env.dirty_len(), 3);
+}
+
+#[test]
 fn data_flow_is_stable_across_runs_in_one_process() {
     // Two analyses in one process get different per-map hash seeds and a
     // different worker interleaving each time, so a report that depends on

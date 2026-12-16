@@ -164,6 +164,16 @@ impl<W: io::Write> SuffixStripWriter<W> {
             bytes.clear();
             return Ok(());
         }
+        if self.after_marker {
+            // A marker ended this buffer, so every byte still in it precedes
+            // that marker and is safe to emit. Holding a marker prefix here
+            // would make the next digit run look like ordinary text.
+            if !bytes.is_empty() {
+                self.inner.write_all(bytes)?;
+            }
+            bytes.clear();
+            return Ok(());
+        }
         let keep = marker_prefix_tail(bytes);
         let emit_to = bytes.len() - keep;
         if emit_to > 0 {
@@ -893,5 +903,14 @@ mod writer_tests {
         let whole = format!("tail{MARK}");
         assert_eq!(stripped(&[&whole]), "tail");
         assert_eq!(stripped(&["tail", &whole[4..]]), "tail");
+    }
+
+    #[test]
+    fn a_marker_after_an_underscore_still_drops_the_next_digit_run() {
+        // The text before the marker ends with a marker-prefix byte. That
+        // byte must be emitted, not held across the digest boundary where
+        // the next chunk's digits would be mistaken for ordinary text.
+        assert_eq!(stripped(&[&format!("foo_{MARK}"), "123"]), "foo_");
+        assert_eq!(stripped(&[&format!("foo_{MARK}123"), "tail"]), "foo_tail");
     }
 }

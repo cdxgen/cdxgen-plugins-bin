@@ -51,6 +51,17 @@ fn build(crates: &[TestCrate], dependencies: &[&str]) -> MacroScopeTable {
     MacroScopeTable::build(entries, dependency_crates)
 }
 
+#[test]
+fn fingerprint_covers_dependency_crates() {
+    let mut without = HashSet::with_hasher(Default::default());
+    let mut with = HashSet::with_hasher(Default::default());
+    with.insert("serde".to_string());
+    assert_ne!(
+        MacroScopeTable::build(Vec::new(), std::mem::take(&mut without)).fingerprint(),
+        MacroScopeTable::build(Vec::new(), std::mem::take(&mut with)).fingerprint()
+    );
+}
+
 fn single(source: &str) -> (MacroScopeTable, TestCrate<'_>) {
     let krate = TestCrate {
         name: "app",

@@ -665,6 +665,8 @@ fn incremental_file_unit_cache_edit_matches_cold_run() {
     )
     .unwrap();
     let cache = root.join("cache");
+    let previous_cache = std::env::var_os("RUSI_CACHE_DIR");
+    let previous_incremental = std::env::var_os("RUSI_INCREMENTAL_FILE_CACHE");
     unsafe {
         std::env::set_var("RUSI_CACHE_DIR", &cache);
         std::env::set_var("RUSI_INCREMENTAL_FILE_CACHE", "1");
@@ -674,6 +676,12 @@ fn incremental_file_unit_cache_edit_matches_cold_run() {
         ..AnalyzeOptionsInput::default()
     };
     let _ = analyze(options()).expect("first run succeeds");
+    assert!(
+        fs::read_dir(cache.join("file-units"))
+            .map(|entries| entries.count() > 0)
+            .unwrap_or(false),
+        "the hidden file-unit cache writes entries"
+    );
     fs::write(
         src.join("helper.rs"),
         "pub fn pass(value: String) -> String { let _ = 2usize; value }\n",
@@ -686,7 +694,14 @@ fn incremental_file_unit_cache_edit_matches_cold_run() {
     }
     let cold = analyze(options()).expect("cold run succeeds");
     unsafe {
-        std::env::remove_var("RUSI_CACHE_DIR");
+        match previous_cache {
+            Some(value) => std::env::set_var("RUSI_CACHE_DIR", value),
+            None => std::env::remove_var("RUSI_CACHE_DIR"),
+        }
+        match previous_incremental {
+            Some(value) => std::env::set_var("RUSI_INCREMENTAL_FILE_CACHE", value),
+            None => std::env::remove_var("RUSI_INCREMENTAL_FILE_CACHE"),
+        }
     }
     assert_eq!(
         serde_json::to_vec(&warm).unwrap(),

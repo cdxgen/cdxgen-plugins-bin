@@ -98,12 +98,14 @@ pub(crate) fn build_macro_table(
 /// invocations keep their expansions is therefore a function of the input
 /// alone, not of the order the workers finish in.
 ///
-/// A budget that stays under its ceiling expands exactly what it would with
-/// no ceiling and analyses each of its files once. A budget that crosses it
-/// re-analyses the cut file and the files past it with closed tables. A dependency package under its own
-/// budget keeps every expansion whatever the other packages spent, which is
-/// what makes the package's result independent of the run it was analysed
-/// in.
+/// Work is submitted in path-order batches; once a ledger has crossed, files
+/// in later batches are analyzed with closed tables immediately instead of
+/// expanding and being repaired. Files that crossed inside their own batch
+/// are repaired afterwards. A budget that stays under its ceiling expands
+/// exactly what it would with no ceiling and analyses each of its files
+/// once. A dependency package under its own budget keeps every expansion
+/// whatever the other packages spent, which is what makes the package's
+/// result independent of the run it was analysed in.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_files_in_path_order(
     analysis_tasks: &[FileAnalysisTask],
@@ -114,6 +116,7 @@ pub(crate) fn analyze_files_in_path_order(
     macro_table: &std::sync::Arc<macro_expand::MacroScopeTable>,
     precomputed: &HashMap<String, AnalyzedFile>,
     diagnostics: &mut Vec<Diagnostic>,
+    api_facts_enabled: bool,
 ) -> (Vec<AnalyzedFile>, ExpansionDecisions) {
     let mut tasks: Vec<(String, &FileAnalysisTask)> = analysis_tasks
         .iter()
@@ -177,6 +180,17 @@ pub(crate) fn analyze_files_in_path_order(
                 table,
                 stats::FileWorkPhase::Analysis,
             )
+            .map(|mut file| {
+                if task.parse_id.is_none()
+                    && let Some(stored) = precomputed.get(path)
+                {
+                    // Endpoint-discovery facts are syntax facts, independent
+                    // of an expansion budget, so a cache-loaded file repaired
+                    // from source keeps the facts its stored value carried.
+                    file.api_facts = stored.api_facts.clone();
+                }
+                file
+            })
             .map_err(|error| {
                 // Boxed so the per-file result stays small: a parse failure is
                 // the rare path, while every successfully analyzed file would
@@ -192,40 +206,70 @@ pub(crate) fn analyze_files_in_path_order(
         }
     };
     // Every file is analyzed once under the measurement table, on the worker
-    // that holds its syntax tree. Files whose budgets cross are re-analyzed by
+    // that holds its syntax tree. Work is submitted in path-order batches so
+    // the claim ledgers can close files past a budget before more of them
+    // expand. Files whose budgets cross inside their batch are re-analyzed by
     // the repair pass below, which replaces their measurement results.
+    let claim_ledgers = macro_expand::ExpansionLedgers::with_package_count(package_count);
     type Slot = (Result<AnalyzedFile, Box<Diagnostic>>, bool);
     let mut slots: Vec<Option<Slot>> = (0..tasks.len()).map(|_| None).collect();
-    let mut requests = Vec::new();
-    for (index, (path, task)) in tasks.iter().enumerate() {
-        if let Some(file) = precomputed.get(path) {
-            slots[index] = Some((Ok(file.clone()), false));
-            continue;
+    let batch_size = crate::analysis_worker_count().max(1).saturating_mul(2);
+    let mut start = 0usize;
+    while start < tasks.len() {
+        let end = start.saturating_add(batch_size).min(tasks.len());
+        let mut requests = Vec::new();
+        let mut closed_flags = vec![false; end - start];
+        let mut local = Vec::new();
+        for index in start..end {
+            let (path, task) = &tasks[index];
+            let scope = task.expansion_scope;
+            let closed = claim_ledgers.exhausted(scope);
+            closed_flags[index - start] = closed;
+            let table = if closed {
+                match scope {
+                    macro_expand::ExpansionScope::Workspace => &workspace_closed,
+                    macro_expand::ExpansionScope::Dependency { .. } => &dep_closed,
+                }
+            } else {
+                macro_table
+            };
+            if !closed && let Some(file) = precomputed.get(path) {
+                local.push((index, Ok(file.clone()), false));
+                continue;
+            }
+            if let Some(parse_id) = task.parse_id {
+                requests.push((
+                    index,
+                    parse_id,
+                    (*task).clone(),
+                    std::sync::Arc::clone(table),
+                ));
+            } else {
+                local.push((index, analyze(path, task, table, false), closed));
+            }
         }
-        if let Some(parse_id) = task.parse_id {
-            requests.push((
-                index,
-                parse_id,
-                (*task).clone(),
-                std::sync::Arc::clone(macro_table),
-            ));
-        } else {
-            let result = analyze(path, task, macro_table, false);
-            slots[index] = Some((result, false));
+        for (index, result) in pool.analyze_batch(requests, analysis_root) {
+            let (path, task) = &tasks[index];
+            let result = result.map_err(|message| {
+                Box::new(Diagnostic {
+                    kind: "parse".to_string(),
+                    message,
+                    package_path: Some(task.package_ctx.crate_name.clone()),
+                    file_path: Some(path.clone()),
+                    position: None,
+                })
+            });
+            slots[index] = Some((result, closed_flags[index - start]));
         }
-    }
-    for (index, result) in pool.analyze_batch(requests, analysis_root) {
-        let (path, task) = &tasks[index];
-        let result = result.map_err(|message| {
-            Box::new(Diagnostic {
-                kind: "parse".to_string(),
-                message,
-                package_path: Some(task.package_ctx.crate_name.clone()),
-                file_path: Some(path.clone()),
-                position: None,
-            })
-        });
-        slots[index] = Some((result, false));
+        for (index, result, was_closed) in local {
+            slots[index] = Some((result, was_closed));
+        }
+        for index in start..end {
+            if let Some((Ok(file), _)) = slots[index].as_ref() {
+                claim_ledgers.charge(tasks[index].1.expansion_scope, file.macro_expansion_work);
+            }
+        }
+        start = end;
     }
     let work_of = |result: &Result<AnalyzedFile, Box<Diagnostic>>| {
         result
@@ -235,12 +279,8 @@ pub(crate) fn analyze_files_in_path_order(
     };
     // The deterministic cut of every budget: the first file it covers, in
     // path order, whose running total crosses its ceiling, with the work of
-    // its files before it. Files a claim found already past their cuts carry
-    // their final result and are not repaired. An unclaimed slot sits past
-    // every cut: claiming stopped only once every ledger had crossed, and a
-    // crossed ledger puts a measured crossing somewhere in its claimed
-    // files, because every claimed file finishes and charges before the pass
-    // ends.
+    // its files before it. Files submitted after their budget was already
+    // exhausted carry their final closed result and are not repaired.
     let mut workspace_cut: Option<(usize, usize)> = None;
     let mut guard_cut: Option<(usize, usize)> = None;
     let mut package_cuts: Vec<Option<(usize, usize)>> = vec![None; package_count];
@@ -467,7 +507,12 @@ pub(crate) fn analyze_files_in_path_order(
         }
     }
     parsed.sort_by(|left, right| left.file.path.cmp(&right.file.path));
-    pool.fill_api_facts(&mut parsed, analysis_tasks, analysis_root);
+    pool.fill_api_facts(
+        &mut parsed,
+        analysis_tasks,
+        analysis_root,
+        api_facts_enabled,
+    );
     pool.release_parsed();
     (parsed, decisions)
 }

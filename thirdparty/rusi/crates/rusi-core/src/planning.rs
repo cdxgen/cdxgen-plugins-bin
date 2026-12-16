@@ -112,6 +112,77 @@ pub(crate) struct PlanningOutcome {
     /// The analyzed files of every package a cache hit substituted, by
     /// package id.
     pub(crate) loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>>,
+    /// Whether endpoint-discovery facts should be collected and stored. The
+    /// value is part of dependency and file-unit cache keys so an entry
+    /// stored without facts can never answer a run that needs them.
+    pub(crate) api_facts_enabled: bool,
+}
+
+fn rust_source_mentions_framework(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() {
+        return false;
+    }
+    if metadata.is_dir() {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if name == "target" || name == ".git" {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return false;
+        };
+        return entries.flatten().any(|entry| {
+            entry.path().extension().is_some_and(|ext| ext == "rs")
+                && rust_source_mentions_framework(&entry.path())
+                || entry.path().is_dir() && rust_source_mentions_framework(&entry.path())
+        });
+    }
+    if !metadata.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    ["axum", "actix_web", "rocket"]
+        .iter()
+        .any(|name| text.contains(name))
+}
+
+/// A conservative, pre-analysis check for whether any endpoint-discovery
+/// facts can matter. The check reads workspace source text only, so a cached
+/// dependency package never has to be parsed to decide its cache key.
+fn workspace_may_have_api_framework(metadata: &Metadata, include_tests: bool) -> bool {
+    if metadata
+        .packages
+        .iter()
+        .any(|package| matches!(package.name.as_str(), "axum" | "actix-web" | "rocket"))
+    {
+        return true;
+    }
+    for package in metadata.workspace_packages() {
+        if package
+            .dependencies
+            .iter()
+            .any(|dependency| matches!(dependency.name.as_str(), "axum" | "actix-web" | "rocket"))
+        {
+            return true;
+        }
+        let Some(root) = package.manifest_path.as_std_path().parent() else {
+            continue;
+        };
+        if rust_source_mentions_framework(&root.join("src")) {
+            return true;
+        }
+        if include_tests && rust_source_mentions_framework(&root.join("tests")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Resolves cfg options and the module tree for every package to analyze.
@@ -193,6 +264,7 @@ pub(crate) fn plan_packages(
     // The keys do not need the module tree walk: everything they hash, the
     // targets, the enumerated files of the package root and the resolved cfg
     // set, exists before it. This is what lets a hit skip the walk.
+    let api_facts_enabled = workspace_may_have_api_framework(metadata, include_tests);
     let keys = if include_dependencies && (cache.is_some() || want_keys) {
         let started = std::time::Instant::now();
         let package_key::PackageKeys { keys, unkeyed } = package_key::compute_keys(
@@ -200,6 +272,7 @@ pub(crate) fn plan_packages(
             &plans,
             env!("CARGO_PKG_VERSION"),
             package_key::KeyScope::Dependencies,
+            api_facts_enabled,
         );
         for line in &unkeyed {
             debug_log(debug, format_args!("{line} status=unkeyed"));
@@ -374,6 +447,7 @@ pub(crate) fn plan_packages(
         plans,
         keys,
         loaded,
+        api_facts_enabled,
     })
 }
 

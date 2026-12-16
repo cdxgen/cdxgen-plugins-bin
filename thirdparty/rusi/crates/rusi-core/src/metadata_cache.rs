@@ -6,15 +6,18 @@
 //! mode, the workspace root, every manifest under the workspace root, the
 //! lockfile and the cargo config files that can change cargo's answer.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result};
 use cargo_metadata::{Metadata, MetadataCommand};
 use sha2::{Digest, Sha256};
 
-use crate::cache_dir::{create_owner_only_dir, owned_by_current_user, rusi_cache_base};
-use crate::runtime::capture_command_output;
+use crate::cache_dir::{
+    ensure_owner_only_cache_dir, replace_cache_file, rusi_cache_base, temporary_path,
+};
 
 const METADATA_MAGIC: &[u8; 8] = b"rusimeta";
 const METADATA_FORMAT_VERSION: u32 = 1;
@@ -46,62 +49,15 @@ struct MetadataCache {
 
 impl MetadataCache {
     fn open(base: &Path) -> std::result::Result<Self, String> {
+        ensure_owner_only_cache_dir(base)
+            .map_err(|error| format!("the metadata cache base cannot be used: {error}"))?;
         let dir = base.join("metadata");
-        match std::fs::symlink_metadata(&dir) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(format!(
-                        "the metadata cache directory {} is a symlink; refusing to use it",
-                        dir.display()
-                    ));
-                }
-                if !metadata.is_dir() {
-                    return Err(format!(
-                        "the metadata cache path {} is not a directory; refusing to use it",
-                        dir.display()
-                    ));
-                }
-                if !owned_by_current_user(&metadata) {
-                    return Err(format!(
-                        "the metadata cache directory {} is not owned by the current user; \
-                         refusing to use it",
-                        dir.display()
-                    ));
-                }
-            }
-            Err(_) => {
-                if std::fs::symlink_metadata(base).is_err() {
-                    create_owner_only_dir(base).map_err(|error| error.to_string())?;
-                }
-                if create_owner_only_dir(&dir).is_err() {
-                    let metadata = std::fs::symlink_metadata(&dir).map_err(|error| {
-                        format!(
-                            "the metadata cache directory {} cannot be used: {error}",
-                            dir.display()
-                        )
-                    })?;
-                    if metadata.file_type().is_symlink() {
-                        return Err(format!(
-                            "the metadata cache directory {} is a symlink; refusing to use it",
-                            dir.display()
-                        ));
-                    }
-                    if !metadata.is_dir() {
-                        return Err(format!(
-                            "the metadata cache path {} is not a directory; refusing to use it",
-                            dir.display()
-                        ));
-                    }
-                    if !owned_by_current_user(&metadata) {
-                        return Err(format!(
-                            "the metadata cache directory {} is not owned by the current user; \
-                             refusing to use it",
-                            dir.display()
-                        ));
-                    }
-                }
-            }
-        }
+        ensure_owner_only_cache_dir(&dir).map_err(|error| {
+            format!(
+                "the metadata cache directory {} cannot be used safely: {error}",
+                dir.display()
+            )
+        })?;
         Ok(Self { dir })
     }
 
@@ -146,12 +102,7 @@ impl MetadataCache {
         entry.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         entry.extend_from_slice(&Sha256::digest(payload));
         entry.extend_from_slice(payload);
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let temp = self.dir.join(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+        let temp = temporary_path(&self.dir, ".tmp-");
         let target = self.dir.join(key);
         let write = (|| -> std::io::Result<()> {
             use std::io::Write;
@@ -165,7 +116,7 @@ impl MetadataCache {
             let mut file = options.open(&temp)?;
             file.write_all(&entry)?;
             file.flush()?;
-            std::fs::rename(&temp, &target)
+            replace_cache_file(&temp, &target)
         })();
         if write.is_err() {
             let _ = std::fs::remove_file(&temp);
@@ -213,60 +164,299 @@ fn collect_manifests(dir: &Path, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
+fn first_quoted(value: &str) -> Option<String> {
+    let start = value.find('"')?;
+    let rest = &value[start + 1..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn manifest_table(text: &str, wanted: &str) -> bool {
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[')
+            && let Some(end) = line.find(']')
+            && line[1..end].trim() == wanted
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn package_workspace_pointer(path: &Path, text: &str) -> Option<PathBuf> {
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            if let Some(end) = line.find(']') {
+                section = line[1..end].trim().to_string();
+            }
+            continue;
+        }
+        if section != "package" {
+            continue;
+        }
+        let Some((left, right)) = line.split_once('=') else {
+            continue;
+        };
+        if left.trim().trim_matches('"') != "workspace" {
+            continue;
+        }
+        if let Some(relative) = first_quoted(right) {
+            let target = path.join(relative);
+            if target.is_dir() {
+                return Some(std::fs::canonicalize(&target).unwrap_or(target));
+            }
+        }
+    }
+    None
+}
+
+/// The workspace root cargo will use for `dir`, found the way cargo walks up
+/// manifests. A package `workspace` pointer is followed. Falling back to
+/// `dir` keeps the cache key conservative for unusual layouts.
+fn find_workspace_root(dir: &Path) -> PathBuf {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut current = Some(dir.as_path());
+    while let Some(path) = current {
+        let manifest = path.join("Cargo.toml");
+        if let Ok(text) = std::fs::read_to_string(&manifest) {
+            if let Some(target) = package_workspace_pointer(path, &text) {
+                return target;
+            }
+            if manifest_table(&text, "workspace") {
+                return std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            }
+        }
+        current = path.parent();
+    }
+    dir
+}
+
+/// Additional manifest roots named by `path` dependencies or a package
+/// `workspace` pointer in one manifest. Following these keeps an external
+/// path dependency's manifest in the cache key.
+fn manifest_linked_roots(manifest: &Path, text: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            if let Some(end) = line.find(']') {
+                section = line[1..end].trim().to_string();
+            }
+            continue;
+        }
+        let Some((left, right)) = line.split_once('=') else {
+            continue;
+        };
+        let key = left
+            .trim()
+            .trim_matches('"')
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        let dependency_section = section.contains("dependencies")
+            || section.starts_with("patch")
+            || section == "replace";
+        let candidate = if (key == "path" && dependency_section)
+            || (section == "package" && key == "workspace")
+        {
+            first_quoted(right)
+        } else if dependency_section && right.contains("path") {
+            right
+                .split_once("path")
+                .map(|(_, after)| after.trim_start())
+                .and_then(|after| after.strip_prefix('='))
+                .and_then(|value| first_quoted(value.trim_start()))
+        } else {
+            None
+        };
+        let Some(relative) = candidate else {
+            continue;
+        };
+        let Some(parent) = manifest.parent() else {
+            continue;
+        };
+        let candidate = parent.join(relative);
+        let directory = if candidate.is_file() {
+            candidate.parent().map(Path::to_path_buf)
+        } else {
+            Some(candidate)
+        };
+        if let Some(directory) = directory
+            && directory.join("Cargo.toml").is_file()
+        {
+            roots.push(std::fs::canonicalize(&directory).unwrap_or(directory));
+        }
+    }
+    roots
+}
+
+fn collect_ancestor_files(start: &Path, out: &mut BTreeSet<PathBuf>) {
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        for name in [
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo/config.toml",
+            ".cargo/config",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+        ] {
+            let path = dir.join(name);
+            if path.is_file() {
+                out.insert(path);
+            }
+        }
+        current = dir.parent();
+    }
+}
+
+fn cargo_home_dir(root: &Path) -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("CARGO_HOME").filter(|value| !value.is_empty()) {
+        let home = PathBuf::from(home);
+        return Some(if home.is_absolute() {
+            home
+        } else {
+            root.join(home)
+        });
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    home.filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(".cargo"))
+}
+
+fn command_output(binary: &OsStr, args: &[&str], dir: &Path) -> String {
+    Command::new(binary)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn toolchain_fingerprint(dir: &Path) -> String {
+    let cargo = std::env::var_os("CARGO")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "cargo".into());
+    let rustc = std::env::var_os("RUSTC")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "rustc".into());
+    format!(
+        "cargo={}\0rustc={}",
+        command_output(&cargo, &["--version"], dir),
+        command_output(&rustc, &["-vV"], dir)
+    )
+}
+
+fn hash_environment(hasher: &mut Sha256) {
+    let mut variables: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.to_string_lossy().into_owned();
+            let relevant = (key.starts_with("CARGO_")
+                || key.starts_with("RUSTUP_")
+                || matches!(
+                    key.as_str(),
+                    "RUSTC" | "RUSTFLAGS" | "RUSTDOCFLAGS" | "RUSTC_WRAPPER"
+                ))
+                && !["TOKEN", "PASSWORD", "SECRET", "CREDENTIAL"]
+                    .iter()
+                    .any(|private| key.contains(private));
+            relevant.then(|| (key, value.to_string_lossy().into_owned()))
+        })
+        .collect();
+    variables.sort();
+    for (key, value) in variables {
+        hasher.update(key.as_bytes());
+        hasher.update([0]);
+        hasher.update(value.as_bytes());
+        hasher.update([0]);
+    }
+}
+
 fn metadata_key(
     dir: &Path,
     filter_platform: Option<&str>,
     no_deps: bool,
-    cargo_version: &str,
+    toolchain: &str,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"rusi-metadata-cache-v1");
+    hasher.update(b"rusi-metadata-cache-v2");
     hasher.update([0]);
-    hasher.update(cargo_version.as_bytes());
+    hasher.update(toolchain.as_bytes());
     hasher.update([0]);
     hasher.update(filter_platform.unwrap_or("").as_bytes());
     hasher.update([0]);
     hasher.update([u8::from(no_deps)]);
+    hash_environment(&mut hasher);
     let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let workspace_root = find_workspace_root(&root);
     hasher.update(root.to_string_lossy().as_bytes());
+    hasher.update([0]);
+    hasher.update(workspace_root.to_string_lossy().as_bytes());
     hasher.update([0]);
 
     let mut manifests = BTreeSet::new();
-    collect_manifests(&root, &mut manifests);
-    let mut ancestor = Some(root.as_path());
-    while let Some(current) = ancestor {
-        let manifest = current.join("Cargo.toml");
-        if manifest.is_file() {
-            manifests.insert(manifest.clone());
-        }
-        let lock = current.join("Cargo.lock");
-        if lock.is_file() {
-            manifests.insert(lock);
-        }
-        for config in [".cargo/config.toml", ".cargo/config"] {
-            let path = current.join(config);
-            if path.is_file() {
-                manifests.insert(path);
-            }
-        }
-        ancestor = current.parent();
-    }
-    if let Ok(cargo_home) = std::env::var("CARGO_HOME") {
-        for config in ["config.toml", "config"] {
-            let path = Path::new(&cargo_home).join(config);
-            if path.is_file() {
-                manifests.insert(path);
-            }
-        }
-    } else if let Ok(home) = std::env::var("HOME") {
-        for config in [".cargo/config.toml", ".cargo/config"] {
-            let path = Path::new(&home).join(config);
-            if path.is_file() {
-                manifests.insert(path);
-            }
+    let mut pending_dirs: VecDeque<PathBuf> =
+        VecDeque::from([root.clone(), workspace_root.clone()]);
+    let mut seen_dirs = BTreeSet::new();
+    while let Some(dir) = pending_dirs.pop_front() {
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        if seen_dirs.insert(dir.clone()) {
+            collect_manifests(&dir, &mut manifests);
         }
     }
-    for path in manifests {
+    let mut scanned_manifests = BTreeSet::new();
+    loop {
+        let fresh: Vec<PathBuf> = manifests
+            .iter()
+            .filter(|path| !scanned_manifests.contains(*path))
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            break;
+        }
+        for manifest in fresh {
+            scanned_manifests.insert(manifest.clone());
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            for linked in manifest_linked_roots(&manifest, &text) {
+                if !seen_dirs.contains(&linked) {
+                    pending_dirs.push_back(linked);
+                }
+            }
+        }
+        while let Some(dir) = pending_dirs.pop_front() {
+            let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+            if seen_dirs.insert(dir.clone()) {
+                collect_manifests(&dir, &mut manifests);
+            }
+        }
+    }
+
+    let mut files = manifests;
+    collect_ancestor_files(&root, &mut files);
+    collect_ancestor_files(&workspace_root, &mut files);
+    if let Some(home) = cargo_home_dir(&root) {
+        for name in ["config.toml", "config"] {
+            let path = home.join(name);
+            if path.is_file() {
+                files.insert(path);
+            }
+        }
+    }
+    for path in files {
         hash_file(&mut hasher, &path);
     }
     let digest = hasher.finalize();
@@ -286,21 +476,39 @@ pub(crate) fn single_package_manifest(dir: &Path) -> bool {
     };
     let mut section = String::new();
     let mut has_package = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed.trim_matches(['[', ']']).to_string();
+    for raw in text.lines() {
+        let line = raw.trim();
+        let code = line.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.starts_with('[') {
+            if !code.ends_with(']') {
+                return false;
+            }
+            section = code.trim_matches(['[', ']']).to_string();
             if section == "package" {
                 has_package = true;
             }
             continue;
         }
-        if section == "workspace"
-            && let Some(value) = trimmed.strip_prefix("members")
-            && let Some(value) = value.trim_start().strip_prefix('=')
-        {
+        let Some((key, value)) = code.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if section == "package" && key == "workspace" {
+            return false;
+        }
+        if section == "workspace" && key == "members" {
             let value = value.trim();
-            if !value.is_empty() && value != "[]" {
+            if value.starts_with('[') {
+                if !value.ends_with(']') {
+                    return false;
+                }
+                if !value[1..value.len() - 1].trim().is_empty() {
+                    return false;
+                }
+            } else if !value.is_empty() {
                 return false;
             }
         }
@@ -310,44 +518,64 @@ pub(crate) fn single_package_manifest(dir: &Path) -> bool {
 
 /// Whether resolved `cargo metadata` data is still needed even for a
 /// structure-only run. A multi-package workspace can unify features across
-/// members, a non-optional normal dependency can contribute macro names and
-/// endpoint purls, and a default feature can enable an optional dependency.
-pub(crate) fn metadata_requires_resolved(metadata: &Metadata) -> bool {
-    if metadata.workspace_packages().len() != 1 {
+/// members, a non-optional dependency can contribute macro names and endpoint
+/// purls, and a default feature can enable an optional dependency. Tests can
+/// name dev-dependencies, so they count when tests are included.
+pub(crate) fn metadata_requires_resolved(metadata: &Metadata, include_tests: bool) -> bool {
+    let workspace_packages = metadata.workspace_packages();
+    if workspace_packages.len() != 1 {
         return true;
     }
-    let Some(package) = metadata.packages.first() else {
+    let Some(package) = workspace_packages.first().copied() else {
         return true;
     };
-    let mut defaults = std::collections::BTreeSet::new();
-    let mut pending = vec!["default".to_string()];
-    while let Some(feature) = pending.pop() {
-        if !defaults.insert(feature.clone()) {
+    let mut visited_features = BTreeSet::new();
+    let mut enabled_names = BTreeSet::new();
+    let mut pending = VecDeque::from(["default".to_string()]);
+    while let Some(feature) = pending.pop_front() {
+        if !visited_features.insert(feature.clone()) {
             continue;
         }
         for value in package.features.get(&feature).into_iter().flatten() {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
             if let Some(dep) = value.strip_prefix("dep:") {
-                defaults.insert(dep.to_string());
-            } else if !value.contains('/') {
-                pending.push(value.clone());
+                enabled_names.insert(dep.to_string());
+            } else if let Some((left, _right)) = value.split_once('/') {
+                let left = left.trim();
+                if !left.ends_with('?') && !left.is_empty() {
+                    enabled_names.insert(left.to_string());
+                }
+            } else {
+                enabled_names.insert(value.to_string());
+                pending.push_back(value.to_string());
             }
         }
     }
     package.dependencies.iter().any(|dependency| {
-        if dependency.kind != cargo_metadata::DependencyKind::Normal {
+        let kind_relevant = match dependency.kind {
+            cargo_metadata::DependencyKind::Normal => true,
+            cargo_metadata::DependencyKind::Development => include_tests,
+            _ => false,
+        };
+        if !kind_relevant {
             return false;
         }
-        let framework = matches!(dependency.name.as_str(), "axum" | "actix-web" | "rocket");
-        if framework {
+        if matches!(dependency.name.as_str(), "axum" | "actix-web" | "rocket") {
             return true;
         }
         if !dependency.optional {
             return true;
         }
         let local = dependency.rename.as_deref().unwrap_or(&dependency.name);
-        defaults.contains(&dependency.name)
-            || defaults.contains(local)
-            || defaults.contains(&format!("dep:{}", dependency.name))
+        [dependency.name.as_str(), local].into_iter().any(|name| {
+            enabled_names.contains(name)
+                || enabled_names.contains(&name.replace('-', "_"))
+                || enabled_names.contains(&format!("dep:{name}"))
+                || enabled_names.contains(&format!("dep:{}", name.replace('-', "_")))
+        })
     })
 }
 
@@ -383,10 +611,10 @@ pub(crate) fn load_metadata_cached_at(
     } else {
         None
     };
-    let cargo_version = capture_command_output("cargo", &["--version"]);
-    let key = cache
-        .as_ref()
-        .map(|_| metadata_key(dir, filter_platform, no_deps, &cargo_version));
+    let key = cache.as_ref().map(|_| {
+        let toolchain = toolchain_fingerprint(dir);
+        metadata_key(dir, filter_platform, no_deps, &toolchain)
+    });
     if let (Some(cache), Some(key)) = (cache.as_ref(), key.as_ref())
         && let Some(bytes) = cache.get(key)
         && let Ok(metadata) = serde_json::from_slice::<Metadata>(&bytes)
@@ -438,8 +666,16 @@ mod tests {
         dir
     }
 
+    /// The subprocess counter and the process environment are global, so
+    /// tests that read them run one at a time.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn a_cached_metadata_read_skips_cargo_and_a_lockfile_change_misses() {
+        let _guard = serial();
         let root = temp_dir("cache");
         let project = root.join("app");
         let cache = root.join("cache");
@@ -483,6 +719,103 @@ mod tests {
         fs::create_dir_all(&real).expect("real dir");
         std::os::unix::fs::symlink(&real, root.join("metadata")).expect("symlink");
         assert!(super::MetadataCache::open(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_changed_external_path_dependency_manifest_misses_the_cache() {
+        let _guard = serial();
+        let root = temp_dir("path-dep");
+        let project = root.join("app");
+        let dependency = root.join("dep");
+        let cache = root.join("cache");
+        fs::create_dir_all(project.join("src")).expect("project dirs");
+        fs::create_dir_all(dependency.join("src")).expect("dependency dirs");
+        fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"meta-path-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .expect("app manifest");
+        fs::write(
+            project.join("src/lib.rs"),
+            "pub fn f() { let _ = dep::d(); }\n",
+        )
+        .expect("lib");
+        fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .expect("dep manifest");
+        fs::write(dependency.join("src/lib.rs"), "pub fn d() {}\n").expect("dep lib");
+        crate::load_metadata(&project, None).expect("fixture metadata succeeds");
+        reset_subprocess_runs();
+        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+            .expect("first cached run succeeds");
+        let after_first = subprocess_runs();
+        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+            .expect("second cached run succeeds");
+        assert_eq!(subprocess_runs(), after_first, "the warm run hits");
+        let dep_manifest = dependency.join("Cargo.toml");
+        let text = fs::read_to_string(&dep_manifest).expect("dep manifest exists");
+        fs::write(&dep_manifest, text.replace("0.1.0", "0.2.0")).expect("change dep version");
+        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+            .expect("metadata after path dependency change succeeds");
+        assert!(
+            subprocess_runs() > after_first,
+            "a changed external path dependency manifest misses the cache"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metadata_requires_resolved_covers_strong_features_and_test_dev_dependencies() {
+        let root = temp_dir("requires");
+        let strong = root.join("strong");
+        let opt = root.join("opt");
+        fs::create_dir_all(strong.join("src")).unwrap();
+        fs::create_dir_all(opt.join("src")).unwrap();
+        fs::write(
+            strong.join("Cargo.toml"),
+            "[package]\nname = \"strong-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\nopt = { path = \"../opt\", optional = true }\n\n\
+             [features]\ndefault = [\"opt/extra\"]\n",
+        )
+        .unwrap();
+        fs::write(strong.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        fs::write(
+            opt.join("Cargo.toml"),
+            "[package]\nname = \"opt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[features]\nextra = []\n",
+        )
+        .unwrap();
+        fs::write(opt.join("src/lib.rs"), "pub fn o() {}\n").unwrap();
+        let metadata = crate::load_metadata(&strong, None).expect("strong metadata");
+        assert!(
+            super::metadata_requires_resolved(&metadata, false),
+            "a strong dependency feature enables the optional dependency"
+        );
+
+        let dev = root.join("dev");
+        let devdep = root.join("devdep");
+        fs::create_dir_all(dev.join("src")).unwrap();
+        fs::create_dir_all(devdep.join("src")).unwrap();
+        fs::write(
+            dev.join("Cargo.toml"),
+            "[package]\nname = \"dev-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dev-dependencies]\ndevdep = { path = \"../devdep\" }\n",
+        )
+        .unwrap();
+        fs::write(dev.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        fs::write(
+            devdep.join("Cargo.toml"),
+            "[package]\nname = \"devdep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(devdep.join("src/lib.rs"), "pub fn d() {}\n").unwrap();
+        let metadata = crate::load_metadata(&dev, None).expect("dev metadata");
+        assert!(!super::metadata_requires_resolved(&metadata, false));
+        assert!(super::metadata_requires_resolved(&metadata, true));
         let _ = fs::remove_dir_all(&root);
     }
 }
