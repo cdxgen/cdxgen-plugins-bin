@@ -1,0 +1,16 @@
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  h_0926447d100ad2 900
+thirdparty/rusi/fuzz/Cargo.lock
+  h_0926447d100ad2 124-129,318-319
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "338f57fc1bc0b8044b14e277a2f548269e686970",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
