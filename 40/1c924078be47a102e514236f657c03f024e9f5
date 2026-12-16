@@ -1,0 +1,26 @@
+thirdparty/rusi/crates/rusi-core/src/file_unit_cache.rs
+  h_0926447d100ad2 1-161
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  h_0926447d100ad2 215,604-607,660-696,712-735
+thirdparty/rusi/crates/rusi-core/src/macro_expand/scope.rs
+  h_0926447d100ad2 25,426-427,582,623-645,648,687-691
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  h_0926447d100ad2 251-273
+thirdparty/rusi/crates/rusi-core/tests/package_cache_run.rs
+  h_0926447d100ad2 644-697
+thirdparty/rusi/docs/INCREMENTAL_REUSE.md
+  h_0926447d100ad2 1-45
+thirdparty/rusi/scripts/eval/incremental_reuse.py
+  h_0926447d100ad2 1-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "401c924078be47a102e514236f657c03f024e9f5",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
