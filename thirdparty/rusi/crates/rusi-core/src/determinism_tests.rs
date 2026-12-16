@@ -86,16 +86,8 @@ fn joined_field_key_order_does_not_depend_on_body_insertion_order() {
     let mut head_backward = FunctionEnv::new();
     join_concrete_env(&mut head_forward, &forward);
     join_concrete_env(&mut head_backward, &backward);
-    let forward_keys = head_forward
-        .field_keys
-        .get("s")
-        .cloned()
-        .unwrap_or_default();
-    let backward_keys = head_backward
-        .field_keys
-        .get("s")
-        .cloned()
-        .unwrap_or_default();
+    let forward_keys = head_forward.field_keys_for("s");
+    let backward_keys = head_backward.field_keys_for("s");
     assert_eq!(forward_keys, backward_keys);
     let forward_read: Vec<String> = head_forward
         .read_with_fields("s")

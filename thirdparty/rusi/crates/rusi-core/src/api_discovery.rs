@@ -39,7 +39,8 @@
 //! - Response type (the inner type of `Result<Json<U>, _>` and similar
 //!   shapes, or the plain return type).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -1413,7 +1414,7 @@ fn resolve_endpoints(
     };
 
     let mut endpoints = Vec::new();
-    let mut seen_ids: HashMap<String, usize> = HashMap::new();
+    let mut seen_ids: HashMap<String, usize> = HashMap::with_hasher(Default::default());
     for root in roots {
         let mut visited = BTreeSet::new();
         resolve_from_builder(

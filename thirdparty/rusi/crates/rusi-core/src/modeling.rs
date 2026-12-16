@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::{HashMap, HashSet};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 
@@ -393,10 +394,10 @@ fn filter_crypto_call_graph(
     crypto: Option<&CryptoEvidence>,
     data_flow: Option<&DataFlowEvidence>,
 ) -> CallGraph {
-    let mut retained_node_ids = HashSet::new();
-    let mut retained_edge_ids = HashSet::new();
-    let mut seed_names = HashSet::new();
-    let mut seed_files = HashSet::new();
+    let mut retained_node_ids = HashSet::with_hasher(Default::default());
+    let mut retained_edge_ids = HashSet::with_hasher(Default::default());
+    let mut seed_names = HashSet::with_hasher(Default::default());
+    let mut seed_files = HashSet::with_hasher(Default::default());
 
     if let Some(data_flow) = data_flow {
         for slice in &data_flow.slices {
@@ -435,7 +436,7 @@ fn filter_crypto_call_graph(
         }
     }
 
-    let mut incoming = HashMap::<String, Vec<(String, String)>>::new();
+    let mut incoming = HashMap::<String, Vec<(String, String)>>::with_hasher(Default::default());
     for edge in &call_graph.edges {
         incoming
             .entry(edge.target_id.clone())

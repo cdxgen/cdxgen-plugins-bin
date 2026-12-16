@@ -1,11 +1,16 @@
 use super::*;
 
 pub(crate) fn build_trait_impl_index(analyzed_files: &[AnalyzedFile]) -> TraitImplIndex {
-    let mut trait_to_impl_methods: HashMap<String, Vec<String>> = HashMap::new();
-    let mut method_to_impls: HashMap<String, Vec<String>> = HashMap::new();
-    let mut blanket_method_to_impls: HashMap<String, Vec<String>> = HashMap::new();
-    let mut non_object_safe: HashMap<String, Vec<String>> = HashMap::new();
-    let mut method_impls: HashMap<String, ImplMethodFacts> = HashMap::new();
+    let mut trait_to_impl_methods: HashMap<String, Vec<String>> =
+        HashMap::with_hasher(Default::default());
+    let mut method_to_impls: HashMap<String, Vec<String>> =
+        HashMap::with_hasher(Default::default());
+    let mut blanket_method_to_impls: HashMap<String, Vec<String>> =
+        HashMap::with_hasher(Default::default());
+    let mut non_object_safe: HashMap<String, Vec<String>> =
+        HashMap::with_hasher(Default::default());
+    let mut method_impls: HashMap<String, ImplMethodFacts> =
+        HashMap::with_hasher(Default::default());
 
     for file in analyzed_files {
         for record in &file.trait_def_records {
@@ -261,15 +266,15 @@ impl<'a> CallGraphBuilder<'a> {
             local_types,
             type_scopes,
             caps,
-            method_candidates_cache: HashMap::new(),
-            type_bindings_cache: HashMap::new(),
-            element_bindings_cache: HashMap::new(),
-            dyn_bindings_cache: HashMap::new(),
-            dyn_type_texts_cache: HashMap::new(),
+            method_candidates_cache: HashMap::with_hasher(Default::default()),
+            type_bindings_cache: HashMap::with_hasher(Default::default()),
+            element_bindings_cache: HashMap::with_hasher(Default::default()),
+            dyn_bindings_cache: HashMap::with_hasher(Default::default()),
+            dyn_type_texts_cache: HashMap::with_hasher(Default::default()),
             nodes: Vec::new(),
             edges: Vec::new(),
             diagnostics: Vec::new(),
-            seen_nodes: HashSet::new(),
+            seen_nodes: HashSet::with_hasher(Default::default()),
             truncated_sites: 0,
             truncated_candidates: 0,
             dependency_truncated_sites: 0,

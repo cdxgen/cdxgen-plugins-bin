@@ -1,7 +1,7 @@
 use super::resolve_package_purl;
 
-fn empty_purls() -> std::collections::HashMap<String, String> {
-    std::collections::HashMap::new()
+fn empty_purls() -> crate::HashMap<String, String> {
+    crate::HashMap::with_hasher(Default::default())
 }
 
 #[test]

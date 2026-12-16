@@ -16,7 +16,7 @@
 //! old path-derived module path, so switching to this discovery cannot silently
 //! lose evidence.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::PackageContext;
 use crate::cfg::CfgEvaluator;
 use crate::macro_expand::{self, MacroFilePrepass};
+use crate::{HashMap, HashSet};
 
 /// A crate root belonging to one Cargo target.
 #[derive(Debug, Clone)]
@@ -188,8 +189,8 @@ pub(crate) fn discover_with_pool(
         edition_2021,
     );
     let parse_map: HashMap<PathBuf, ParsedFileMeta> = parsed.into_iter().collect();
-    let mut claimed: HashSet<PathBuf> = HashSet::new();
-    let mut walked: HashMap<PathBuf, WalkedFile> = HashMap::new();
+    let mut claimed: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+    let mut walked: HashMap<PathBuf, WalkedFile> = HashMap::with_hasher(Default::default());
     let mut disabled: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut root_notes: Vec<Vec<ModuleTreeNote>> = Vec::new();
 
@@ -866,7 +867,7 @@ impl DiscoveryPool {
                 parse_queue: VecDeque::new(),
                 task_queue: VecDeque::new(),
                 worker_queues: (0..workers).map(|_| VecDeque::new()).collect(),
-                owners: HashMap::new(),
+                owners: HashMap::with_hasher(Default::default()),
                 shutdown: false,
             }),
             std::sync::Condvar::new(),
@@ -878,7 +879,8 @@ impl DiscoveryPool {
                 .name("rusi-discovery".to_string())
                 .stack_size(crate::analysis_stack_size())
                 .spawn(move || {
-                    let mut parsed_store: HashMap<u64, ParsedEntry> = HashMap::new();
+                    let mut parsed_store: HashMap<u64, ParsedEntry> =
+                        HashMap::with_hasher(Default::default());
                     let (lock, condvar) = &*state;
                     loop {
                         let job = {

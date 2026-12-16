@@ -66,12 +66,12 @@ impl<'a> DataFlowBuilder<'a> {
             indexes,
             static_source_seeds,
             tables,
-            contextual_memo: HashMap::new(),
-            current_bindings: HashMap::new(),
+            contextual_memo: HashMap::with_hasher(Default::default()),
+            current_bindings: HashMap::with_hasher(Default::default()),
             nodes: IndexMap::new(),
             edges: IndexMap::new(),
             slices: IndexMap::new(),
-            missing_passthrough_call_counts: HashMap::new(),
+            missing_passthrough_call_counts: HashMap::with_hasher(Default::default()),
             emitting: true,
         }
     }

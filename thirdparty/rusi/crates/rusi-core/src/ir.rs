@@ -289,137 +289,253 @@ impl<T> StateSize for BTreeSet<T> {
     }
 }
 
+/// The shared name table of an environment. Cloning an environment copies
+/// its values and field index but only the handle to this table; the table is
+/// cloned only when an insertion adds a name it does not hold yet.
+#[derive(Debug, Clone)]
+struct EnvLayout {
+    names: Vec<String>,
+    index: HashMap<String, u32>,
+    sorted: Vec<u32>,
+}
+
+impl EnvLayout {
+    fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            index: HashMap::with_hasher(Default::default()),
+            sorted: Vec::new(),
+        }
+    }
+
+    fn id(&mut self, key: &str) -> u32 {
+        if let Some(&id) = self.index.get(key) {
+            return id;
+        }
+        let id = self.names.len() as u32;
+        self.names.push(key.to_string());
+        self.index.insert(key.to_string(), id);
+        let position = self
+            .sorted
+            .partition_point(|&existing| self.names[existing as usize].as_str() < key);
+        self.sorted.insert(position, id);
+        id
+    }
+}
+
 /// The per-function environment one pass evaluates over: the value keyed
 /// under each name, plus the field paths recorded for the base variables
 /// (`x.f = v` inserts `x.f`).
 ///
-/// A whole-variable read (`x`) must see the taint of every `x.f` access
-/// path, and reads run on every evaluation of every operation of every
-/// fixpoint trip, so the type keeps an index from base name to its field
-/// keys and a read visits only that base's entries. Scanning the whole
-/// environment instead made a function with many locals cost the product of
-/// its reads and its environment size.
+/// Values are stored in a vector addressed by the environment's local name
+/// handle, so a loop-trip copy is a vector copy. Iteration and whole-variable
+/// reads keep the sorted name order and field-key insertion order the
+/// data-flow witness order depends on.
 #[derive(Debug, Clone)]
 pub(crate) struct FunctionEnv<V> {
-    /// `BTreeMap` rather than `HashMap`: the loop-head joins visit every body
-    /// entry, and a key the head does not hold yet is inserted in the order
-    /// the body hands it over. That order decides where the key lands in the
-    /// base's field-key list, a later whole-variable read joins the field
-    /// entries in list order, and the witness bound keeps the first witness
-    /// of each origin, so a HashMap here let the surviving witness, and with
-    /// it the emitted edges, change from run to run. Sorted iteration makes
-    /// the insertion order, and everything built on it, a function of the
-    /// states alone.
-    pub(crate) values: BTreeMap<String, V>,
-    /// Base name -> the dotted keys recorded under it, in insertion order.
-    pub(crate) field_keys: BTreeMap<String, Vec<String>>,
-    /// Total entries `field_keys` holds, so the stats counter can price a
-    /// whole-state clone by the entries it copies.
-    pub(crate) field_key_count: usize,
-    /// Keys whose value may have changed since the dirty list was last
-    /// cleared: every insert, and every join that grew an existing entry. A
-    /// loop trip's join folds the trip's changes into the head through this
-    /// list instead of visiting every entry of the body state, so anything
-    /// that changes a value without recording its key here loses taint at
-    /// the enclosing loop's head.
-    pub(crate) dirty_keys: Vec<String>,
+    layout: std::sync::Arc<EnvLayout>,
+    values: Vec<Option<V>>,
+    /// Field-key handles of each base name handle, in insertion order.
+    field_keys: Vec<Vec<u32>>,
+    value_count: usize,
+    field_key_count: usize,
+    /// Changed-key bitset over the layout's handles.
+    dirty: Vec<u64>,
+    dirty_len: usize,
 }
 
 impl<V> FunctionEnv<V> {
     pub(crate) fn new() -> Self {
         Self {
-            values: BTreeMap::new(),
-            field_keys: BTreeMap::new(),
+            layout: std::sync::Arc::new(EnvLayout::new()),
+            values: Vec::new(),
+            field_keys: Vec::new(),
+            value_count: 0,
             field_key_count: 0,
-            dirty_keys: Vec::new(),
+            dirty: Vec::new(),
+            dirty_len: 0,
+        }
+    }
+
+    fn ensure_key(&mut self, key: &str) -> u32 {
+        if let Some(&id) = self.layout.index.get(key) {
+            return id;
+        }
+        let layout = std::sync::Arc::make_mut(&mut self.layout);
+        let id = layout.id(key);
+        while self.values.len() <= id as usize {
+            self.values.push(None);
+            self.field_keys.push(Vec::new());
+        }
+        let words = self.values.len().div_ceil(64);
+        if self.dirty.len() < words {
+            self.dirty.resize(words, 0);
+        }
+        id
+    }
+
+    fn mark_bit(&mut self, id: u32) {
+        let word = (id as usize) / 64;
+        let bit = 1u64 << ((id as usize) % 64);
+        if self.dirty.len() <= word {
+            self.dirty.resize(word + 1, 0);
+        }
+        if self.dirty[word] & bit == 0 {
+            self.dirty[word] |= bit;
+            self.dirty_len += 1;
         }
     }
 
     /// The value stored under `key`, whatever it names.
     pub(crate) fn get(&self, key: &str) -> Option<&V> {
-        self.values.get(key)
+        let id = *self.layout.index.get(key)? as usize;
+        self.values.get(id)?.as_ref()
+    }
+
+    /// Mutable access to the value under `key`.
+    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        let id = *self.layout.index.get(key)? as usize;
+        self.values.get_mut(id)?.as_mut()
     }
 
     /// Inserts `value` under `key`. A dotted key is a field path of its base
     /// (the part before the first dot) and joins that base's index.
     pub(crate) fn insert(&mut self, key: String, value: V) {
-        if let Some((base, _)) = key.split_once('.') {
-            let keys = self.field_keys.entry(base.to_string()).or_default();
-            if !keys.contains(&key) {
-                keys.push(key.clone());
+        let field = key.split_once('.').map(|(base, rest)| {
+            let base_id = self.ensure_key(base);
+            (base_id, format!("{base}.{rest}"))
+        });
+        if let Some((base_id, dotted)) = field {
+            let id = self.ensure_key(&dotted);
+            let keys = &mut self.field_keys[base_id as usize];
+            if !keys.contains(&id) {
+                keys.push(id);
                 self.field_key_count += 1;
             }
+            let was_none = self.values[id as usize].replace(value).is_none();
+            if was_none {
+                self.value_count += 1;
+            }
+            self.mark_bit(id);
+            return;
         }
-        self.values.insert(key.clone(), value);
-        self.dirty_keys.push(key);
+        let id = self.ensure_key(&key);
+        let was_none = self.values[id as usize].replace(value).is_none();
+        if was_none {
+            self.value_count += 1;
+        }
+        self.mark_bit(id);
     }
 
-    /// Forgets the keys written so far. The loop settling clears this after
-    /// cloning a trip's starting state, so the trip's join folds only what
-    /// the trip itself wrote back into the head.
+    /// Forgets the keys written so far.
     pub(crate) fn clear_dirty(&mut self) {
-        self.dirty_keys.clear();
+        self.dirty.fill(0);
+        self.dirty_len = 0;
     }
 
     /// Records that the value under `key` changed in place.
     pub(crate) fn mark_dirty(&mut self, key: &str) {
-        self.dirty_keys.push(key.to_string());
+        if let Some(&id) = self.layout.index.get(key) {
+            self.mark_bit(id);
+        }
     }
 
-    /// Records every key as changed, for a state that replaced the one the
-    /// current trip started from.
+    /// Records every key as changed.
     pub(crate) fn mark_all_dirty(&mut self) {
-        self.dirty_keys = self.values.keys().cloned().collect();
+        self.dirty.fill(0);
+        self.dirty_len = 0;
+        let mut index = 0usize;
+        while index < self.values.len() {
+            if self.values[index].is_some() {
+                self.mark_bit(index as u32);
+            }
+            index += 1;
+        }
     }
 
-    /// The entry `key` maps to, inserting the default when absent, so a
-    /// dotted key's index entry is created with it. A caller that changes an
-    /// entry that already existed must also call [`Self::mark_dirty`].
+    /// The number of changed keys since the last clear.
+    pub(crate) fn dirty_len(&self) -> usize {
+        self.dirty_len
+    }
+
+    /// The changed entries, in layout handle order.
+    pub(crate) fn dirty_entries(&self) -> impl Iterator<Item = (&str, &V)> {
+        let names = &self.layout.names;
+        let values = &self.values;
+        (0..names.len()).filter_map(move |index| {
+            let word = self.dirty.get(index / 64).copied().unwrap_or(0);
+            if word & (1u64 << (index % 64)) == 0 {
+                return None;
+            }
+            values
+                .get(index)?
+                .as_ref()
+                .map(|value| (names[index].as_str(), value))
+        })
+    }
+
+    /// The entry `key` maps to, inserting the default when absent.
     pub(crate) fn get_or_insert_default(&mut self, key: &str) -> &mut V
     where
         V: Default,
     {
-        if !self.values.contains_key(key) {
+        let id = self.ensure_key(key);
+        if self.values[id as usize].is_none() {
             self.insert(key.to_string(), V::default());
         }
-        self.values
-            .get_mut(key)
+        self.values[id as usize]
+            .as_mut()
             .expect("the entry was just ensured")
     }
 
-    /// The whole value of `base` followed by the values of its field paths:
-    /// everything a whole-variable read of `base` sees.
+    /// The whole value of `base` followed by its field paths in insertion
+    /// order.
     pub(crate) fn read_with_fields(&self, base: &str) -> impl Iterator<Item = &V> + '_ {
-        let whole = self.values.get(base);
-        let fields = self
-            .field_keys
-            .get(base)
+        let base_id = self.layout.index.get(base).copied();
+        let whole = base_id.and_then(|id| self.values[id as usize].as_ref());
+        let fields = base_id
+            .and_then(|id| self.field_keys.get(id as usize))
             .into_iter()
             .flatten()
-            .filter_map(move |key| self.values.get(key));
+            .filter_map(move |&id| self.values[id as usize].as_ref());
         whole.into_iter().chain(fields)
     }
 
-    /// How many entries a whole-variable read of `base` visits, for the
-    /// `--stats-json` counter.
+    /// How many entries a whole-variable read of `base` visits.
     pub(crate) fn read_cost(&self, base: &str) -> u64 {
-        let fields = self
-            .field_keys
-            .get(base)
-            .map(|keys| keys.len())
-            .unwrap_or(0);
-        usize::from(self.values.contains_key(base)) as u64 + fields as u64
+        let Some(&id) = self.layout.index.get(base) else {
+            return 0;
+        };
+        let whole = usize::from(self.values[id as usize].is_some()) as u64;
+        let fields = self.field_keys[id as usize].len() as u64;
+        whole + fields
     }
 
-    /// Every entry, for the loop-head joins and the stats counters.
+    /// Every entry, ordered by name as the previous map iteration was.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
-        self.values.iter()
+        let layout = &self.layout;
+        let values = &self.values;
+        layout.sorted.iter().filter_map(move |&id| {
+            let id = id as usize;
+            values[id].as_ref().map(|value| (&layout.names[id], value))
+        })
     }
 
-    /// Entries the environment holds in total: its values plus the entries
-    /// of its field index.
+    /// Field keys recorded for `base`, in insertion order.
+    #[cfg(test)]
+    pub(crate) fn field_keys_for(&self, base: &str) -> Vec<String> {
+        let Some(&id) = self.layout.index.get(base) else {
+            return Vec::new();
+        };
+        self.field_keys[id as usize]
+            .iter()
+            .map(|&field| self.layout.names[field as usize].clone())
+            .collect()
+    }
+
+    /// Entries the environment holds in total.
     pub(crate) fn entry_count(&self) -> usize {
-        self.values.len() + self.field_key_count
+        self.value_count + self.field_key_count
     }
 }
 
@@ -448,12 +564,11 @@ impl FunctionEnv<BTreeSet<AbstractOrigin>> {
         if origins.is_empty() {
             return;
         }
-        match self.values.get_mut(key) {
-            Some(existing) => {
-                existing.extend(origins);
-                self.dirty_keys.push(key.to_string());
-            }
-            None => self.insert(key.to_string(), origins),
+        if let Some(existing) = self.get_mut(key) {
+            existing.extend(origins);
+            self.mark_dirty(key);
+        } else {
+            self.insert(key.to_string(), origins);
         }
     }
 }
@@ -741,8 +856,9 @@ impl ConcreteTaint {
         if self.paths.len() <= 1 {
             return self;
         }
-        let mut seen = HashSet::with_capacity(self.paths.len());
-        let mut origins: HashSet<String> = HashSet::with_capacity(self.paths.len());
+        let mut seen = HashSet::with_capacity_and_hasher(self.paths.len(), Default::default());
+        let mut origins: HashSet<String> =
+            HashSet::with_capacity_and_hasher(self.paths.len(), Default::default());
         let mut kept = Vec::with_capacity(self.paths.len().min(MAX_TAINT_PATHS));
         for path in self.paths.drain(..) {
             let mut signature = String::with_capacity(path.origin_key.len() + path.steps.len() * 8);
@@ -947,8 +1063,8 @@ pub(crate) fn discover_auto_passthroughs(
         .iter()
         .filter(|function| function.has_body)
         .collect();
-    let mut method_counts: HashMap<String, usize> = HashMap::new();
-    let mut proven_passthrough: HashSet<String> = HashSet::new();
+    let mut method_counts: HashMap<String, usize> = HashMap::with_hasher(Default::default());
+    let mut proven_passthrough: HashSet<String> = HashSet::with_hasher(Default::default());
 
     let known_passthrough_names: HashSet<&str> = KNOWN_PASSTHROUGH_NAMES
         .iter()

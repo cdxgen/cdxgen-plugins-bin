@@ -15,8 +15,10 @@ pub(crate) fn build_macro_table(
 ) {
     let files: usize = plans.iter().map(|plan| plan.module_tree.files.len()).sum();
     debug_log(debug, format_args!("pass=macro-prepass files={files}"));
-    let mut by_crate: HashMap<String, Vec<macro_expand::MacroFilePrepass>> = HashMap::new();
-    let mut module_keys: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut by_crate: HashMap<String, Vec<macro_expand::MacroFilePrepass>> =
+        HashMap::with_hasher(Default::default());
+    let mut module_keys: HashMap<String, BTreeSet<String>> =
+        HashMap::with_hasher(Default::default());
     let mut dependency_trees = Vec::new();
     for plan in plans {
         let PackageAnalysisPlan {
@@ -304,7 +306,7 @@ pub(crate) fn analyze_files_in_path_order(
         workspace_cut: None,
         guard_cut: None,
         package_cuts: (0..package_count).map(|_| None).collect::<Vec<_>>(),
-        repair_tables: HashMap::new(),
+        repair_tables: HashMap::with_hasher(Default::default()),
         dep_closed,
         workspace_closed,
     };

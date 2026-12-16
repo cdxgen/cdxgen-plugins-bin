@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::HashSet;
 
 use pretty_assertions::assert_eq;
 
@@ -152,7 +152,7 @@ fn built_in_passthroughs_are_well_formed() {
 #[test]
 fn built_in_passthroughs_are_not_duplicated() {
     let patterns = built_in_dataflow_patterns().passthroughs;
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: HashSet<(String, String)> = HashSet::with_hasher(Default::default());
     for pattern in &patterns {
         assert!(
             seen.insert((pattern.pattern.clone(), pattern.category.clone())),

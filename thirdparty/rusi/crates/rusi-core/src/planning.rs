@@ -212,7 +212,8 @@ pub(crate) fn plan_packages(
         None
     };
 
-    let mut loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>> = HashMap::new();
+    let mut loaded: HashMap<cargo_metadata::PackageId, Vec<AnalyzedFile>> =
+        HashMap::with_hasher(Default::default());
     let current_roots = cache
         .is_some()
         .then(|| current_path_roots(&plans, analysis_root));
@@ -377,7 +378,7 @@ pub(crate) fn current_path_roots(
     plans: &[PackageAnalysisPlan],
     analysis_root: &Path,
 ) -> HashMap<(String, String, String), (PathBuf, String)> {
-    let mut roots = HashMap::new();
+    let mut roots = HashMap::with_hasher(Default::default());
     for plan in plans {
         let ctx = &plan.package_ctx;
         roots
@@ -460,7 +461,7 @@ pub(crate) fn roundtrip_analyzed_files(
     workspace_packages: &HashSet<String>,
     debug: bool,
 ) -> Result<()> {
-    let mut by_crate: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_crate: HashMap<String, Vec<usize>> = HashMap::with_hasher(Default::default());
     for (index, analyzed) in analyzed_files.iter().enumerate() {
         by_crate
             .entry(analyzed.crate_path.clone())
@@ -527,8 +528,10 @@ pub(crate) fn roundtrip_package(
 /// alias table, so calls made through glob imports, renamed imports, and
 /// `pub use` facades name the module that actually declares the callee.
 pub(crate) fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> ResolvedImports {
-    let mut declarations_by_package: HashMap<String, Vec<Declaration>> = HashMap::new();
-    let mut use_records_by_package: HashMap<String, Vec<UseRecord>> = HashMap::new();
+    let mut declarations_by_package: HashMap<String, Vec<Declaration>> =
+        HashMap::with_hasher(Default::default());
+    let mut use_records_by_package: HashMap<String, Vec<UseRecord>> =
+        HashMap::with_hasher(Default::default());
     for analyzed in analyzed_files.iter() {
         // Grouped per crate, not per package: each Cargo target is its own
         // crate, so a `bin`'s `crate::` paths must not resolve against the
@@ -558,7 +561,8 @@ pub(crate) fn resolve_imports(analyzed_files: &mut [AnalyzedFile]) -> ResolvedIm
         let resolution = ImportResolution::build(package_path, &items, records);
         (package_path.clone(), resolution)
     });
-    let mut resolutions: HashMap<String, ImportResolution> = HashMap::new();
+    let mut resolutions: HashMap<String, ImportResolution> =
+        HashMap::with_hasher(Default::default());
     let mut unexpanded_globs = BTreeSet::new();
     for (package_path, resolution) in built {
         for glob in resolution.unexpanded_globs() {

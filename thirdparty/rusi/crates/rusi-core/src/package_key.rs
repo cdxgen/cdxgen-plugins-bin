@@ -64,7 +64,7 @@
 //! are visited in sorted package-id order, so the cut lands on the same
 //! edge whatever entered the cycle first, and the keys stay stable.
 
-use std::collections::{HashMap, HashSet};
+use crate::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -178,8 +178,8 @@ pub(crate) fn compute_keys(
         resolved_crate_names,
         rusi_version,
         scope,
-        computed: HashMap::new(),
-        visiting: HashSet::new(),
+        computed: HashMap::with_hasher(Default::default()),
+        visiting: HashSet::with_hasher(Default::default()),
         unkeyed: Vec::new(),
     };
     for plan in plans {
@@ -520,14 +520,13 @@ fn hex(digest: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};
 
     use cargo_metadata::PackageId;
 
     use super::{KeyScope, compute_keys};
-    use crate::{load_metadata, plan_packages};
+    use crate::{HashMap, load_metadata, plan_packages};
 
     /// Every test here plans fixture workspaces and reads `RUSTFLAGS`, and
     /// cargo metadata and the environment are process-global, so the module

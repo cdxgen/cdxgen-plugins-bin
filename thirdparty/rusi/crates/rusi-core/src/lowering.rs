@@ -182,7 +182,7 @@ thread_local! {
     /// before the collector walks the invocation, so the collector expands
     /// such invocations ahead of the statement and leaves their values here.
     pub(crate) static EXPANDED_VALUES: std::cell::RefCell<HashMap<(usize, usize, usize, u64), SimpleExpr>> =
-        std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell::new(HashMap::with_hasher(Default::default()));
     /// The sequence number of the expansion being visited, zero for
     /// hand-written code. Part of the key, because tokens of two expansions
     /// can share a transcriber position.

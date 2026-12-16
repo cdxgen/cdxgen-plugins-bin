@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use syn::visit::Visit;
 
@@ -8,6 +8,7 @@ use super::{
     build_local_function_index, built_in_dataflow_patterns, infer_summaries_counted,
     infer_type_bindings, join_abstract_env, join_abstract_env_dirty, loop_forest, run_operations,
 };
+use crate::HashMap;
 use crate::macro_expand;
 
 fn records_from(source: &str) -> Vec<FunctionRecord> {
@@ -624,8 +625,8 @@ pub fn run() {
     let return_types = ReturnTypeIndex::build(&records);
     let bindings = infer_type_bindings(
         record(&records, "run"),
-        &HashMap::new(),
-        &HashMap::new(),
+        &HashMap::with_hasher(Default::default()),
+        &HashMap::with_hasher(Default::default()),
         &return_types,
     );
     assert_eq!(bindings.get("b").map(String::as_str), Some("B"));
@@ -652,7 +653,7 @@ fn summaries_of_a_deep_chain_take_one_evaluation_per_function() {
     let local_index = build_local_function_index(&records);
     let patterns = built_in_dataflow_patterns();
     let return_types = ReturnTypeIndex::build(&records);
-    let empty = HashMap::new();
+    let empty = HashMap::with_hasher(Default::default());
     let indexes = TypeIndexes {
         field_types: &empty,
         field_element_types: &empty,

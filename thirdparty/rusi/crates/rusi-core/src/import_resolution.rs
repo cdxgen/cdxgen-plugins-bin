@@ -19,8 +19,9 @@
 //! built. Paths whose first segment resolves to nothing are left exactly as
 //! written: unresolved evidence is still evidence.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
+use crate::{HashMap, HashSet};
 use rusi_schema::Declaration;
 use serde::{Deserialize, Serialize};
 
@@ -144,7 +145,8 @@ impl ItemTable {
     /// `qualified_name` is `<crate>::<module...>::<name>`, so the owning module
     /// is everything but the last segment.
     pub(crate) fn from_declarations(declarations: &[Declaration]) -> Self {
-        let mut modules: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut modules: HashMap<String, BTreeSet<String>> =
+            HashMap::with_hasher(Default::default());
         let mut declared_modules = BTreeSet::new();
         for declaration in declarations {
             if declaration.kind == "module" {
@@ -275,7 +277,7 @@ impl ImportResolution {
         let keys: Vec<(String, String)> = self.aliases.keys().cloned().collect();
         for key in keys {
             let mut current = self.aliases[&key].clone();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::with_hasher(Default::default());
             while let Some((module, name)) = current.rsplit_once("::") {
                 if items.contains(module, name) {
                     // The declaring module: stop here.

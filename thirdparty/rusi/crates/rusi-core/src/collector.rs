@@ -297,7 +297,7 @@ pub(crate) fn trait_object_binding_names(function: &FunctionRecord) -> HashSet<S
 /// The written arguments are what disambiguates the impls of the trait: the
 /// reduced token alone has already lost them.
 pub(crate) fn trait_object_binding_types(function: &FunctionRecord) -> HashMap<String, String> {
-    let mut texts = HashMap::new();
+    let mut texts = HashMap::with_hasher(Default::default());
     for (name, type_text) in function
         .params
         .iter()
@@ -708,7 +708,7 @@ impl SourceCollector {
             trait_def_records: Vec::new(),
             field_types: BTreeMap::new(),
             field_element_types: BTreeMap::new(),
-            local_type_names: HashSet::new(),
+            local_type_names: HashSet::with_hasher(Default::default()),
             unanalyzed_macros: BTreeSet::new(),
             macro_diagnostics: Vec::new(),
             hygiene_renamed: false,
@@ -726,7 +726,7 @@ impl SourceCollector {
             expansion_counter: 0,
             expansion_tokens: 0,
             file_work: 0,
-            expansion_cache: HashMap::new(),
+            expansion_cache: HashMap::with_hasher(Default::default()),
         }
     }
 

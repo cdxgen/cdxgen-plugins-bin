@@ -50,7 +50,7 @@ pub(crate) fn discover_rust_files(
     include_tests: bool,
 ) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    let mut visited_dirs = HashSet::new();
+    let mut visited_dirs = HashSet::with_hasher(Default::default());
     let allowed_root = canonical_path(&package_ctx.root_dir);
     if package_ctx.src_dir.exists() {
         walk_rust_files(

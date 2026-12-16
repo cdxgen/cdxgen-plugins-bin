@@ -18,7 +18,7 @@
 //! * `#[macro_use] extern crate c;` brings the exported macros of `c` into
 //!   scope everywhere in the crate.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ use syn::visit::Visit;
 use super::{MAX_NESTING, MacroDefinition, MacroRule};
 use crate::cfg::{CfgEvaluator, CfgExpr};
 use crate::import_resolution::{UseRecord, collect_use_records};
+use crate::{HashMap, HashSet};
 
 /// A `(line, column)` position within one file.
 pub(crate) type Pos = (usize, usize);
@@ -575,7 +576,7 @@ impl Default for MacroScopeTable {
     fn default() -> Self {
         Self {
             crates: BTreeMap::new(),
-            dependency_crates: HashSet::new(),
+            dependency_crates: HashSet::with_hasher(Default::default()),
             ledgers: ExpansionLedgers::with_package_count(0),
         }
     }

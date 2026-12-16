@@ -1,5 +1,6 @@
+use crate::HashMap;
 use indexmap::IndexMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -2446,8 +2447,10 @@ fn unwrapping_an_option_binding_does_not_type_the_call_as_option() {
                 args: Vec::new(),
                 position: Position::default(),
             },
-            &std::collections::HashMap::from([("held".to_string(), "Option".to_string())]),
-            &std::collections::HashMap::new(),
+            &[("held".to_string(), "Option".to_string())]
+                .into_iter()
+                .collect::<crate::HashMap<String, String>>(),
+            &crate::HashMap::<String, String>::with_hasher(Default::default()),
             &crate::ReturnTypeIndex::default(),
         ),
         None
@@ -2461,8 +2464,10 @@ fn unwrapping_an_option_binding_does_not_type_the_call_as_option() {
                 args: Vec::new(),
                 position: Position::default(),
             },
-            &std::collections::HashMap::from([("held".to_string(), "Client".to_string())]),
-            &std::collections::HashMap::new(),
+            &[("held".to_string(), "Client".to_string())]
+                .into_iter()
+                .collect::<crate::HashMap<String, String>>(),
+            &crate::HashMap::<String, String>::with_hasher(Default::default()),
             &crate::ReturnTypeIndex::default(),
         )
         .as_deref(),
@@ -2626,7 +2631,7 @@ use std::collections::HashMap;
 
 pub fn lookup_tainted() -> Option<String> {
     let key = std::env::var("KEY").unwrap_or_default();
-    let mut map: HashMap<String, String> = HashMap::new();
+    let mut map: HashMap<String, String> = HashMap::with_hasher(Default::default());
     map.insert(key.clone(), "v".to_string());
     map.get(&key).cloned()
 }
@@ -4058,7 +4063,7 @@ fn identities_are_unique_within_a_report() {
     .expect("analysis succeeds");
 
     let graph = report.call_graph.as_ref().expect("callgraph emitted");
-    let mut edge_ids = std::collections::HashSet::new();
+    let mut edge_ids = crate::HashSet::<&str>::with_hasher(Default::default());
     for edge in &graph.edges {
         assert!(
             edge_ids.insert(edge.id.as_str()),
@@ -4066,7 +4071,7 @@ fn identities_are_unique_within_a_report() {
             edge.id
         );
     }
-    let mut declaration_ids = std::collections::HashSet::new();
+    let mut declaration_ids = crate::HashSet::<&str>::with_hasher(Default::default());
     for declaration in &report.declarations {
         assert!(
             declaration_ids.insert(declaration.id.as_str()),
@@ -4209,7 +4214,7 @@ fn each_cargo_target_roots_its_own_qualified_names() {
     assert!(names.contains("multi_target_app::shared_helper"));
 
     let mut files_per_id: std::collections::HashMap<&str, std::collections::BTreeSet<&str>> =
-        std::collections::HashMap::new();
+        std::collections::HashMap::with_hasher(Default::default());
     for declaration in &report.declarations {
         files_per_id
             .entry(declaration.id.as_str())

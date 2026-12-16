@@ -162,8 +162,10 @@ pub(crate) fn build_site_targets<'a, 'f>(
     indexes: &TypeIndexes<'_>,
     max_call_candidates: usize,
 ) -> HashMap<(String, String), Vec<u32>> {
-    let mut site_targets: HashMap<(String, String), Vec<u32>> = HashMap::new();
-    let mut impl_lists: HashMap<&'a str, MethodImplLists<'a>> = HashMap::new();
+    let mut site_targets: HashMap<(String, String), Vec<u32>> =
+        HashMap::with_hasher(Default::default());
+    let mut impl_lists: HashMap<&'a str, MethodImplLists<'a>> =
+        HashMap::with_hasher(Default::default());
     for function in functions {
         if !function
             .direct_calls
@@ -378,8 +380,9 @@ pub(crate) struct MethodImplLists<'a> {
 
 impl<'a> MethodImplLists<'a> {
     pub(crate) fn build(ids: &'a [String], trait_index: &'a TraitImplIndex) -> Self {
-        let mut by_trait: HashMap<&str, Vec<&String>> = HashMap::new();
-        let mut by_self_type: HashMap<String, Vec<&String>> = HashMap::new();
+        let mut by_trait: HashMap<&str, Vec<&String>> = HashMap::with_hasher(Default::default());
+        let mut by_self_type: HashMap<String, Vec<&String>> =
+            HashMap::with_hasher(Default::default());
         for id in ids {
             let Some(facts) = trait_index.method_impls.get(id) else {
                 continue;
@@ -441,7 +444,8 @@ impl<'a> CallTables<'a> {
             .enumerate()
             .map(|(index, function)| (function.declaration.id.as_str(), index as u32))
             .collect();
-        let mut targets: HashMap<String, HashMap<String, Option<u32>>> = HashMap::new();
+        let mut targets: HashMap<String, HashMap<String, Option<u32>>> =
+            HashMap::with_hasher(Default::default());
         for (package_path, callee) in pairs {
             let resolved = resolve_call_target(&callee, &package_path, local_index, None)
                 .and_then(|id| position.get(id.as_str()).copied());
@@ -470,10 +474,10 @@ impl<'a> CallTables<'a> {
                 .collect();
             (source, passthrough, sinks, is_sanitizer_call(text))
         });
-        let mut sources = HashMap::new();
-        let mut passthroughs = HashSet::new();
-        let mut sink_candidates = HashMap::new();
-        let mut sanitizers = HashSet::new();
+        let mut sources = HashMap::with_hasher(Default::default());
+        let mut passthroughs = HashSet::with_hasher(Default::default());
+        let mut sink_candidates = HashMap::with_hasher(Default::default());
+        let mut sanitizers = HashSet::with_hasher(Default::default());
         for (text, (source, passthrough, sinks, sanitizer)) in text_list.into_iter().zip(matches) {
             sources.insert(text.clone(), source);
             if passthrough {

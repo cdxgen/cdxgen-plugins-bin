@@ -85,7 +85,7 @@ pub(crate) fn enrich_graph_component_purls(report: &mut Report) {
 }
 
 pub(crate) fn package_purl_index(packages: &[PackageEvidence]) -> HashMap<String, String> {
-    let mut index = HashMap::new();
+    let mut index = HashMap::with_hasher(Default::default());
     for package in packages {
         let purl = build_cargo_purl(&package.name, Some(package.module.version.as_str()));
         for key in [

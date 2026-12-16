@@ -33,7 +33,7 @@ pub(crate) fn infer_static_source_seeds(
     summaries: &[FunctionSummary],
     tables: &CallTables,
 ) -> HashMap<String, Vec<StaticSeed>> {
-    let mut seeds: HashMap<String, Vec<StaticSeed>> = HashMap::new();
+    let mut seeds: HashMap<String, Vec<StaticSeed>> = HashMap::with_hasher(Default::default());
     let mut record =
         |name: &str, via: String, position: &Position, origins: BTreeSet<AbstractOrigin>| {
             for origin in origins {
@@ -415,7 +415,7 @@ pub(crate) fn join_origins_at(
     if origins.is_empty() {
         return false;
     }
-    let Some(entry) = head.values.get_mut(key) else {
+    let Some(entry) = head.get_mut(key) else {
         head.insert(key.to_string(), origins.clone());
         return true;
     };
@@ -496,14 +496,12 @@ pub(crate) fn join_abstract_env_dirty(
     body: &FunctionEnv<BTreeSet<AbstractOrigin>>,
 ) -> bool {
     stats::work().join_entries_visited_summary.fetch_add(
-        body.dirty_keys.len() as u64,
+        body.dirty_len() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
     let mut changed = false;
-    for key in &body.dirty_keys {
-        if let Some(origins) = body.values.get(key) {
-            changed |= join_origins_at(head, key, origins);
-        }
+    for (key, origins) in body.dirty_entries() {
+        changed |= join_origins_at(head, key, origins);
     }
     changed
 }
@@ -514,14 +512,12 @@ pub(crate) fn join_concrete_env_dirty(
     body: &FunctionEnv<ConcreteTaint>,
 ) -> bool {
     stats::work().join_entries_visited_concrete.fetch_add(
-        body.dirty_keys.len() as u64,
+        body.dirty_len() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
     let mut changed = false;
-    for key in &body.dirty_keys {
-        if let Some(taint) = body.values.get(key) {
-            changed |= join_witnesses_at(head, key, taint);
-        }
+    for (key, taint) in body.dirty_entries() {
+        changed |= join_witnesses_at(head, key, taint);
     }
     changed
 }
@@ -639,7 +635,8 @@ pub(crate) fn summarize_in_context(
     // Contextual re-summaries this evaluation computed, keyed on the callee
     // position and the one type that was missing. See the free-call branch
     // below.
-    let mut contextual_memo: HashMap<(u32, String), FunctionSummary> = HashMap::new();
+    let mut contextual_memo: HashMap<(u32, String), FunctionSummary> =
+        HashMap::with_hasher(Default::default());
     let loops = loop_forest(&function.loop_regions);
     // The summary only ever collects, and each state a fixpoint walk sees is
     // contained in the one the emitting walk sees at the same operation, so

@@ -1,10 +1,11 @@
 //! Tests for macro definitions and their scope, one per rule of the Rust
 //! Reference chapter "Macros By Example" that the scope table follows.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use super::scope::{is_std_macro, join_module, prepass_from_parsed};
 use super::*;
+use crate::HashSet;
 use crate::cfg::CfgEvaluator;
 use crate::import_resolution::{UseRecord, collect_use_records};
 

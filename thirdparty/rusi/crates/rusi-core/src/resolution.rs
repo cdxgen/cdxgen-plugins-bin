@@ -248,7 +248,7 @@ impl<'a> FunctionIdInterner<'a> {
     ) -> FunctionIdInterner<'a> {
         let mut interner = FunctionIdInterner {
             strings: Vec::with_capacity(functions.len()),
-            lookup: HashMap::with_capacity(functions.len()),
+            lookup: HashMap::with_capacity_and_hasher(functions.len(), Default::default()),
             record_count: functions.len(),
         };
         for (position, function) in functions.iter().enumerate() {
@@ -306,7 +306,7 @@ impl<'a> FunctionIdInterner<'a> {
 pub(crate) fn build_local_position_index(
     functions: &[FunctionRecord],
 ) -> HashMap<String, Vec<u32>> {
-    let mut index: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut index: HashMap<String, Vec<u32>> = HashMap::with_hasher(Default::default());
     for (position, function) in functions.iter().enumerate() {
         let qualified_name = function.declaration.qualified_name.as_str();
         index
@@ -1546,8 +1546,9 @@ impl ReturnTypeIndex {
         let mut index = Self::default();
         // Keys seen with conflicting return types, tracked so a later agreeing
         // entry cannot resurrect them.
-        let mut poisoned_type_method: HashSet<(String, String)> = HashSet::new();
-        let mut poisoned_name: HashSet<String> = HashSet::new();
+        let mut poisoned_type_method: HashSet<(String, String)> =
+            HashSet::with_hasher(Default::default());
+        let mut poisoned_name: HashSet<String> = HashSet::with_hasher(Default::default());
 
         for function in functions {
             let Some(returns) = unwrap_typing_wrapper(&function.return_type)
@@ -1875,7 +1876,7 @@ pub(crate) fn infer_type_bindings(
     field_element_types: &HashMap<String, String>,
     return_types: &ReturnTypeIndex,
 ) -> HashMap<String, String> {
-    let mut bindings = HashMap::new();
+    let mut bindings = HashMap::with_hasher(Default::default());
 
     // `self` is the impl's own type, known exactly. Without this, every
     // `self.method()` inside an impl fell back to over-approximation even
@@ -1990,7 +1991,7 @@ pub(crate) fn infer_type_bindings(
 /// bindings whose written type is a container (`stores: Vec<Box<dyn Store>>`
 /// → `stores` dispatches as `Store` when indexed or iterated).
 pub(crate) fn infer_element_bindings(function: &FunctionRecord) -> HashMap<String, String> {
-    let mut element_bindings = HashMap::new();
+    let mut element_bindings = HashMap::with_hasher(Default::default());
     for (name, type_text) in function.params.iter().zip(function.param_types.iter()) {
         if name.is_empty() || name == "self" {
             continue;

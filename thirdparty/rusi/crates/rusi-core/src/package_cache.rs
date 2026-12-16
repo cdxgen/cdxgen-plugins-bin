@@ -49,15 +49,14 @@
 //! carry `#[serde(default, skip_serializing_if)]` attributes for the report
 //! JSON, and such a format reads a skipped field as the bytes of the next one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::AnalyzedFile;
 use crate::macro_expand::MacroFilePrepass;
 use crate::module_tree::{DiscoveredFile, ModuleTreeNote};
+use crate::{AnalyzedFile, HashMap};
 
 /// Version of the payload format [`encode`] writes and [`decode`] reads.
 ///
@@ -197,7 +196,7 @@ pub(crate) fn decode_roots(bytes: &[u8]) -> Result<Vec<PathRoot>> {
 pub(crate) fn decode_rebased(
     bytes: &[u8],
     stored_roots: &[PathRoot],
-    current: &std::collections::HashMap<(String, String, String), (PathBuf, String)>,
+    current: &HashMap<(String, String, String), (PathBuf, String)>,
 ) -> Result<PackageAnalysis> {
     let mappings = prefix_mappings(stored_roots, current)?;
     if mappings.is_empty() {
@@ -334,7 +333,7 @@ fn id_prefix(id: &str) -> Option<&str> {
 /// package, longest prefix first so a root inside another root wins.
 fn prefix_mappings(
     stored_roots: &[PathRoot],
-    current: &std::collections::HashMap<(String, String, String), (PathBuf, String)>,
+    current: &HashMap<(String, String, String), (PathBuf, String)>,
 ) -> Result<Vec<(String, String)>> {
     let mut mappings = Vec::new();
     for stored in stored_roots {

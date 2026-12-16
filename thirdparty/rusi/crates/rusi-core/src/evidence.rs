@@ -7,8 +7,14 @@ pub(crate) fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
 }
 
 pub(crate) fn merge_file_evidence(target: &mut Vec<FileEvidence>, incoming: Vec<FileEvidence>) {
+    let mut by_path: HashMap<String, usize> = target
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (file.path.clone(), index))
+        .collect();
     for file in incoming {
-        if let Some(existing) = target.iter_mut().find(|entry| entry.path == file.path) {
+        if let Some(&index) = by_path.get(&file.path) {
+            let existing = &mut target[index];
             extend_unique_imports(&mut existing.imports, file.imports);
             merge_compiler_declarations(&mut existing.declarations, file.declarations);
             drop_stable_macro_calls_the_compiler_recorded(&mut existing.usages, &file.usages);
@@ -20,6 +26,7 @@ pub(crate) fn merge_file_evidence(target: &mut Vec<FileEvidence>, incoming: Vec<
             extend_unique_security_signals(&mut existing.security_signals, file.security_signals);
             merge_crypto_evidence(&mut existing.crypto, file.crypto);
         } else {
+            by_path.insert(file.path.clone(), target.len());
             target.push(file);
         }
     }
@@ -58,8 +65,9 @@ pub(crate) fn extend_unique_crypto_libraries(
     target: &mut Vec<CryptoLibrary>,
     incoming: Vec<CryptoLibrary>,
 ) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for library in incoming {
-        if !target.iter().any(|existing| existing.id == library.id) {
+        if seen.insert(library.id.clone()) {
             target.push(library);
         }
     }
@@ -69,8 +77,9 @@ pub(crate) fn extend_unique_crypto_components(
     target: &mut Vec<CryptoComponent>,
     incoming: Vec<CryptoComponent>,
 ) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for component in incoming {
-        if !target.iter().any(|existing| existing.id == component.id) {
+        if seen.insert(component.id.clone()) {
             target.push(component);
         }
     }
@@ -80,8 +89,9 @@ pub(crate) fn extend_unique_crypto_materials(
     target: &mut Vec<CryptoMaterial>,
     incoming: Vec<CryptoMaterial>,
 ) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for material in incoming {
-        if !target.iter().any(|existing| existing.id == material.id) {
+        if seen.insert(material.id.clone()) {
             target.push(material);
         }
     }
@@ -91,22 +101,28 @@ pub(crate) fn extend_unique_crypto_findings(
     target: &mut Vec<CryptoFinding>,
     incoming: Vec<CryptoFinding>,
 ) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for finding in incoming {
-        if !target.iter().any(|existing| existing.id == finding.id) {
+        if seen.insert(finding.id.clone()) {
             target.push(finding);
         }
     }
 }
 
 pub(crate) fn extend_unique_imports(target: &mut Vec<ImportUsage>, incoming: Vec<ImportUsage>) {
+    let import_key = |import: &ImportUsage| {
+        (
+            import.path.clone(),
+            import.alias.clone(),
+            import.package_path.clone(),
+            import.position.filename.clone(),
+            import.position.line,
+            import.position.column,
+        )
+    };
+    let mut seen: HashSet<_> = target.iter().map(import_key).collect();
     for import_usage in incoming {
-        let exists = target.iter().any(|existing| {
-            existing.path == import_usage.path
-                && existing.alias == import_usage.alias
-                && existing.package_path == import_usage.package_path
-                && existing.position == import_usage.position
-        });
-        if !exists {
+        if seen.insert(import_key(&import_usage)) {
             target.push(import_usage);
         }
     }
@@ -126,29 +142,51 @@ pub(crate) fn merge_compiler_declarations(
     target: &mut Vec<Declaration>,
     incoming: Vec<Declaration>,
 ) {
-    fn same_item(left: &Declaration, right: &Declaration) -> bool {
-        left.package_path == right.package_path
-            && left.file_path == right.file_path
-            && left.canonical_name == right.canonical_name
-            && left.position.line == right.position.line
+    fn item_key(declaration: &Declaration) -> (String, String, String, usize) {
+        (
+            declaration.package_path.clone(),
+            declaration.file_path.clone(),
+            declaration.canonical_name.clone(),
+            declaration.position.line,
+        )
     }
     let stable = target.len();
     let mut replaced = vec![false; stable];
+    let mut id_counts: HashMap<String, usize> = HashMap::with_hasher(Default::default());
+    let mut twins: HashMap<(String, String, String, usize), std::collections::VecDeque<usize>> =
+        HashMap::with_hasher(Default::default());
+    for (index, declaration) in target.iter().enumerate() {
+        *id_counts.entry(declaration.id.clone()).or_default() += 1;
+        twins
+            .entry(item_key(declaration))
+            .or_default()
+            .push_back(index);
+    }
     for mut declaration in incoming {
-        if target.iter().any(|existing| existing.id == declaration.id) {
+        if id_counts.get(&declaration.id).copied().unwrap_or(0) > 0 {
             continue;
         }
-        let twin =
-            (0..stable).find(|&index| !replaced[index] && same_item(&target[index], &declaration));
+        let key = item_key(&declaration);
+        let twin = twins
+            .get(&key)
+            .and_then(|candidates| candidates.iter().copied().find(|&index| !replaced[index]));
         match twin {
             Some(index) => {
                 if declaration.cfg_gate.is_none() {
                     declaration.cfg_gate = target[index].cfg_gate.take();
                 }
+                let old_id = target[index].id.clone();
+                if let Some(count) = id_counts.get_mut(&old_id) {
+                    *count = count.saturating_sub(1);
+                }
+                *id_counts.entry(declaration.id.clone()).or_default() += 1;
                 replaced[index] = true;
                 target[index] = declaration;
             }
-            None => target.push(declaration),
+            None => {
+                *id_counts.entry(declaration.id.clone()).or_default() += 1;
+                target.push(declaration);
+            }
         }
     }
 }
@@ -207,8 +245,9 @@ pub(crate) fn drop_stable_signals_the_compiler_raised(
 }
 
 pub(crate) fn extend_unique_usages(target: &mut Vec<LibraryUsage>, incoming: Vec<LibraryUsage>) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for usage in incoming {
-        if !target.iter().any(|existing| existing.id == usage.id) {
+        if seen.insert(usage.id.clone()) {
             target.push(usage);
         }
     }
@@ -218,8 +257,9 @@ pub(crate) fn extend_unique_security_signals(
     target: &mut Vec<SecuritySignal>,
     incoming: Vec<SecuritySignal>,
 ) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
     for signal in incoming {
-        if !target.iter().any(|existing| existing.id == signal.id) {
+        if seen.insert(signal.id.clone()) {
             target.push(signal);
         }
     }
@@ -237,36 +277,103 @@ pub(crate) fn merge_data_flow_evidence(
                 &mut primary.patterns,
                 std::mem::take(&mut fallback.patterns),
             );
+            let mut node_ids: HashSet<String> =
+                primary.nodes.iter().map(|entry| entry.id.clone()).collect();
             for node in std::mem::take(&mut fallback.nodes) {
-                if !primary.nodes.iter().any(|entry| entry.id == node.id) {
+                if node_ids.insert(node.id.clone()) {
                     primary.nodes.push(node);
                 }
             }
+            let mut edge_ids: HashSet<String> =
+                primary.edges.iter().map(|entry| entry.id.clone()).collect();
             for edge in std::mem::take(&mut fallback.edges) {
-                if !primary.edges.iter().any(|entry| entry.id == edge.id) {
+                if edge_ids.insert(edge.id.clone()) {
                     primary.edges.push(edge);
                 }
             }
+            let mut slice_ids: HashSet<String> = primary
+                .slices
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect();
             for slice in std::mem::take(&mut fallback.slices) {
-                if !primary.slices.iter().any(|entry| entry.id == slice.id) {
+                if slice_ids.insert(slice.id.clone()) {
                     primary.slices.push(slice);
                 }
             }
+            let mut summary_ids: HashSet<String> = primary
+                .summaries
+                .iter()
+                .map(|entry| entry.function_id.clone())
+                .collect();
             for summary in std::mem::take(&mut fallback.summaries) {
-                if !primary
-                    .summaries
-                    .iter()
-                    .any(|entry| entry.function_id == summary.function_id)
-                {
+                if summary_ids.insert(summary.function_id.clone()) {
                     primary.summaries.push(summary);
                 }
             }
+            let mut diagnostics: HashSet<String> = primary
+                .diagnostics
+                .iter()
+                .map(|entry| format!("{:?}", entry))
+                .collect();
             for diagnostic in fallback.diagnostics {
-                if !primary.diagnostics.iter().any(|entry| entry == &diagnostic) {
+                if diagnostics.insert(format!("{:?}", diagnostic)) {
                     primary.diagnostics.push(diagnostic);
                 }
             }
             Some(primary)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extend_unique_usages;
+    use crate::LibraryUsage;
+    use rusi_schema::Position;
+
+    fn usages(count: usize) -> Vec<LibraryUsage> {
+        (0..count)
+            .map(|index| LibraryUsage {
+                id: format!("usage-{index}"),
+                kind: "call".to_string(),
+                name: "std::fs::read".to_string(),
+                package_path: "app".to_string(),
+                purl: String::new(),
+                enclosing_declaration: None,
+                position: Position {
+                    filename: "src/lib.rs".to_string(),
+                    line: index + 1,
+                    column: 1,
+                },
+                properties: Default::default(),
+                expanded_from: None,
+            })
+            .collect()
+    }
+
+    fn elapsed_for(count: usize) -> std::time::Duration {
+        let mut best = std::time::Duration::from_secs(u64::MAX);
+        for _ in 0..3 {
+            let mut target = usages(count / 2);
+            let incoming = usages(count);
+            let started = std::time::Instant::now();
+            extend_unique_usages(&mut target, incoming);
+            let elapsed = started.elapsed();
+            assert_eq!(target.len(), count);
+            best = best.min(elapsed);
+        }
+        best
+    }
+
+    #[test]
+    fn merging_thousands_of_evidence_items_grows_linearly() {
+        let small = elapsed_for(2000);
+        let large = elapsed_for(8000);
+        let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+        assert!(
+            ratio < 8.0,
+            "merge time grew superlinearly: 2000 items {small:?}, 8000 items {large:?}, ratio {ratio:.2}"
+        );
     }
 }

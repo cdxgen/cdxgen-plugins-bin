@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::BuildHasherDefault;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,6 +21,14 @@ use rusi_schema::{
     ModuleRef, PackageEvidence, Position, Report, RuntimeInfo, SecuritySignal, Stats, ToolInfo,
 };
 pub(crate) use rusi_schema::{relative_display_path, stable_id};
+
+/// Internal hash maps use the fast non-cryptographic hasher; report ids are
+/// still SHA-256 from `stable_id`.
+pub(crate) type HashMap<K, V> =
+    std::collections::HashMap<K, V, BuildHasherDefault<fast_hash::FastHasher>>;
+pub(crate) type HashSet<T> =
+    std::collections::HashSet<T, BuildHasherDefault<fast_hash::FastHasher>>;
+
 use serde::{Deserialize, Serialize};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
@@ -202,6 +211,7 @@ mod concrete;
 mod dataflow;
 mod discovery;
 mod evidence;
+mod fast_hash;
 mod imports;
 mod ir;
 mod lowering;
@@ -630,8 +640,9 @@ fn analyze_on_this_thread(
     // A file a budget cuts is analyzed again from source by
     // the pass's repair, so the cut lands where a run without the cache puts
     // it whether a value was loaded or not.
-    let mut precomputed: HashMap<String, AnalyzedFile> = HashMap::new();
-    let mut loaded_packages: HashSet<cargo_metadata::PackageId> = HashSet::new();
+    let mut precomputed: HashMap<String, AnalyzedFile> = HashMap::with_hasher(Default::default());
+    let mut loaded_packages: HashSet<cargo_metadata::PackageId> =
+        HashSet::with_hasher(Default::default());
     for (package_id, files) in loaded.drain() {
         loaded_packages.insert(package_id);
         for file in files {
@@ -811,7 +822,7 @@ fn analyze_on_this_thread(
     // The files that declare a `static`, by the static's name, for the
     // dependencies only: the workspace's initializers were read with its
     // bodies.
-    let mut static_files: HashMap<String, Vec<String>> = HashMap::new();
+    let mut static_files: HashMap<String, Vec<String>> = HashMap::with_hasher(Default::default());
     if on_demand_bodies {
         for analyzed in &analyzed_files {
             if workspace_packages.contains(&analyzed.file.package_path) {
@@ -826,7 +837,7 @@ fn analyze_on_this_thread(
         }
     }
     // The dependency functions that store into a global, by the global's name.
-    let mut global_writers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut global_writers: HashMap<String, Vec<String>> = HashMap::with_hasher(Default::default());
     if on_demand_bodies {
         for analyzed in &analyzed_files {
             if workspace_packages.contains(&analyzed.file.package_path) {
@@ -879,8 +890,8 @@ fn analyze_on_this_thread(
     };
     // Struct field types, workspace-wide: a receiver written `self.sink` needs
     // the declaring type's field table, which may live in another file.
-    let mut field_types: HashMap<String, String> = HashMap::new();
-    let mut field_element_types: HashMap<String, String> = HashMap::new();
+    let mut field_types: HashMap<String, String> = HashMap::with_hasher(Default::default());
+    let mut field_element_types: HashMap<String, String> = HashMap::with_hasher(Default::default());
     if analysis_needs_functions {
         for analyzed in &analyzed_files {
             for (key, value) in &analyzed.field_types {
@@ -967,7 +978,7 @@ fn analyze_on_this_thread(
             .map(|declaration| declaration.name.clone())
             .collect()
     } else {
-        HashSet::new()
+        HashSet::with_hasher(Default::default())
     };
 
     let type_scopes: HashMap<String, TypeScope> = if analysis_needs_functions {
@@ -979,7 +990,7 @@ fn analyze_on_this_thread(
             })
             .collect()
     } else {
-        HashMap::new()
+        HashMap::with_hasher(Default::default())
     };
 
     let mut all_functions = Vec::new();
