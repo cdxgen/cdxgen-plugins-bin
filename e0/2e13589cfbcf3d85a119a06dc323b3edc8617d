@@ -1,0 +1,34 @@
+thirdparty/rusi/Cargo.lock
+  h_0926447d100ad2 41,52,61-91,101-130,182-198,251-256,298-313,320-325,335,399-404,411-425,448-456,466-491,507-537,562,611-635,723-735,756-785,792-797,810-824,831-839,846-855
+thirdparty/rusi/README.md
+  h_0926447d100ad2 753-772
+thirdparty/rusi/crates/rusi-core/Cargo.toml
+  h_0926447d100ad2 26
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  h_0926447d100ad2 302-307
+thirdparty/rusi/crates/rusi-core/src/macro_expand/mod.rs
+  h_0926447d100ad2 300-301,464-494
+thirdparty/rusi/crates/rusi-core/src/macro_expand/proptest_tests.rs
+  h_0926447d100ad2 1-87
+thirdparty/rusi/fuzz/Cargo.lock
+  h_0926447d100ad2 1-411
+thirdparty/rusi/fuzz/Cargo.toml
+  h_0926447d100ad2 1-24
+thirdparty/rusi/fuzz/fuzz_targets/macro_expand.rs
+  h_0926447d100ad2 1-8
+thirdparty/rusi/scripts/corpus/crates-io-top.toml
+  h_0926447d100ad2 1-6005
+thirdparty/rusi/scripts/corpus/crates_sweep.py
+  h_0926447d100ad2 1-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e02e13589cfbcf3d85a119a06dc323b3edc8617d",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
