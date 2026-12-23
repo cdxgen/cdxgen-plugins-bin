@@ -50,7 +50,7 @@ cd thirdparty\trivy
 # Mirror the Makefile's GOPIN: trivy v0.74.0 targets encoding/json/v2 as Go
 # 1.26 exposed it under GOEXPERIMENT=jsonv2. Go 1.27 stabilised the package
 # with a changed API (json.SkipFunc is gone), so pin the toolchain here too.
-$env:GOTOOLCHAIN = "go1.26.8"
+$env:GOTOOLCHAIN = "go1.26.12"
 $env:GOEXPERIMENT = "jsonv2"
 $env:CGO_ENABLED = "0"
 # Mirror the Makefile's slim build: vendor the dependencies, apply

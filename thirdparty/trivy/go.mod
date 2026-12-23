@@ -1,6 +1,6 @@
 module trivy-cdxgen
 
-go 1.26.8
+go 1.26.12
 
 require (
 	github.com/aquasecurity/trivy v0.74.0

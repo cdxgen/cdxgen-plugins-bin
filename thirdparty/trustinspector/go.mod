@@ -1,6 +1,6 @@
 module github.com/cdxgen/cdxgen-plugins-bin/thirdparty/trustinspector
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
