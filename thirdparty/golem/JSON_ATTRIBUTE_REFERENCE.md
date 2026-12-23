@@ -443,7 +443,7 @@ Where the source proves them, a crypto record names the size, curve or parameter
 | Property key    | Records                      | Meaning |
 | --------------- | ---------------------------- | ------- |
 | `keySize`       | assets, operations, materials | RSA modulus length in bits. The asset is named `RSA-<bits>` and carries the OID of `rsaEncryption`. |
-| `curve`, `curveOid` | assets, operations, materials | `P-224`, `P-256`, `P-384`, `P-521` or `X25519` and its registered OID. The asset is named `ECDSA-P256`, `ECDH-P384` and so on; X25519 keeps the name `curveX25519`. An ECDSA or ECDH asset carries the OID of its curve. |
+| `curve`, `curveOid` | assets, operations, materials | `P-224`, `P-256`, `P-384`, `P-521` or `X25519` and its registered OID. The asset is named `ECDSA-P256`, `ECDH-P384` and so on; X25519 keeps the name `curveX25519`. An ECDSA asset carries the OID of its curve; an ECDH asset carries `id-ecDH` (1.3.132.1.12) and names its curve in `curveOid`, so a consumer does not take it for ECDSA. |
 | `parameterSet`  | assets, operations, materials | ML-DSA parameter set, such as `ML-DSA-65`. |
 | `algorithm`, `assetId` | materials              | The algorithm name and asset id the key belongs to. |
 | `signerKeyType` | the signing algorithm of an issuing call | `rsa`, `ecdsa`, `ed25519` or `mldsa`. |

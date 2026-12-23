@@ -47,7 +47,9 @@ func (c cryptoClassification) with(key, value string) cryptoClassification {
 }
 
 // ecClass names the EC algorithm a curve makes of class: ECDSA-P256,
-// ECDH-P384. X25519 keeps the algorithm name it already has.
+// ECDH-P384. X25519 keeps the algorithm name it already has. An ECDSA asset
+// carries the OID of its curve. An ECDH asset keeps id-ecDH, with the curve
+// OID in curveOid: consumers read a NIST curve OID as ECDSA.
 func ecClass(class cryptoClassification, family, curve string) cryptoClassification {
 	oid, ok := cryptoCurves[curve]
 	if !ok {
@@ -58,7 +60,12 @@ func ecClass(class cryptoClassification, family, curve string) cryptoClassificat
 	} else {
 		class.name = family + "-" + strings.ReplaceAll(curve, "-", "")
 	}
-	class.oid = oid
+	switch {
+	case curve == "X25519" || family == "ECDSA":
+		class.oid = oid
+	default:
+		class.oid = ecdhOID
+	}
 	return class.with("curve", curve).with("curveOid", oid)
 }
 

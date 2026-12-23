@@ -162,7 +162,8 @@ func TestCryptoCurvesAndMaterial(t *testing.T) {
 	report := cryptoDetailReport(t, "static")
 	oids := map[string]string{
 		"ECDSA-P256": "1.2.840.10045.3.1.7", "ECDSA-P384": "1.3.132.0.34", "ECDSA-P521": "1.3.132.0.35",
-		"ECDH-P256": "1.2.840.10045.3.1.7", "ECDH-P384": "1.3.132.0.34", "curveX25519": "1.3.101.110",
+		// ECDH keeps id-ecDH, so that no consumer takes it for ECDSA.
+		"ECDH-P256": "1.3.132.1.12", "ECDH-P384": "1.3.132.1.12", "curveX25519": "1.3.101.110",
 		"RSA-2048": "1.2.840.113549.1.1.1", "ecdsa": "1.2.840.10045.2.1", "rsa": "2.5.8.1.1",
 		"ML-DSA-65": "2.16.840.1.101.3.4.3.18",
 	}
