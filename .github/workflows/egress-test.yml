@@ -58,14 +58,12 @@ jobs:
   # network disabled (see scripts/egress-test.js). The builds use the network;
   # the runs that follow them must not.
   egress:
-    name: no network access (${{ matrix.os }})
+    name: no network access
     needs: changes
     if: needs.changes.outputs.egress == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    # Linux only: hosted macOS runners record no sandbox reports, so an attempt
+    # would go unseen there. The script also runs on a local Mac.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -94,7 +92,6 @@ jobs:
       # safer-exec needs unprivileged user namespaces to remove the network,
       # which Ubuntu restricts through AppArmor. strace records the attempts.
       - name: Prepare the Linux sandbox
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y strace

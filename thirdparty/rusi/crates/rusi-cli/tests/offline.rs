@@ -392,12 +392,13 @@ fn the_wrapper_build_names_a_missing_crate_offline() {
     let app = sandbox.root.join("app");
     write_crate(&app, "app", "", "fn main() {}\n");
 
-    let report = report(
-        sandbox
-            .rusi(&app, &["--offline", "--backend", "compiler"])
-            .output()
-            .expect("run rusi"),
-    );
+    // CI installs the components for this toolchain only.
+    let toolchain = std::env::var("RUSI_TEST_TOOLCHAIN").unwrap_or_default();
+    let mut args = vec!["--offline", "--backend", "compiler"];
+    if !toolchain.is_empty() {
+        args.extend(["--toolchain", &toolchain]);
+    }
+    let report = report(sandbox.rusi(&app, &args).output().expect("run rusi"));
 
     assert_eq!(report.runtime.network_mode, "offline");
     assert!(

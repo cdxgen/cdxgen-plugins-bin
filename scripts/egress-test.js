@@ -302,7 +302,11 @@ const helpers = {
   async golem(work, binary) {
     const go = which("go");
     check(go, "golem needs a Go toolchain on PATH");
+    // The sandbox may have no /proc, where go looks for its own path to find
+    // GOROOT.
+    const goroot = output(go, ["env", "GOROOT"]);
     const env = baseEnv(work, {
+      GOROOT: goroot,
       GOCACHE: join(work, "gocache"),
       GOPATH: join(work, "gopath"),
       GOMODCACHE: join(work, "gomodcache"),
@@ -310,7 +314,7 @@ const helpers = {
       // asking the public proxy.
       GOENV: "off",
     });
-    const read = [output(go, ["env", "GOROOT"]), dirname(realpathSync(go))];
+    const read = [goroot, dirname(realpathSync(go))];
     const analyze = async (dir) => {
       const result = await sandboxed(
         work,
@@ -386,7 +390,15 @@ const helpers = {
     const cargo = which("cargo");
     check(cargo, "rusi needs cargo on PATH");
     const rustc = output("rustup", ["which", "rustc"]) || which("rustc");
+    const toolchain = rustc && dirname(dirname(realpathSync(rustc)));
     const env = baseEnv(work, {
+      // The sandbox may have no /proc. rustup's stand-in for cargo needs it, so
+      // the toolchain's own cargo comes first, and rustc needs it to find its
+      // libraries.
+      ...(toolchain && {
+        PATH: [join(toolchain, "bin"), process.env.PATH].join(delimiter),
+        LD_LIBRARY_PATH: join(toolchain, "lib"),
+      }),
       CARGO_HOME: join(work, "cargo-home"),
       RUSI_CACHE_DIR: join(work, "rusi-cache"),
       ...(process.env.RUSTUP_HOME || which("rustup")
@@ -401,7 +413,7 @@ const helpers = {
     const read = [
       env.RUSTUP_HOME,
       dirname(realpathSync(cargo)),
-      rustc && dirname(dirname(realpathSync(rustc))),
+      toolchain,
     ];
     const analyze = (dir) =>
       sandboxed(work, binary, ["analyze", "--offline", "--dir", dir], {
