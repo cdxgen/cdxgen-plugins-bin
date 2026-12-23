@@ -691,7 +691,7 @@ func TestGroupPrefixForCallSupportsParty(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected call expression, got %T", expr)
 	}
-	prefix, ok := (&Analyzer{}).groupPrefixForCall(call, map[string]string{})
+	prefix, ok := (&Analyzer{}).groupPrefixForCall(nil, call, map[string]string{})
 	if !ok {
 		t.Fatal("expected Party call to register a route-group prefix")
 	}
