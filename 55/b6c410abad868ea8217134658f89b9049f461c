@@ -1,0 +1,51 @@
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_0006fa0aacffc5::t_c1473c3689e4cd 439-455,541
+thirdparty/golem/internal/analyzer/crypto.go
+  s_0006fa0aacffc5::t_c41ea366c1eea0 35-37,87,101-114,201,206,228-229,269-279,1402,1409,1431,1440-1447,1454,1459,1466-1482,1541-1546
+thirdparty/golem/internal/analyzer/crypto_detail_test.go
+  s_0006fa0aacffc5::t_2e7ff3a3f9a1de 1-224
+thirdparty/golem/internal/analyzer/crypto_oid_test.go
+  s_0006fa0aacffc5::t_a4e1ac91bde381 23-24,57-64,83-94,173-194
+thirdparty/golem/internal/analyzer/crypto_values.go
+  s_99149a04ea4a5d::t_57a1a00519e64f 1-808
+thirdparty/golem/internal/analyzer/crypto_variants.go
+  s_0006fa0aacffc5::t_fdf7e1205ba070 1-340
+thirdparty/golem/internal/analyzer/endpoints.go
+  s_0006fa0aacffc5::t_1ce11cec5bc883 234-261,311-316
+thirdparty/golem/internal/analyzer/options.go
+  s_0006fa0aacffc5::t_8432feed91d1ca 81-83
+thirdparty/golem/internal/analyzer/report.go
+  s_0006fa0aacffc5::t_7dcd246d7b7a1a 234-240,305
+thirdparty/golem/testdata/cryptodetail/dot.go
+  s_0006fa0aacffc5::t_de84e957c08f30 1-26
+thirdparty/golem/testdata/cryptodetail/go.mod
+  s_0006fa0aacffc5::t_e36fb6937cdb48 1-3
+thirdparty/golem/testdata/cryptodetail/main.go
+  s_99149a04ea4a5d::t_6dee4f54449c68 1-221
+thirdparty/golem/testdata/cryptodetail/sha1/sha1.go
+  s_0006fa0aacffc5::t_77b1df52b8a484 1-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "55b6c410abad868ea8217134658f89b9049f461c",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_99149a04ea4a5d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bfd92bf7-6870-4f5d-9af3-4a95fa8b58c7",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
