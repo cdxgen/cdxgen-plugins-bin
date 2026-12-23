@@ -52,6 +52,29 @@ Explicit `--patterns` load `--dir` once when it has a `go.mod` or `go.work`, and
 
 `analyze` exits 0 on success, 2 on a usage error and 3 on a runtime error. When the load failed and no package of any requested module loaded, it writes the report with its diagnostics, prints the first cause to standard error and exits 3. A module without Go files, a module whose files are all excluded by build tags or platform, and a package that loads with type errors (for example because a dependency is not available offline) are not failures. In a run over several modules, one module loading is enough to exit 0, and the failures of the others stay in the diagnostics.
 
+## Network access
+
+Golem makes no requests of its own, but it loads packages with the `go` command, and `go env` and `go list` can download modules, checksums and toolchains.
+
+By default the `go` command runs with the analyst's settings. `GOPROXY`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOSUMDB`, `GOFLAGS` and the file named by `GOENV` reach it unchanged, and `runtime.networkMode` is `default`. `GOPRIVATE` keeps matching module paths away from both the public proxy and the checksum database; `GONOPROXY` alone still sends them to the checksum database.
+
+`--offline`, accepted by `analyze`, `bench`, `golden` and `vet-compare`, sets the following for each `go` command and go/packages load, without changing golem's own environment:
+
+| Setting | Effect |
+| --- | --- |
+| `GOPROXY=off` | Nothing is downloaded from a module proxy. |
+| `GONOPROXY=none`, `GOVCS=*:off` | Modules matching `GOPRIVATE` are not fetched from their repositories either. |
+| `GOSUMDB=off` | The checksum database is not asked. `go.sum` is still checked. |
+| `GOTOOLCHAIN=local` | No newer toolchain is downloaded; a module that needs one fails to load with the go command's message. |
+| `GOPACKAGESDRIVER=off` | go/packages does not hand the load to an external program. |
+| `GOFLAGS` without `-mod=mod` | A vendor directory is still used, and the analysed `go.mod` is not rewritten. |
+
+Modules come from the module cache or a vendor directory. A module that is in neither is reported by a `missing-module` diagnostic naming `path@version`, its importers load with type errors, and the run completes with exit status 0. When the go command cannot build the module graph without it (a module declaring `go` 1.16 or older), no package loads: the report still names the module, and golem exits 3 as for any failed load. `runtime.networkMode` is `offline`. `bench` and `golden` also skip upstream fixtures that are not in the fixture cache instead of cloning them.
+
+Offline mode covers what the `go` command does for golem. It does not sandbox anything: a `-toolexec` program in `GOFLAGS`, a `go` or C compiler wrapper on `PATH` when `CGO_ENABLED=1`, or Go telemetry upload switched on with `go telemetry on` can still open connections. Use a sandbox or a host without a network where that matters.
+
+A caller can tell whether a build of golem has the flag from `golem help`, which lists `--offline`; an older build exits 2 when given it.
+
 ## What Golem Reads
 
 Golem uses `golang.org/x/tools/go/packages` with syntax, imports, dependencies, types, type information, file lists, module metadata, and type sizes enabled. Package loading is therefore close to what `go list` and the compiler see for the requested patterns, build tags, and test setting.
@@ -285,7 +308,7 @@ The following limitations are measured by the corpus rather than estimated, and 
 Go 1.27 ships the `simd` and `simd/archsimd` packages behind `GOEXPERIMENT=simd`. Golem treats them as value-propagating intrinsics, keyed on the callee's package path: a call result carries the union of the receiver's and the arguments' taint, `Store*` methods write the receiver's taint into their destination argument, and `Len` and the CPU feature checks (`archsimd.X86.AVX512()`, …) do not propagate. `ToArch`, the `*FromArch` generics and `String` propagate like any other call. The integer lane count returned by `Load*Part` is clean, like `Len`. A `Store*` into a helper's parameter is recorded in the helper's summary. Only the standard library's packages get the rule — a module named `simd/…` is analysed as ordinary code. Two call shapes are not covered: method values (`store := v.Store; store(out)`) and calls through an interface (`var s fmt.Stringer = v; s.String()`); both lose the taint.
 
 - **Default build shape.** Without the experiment the simd packages are excluded by build constraints, so simd-using code either fails to load or is absent from the analysis; `buildShapeDeltas[]` reports the exclusion as `constraint: "goexperiment.simd"`. Because every simd function is a bodiless stub on amd64, arm64 and wasm and a real emulated body elsewhere, the rule is keyed on the package path rather than on body presence, so the same code analysed under `GOARCH=amd64`, `arm64` and `riscv64` emits identical `flowKey`s.
-- **`--goexperiment simd`** sets `GOEXPERIMENT` for the package load. It wins over the same variable already present in the process environment. `Options.Env` carries arbitrary `KEY=VALUE` overrides for API consumers, allowlisted to the build shape (`GOEXPERIMENT`, `GOOS`, `GOARCH`, `GOAMD64`, `GOARM64`); anything else is rejected, because keys like `GOFLAGS` can turn an analysis option into command execution (see [THREAT_MODEL.md](THREAT_MODEL.md)).
+- **`--goexperiment simd`** sets `GOEXPERIMENT` for the package load. It wins over the same variable already present in the process environment. `Options.Env` carries `KEY=VALUE` overrides for API consumers, allowlisted to the build shape (`GOEXPERIMENT`, `GOOS`, `GOARCH`, `GOAMD64`, `GOARM64`) and the module download settings (`GOPROXY`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOSUMDB`); anything else is rejected, because keys like `GOFLAGS` can turn an analysis option into command execution (see [THREAT_MODEL.md](THREAT_MODEL.md)).
 - **Report fields.** `runtime.goExperiment`, `runtime.targetGoos` and `runtime.targetGoarch` record the build shape the packages were actually loaded for, resolved with one `go env -json` call under the load environment, in the analysed directory. An override the toolchain rejects — `--goexperiment smd` — fails the analysis with the toolchain's message instead of producing an empty report. The pre-existing `runtime.goos`/`runtime.goarch` keep their meaning — golem's own platform — so consumers reading them are unaffected.
 - **For consumers.** A compiled simd-using binary contains per-width clones named `pkg.fn@simd0`, `@simd128`, `@simd256` or `@simd512` (`go tool nm`), dispatched at program start. Golem's findings use source-level names, which have no such suffix; anything joining golem output against binary symbols or stack traces should strip `@simd\d+`.
 

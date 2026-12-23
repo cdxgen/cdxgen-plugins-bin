@@ -42,10 +42,10 @@ type Options struct {
 	TaintEngine                     string // "seam" (default) or "legacy" (escape hatch)
 	// Env carries extra KEY=VALUE pairs applied to the load configuration's
 	// environment, on top of the process environment and winning over it.
-	// Keys are allowlisted to the build shape by corpus.ValidateEnvPair —
-	// GOEXPERIMENT, GOOS, GOARCH, GOAMD64, GOARM64 — because arbitrary keys
-	// such as GOFLAGS would turn an analysis option into command execution in
-	// the toolchain. See THREAT_MODEL.md.
+	// Keys are allowlisted by corpus.ValidateEnvPair to the build shape and
+	// the module download settings (see corpus.AllowedEnvKeys), because
+	// arbitrary keys such as GOFLAGS would turn an analysis option into
+	// command execution in the toolchain. See THREAT_MODEL.md.
 	Env []string
 	// CgoEnabled, when non-empty, is the CGO_ENABLED every load runs with.
 	// Empty leaves it to the process environment: unset means CGO_ENABLED=0
@@ -53,7 +53,11 @@ type Options struct {
 	// leaves it empty so the analyst decides; a harness whose output must
 	// not depend on the shell it runs in (the golden digests, the bench, the
 	// parallel tests that cannot touch the process environment) sets it.
-	CgoEnabled       string
+	CgoEnabled string
+	// Offline runs every go command so that it makes no network request: a
+	// module missing from the cache is reported, not downloaded. It wins over
+	// Env and the process environment (see OfflineEnv).
+	Offline          bool
 	MaxProcs         int
 	MemoryLimit      int64
 	Progress         bool

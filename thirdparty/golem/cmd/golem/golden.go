@@ -28,6 +28,7 @@ func runGolden(args []string, stdout io.Writer, stderr io.Writer) error {
 	tier := flags.String("tier", bench.TierFull, "fixture tier to consider: quick or full")
 	only := flags.String("only", "", "comma-separated fixture names")
 	update := flags.Bool("update", false, "write digests instead of comparing them")
+	offline := flags.Bool("offline", false, offlineUsage)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -49,6 +50,7 @@ func runGolden(args []string, stdout io.Writer, stderr io.Writer) error {
 		Tier:         *tier,
 		Only:         splitCSV(*only),
 		Log:          stderr,
+		Offline:      *offline,
 		Reports: func(fixture bench.Fixture, slot bench.MatrixSlot, report *model.Report) {
 			if !fixture.Golden {
 				return

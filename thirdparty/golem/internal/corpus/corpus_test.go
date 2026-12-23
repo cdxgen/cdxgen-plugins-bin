@@ -431,3 +431,26 @@ func TestEngineScopedKnownFail(t *testing.T) {
 		t.Error("a marker naming the same engine twice was accepted")
 	}
 }
+
+// Options may set where modules come from; a directive in the analysed tree
+// may not.
+func TestModuleDownloadKeysAreForOptionsOnly(t *testing.T) {
+	for _, key := range []string{"GOPROXY", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOSUMDB"} {
+		if err := ValidateEnvPair(key, "off"); err != nil {
+			t.Errorf("ValidateEnvPair(%s): %v", key, err)
+		}
+		dir := t.TempDir()
+		source := "package p\n\n// golem:env " + key + "=off\n"
+		if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseEnvSettings(dir); err == nil {
+			t.Errorf("a golem:env directive set %s", key)
+		}
+	}
+	for _, key := range []string{"GOFLAGS", "GOENV", "GOAUTH", "GOVCS"} {
+		if err := ValidateEnvPair(key, "x"); err == nil {
+			t.Errorf("ValidateEnvPair(%s) accepted", key)
+		}
+	}
+}

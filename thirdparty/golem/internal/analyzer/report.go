@@ -81,6 +81,11 @@ func Analyze(options Options) (*model.Report, error) {
 	if options.goWork != "" {
 		loadEnv = withEnv(loadEnv, "GOWORK", options.goWork)
 	}
+	networkMode := NetworkModeDefault
+	if options.Offline {
+		networkMode = NetworkModeOffline
+		loadEnv = OfflineEnv(absDir, loadEnv)
+	}
 	// The build shape the packages are LOADED for, from one `go env -json`
 	// call under the same environment and directory the load uses. goos/goarch
 	// in the report remain golem's own platform; these name the load target,
@@ -189,6 +194,7 @@ func Analyze(options Options) (*model.Report, error) {
 			GoExperiment:    target.GOEXPERIMENT,
 			TargetGOOS:      target.GOOS,
 			TargetGOARCH:    target.GOARCH,
+			NetworkMode:     networkMode,
 		},
 		Options: model.AnalysisOptions{
 			Directory:                       absDir,
@@ -221,6 +227,9 @@ func Analyze(options Options) (*model.Report, error) {
 	report.Diagnostics = append(report.Diagnostics, options.planDiagnostics...)
 	if loadErr != nil {
 		report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "load", Message: loadErr.Error()})
+	}
+	if options.Offline {
+		report.Diagnostics = append(report.Diagnostics, missingModuleDiagnostics(absDir, loadEnv, pkgs, loadErr)...)
 	}
 	for _, pkg := range pkgs {
 		pe := a.packageEvidence(pkg)

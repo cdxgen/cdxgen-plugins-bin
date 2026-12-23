@@ -87,6 +87,9 @@ type Options struct {
 	// name one, so a whole run can be repeated under a candidate engine.
 	TaintEngine string
 	Log         io.Writer
+	// Offline analyses without network access, and skips a remote fixture
+	// that is not already in the cache.
+	Offline bool
 	// Reports, when non-nil, receives every generated report so callers can
 	// derive additional artifacts (SARIF, digests) without a second analysis.
 	Reports func(fixture Fixture, slot MatrixSlot, report *model.Report)
@@ -116,6 +119,10 @@ func Run(options Options) ([]Result, error) {
 	var results []Result
 	var failures []string
 	for _, fixture := range manifest.Select(tier, options.Only) {
+		if options.Offline && fixture.Type != "corpus" && !fixture.isCached(cacheDir) {
+			logf(options.Log, "bench: skipping %s: offline and not in the fixture cache", fixture.Name)
+			continue
+		}
 		dir, err := fixture.Materialize(corpusRoot, cacheDir)
 		if err != nil {
 			var unavailable errFixtureUnavailable
@@ -202,6 +209,7 @@ func runSlot(fixture Fixture, slot MatrixSlot, dir string, annotations []corpus.
 		// others' measurements stay what they were.
 		MemorySafety: corpus.HasKind(annotations, corpus.KindFinding),
 		ToolVersion:  "bench",
+		Offline:      options.Offline,
 	})
 	elapsed := time.Since(started)
 	if err != nil {

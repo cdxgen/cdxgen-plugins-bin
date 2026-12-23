@@ -20,6 +20,7 @@ func runVetCompare(args []string, stdout io.Writer, stderr io.Writer) error {
 	outDir := flags.String("out-dir", filepath.Join("testdata", "arms"), "directory for vet-comparison.json and vet-comparison.md")
 	all := flags.Bool("all", false, "compare every corpus case, not only the ones whose annotations expect memory-safety findings")
 	only := flags.String("only", "", "comma-separated case names")
+	offline := flags.Bool("offline", false, offlineUsage)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -32,6 +33,7 @@ func runVetCompare(args []string, stdout io.Writer, stderr io.Writer) error {
 		All:         *all,
 		ToolVersion: version,
 		Log:         stderr,
+		Offline:     *offline,
 	})
 	if err != nil {
 		return err

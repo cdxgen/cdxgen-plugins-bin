@@ -71,6 +71,8 @@ type Options struct {
 	// hand-written arm this comparison exists for: elsewhere golem reports no
 	// memory-safety findings and only the vet column would carry information.
 	All bool
+	// Offline runs both arms under analyzer.OfflineEnv.
+	Offline bool
 	// ToolVersion is recorded in the document as the golem version the golem
 	// arm ran with.
 	ToolVersion string
@@ -212,7 +214,7 @@ func Run(options Options) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	vetGoVersion, err := goVersion()
+	vetGoVersion, err := goVersion(corpusRoot, options.Offline)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +372,11 @@ func runCase(dir string, options Options) (Case, error) {
 		return result, err
 	}
 	result.Golem = findings
-	result.Vet = vetArm(dir, index, importsCgo)
+	env := pinnedEnv(dir)
+	if options.Offline {
+		env = analyzer.OfflineEnv(dir, env)
+	}
+	result.Vet = vetArmWith(dir, index, importsCgo, env)
 	matchFindings(&result, index)
 	return result, nil
 }
@@ -389,6 +395,7 @@ func golemArm(dir string, index caseIndex, options Options) ([]Finding, error) {
 		CgoEnabled:   bench.CgoEnabled,
 		MemorySafety: true,
 		ToolVersion:  options.ToolVersion,
+		Offline:      options.Offline,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("golem analyze: %w", err)
@@ -434,9 +441,14 @@ func golemBefore(a, b Finding) bool {
 
 // vetArm invokes go vet on a case directory and reduces its output.
 func vetArm(dir string, index caseIndex, importsCgo bool) VetRun {
+	return vetArmWith(dir, index, importsCgo, pinnedEnv(dir))
+}
+
+// vetArmWith is vetArm under the given environment.
+func vetArmWith(dir string, index caseIndex, importsCgo bool, env []string) VetRun {
 	cmd := exec.Command("go", append(vetFlags(), "./...")...)
 	cmd.Dir = dir
-	cmd.Env = pinnedEnv(dir)
+	cmd.Env = env
 	stdout, stderr := &strings.Builder{}, &strings.Builder{}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -636,8 +648,12 @@ func (d *Document) summarize() {
 }
 
 // goVersion names the toolchain the vet arm invokes.
-func goVersion() (string, error) {
-	out, err := exec.Command("go", "env", "GOVERSION").Output()
+func goVersion(dir string, offline bool) (string, error) {
+	cmd := exec.Command("go", "env", "GOVERSION")
+	if offline {
+		cmd.Env = analyzer.OfflineEnv(dir, nil)
+	}
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("vetarm: go env GOVERSION: %w", err)
 	}

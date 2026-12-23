@@ -10,29 +10,45 @@ import (
 	"strings"
 )
 
-// AllowedEnvKeys are the environment keys a build-shape override may set, in
-// any context: the // golem:env corpus directive, analyzer Options.Env, or the
-// --goexperiment flag. The list is the build shape and nothing else.
+// buildShapeEnvKeys describe the target a package is loaded for.
+var buildShapeEnvKeys = []string{"GOEXPERIMENT", "GOOS", "GOARCH", "GOAMD64", "GOARM64"}
+
+// moduleDownloadEnvKeys say where the go command may fetch modules from and
+// which of them it must not send to a public proxy or checksum database.
+var moduleDownloadEnvKeys = []string{"GOPROXY", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOSUMDB"}
+
+// AllowedEnvKeys are the environment keys analyzer Options.Env may set: the
+// build shape and the module download settings. A // golem:env corpus
+// directive is read from the analysed tree, so it may set the build shape
+// only (see validateDirectivePair).
 //
 // GOFLAGS is deliberately absent. It accepts -toolexec, which substitutes
-// programs the go command runs, so a value that arrived from a corpus
-// annotation — or from a consumer's option, which annotations must never be
-// able to influence — would become command execution inside the analyst's
-// environment. The same reasoning rules out GOENV (which would redirect the
-// toolchain's whole configuration), GOCC, and every key that is not a pure
-// target description.
-var AllowedEnvKeys = []string{"GOEXPERIMENT", "GOOS", "GOARCH", "GOAMD64", "GOARM64"}
+// programs the go command runs, so a value from a consumer's option would
+// become command execution inside the analyst's environment. The same
+// reasoning rules out GOENV (which would redirect the toolchain's whole
+// configuration), GOAUTH, GOCC, GOVCS and every key not listed here.
+var AllowedEnvKeys = append(append([]string{}, buildShapeEnvKeys...), moduleDownloadEnvKeys...)
 
-// ValidateEnvPair checks one KEY=VALUE build-shape override against the
-// allowlist. Everything the loaders do with these pairs goes through here, so
-// a key cannot be slipped in through one door when another door rejects it.
+// ValidateEnvPair checks one KEY=VALUE override against AllowedEnvKeys.
+// Everything the loaders do with these pairs goes through here, so a key cannot
+// be slipped in through one door when another door rejects it.
 func ValidateEnvPair(key, value string) error {
-	for _, allowed := range AllowedEnvKeys {
+	return validateEnvKey(key, AllowedEnvKeys)
+}
+
+// validateDirectivePair checks one pair of a // golem:env directive. The
+// analysed tree must not choose where the analyst's modules come from.
+func validateDirectivePair(key string) error {
+	return validateEnvKey(key, buildShapeEnvKeys)
+}
+
+func validateEnvKey(key string, allowedKeys []string) error {
+	for _, allowed := range allowedKeys {
 		if key == allowed {
 			return nil
 		}
 	}
-	return fmt.Errorf("environment key %q is not allowed (want one of %s); arbitrary keys such as GOFLAGS would let an annotation or an option run commands in the toolchain", key, strings.Join(AllowedEnvKeys, ", "))
+	return fmt.Errorf("environment key %q is not allowed (want one of %s); arbitrary keys such as GOFLAGS would let an annotation or an option run commands in the toolchain", key, strings.Join(allowedKeys, ", "))
 }
 
 // ParseEnvSettings walks dir like Parse and returns the KEY=VALUE pairs every
@@ -70,7 +86,7 @@ func ParseEnvSettings(dir string) ([]string, error) {
 						if !ok || key == "" || strings.ContainsAny(key, " \t") {
 							return nil, fmt.Errorf("%s:%d: malformed golem:env entry %q: want KEY=VALUE", path, fset.Position(comment.Pos()).Line, field)
 						}
-						if err := ValidateEnvPair(key, value); err != nil {
+						if err := validateDirectivePair(key); err != nil {
 							return nil, fmt.Errorf("%s:%d: %w", path, fset.Position(comment.Pos()).Line, err)
 						}
 						if i, dup := seen[key]; dup {
