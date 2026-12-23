@@ -1,0 +1,39 @@
+thirdparty/trivy/Makefile
+  s_77a8f913fe67d2::t_22ac80d7116bca 10,13,126
+.github/workflows/golem-e2e.yml
+  s_77a8f913fe67d2::t_22ac80d7116bca 74
+.github/workflows/native-builds.yml
+  s_77a8f913fe67d2::t_22ac80d7116bca 39
+.github/workflows/test.yml
+  s_77a8f913fe67d2::t_22ac80d7116bca 572,791
+.github/workflows/release.yml
+  s_77a8f913fe67d2::t_22ac80d7116bca 236
+thirdparty/trivy/README.md
+  s_77a8f913fe67d2::t_22ac80d7116bca 184
+thirdparty/trustinspector/go.mod
+  s_77a8f913fe67d2::t_22ac80d7116bca 3
+thirdparty/trivy/go.mod
+  s_77a8f913fe67d2::t_22ac80d7116bca 3
+.github/workflows/go-test.yml
+  s_77a8f913fe67d2::t_22ac80d7116bca 72,90,116,162
+build.ps1
+  s_77a8f913fe67d2::t_22ac80d7116bca 53
+thirdparty/golem/go.mod
+  s_77a8f913fe67d2::t_c55e4785a2f246 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac387c98f8095fe16c7e7af59c5ded6edd485157",
+  "prompts": {},
+  "sessions": {
+    "s_77a8f913fe67d2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e04668c2-602b-457d-afcc-76e03dbc6b58",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
