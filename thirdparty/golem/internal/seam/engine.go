@@ -280,15 +280,3 @@ func modelEntryFromEffect(effect SinkEffect) models_pkg.ModelEntry {
 		RiskScore:  effect.RiskScore,
 	}
 }
-
-// analyzeIntra runs the fixpoint for one function and returns the taint
-// reaching each result, the sink hits found, and diagnostics — for summary
-// construction.
-func (e *Engine) analyzeIntra(fn *ssa.Function, paramLabels []LabelSet) (returnLabels []LabelSet, sinkHits []sinkHit, diagnostics []string) {
-	if fn == nil || len(fn.Blocks) == 0 {
-		return nil, nil, nil
-	}
-	analysis := newIntra(e, fn)
-	analysis.run(paramLabels)
-	return analysis.returns, analysis.sinks, analysis.diagnostics
-}

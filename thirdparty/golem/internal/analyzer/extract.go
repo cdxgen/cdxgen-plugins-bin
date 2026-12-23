@@ -498,7 +498,7 @@ func (a *Analyzer) selectorUsage(pkg *packages.Package, sel *ast.SelectorExpr, i
 }
 
 func (a *Analyzer) callUsage(pkg *packages.Package, call *ast.CallExpr, imports map[string]model.ImportUsage, aliases usageScope, enclosing *model.EnclosingContext) (model.LibraryUsage, bool) {
-	switch fun := call.Fun.(type) {
+	switch fun := uninstantiated(pkg, call.Fun).(type) {
 	case *ast.SelectorExpr:
 		return a.selectorUsage(pkg, fun, imports, enclosing, true, len(call.Args))
 	case *ast.Ident:
@@ -536,6 +536,30 @@ func (a *Analyzer) callUsage(pkg *packages.Package, call *ast.CallExpr, imports 
 	default:
 		return model.LibraryUsage{}, false
 	}
+}
+
+// uninstantiated returns the function or method named by an explicit
+// instantiation such as f[int], and any other expression unchanged.
+func uninstantiated(pkg *packages.Package, expr ast.Expr) ast.Expr {
+	var base ast.Expr
+	switch x := expr.(type) {
+	case *ast.IndexExpr:
+		base = x.X
+	case *ast.IndexListExpr:
+		base = x.X
+	default:
+		return expr
+	}
+	ident, ok := base.(*ast.Ident)
+	if selector, isSelector := base.(*ast.SelectorExpr); isSelector {
+		ident, ok = selector.Sel, true
+	}
+	if ok {
+		if _, instance := pkg.TypesInfo.Instances[ident]; instance {
+			return base
+		}
+	}
+	return expr
 }
 
 func (a *Analyzer) objectUsage(pkg *packages.Package, obj types.Object, n ast.Node, enclosing *model.EnclosingContext) model.LibraryUsage {

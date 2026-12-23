@@ -360,17 +360,16 @@ func trustFields(typePath string) (rootField string, verifyFields map[string]boo
 	return "", nil, false
 }
 
-// literalTrustSettings reads the trust fields set in a composite literal.
+// literalTrustSettings reads the trust fields set in a composite literal,
+// including keys promoted from an embedded configuration.
 func literalTrustSettings(pkg *packages.Package, lit *ast.CompositeLit) (trustSettings, bool) {
-	typePath, ok := compositeLiteralTypePath(pkg, lit)
-	if !ok {
-		return trustSettings{}, false
+	litPath, named := compositeLiteralTypePath(pkg, lit)
+	_, _, direct := trustFields(litPath)
+	settings := trustSettings{}
+	if named && direct {
+		settings.typePath = litPath
+		settings.rootField, _, _ = trustFields(litPath)
 	}
-	rootField, verifyFields, ok := trustFields(typePath)
-	if !ok {
-		return trustSettings{}, false
-	}
-	settings := trustSettings{typePath: typePath, rootField: rootField}
 	for _, elt := range lit.Elts {
 		keyValue, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
@@ -381,9 +380,50 @@ func literalTrustSettings(pkg *packages.Package, lit *ast.CompositeLit) (trustSe
 		if !ok {
 			return trustSettings{}, false
 		}
+		owner, ok := literalKeyOwner(pkg, lit, ident)
+		if !ok {
+			continue
+		}
+		rootField, verifyFields, ok := trustFields(owner)
+		if !ok || (settings.typePath != "" && settings.typePath != owner) {
+			continue
+		}
+		settings.typePath, settings.rootField = owner, rootField
 		settings.apply(pkg, ident.Name, keyValue.Value, verifyFields)
 	}
-	return settings, true
+	return settings, settings.typePath != ""
+}
+
+// literalKeyOwner returns the type that declares the field a literal key
+// names: the literal's own type, or the embedded type the key is promoted
+// from.
+func literalKeyOwner(pkg *packages.Package, lit *ast.CompositeLit, key *ast.Ident) (string, bool) {
+	if pkg.TypesInfo == nil {
+		return "", false
+	}
+	typ := pkg.TypesInfo.TypeOf(lit)
+	field, ok := pkg.TypesInfo.Uses[key].(*types.Var)
+	if typ == nil || !ok || !field.IsField() {
+		return compositeLiteralTypePath(pkg, lit)
+	}
+	_, index, _ := types.LookupFieldOrMethod(typ, true, field.Pkg(), field.Name())
+	return declaringTypePath(typ, index)
+}
+
+// declaringTypePath follows a field's embedding path from typ and returns the
+// named type that declares the field at its end.
+func declaringTypePath(typ types.Type, index []int) (string, bool) {
+	for i := 0; i+1 < len(index); i++ {
+		if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+			typ = pointer.Elem()
+		}
+		strct, ok := typ.Underlying().(*types.Struct)
+		if !ok || index[i] >= strct.NumFields() {
+			return "", false
+		}
+		typ = strct.Field(index[i]).Type()
+	}
+	return namedTypePath(typ)
 }
 
 // apply records the effect of setting field to value.
@@ -572,7 +612,7 @@ func fieldOwnerTypePath(pkg *packages.Package, selector *ast.SelectorExpr) (stri
 	if !ok || selection.Kind() != types.FieldVal {
 		return "", false
 	}
-	return namedTypePath(selection.Recv())
+	return declaringTypePath(selection.Recv(), selection.Index())
 }
 
 // isConstantTrue reports whether expr is a boolean constant equal to true
@@ -810,9 +850,6 @@ func (s *tlsConfigSettings) empty() bool {
 // addTLSConfigSiteEvidence reports the crypto/tls.Config fields one literal
 // sets, at the literal's position.
 func (a *Analyzer) addTLSConfigSiteEvidence(crypto *model.CryptoEvidence, pkg *packages.Package, lit *ast.CompositeLit, seenProtocols map[string]bool, seenFindings map[string]bool) {
-	if typePath, ok := compositeLiteralTypePath(pkg, lit); !ok || typePath != "crypto/tls.Config" {
-		return
-	}
 	settings := &tlsConfigSettings{}
 	for _, elt := range lit.Elts {
 		keyValue, ok := elt.(*ast.KeyValueExpr)
@@ -827,7 +864,9 @@ func (a *Analyzer) addTLSConfigSiteEvidence(crypto *model.CryptoEvidence, pkg *p
 		if !tlsConfigFields[ident.Name] {
 			continue
 		}
-		settings.apply(pkg, ident.Name, keyValue.Value)
+		if owner, ok := literalKeyOwner(pkg, lit, ident); ok && owner == "crypto/tls.Config" {
+			settings.apply(pkg, ident.Name, keyValue.Value)
+		}
 	}
 	a.addTLSConfigRecord(crypto, pkg, lit, settings, seenProtocols, seenFindings)
 }

@@ -4088,5 +4088,125 @@
     "severity": "medium",
     "confidence": "high",
     "description": "math/rand draws are predictable; not for tokens, keys or nonces"
+  },
+  {
+    "id": "go.slices-values.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "Values",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-all.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "All",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-backward.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "Backward",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-chunk.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "Chunk",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-collect.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "Collect",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-sorted.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "Sorted",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-sortedfunc.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "SortedFunc",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-sortedstablefunc.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "SortedStableFunc",
+    "category": "iteration"
+  },
+  {
+    "id": "go.slices-appendseq.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "slices",
+    "function": "AppendSeq",
+    "category": "iteration"
+  },
+  {
+    "id": "go.maps-keys.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "maps",
+    "function": "Keys",
+    "category": "iteration"
+  },
+  {
+    "id": "go.maps-values.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "maps",
+    "function": "Values",
+    "category": "iteration"
+  },
+  {
+    "id": "go.maps-all.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "maps",
+    "function": "All",
+    "category": "iteration"
+  },
+  {
+    "id": "go.maps-collect.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "maps",
+    "function": "Collect",
+    "category": "iteration"
+  },
+  {
+    "id": "go.iter-pull.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "iter",
+    "function": "Pull",
+    "category": "iteration"
+  },
+  {
+    "id": "go.iter-pull2.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "iter",
+    "function": "Pull2",
+    "category": "iteration"
   }
 ]

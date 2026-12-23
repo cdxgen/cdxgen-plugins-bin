@@ -430,7 +430,9 @@ func (w *funcWalker) walkDecl(decl ast.Decl) {
 		}
 		// A var of a reflect header type is a header built by hand, whatever
 		// fills it later.
-		w.checkHeaderType(vs.Type, vs.Pos())
+		if !hasElidedLiteral(vs.Values) {
+			w.checkHeaderType(vs.Type, vs.Pos())
+		}
 		for i, name := range vs.Names {
 			if i < len(vs.Values) {
 				w.bindResult(name, w.walkExpr(vs.Values[i], ctxPlain))
@@ -456,6 +458,41 @@ func (w *funcWalker) checkHeaderType(typeExpr ast.Expr, pos token.Pos) {
 	if sel.Sel.Name == "SliceHeader" || sel.Sel.Name == "StringHeader" {
 		w.report("GOLEM-MS-HDR-001", 119, "reflect."+sel.Sel.Name, pos, []model.MemorySafetyFlowStep{
 			w.step(pos, "header", "reflect."+sel.Sel.Name),
+		})
+	}
+}
+
+// hasElidedLiteral reports whether a value is a composite literal that takes
+// its type from the context, which is then checked at the literal.
+func hasElidedLiteral(values []ast.Expr) bool {
+	for _, value := range values {
+		if lit, ok := unparen(value).(*ast.CompositeLit); ok && lit.Type == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkElidedHeaderType is checkHeaderType for a literal written without a
+// type, which only the type checker knows.
+func (w *funcWalker) checkElidedHeaderType(lit *ast.CompositeLit, pos token.Pos) {
+	if w.info == nil {
+		return
+	}
+	typ := w.info.TypeOf(lit)
+	if typ == nil {
+		return
+	}
+	if pointer, ok := types.Unalias(typ).(*types.Pointer); ok {
+		typ = pointer.Elem()
+	}
+	named, ok := types.Unalias(typ).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "reflect" {
+		return
+	}
+	if name := named.Obj().Name(); name == "SliceHeader" || name == "StringHeader" {
+		w.report("GOLEM-MS-HDR-001", 119, "reflect."+name, pos, []model.MemorySafetyFlowStep{
+			w.step(pos, "header", "reflect."+name),
 		})
 	}
 }

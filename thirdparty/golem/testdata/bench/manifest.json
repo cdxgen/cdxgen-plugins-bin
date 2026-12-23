@@ -107,6 +107,16 @@
       "tier": "quick"
     },
     {
+      "name": "func-value-calls",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "func-value-negative",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
       "name": "generic-constraint-method",
       "type": "corpus",
       "tier": "quick"
@@ -153,6 +163,11 @@
     },
     {
       "name": "io-copy",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "iterator-stdlib",
       "type": "corpus",
       "tier": "quick"
     },
@@ -263,6 +278,11 @@
     },
     {
       "name": "promoted-field-literal-key",
+      "type": "corpus",
+      "tier": "quick"
+    },
+    {
+      "name": "range-over-func",
       "type": "corpus",
       "tier": "quick"
     },

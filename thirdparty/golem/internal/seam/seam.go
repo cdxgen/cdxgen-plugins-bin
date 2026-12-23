@@ -53,6 +53,10 @@ type Engine struct {
 	// funcsByField resolves a call through a func-typed struct field. See
 	// funcfield.go.
 	funcsByField map[fieldFuncKey][]*ssa.Function
+	// targetCache and globals serve calls through function values. See
+	// funcvalue.go.
+	targetCache map[ssa.Value][]funcTarget
+	globals     *globalIndex
 
 	// linknameAliases maps a body-less declaration to the function the linker
 	// gives it, for //go:linkname. See SetLinknameAliases.
@@ -172,6 +176,9 @@ func (e *Engine) Analyze(program *ssa.Program, pkgs []*packages.Package, cg *cal
 	e.ifaceIdx = NewInterfaceIndex(e.allFuncs, allPackages(pkgs))
 	e.indexFieldFuncValues(e.allFuncs)
 	e.allFuncs = e.withFieldCandidates(e.allFuncs)
+	e.indexGlobals(e.allFuncs)
+	e.targetCache = map[ssa.Value][]funcTarget{}
+	e.allFuncs = e.withValueTargets(e.allFuncs)
 
 	e.duringSummary = true
 	e.computeSummaries(e.allFuncs, cg)

@@ -182,7 +182,17 @@ func (e *Engine) computeSummaries(funcs []*ssa.Function, cg *callgraph.Graph) {
 		}
 	}
 
-	sccs, _ := tarjanSCCWithFieldEdges(cg, funcs, e.buildFuncFieldEdges(funcs))
+	edges := e.buildFuncFieldEdges(funcs)
+	if edges == nil {
+		edges = map[*ssa.Function][]*ssa.Function{}
+	}
+	// A function is summarised after the functions it creates, passes or calls
+	// as values, whose effects its own summary replays.
+	for _, fn := range funcs {
+		e.functionValueUses(fn, func(used *ssa.Function) { edges[fn] = append(edges[fn], used) })
+	}
+
+	sccs, _ := tarjanSCCWithFieldEdges(cg, funcs, edges)
 
 	if len(sccs) == 0 {
 		for _, fn := range funcs {
@@ -289,6 +299,7 @@ func snapshotSummary(s *FuncSummary) *FuncSummary {
 		ParamArgumentWrites: make(map[int][]int, len(s.ParamArgumentWrites)),
 		Sanitizes:           make(map[int][]SanitizeEffect, len(s.Sanitizes)),
 		Aliases:             make(map[int]int, len(s.Aliases)),
+		effectSize:          s.effectSize,
 	}
 	for k, v := range s.ParamReturn {
 		cp.ParamReturn[k] = v
@@ -353,21 +364,18 @@ func (e *Engine) computeFuncSummary(fn *ssa.Function) {
 	totalInputs := len(fn.Params) + len(fn.FreeVars)
 	paramLabels := make([]LabelSet, totalInputs)
 	for i := 0; i < totalInputs; i++ {
-		sourceID := fn.String() + "-param-" + fmt.Sprint(i)
-		lbl := TaintLabel{
-			ID:         NewParamLabelID(sourceID, i),
-			SourceID:   sourceID,
-			Provenance: "parameter",
-		}
-		paramLabels[i] = LabelSetOf(lbl)
+		paramLabels[i] = LabelSetOf(paramLabel(fn, i))
 	}
 
 	// Run intra-procedural analysis. The intra fixpoint propagates param
 	// labels through SSA and collects sinks during the final pass. This
 	// handles variadic slice packing, field stores, and all the other
 	// patterns that a separate traceToParam scan cannot follow.
-	returnLabels, sinkHits, diags := e.analyzeIntra(fn, paramLabels)
-	for _, d := range diags {
+	analysis := newIntra(e, fn)
+	analysis.run(paramLabels)
+	returnLabels, sinkHits := analysis.returns, analysis.sinks
+	summary.addEffects(analysis.invokes, analysis.capturedWrites())
+	for _, d := range analysis.diagnostics {
 		e.addDiagnostic(d)
 	}
 
