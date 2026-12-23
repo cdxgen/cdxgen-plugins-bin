@@ -1,0 +1,39 @@
+thirdparty/golem/internal/analyzer/crypto.go
+  s_0006fa0aacffc5::t_777531188522e6 898,916
+thirdparty/golem/internal/analyzer/crypto_tls_reaching.go
+  s_0006fa0aacffc5::t_6bae35d6abf592 1-389
+thirdparty/golem/internal/analyzer/crypto_tls_reaching_test.go
+  s_0006fa0aacffc5::t_2546b3ab15748c 1-68
+thirdparty/golem/internal/analyzer/options.go
+  s_0006fa0aacffc5::t_ae1761f8148379 84-86
+thirdparty/golem/internal/analyzer/report.go
+  s_99149a04ea4a5d::t_09b8ca617a28fc 237-238,240-241,244-246
+thirdparty/golem/testdata/tlsorder/go.mod
+  s_0006fa0aacffc5::t_18b4f1c0949218 1-3
+thirdparty/golem/testdata/tlsorder/main.go
+  s_0006fa0aacffc5::t_6d6c3c584653dc 1-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e2763496906b97564085d7c62fb9b692f13f4ece",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_99149a04ea4a5d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bfd92bf7-6870-4f5d-9af3-4a95fa8b58c7",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
