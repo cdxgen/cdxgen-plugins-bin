@@ -49,26 +49,34 @@ func TestG7ScanUnderPrivateTempPath(t *testing.T) {
 	}
 }
 
-// TestG7RealPrivateDirsStayExcluded keeps the original intent of the
-// exclusion: etc/ssl/private and etc/pki/tls/private are never scanned.
-func TestG7RealPrivateDirsStayExcluded(t *testing.T) {
+// TestPrivateKeyDirectoriesAreSwept: the table walks leave etc/ssl/private and
+// etc/pki/tls/private alone, and the sweep of the whole tree reads them, as
+// cdxgen's reader does. The host scan has no sweep and does not.
+func TestPrivateKeyDirectoriesAreSwept(t *testing.T) {
 	root := t.TempDir()
-	writeFileRel(t, root, "etc/ssl/certs/demo-bundle.pem", fixture(t, "demo-bundle.pem"))
 	writeFileRel(t, root, "etc/ssl/private/server.key.pem", fixture(t, "demo-leaf.crt"))
-	writeFileRel(t, root, "etc/pki/tls/private/server.crt", fixture(t, "demo-leaf.crt"))
-	materials, _, err := scanRootfsTrustMaterials(root, scanOptions{})
+	writeFileRel(t, root, "etc/pki/tls/private/server.crt", fixture(t, "demo-root.crt"))
+	materials, _, err := scanRootfsTrustMaterials(root, scanOptions{ExtraDirs: []string{"etc/ssl"}})
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
+	var paths []string
 	for _, material := range materials {
-		for _, path := range material.Paths {
-			if strings.HasPrefix(path, "/etc/ssl/private/") || strings.HasPrefix(path, "/etc/pki/tls/private/") {
-				t.Fatalf("private directory was scanned: %s", path)
-			}
+		paths = append(paths, material.Paths...)
+		if material.SourceType != "generic" {
+			t.Errorf("%s: sourceType %s", material.Path, material.SourceType)
 		}
 	}
-	if len(materials) != 3 {
-		t.Fatalf("expected only the 3 bundle certificates, got %d", len(materials))
+	slices.Sort(paths)
+	if !slices.Equal(paths, []string{"/etc/pki/tls/private/server.crt", "/etc/ssl/private/server.key.pem"}) {
+		t.Fatalf("paths %v", paths)
+	}
+	materials, _, err = scanRootfsTrustMaterials(root, scanOptions{TableOnly: true, ExtraDirs: []string{"etc/ssl"}})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(materials) != 0 {
+		t.Fatalf("a table walk read a private key directory: %+v", materials)
 	}
 }
 
@@ -203,12 +211,14 @@ func TestExtraDirs(t *testing.T) {
 func TestScanBounds(t *testing.T) {
 	setBounds := func(t *testing.T, files int64, depth int) {
 		t.Helper()
-		oldFiles, oldDepth := maxFilesPerTree, maxScanDepth
+		oldFiles, oldDepth, oldSweep := maxFilesPerTree, maxScanDepth, maxSweepDepth
 		maxFilesPerTree = int(files)
 		maxScanDepth = depth
+		maxSweepDepth = depth + 4
 		t.Cleanup(func() {
 			maxFilesPerTree = oldFiles
 			maxScanDepth = oldDepth
+			maxSweepDepth = oldSweep
 		})
 	}
 
@@ -265,7 +275,7 @@ func TestScanBounds(t *testing.T) {
 	t.Run("depth", func(t *testing.T) {
 		setBounds(t, 20000, 2)
 		root := t.TempDir()
-		writeFileRel(t, root, "etc/ssl/certs/a/b/deep.pem", fixture(t, "demo-leaf.crt"))
+		writeFileRel(t, root, "etc/ssl/certs/a/b/c/deep.pem", fixture(t, "demo-leaf.crt"))
 		writeFileRel(t, root, "etc/ssl/certs/top.pem", fixture(t, "demo-leaf.crt"))
 		materials, warnings, err := scanRootfsTrustMaterials(root, scanOptions{})
 		if err != nil {
@@ -398,19 +408,6 @@ func goBuild(output, dir string) (string, error) {
 
 // Review regressions for the rootfs scanner.
 
-// The G7 key-directory exclusion holds even when an extra dir covers it.
-func TestG7PrivateDirExcludedUnderExtraDir(t *testing.T) {
-	root := t.TempDir()
-	writeFileRel(t, root, "etc/ssl/private/server.pem", fixture(t, "demo-leaf.crt"))
-	materials, _, err := scanRootfsTrustMaterials(root, scanOptions{ExtraDirs: []string{"etc/ssl"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(materials) != 0 {
-		t.Fatalf("etc/ssl/private was scanned: %+v", materials)
-	}
-}
-
 // Reported paths are root-relative however the root argument is spelled.
 func TestUncleanRootArgument(t *testing.T) {
 	root := t.TempDir()
@@ -475,9 +472,9 @@ func TestCADeselectedPropertyAndEscape(t *testing.T) {
 // Directories past the depth limit are not descended, and the entry limit
 // stops walks of empty directories.
 func TestWalkBoundsCountDirectories(t *testing.T) {
-	oldDepth, oldEntries := maxScanDepth, maxEntriesPerTree
-	maxScanDepth, maxEntriesPerTree = 3, 50
-	defer func() { maxScanDepth, maxEntriesPerTree = oldDepth, oldEntries }()
+	oldDepth, oldSweep, oldEntries := maxScanDepth, maxSweepDepth, maxEntriesPerTree
+	maxScanDepth, maxSweepDepth, maxEntriesPerTree = 3, 6, 50
+	defer func() { maxScanDepth, maxSweepDepth, maxEntriesPerTree = oldDepth, oldSweep, oldEntries }()
 	root := t.TempDir()
 	writeFileRel(t, root, "etc/ssl/certs/a/b/c/d/deep.pem", fixture(t, "demo-root.crt"))
 	for i := range 60 {
@@ -492,8 +489,8 @@ func TestWalkBoundsCountDirectories(t *testing.T) {
 	if len(materials) != 0 {
 		t.Fatalf("depth limit: %+v", materials)
 	}
-	joined := strings.Join(warnings, "\n")
-	if !strings.Contains(joined, "depth limit (3) exceeded in /etc/ssl/certs") || !strings.Contains(joined, "entry limit (50) reached in /usr/local/share/ca-certificates") {
+	joined := strings.Join(warnings, "\n") + "\n"
+	if !strings.Contains(joined, "depth limit (6) exceeded in /\n") || !strings.Contains(joined, "entry limit (50) reached in /usr/local/share/ca-certificates") {
 		t.Fatalf("warnings = %v", warnings)
 	}
 }

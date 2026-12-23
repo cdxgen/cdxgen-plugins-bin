@@ -34,6 +34,8 @@ var (
 	// maxScanDepth is the maximum path depth (relative to the scanned
 	// directory) a file may have; deeper directories are not descended.
 	maxScanDepth = 12
+	// maxSweepDepth is the depth limit of the sweep of the whole tree.
+	maxSweepDepth = 64
 	// maxWarnings caps the envelope warnings list.
 	maxWarnings = 100
 )
@@ -42,6 +44,10 @@ var (
 type scanOptions struct {
 	Embedded  bool
 	ExtraDirs []string
+	// TableOnly leaves out the sweep of the whole tree. The Linux host mode
+	// sets it: it lists the trust stores of the running system, not every
+	// key and certificate on its disks.
+	TableOnly bool
 }
 
 // candidateDir is one scanned location (relative to the root), the
@@ -145,6 +151,9 @@ type rootScan struct {
 	// candidate directories (etc/ssl/certs/java/cacerts) is read once, by the
 	// more specific candidate, which is walked first.
 	collected map[string]bool
+	// sweeps is set when the whole tree is swept after the table, which reads
+	// what lies too deep for a table walk.
+	sweeps bool
 }
 
 // scanRootfsTrustMaterials walks the coverage table under root and returns
@@ -161,6 +170,7 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 		accumulator: newMaterialAccumulator(),
 		warnings:    &warningList{},
 		collected:   map[string]bool{},
+		sweeps:      !options.TableOnly,
 	}
 	deselected := scan.deselectedCACertificates()
 
@@ -190,6 +200,10 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 	// Mach-O and PE binaries.
 	if options.Embedded {
 		scan.walkEmbeddedBinaries()
+	}
+
+	if scan.sweeps {
+		scan.sweepTree()
 	}
 
 	materials := scan.accumulator.resolve()
@@ -314,7 +328,9 @@ func (s *rootScan) walkMaterialDir(base, sourceType string) {
 		}
 		if d.IsDir() {
 			if name != base && strings.Count(strings.TrimPrefix(name, base+"/"), "/")+1 >= maxScanDepth {
-				s.warnings.add(fmt.Sprintf("depth limit (%d) exceeded in /%s", maxScanDepth, base))
+				if !s.sweeps {
+					s.warnings.add(fmt.Sprintf("depth limit (%d) exceeded in /%s", maxScanDepth, base))
+				}
 				return fs.SkipDir
 			}
 			return nil
@@ -332,23 +348,36 @@ func (s *rootScan) walkMaterialDir(base, sourceType string) {
 	})
 }
 
-// collectFile parses one file and feeds everything it contains into the
-// accumulator. Parse failures are not errors: a file that is not trust
-// material is simply skipped.
+// collectFile parses one file of a table location, when its name passes the
+// location's filter.
 func (s *rootScan) collectFile(name, sourceType string) {
 	relPath := "/" + name
 	if s.collected[name] || !looksLikeTrustMaterialPath(relPath, sourceType) {
 		return
 	}
+	if data := s.loadFile(name); data != nil {
+		s.addEntries(parseFileMaterials(data, relPath, sourceType, s.warnings))
+	}
+}
+
+// loadFile reads a file in full and marks it collected. It returns nil for a
+// file that is empty, cannot be read or is over the size limit, which is a
+// warning.
+func (s *rootScan) loadFile(name string) []byte {
 	data, err := s.readFile(name, maxMaterialFileBytes)
 	if errors.Is(err, errFileTooLarge) {
-		s.warnings.add(fmt.Sprintf("file over %d MiB skipped: %s", maxMaterialFileBytes>>20, relPath))
+		s.warnings.add(fmt.Sprintf("file over %d MiB skipped: /%s", maxMaterialFileBytes>>20, name))
 	}
 	if err != nil || len(data) == 0 {
-		return
+		return nil
 	}
 	s.collected[name] = true
-	for _, entry := range parseFileMaterials(data, relPath, sourceType, s.warnings) {
+	return data
+}
+
+// addEntries feeds what one file holds into the accumulator.
+func (s *rootScan) addEntries(entries []parsedEntry) {
+	for _, entry := range entries {
 		s.accumulator.add(entry.material, entry.location)
 	}
 }
@@ -394,32 +423,35 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 		entries = append(entries, parsedEntry{material: material, location: location})
 	}
 	for index, privateKey := range sniffed.privateKeys {
-		// Private keys carry the header-line format only; nothing is
-		// decoded and no digest is emitted (PLAN section 3). Each key in a
-		// file is its own material.
+		// A private key carries its container format and the facts about its
+		// public side; no digest of the file is emitted. Each key in a file
+		// is its own material.
+		material := &trustMaterial{
+			Kind:       "private-key",
+			Path:       relPath,
+			SourceType: sourceType,
+			Format:     privateKey.format,
+			Properties: []property{{Name: "cdx:crypto:sourceType", Value: sourceType}},
+			dedupID:    fmt.Sprintf("%s#%d", relPath, index),
+		}
+		privateKey.facts.apply(material)
 		entries = append(entries, parsedEntry{
-			material: &trustMaterial{
-				Kind:       "private-key",
-				Path:       relPath,
-				SourceType: sourceType,
-				Format:     privateKey.format,
-				Properties: []property{{Name: "cdx:crypto:sourceType", Value: sourceType}},
-				dedupID:    fmt.Sprintf("%s#%d", relPath, index),
-			},
+			material: material,
 			location: certLocation{path: relPath, sourceType: sourceType},
 		})
 	}
 	for _, keystore := range sniffed.keystores {
 		// A keystore gives the certificates it holds, every one of them
 		// (parsed, lenient or unreadable). The container itself is a
-		// material when it was not read in full, or when it holds private
-		// keys or secret keys: keystoreReadable "false" (nothing read),
+		// material when it was not read in full, when it holds private keys or
+		// secret keys, or when it holds no certificate at all:
+		// keystoreReadable "false" (nothing read),
 		// "partial", or "true" (read in full, with key entries counted but
 		// never read).
 		for index, entry := range keystore.certs {
 			entries = append(entries, parsedEntry{material: entry.material(relPath, index+1), location: location})
 		}
-		if keystore.complete && keystore.privateKeyEntries == 0 && keystore.secretKeyEntries == 0 {
+		if keystore.complete && len(keystore.certs) > 0 && keystore.privateKeyEntries == 0 && keystore.secretKeyEntries == 0 {
 			continue
 		}
 		readable := "false"
@@ -452,14 +484,15 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 	return entries
 }
 
-// looksLikeTrustMaterialPath decides whether a file inside a candidate
-// directory is inspected. It works on the root-relative path.
+// looksLikeTrustMaterialPath decides whether a table walk inspects a file. It
+// works on the root-relative path.
 //
 // The "private" exclusion (G7) tests the path relative to the scanned root,
 // not the absolute host path: a scan rooted at a macOS temp directory (which
 // lives under /private/...) must still find everything. The exclusion matches
 // the segment "private" only directly under etc/ssl/ or etc/pki/tls/, the
-// real key directories (update-ca-certificates(8)).
+// real key directories (update-ca-certificates(8)). The table walks keep to
+// trust stores and server configuration; the sweep reads the key directories.
 //
 // Dedicated walks apply their own name filter: the language-bundle walk only
 // follows cacert.pem, and the java-truststore walk only follows keystore
@@ -616,7 +649,7 @@ func (s *rootScan) walkEmbeddedBinaries() {
 			return nil
 		}
 		if !d.Type().IsRegular() || isPEMBasedPath(name) || !s.hasExecutableMagic(name) {
-			// PEM-suffixed files are parsed by the regular walks.
+			// PEM-suffixed files are parsed by the other walks.
 			return nil
 		}
 		fileCount++
@@ -628,6 +661,8 @@ func (s *rootScan) walkEmbeddedBinaries() {
 		if err != nil {
 			return nil
 		}
+		// The sweep does not read this file again.
+		s.collected[name] = true
 		relPath := "/" + name
 		sha1Value, sha256Value := digestBytes(data)
 		embedded, limited := embeddedCertificateBlocks(data)

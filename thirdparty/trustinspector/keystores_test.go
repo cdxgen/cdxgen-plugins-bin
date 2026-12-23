@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,5 +297,66 @@ func TestPKCS12IterationCountIsBounded(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("bounded check took %v", elapsed)
+	}
+}
+
+// A private-key entry is paired with the first certificate of its chain, by
+// the digest that certificate's material carries, and the alias is cut as a
+// PKCS#12 friendlyName is.
+func TestJKSKeyPairings(t *testing.T) {
+	leaf, root := certificateDER(t, "demo-leaf.crt"), certificateDER(t, "demo-root.crt")
+	keyBody := func(chain ...[]byte) []byte {
+		out := binary.BigEndian.AppendUint32(nil, 4)
+		out = append(out, "key!"...)
+		out = binary.BigEndian.AppendUint32(out, uint32(len(chain)))
+		for _, der := range chain {
+			out = append(out, jksCertBody(der)...)
+		}
+		return out
+	}
+	long := strings.Repeat("a", 200)
+	// Bytes after the certificate are not part of its digest.
+	store := jksStore(jksMagic,
+		jksEntry(jksTagPrivateKey, "server", keyBody(append(slices.Clone(leaf), 0, 0), root)),
+		jksEntry(jksTagPrivateKey, long, keyBody()))
+	entries := parseFileMaterials(store, "/s.jks", "generic", &warningList{})
+	var pairings []keystoreKeyPair
+	certificates := map[string]bool{}
+	for _, entry := range entries {
+		switch entry.material.Kind {
+		case "keystore":
+			pairings = entry.material.KeyPairings
+		case "certificate":
+			certificates[entry.material.CertSHA256] = true
+		}
+	}
+	want := []keystoreKeyPair{{Alias: "server", CertSHA256: sha256SumHex(leaf)}, {Alias: long[:128]}}
+	if !slices.Equal(pairings, want) || !certificates[sha256SumHex(leaf)] {
+		t.Fatalf("pairings %+v", pairings)
+	}
+}
+
+// Stores the Node reader lists and that hold no certificate: an empty one, one
+// with a damaged header, and a PFX with BER lengths.
+func TestKeystoresWithoutCertificates(t *testing.T) {
+	berPFX := []byte{0x30, 0x80, 0x02, 0x01, 0x03, 0x30, 0x80, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0, 0, 0, 0}
+	for _, c := range []struct {
+		name, format, readable string
+		data                   []byte
+	}{
+		{"empty.jks", "JKS", "true", jksStore(jksMagic)},
+		{"damaged.jks", "JKS", "false", []byte{0xfe, 0xed, 0x00}},
+		{"cacerts", "JCEKS", "false", []byte{0xce, 0xce}},
+		{"ber.p12", "PKCS12", "false", berPFX},
+	} {
+		entries := parseFileMaterials(c.data, "/x/"+c.name, "generic", &warningList{})
+		if len(entries) != 1 || entries[0].material.Kind != "keystore" || entries[0].material.Format != c.format ||
+			!hasProperty(entries[0].material.Properties, "cdx:crypto:keystoreReadable", c.readable) {
+			t.Errorf("%s: %+v", c.name, entries)
+		}
+	}
+	// The two-byte prefix of another file is not a keystore.
+	if entries := parseFileMaterials([]byte{0xfe, 0xed, 0xfa, 0xce}, "/usr/bin/macho", "generic", nil); len(entries) != 0 {
+		t.Errorf("a Mach-O magic was taken for a keystore: %+v", entries)
 	}
 }

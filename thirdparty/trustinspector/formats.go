@@ -31,6 +31,7 @@ type sniffedMaterial struct {
 
 type privateKeyMaterial struct {
 	format string // RSA, EC, DSA, PKCS8, ENCRYPTED-PKCS8, ENCRYPTED-RSA, ..., OPENSSH
+	facts  keyFacts
 }
 
 type keystoreMaterial struct {
@@ -49,17 +50,17 @@ type keystoreMaterial struct {
 	secretKeyEntries   int
 	secretKeyAlgorithm string
 	secretKeySize      int
-	// keyPairings pairs private-key entries with their certificates
-	// (PKCS#12 localKeyId; see keystoreKeyPair).
+	// keyPairings pairs private-key entries with their certificates (see
+	// keystoreKeyPair).
 	keyPairings []keystoreKeyPair
 }
 
-// keystoreKeyPair is one private-key entry of a PKCS#12 store and the
-// certificate that carries the same localKeyId attribute (RFC 2985
-// pkcs-9-at-localKeyID): in PKCS#12 that is how a key and a certificate
-// belong to one alias. alias is the bag's friendlyName when the store gives
-// one. certSha256 is the matched certificate's entry digest, absent when no
-// certificate bag in the store matches.
+// keystoreKeyPair is one private-key entry of a keystore and its certificate.
+// In PKCS#12 the certificate is the one that carries the same localKeyId
+// attribute (RFC 2985 pkcs-9-at-localKeyID) and alias is the bag's
+// friendlyName; in JKS and JCEKS it is the first certificate of the entry's
+// chain and alias is the entry's alias. certSha256 is that certificate's entry
+// digest, absent when there is none.
 type keystoreKeyPair struct {
 	LocalKeyID string `json:"localKeyId,omitempty"`
 	Alias      string `json:"alias,omitempty"`
@@ -81,7 +82,7 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 	result := &sniffedMaterial{}
 	if format, ok := javaKeystoreMagic(data); ok {
 		store := readJavaTrustStore(data)
-		result.keystores = append(result.keystores, keystoreMaterial{format: format, complete: store.complete, certs: store.certs, privateKeyEntries: store.privateKeys})
+		result.keystores = append(result.keystores, keystoreMaterial{format: format, complete: store.complete, certs: store.certs, privateKeyEntries: store.privateKeys, keyPairings: store.keyPairings})
 		if store.stoppedEarly {
 			result.notes = append(result.notes, fmt.Sprintf("%s keystore %s: the walk stopped early", format, label))
 		}
@@ -113,6 +114,19 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 		result.noteUnreadable(label, store.certs)
 		return result, nil
 	}
+	// A damaged header of a file named as a keystore, and a PFX that
+	// encoding/asn1 cannot read (BER lengths, another version), are stores
+	// that could not be read.
+	if format, ok := javaKeystorePrefix(data); ok && isJavaKeystoreName(strings.ToLower(baseName(label))) {
+		result.keystores = append(result.keystores, keystoreMaterial{format: format})
+		result.notes = append(result.notes, fmt.Sprintf("%s keystore %s: the walk stopped early", format, label))
+		return result, nil
+	}
+	if content, ok := headerContent(data, 0x30); ok && looksLikePFX(content) {
+		result.keystores = append(result.keystores, keystoreMaterial{format: "PKCS12"})
+		result.notes = append(result.notes, fmt.Sprintf("PKCS#12 file %s could not be read", label))
+		return result, nil
+	}
 	if entries := parseDERCertificates(data); len(entries) > 0 {
 		result.certificates = append(result.certificates, entries...)
 		result.noteUnreadable(label, entries)
@@ -121,6 +135,10 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 	if entries, ok := parsePKCS7Entries(data); ok && len(entries) > 0 {
 		result.certificates = append(result.certificates, entries...)
 		result.noteUnreadable(label, entries)
+		return result, nil
+	}
+	if key, ok := binaryPrivateKey(data); ok {
+		result.privateKeys = append(result.privateKeys, key)
 		return result, nil
 	}
 	if parsePEMBlocks(data, result) {
@@ -145,7 +163,8 @@ func (s *sniffedMaterial) noteUnreadable(label string, entries []certEntry) {
 }
 
 // parseDERCertificates reads the certificates of a DER file: every top-level
-// element is walked on its own, so one bad element does not hide the others.
+// element is walked on its own, so one bad element does not hide the others,
+// and a certificate revocation list is passed over.
 // The file has to start with something shaped like a certificate (a DER
 // private key, a CSR or a PKCS#7 is not claimed). Bytes after the last
 // element that do not start a SEQUENCE (a trailing newline, say) are
@@ -158,6 +177,13 @@ func parseDERCertificates(data []byte) []certEntry {
 	remaining := data
 	for len(remaining) > 0 && remaining[0] == 0x30 && len(entries) < pemScanLimit {
 		element, rest, err := readTLV(remaining)
+		if looksLikeRevocationList(remaining) {
+			if err != nil {
+				break
+			}
+			remaining = rest
+			continue
+		}
 		if err != nil {
 			// A truncated element: an entry only when it begins like a
 			// certificate.
@@ -178,11 +204,12 @@ func parseDERCertificates(data []byte) []certEntry {
 
 // looksLikeCertificatePrefix reports whether data begins like a Certificate:
 // SEQUENCE { SEQUENCE { [0] version or INTEGER serial, SEQUENCE { OID ...
-// That is enough to tell a damaged certificate from a private key, a CSR or
-// any other SEQUENCE, and it reads only element headers.
+// That is enough to tell a damaged certificate from a private key, a CSR, a
+// certificate revocation list or any other SEQUENCE, and it reads only element
+// headers.
 func looksLikeCertificatePrefix(data []byte) bool {
 	content, ok := headerContent(data, 0x30)
-	if !ok {
+	if !ok || looksLikeRevocationList(data) {
 		return false
 	}
 	tbs, ok := headerContent(content, 0x30)
@@ -323,8 +350,9 @@ func eachPEMBlock(data []byte, fn func(pemBlock)) (limited bool) {
 // skipped, matching report-1 behavior. A certificate block whose base64 is
 // invalid, or whose bytes are not shaped like a certificate, is an entry that
 // cannot be read: it is counted, and identified by the text of the block.
-// Private keys are classified from the BEGIN line and the RFC 1421 Proc-Type
-// header only; their body is never decoded (PLAN section 1, principle 7).
+// A private key is named from its BEGIN line and RFC 1421 Proc-Type header;
+// its body is decoded only to read the facts about its public side, and the
+// block is then cleared in data (see privatekeys.go).
 // It reports whether the block limit stopped the scan.
 func parsePEMBlocks(data []byte, result *sniffedMaterial) (limited bool) {
 	return eachPEMBlock(data, func(block pemBlock) {
@@ -343,7 +371,7 @@ func parsePEMBlocks(data []byte, result *sniffedMaterial) (limited bool) {
 			}
 		default:
 			if format, ok := privateKeyPEMFormat(block); ok {
-				result.privateKeys = append(result.privateKeys, privateKeyMaterial{format: format})
+				result.privateKeys = append(result.privateKeys, pemPrivateKey(block, format))
 			}
 		}
 	})

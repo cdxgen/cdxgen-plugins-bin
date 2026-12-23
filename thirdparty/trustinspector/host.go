@@ -182,8 +182,9 @@ func sortHostStoreLabels(values []string) []string {
 	return sorted
 }
 
-// inspectLinuxHostTrustMaterials runs the rootfs scan for the host case. It
-// takes the root as a parameter so tests can fake it; runHost passes "/".
+// inspectLinuxHostTrustMaterials runs the table part of the rootfs scan for
+// the host case. It takes the root as a parameter so tests can fake it;
+// runHost passes "/".
 func inspectLinuxHostTrustMaterials(root string) ([]trustMaterial, []string, error) {
-	return scanRootfsTrustMaterials(root, scanOptions{})
+	return scanRootfsTrustMaterials(root, scanOptions{TableOnly: true})
 }
