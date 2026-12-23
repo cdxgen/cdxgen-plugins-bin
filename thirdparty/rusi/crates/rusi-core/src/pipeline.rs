@@ -684,6 +684,8 @@ pub(crate) fn analyze_parsed(
 
     Ok(AnalyzedFile {
         file,
+        crypto_consts: collector.crypto_scope.consts,
+        crypto_pending: collector.crypto_scope.pending,
         declarations: collector.declarations,
         usages: collector.usages,
         imports: collector.imports,

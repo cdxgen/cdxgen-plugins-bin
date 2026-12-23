@@ -16,6 +16,8 @@ pub(crate) struct SourceCollector {
     pub(crate) usages: Vec<LibraryUsage>,
     pub(crate) security_signals: Vec<SecuritySignal>,
     pub(crate) crypto: CryptoEvidence,
+    /// What the crypto rules need while walking the file.
+    pub(crate) crypto_scope: CryptoScope,
     pub(crate) functions: Vec<FunctionRecord>,
     pub(crate) current_function: Option<FunctionFrame>,
     pub(crate) trait_impl_records: Vec<TraitImplRecord>,
@@ -702,6 +704,7 @@ impl SourceCollector {
             usages: Vec::new(),
             security_signals: Vec::new(),
             crypto: CryptoEvidence::default(),
+            crypto_scope: CryptoScope::default(),
             functions: Vec::new(),
             current_function: None,
             trait_impl_records: Vec::new(),
@@ -1620,27 +1623,31 @@ impl SourceCollector {
 
     pub(crate) fn push_crypto_component(
         &mut self,
-        rule: &StableCryptoRule,
+        detection: &CryptoDetection,
         span: Span,
         evidence: &str,
     ) {
-        self.push_crypto_library(rule.provider, rule.kind, span, evidence);
+        let rule = &detection.rule;
+        let library_path = classify_crypto_import_path(&detection.symbol);
+        let family = library_path.map_or(rule.kind, |(_, family)| family);
+        self.push_crypto_library(rule.provider, family, span, evidence);
         let file_path = self.file_ctx.relative_file_path.clone();
         let position = self.evidence_position(span);
         let mut properties = IndexMap::new();
         properties.insert("evidence".to_string(), evidence.to_string());
         properties.insert("confidence".to_string(), "medium".to_string());
+        properties.extend(detection.properties.clone());
         let evidence_key = self.evidence_span_key(span);
         let component = CryptoComponent {
             id: self.path_dependent_id(
                 "crypto-component",
-                &[rule.symbol, &file_path, &evidence_key],
+                &[&detection.symbol, &file_path, &evidence_key],
             ),
             kind: rule.kind.to_string(),
-            algorithm: rule.algorithm.to_string(),
+            algorithm: rule.algorithm.clone(),
             provider: rule.provider.to_string(),
-            operation: rule.operation.to_string(),
-            symbol: rule.symbol.to_string(),
+            operation: detection.operation.to_string(),
+            symbol: detection.symbol.clone(),
             package_path: self.file_ctx.package_path.clone(),
             file_path: file_path.clone(),
             position: position.clone(),
@@ -1654,12 +1661,15 @@ impl SourceCollector {
         {
             self.crypto.components.push(component);
         }
-        if let Some((category, severity, summary)) = rule.finding {
+        if let Some((category, summary)) = rule.finding {
             let evidence_key = self.evidence_span_key(span);
             let finding = CryptoFinding {
-                id: stable_id("crypto-finding", &[category, rule.symbol, &evidence_key]),
+                id: stable_id(
+                    "crypto-finding",
+                    &[category, &detection.symbol, &evidence_key],
+                ),
                 category: category.to_string(),
-                severity: severity.to_string(),
+                severity: "high".to_string(),
                 confidence: "medium".to_string(),
                 summary: summary.to_string(),
                 package_path: self.file_ctx.package_path.clone(),
@@ -1868,7 +1878,19 @@ impl<'ast> Visit<'ast> for SourceCollector {
             &self.file_ctx.relative_file_path,
         );
         self.record_local_type_names(&node.items);
+        self.prepare_crypto_scope(node);
         syn::visit::visit_file(self, node);
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        let first = self.crypto.components.len();
+        syn::visit::visit_local(self, node);
+        self.bind_components(&node.pat, first);
+    }
+
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        self.detect_crypto_path(node);
+        syn::visit::visit_path(self, node);
     }
 
     fn visit_block(&mut self, node: &'ast syn::Block) {
@@ -2342,9 +2364,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
         let callee_name = callee_text_from_expr(&node.func);
         let qualified_trait_call = qualified_trait_call_parts(&node.func);
-        if let Some(rule) = classify_stable_crypto_call(&callee_name, None) {
-            self.push_crypto_component(&rule, node.span(), "syntax-call");
+        let in_tls_config = self.enter_tls(&Expr::Call(node.clone()));
+        if in_tls_config {
+            self.link_tls_arguments(node.args.iter());
         }
+        self.detect_crypto_call(node);
         // Mutating the process environment is a security-relevant hotspot
         // (`env::set_var` is `unsafe` from the 2024 edition for its
         // thread-safety), so it is signalled like unsafe code rather than
@@ -2449,13 +2473,15 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 syn::visit::visit_expr(self, arg);
             }
         }
+        self.leave_tls(in_tls_config);
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let callee_name = method_call_callee(&node.receiver, &node.method.to_string());
         let receiver_text = node.receiver.to_token_stream().to_string();
-        if let Some(rule) = classify_stable_crypto_call(&callee_name, Some(&receiver_text)) {
-            self.push_crypto_component(&rule, node.span(), "syntax-call");
+        let in_tls_config = self.enter_tls(&node.receiver);
+        if in_tls_config {
+            self.link_tls_arguments(node.args.iter());
         }
         self.trusted_proxy_signal_for_receiver(&receiver_text, node.span());
         let evidence_key = self.evidence_span_key(node.span());
@@ -2553,6 +2579,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 syn::visit::visit_expr(self, arg);
             }
         }
+        self.leave_tls(in_tls_config);
     }
 
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
@@ -3990,240 +4017,6 @@ pub(crate) fn optional_crypto_evidence(crypto: &CryptoEvidence) -> Option<Crypto
         None
     } else {
         Some(crypto.clone())
-    }
-}
-
-pub(crate) fn classify_crypto_import_path(path: &str) -> Option<(&'static str, &'static str)> {
-    let normalized = normalize_pattern_text(path).replace('-', "_");
-    let root = normalized.split("::").next().unwrap_or(normalized.as_str());
-    match root {
-        "sha1" => Some(("sha1", "hash")),
-        "sha2" => Some(("sha2", "hash")),
-        "md5" => Some(("md5", "hash")),
-        "blake3" => Some(("blake3", "hash")),
-        "aes_gcm" => Some(("aes_gcm", "aead")),
-        "aes_gcm_siv" => Some(("aes_gcm_siv", "aead")),
-        "chacha20poly1305" => Some(("chacha20poly1305", "aead")),
-        "hmac" => Some(("hmac", "mac")),
-        "argon2" => Some(("argon2", "kdf")),
-        "pbkdf2" => Some(("pbkdf2", "kdf")),
-        "scrypt" => Some(("scrypt", "kdf")),
-        "hkdf" => Some(("hkdf", "kdf")),
-        "jsonwebtoken" => Some(("jsonwebtoken", "token")),
-        "rustls" => Some(("rustls", "protocol")),
-        "tokio_rustls" => Some(("tokio_rustls", "protocol")),
-        "native_tls" => Some(("native_tls", "protocol")),
-        "openssl" => Some(("openssl", "protocol")),
-        "x509_parser" => Some(("x509_parser", "certificate")),
-        "webpki" => Some(("webpki", "certificate")),
-        "rustls_pemfile" => Some(("rustls_pemfile", "certificate")),
-        "rcgen" => Some(("rcgen", "certificate")),
-        "rsa" => Some(("rsa", "asymmetric")),
-        "p256" => Some(("p256", "asymmetric")),
-        "p384" => Some(("p384", "asymmetric")),
-        "k256" => Some(("k256", "asymmetric")),
-        "ed25519_dalek" => Some(("ed25519_dalek", "asymmetric")),
-        "x25519_dalek" => Some(("x25519_dalek", "asymmetric")),
-        "ring" if normalized.contains("::aead") => Some(("ring", "aead")),
-        "ring" if normalized.contains("::digest") => Some(("ring", "hash")),
-        "ring" if normalized.contains("::signature") || normalized.contains("::agreement") => {
-            Some(("ring", "asymmetric"))
-        }
-        "ring" => Some(("ring", "crypto")),
-        _ => None,
-    }
-}
-
-pub(crate) fn classify_stable_crypto_call(
-    callee: &str,
-    receiver_text: Option<&str>,
-) -> Option<StableCryptoRule> {
-    let normalized = normalize_pattern_text(callee);
-    let receiver = receiver_text
-        .map(normalize_pattern_text)
-        .unwrap_or_default();
-
-    if normalized.ends_with("sha2::Sha256::digest") || normalized.ends_with("Sha256::digest") {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "SHA-256",
-            provider: "sha2",
-            operation: "digest",
-            symbol: "sha2::Sha256::digest",
-            finding: None,
-        })
-    } else if normalized.ends_with("sha2::Sha512::digest") || normalized.ends_with("Sha512::digest")
-    {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "SHA-512",
-            provider: "sha2",
-            operation: "digest",
-            symbol: "sha2::Sha512::digest",
-            finding: None,
-        })
-    } else if normalized.ends_with("sha1::Sha1::digest") || normalized.ends_with("Sha1::digest") {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "SHA-1",
-            provider: "sha1",
-            operation: "digest",
-            symbol: "sha1::Sha1::digest",
-            finding: Some(("weak-crypto", "high", "SHA-1 usage detected")),
-        })
-    } else if normalized.ends_with("md5::compute") {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "MD5",
-            provider: "md5",
-            operation: "digest",
-            symbol: "md5::compute",
-            finding: Some(("weak-crypto", "high", "MD5 usage detected")),
-        })
-    } else if normalized.ends_with("blake3::hash") {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "BLAKE3",
-            provider: "blake3",
-            operation: "digest",
-            symbol: "blake3::hash",
-            finding: None,
-        })
-    } else if normalized.ends_with("ring::digest::digest") || normalized == "digest" {
-        Some(StableCryptoRule {
-            kind: "hash",
-            algorithm: "SHA-256",
-            provider: "ring",
-            operation: "digest",
-            symbol: "ring::digest::digest",
-            finding: None,
-        })
-    } else if normalized.ends_with("Aes256Gcm::new_from_slice")
-        || normalized.ends_with("aes_gcm::Aes256Gcm::new_from_slice")
-        || normalized.ends_with("aes_gcm::aead::KeyInit::new_from_slice")
-    {
-        Some(StableCryptoRule {
-            kind: "aead",
-            algorithm: "AES-GCM",
-            provider: "aes_gcm",
-            operation: "key-init",
-            symbol: "aes_gcm::aead::KeyInit::new_from_slice",
-            finding: None,
-        })
-    } else if normalized.ends_with("ChaCha20Poly1305::new_from_slice")
-        || normalized.ends_with("chacha20poly1305::ChaCha20Poly1305::new_from_slice")
-        || normalized.ends_with("chacha20poly1305::aead::KeyInit::new_from_slice")
-    {
-        Some(StableCryptoRule {
-            kind: "aead",
-            algorithm: "ChaCha20-Poly1305",
-            provider: "chacha20poly1305",
-            operation: "key-init",
-            symbol: "chacha20poly1305::aead::KeyInit::new_from_slice",
-            finding: None,
-        })
-    } else if normalized.ends_with("ring::aead::UnboundKey::new")
-        || normalized.ends_with("UnboundKey::new")
-    {
-        Some(StableCryptoRule {
-            kind: "aead",
-            algorithm: "Ring-AEAD",
-            provider: "ring",
-            operation: "key-init",
-            symbol: "ring::aead::UnboundKey::new",
-            finding: None,
-        })
-    } else if (normalized.contains("Hmac<") || normalized.ends_with("Hmac::new_from_slice"))
-        && normalized.ends_with("new_from_slice")
-    {
-        Some(StableCryptoRule {
-            kind: "mac",
-            algorithm: if normalized.contains("Sha256") {
-                "HMAC-SHA256"
-            } else {
-                "HMAC"
-            },
-            provider: "hmac",
-            operation: "key-init",
-            symbol: "hmac::Mac::new_from_slice",
-            finding: None,
-        })
-    } else if normalized == "pbkdf2_hmac"
-        || normalized.ends_with("::pbkdf2_hmac")
-        || normalized.starts_with("pbkdf2_hmac::<")
-    {
-        Some(StableCryptoRule {
-            kind: "kdf",
-            algorithm: if normalized.contains("Sha256") {
-                "PBKDF2-HMAC-SHA256"
-            } else {
-                "PBKDF2"
-            },
-            provider: "pbkdf2",
-            operation: "derive",
-            symbol: "pbkdf2::pbkdf2_hmac",
-            finding: None,
-        })
-    } else if normalized.ends_with("EncodingKey::from_secret")
-        || normalized.ends_with("jsonwebtoken::EncodingKey::from_secret")
-    {
-        Some(StableCryptoRule {
-            kind: "token",
-            algorithm: "JWT",
-            provider: "jsonwebtoken",
-            operation: "encode-key",
-            symbol: "jsonwebtoken::EncodingKey::from_secret",
-            finding: None,
-        })
-    } else if normalized.ends_with("ClientConfig::builder")
-        || normalized.ends_with("ServerConfig::builder")
-        || normalized.ends_with("rustls::ClientConfig::builder")
-        || normalized.ends_with("rustls::ServerConfig::builder")
-    {
-        Some(StableCryptoRule {
-            kind: "protocol",
-            algorithm: "TLS",
-            provider: "rustls",
-            operation: "config-builder",
-            symbol: "rustls::ClientConfig::builder",
-            finding: None,
-        })
-    } else if normalized.ends_with("rsa::RsaPrivateKey::new")
-        || normalized.ends_with("RsaPrivateKey::new")
-    {
-        Some(StableCryptoRule {
-            kind: "asymmetric",
-            algorithm: "RSA",
-            provider: "rsa",
-            operation: "keygen",
-            symbol: "rsa::RsaPrivateKey::new",
-            finding: None,
-        })
-    } else if normalized.ends_with("ed25519_dalek::SigningKey::from_bytes")
-        || normalized.ends_with("SigningKey::from_bytes")
-    {
-        Some(StableCryptoRule {
-            kind: "asymmetric",
-            algorithm: "Ed25519",
-            provider: "ed25519_dalek",
-            operation: "key-init",
-            symbol: "ed25519_dalek::SigningKey::from_bytes",
-            finding: None,
-        })
-    } else if normalized == "hash_password"
-        && (receiver.contains("Argon2::default()")
-            || receiver.contains("argon2::Argon2::default()"))
-    {
-        Some(StableCryptoRule {
-            kind: "kdf",
-            algorithm: "Argon2",
-            provider: "argon2",
-            operation: "hash-password",
-            symbol: "argon2::Argon2::hash_password",
-            finding: None,
-        })
-    } else {
-        None
     }
 }
 

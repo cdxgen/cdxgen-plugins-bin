@@ -42,6 +42,8 @@ mod api_discovery;
 mod body_stage;
 pub mod cache_dir;
 mod cfg;
+mod crypto_collect;
+mod crypto_rules;
 mod endpoint_auth;
 mod import_resolution;
 mod macro_expand;
@@ -58,6 +60,8 @@ pub mod stats;
 
 use api_discovery::discover_api_endpoints;
 use cfg::{CfgEvaluator, CfgExpr, CfgOptions};
+use crypto_collect::{CryptoDetection, CryptoScope, resolve_pending_key_sizes};
+use crypto_rules::classify_crypto_import_path;
 use import_resolution::{ImportResolution, ItemTable, UseRecord, collect_use_records};
 pub use macro_expand::SuffixStripWriter;
 use memsafe_stable::{inventory_match, send_findings};
@@ -249,6 +253,8 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+mod crypto_rules_tests;
 #[cfg(test)]
 mod determinism_tests;
 #[cfg(test)]
@@ -1058,6 +1064,7 @@ fn analyze_on_this_thread(
         all_functions.reserve_exact(function_count);
         static_initializers.reserve_exact(total_static_initializers);
     }
+    resolve_pending_key_sizes(&mut analyzed_files);
     let mut api_facts = Vec::with_capacity(analyzed_files.len());
     for mut analyzed in analyzed_files {
         api_facts.push((analyzed.file.path.clone(), analyzed.api_facts));
