@@ -53,16 +53,18 @@ issue RSA "Legacy Test Issuing SHA-1" sha1-int sha1-root ca.ext rsa_keygen_bits:
 # The stateful hash-based, HashSLH-DSA and GM/T certificates
 # (hss-lms, xmss, xmssmt, HashSLH-DSA, sm2, sm3rsa and the
 # ecdsa-p384 control pair). No OpenSSL release issues these, so they come
-# from GenStatefulPqCerts.java with Bouncy Castle jdk18on 1.85; the jars
-# are read from the local Maven repository, or from $BC_CP when set. The
+# from GenStatefulPqCerts.java with Bouncy Castle jdk18on; the jars of
+# BC_VERSION (default 1.85) are read from the local Maven repository, or from
+# $BC_CP when set. The
 # generator writes a certificate only after its signature verified with
 # the issuer public key parsed back from the SubjectPublicKeyInfo it
 # carries, and keeps the private keys in memory only.
-BC_VERSION=1.85
+BC_VERSION=${BC_VERSION:-1.85}
 if [ -z "${BC_CP:-}" ]; then
+  # One version for all three jars. The newest entry of an artifact directory
+  # can be a resolver file, or a bcprov with no bcpkix of the same release.
   bc_jar() {
-    latest=$(ls -1 "$HOME/.m2/repository/org/bouncycastle/$1-jdk18on" 2>/dev/null | sort -V | tail -1)
-    printf '%s\n' "$HOME/.m2/repository/org/bouncycastle/$1-jdk18on/$latest/$1-jdk18on-$latest.jar"
+    printf '%s\n' "$HOME/.m2/repository/org/bouncycastle/$1-jdk18on/$BC_VERSION/$1-jdk18on-$BC_VERSION.jar"
   }
   BC_CP="$(bc_jar bcprov):$(bc_jar bcpkix):$(bc_jar bcutil)"
 fi

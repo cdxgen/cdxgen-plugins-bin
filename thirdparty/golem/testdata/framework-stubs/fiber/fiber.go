@@ -40,3 +40,13 @@ type App struct{}
 func New(config ...Config) *App { return &App{} }
 
 func (a *App) Get(route string, handlers ...HandlerFunc) {}
+
+func (a *App) Group(prefix string, handlers ...HandlerFunc) *Group { return &Group{} }
+
+func (a *App) Route(prefix string, fn func(router *Group)) *App { return a }
+
+type Group struct{}
+
+func (g *Group) Get(route string, handlers ...HandlerFunc)           {}
+func (g *Group) Group(prefix string, handlers ...HandlerFunc) *Group { return g }
+func (g *Group) Route(prefix string, fn func(router *Group)) *Group  { return g }

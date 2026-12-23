@@ -231,6 +231,19 @@ func Analyze(options Options) (*model.Report, error) {
 	if options.Offline {
 		report.Diagnostics = append(report.Diagnostics, missingModuleDiagnostics(absDir, loadEnv, pkgs, loadErr)...)
 	}
+	// The crypto evidence proves argument values on the SSA form, so it is
+	// built before the packages are read when a package needs that.
+	var ssaCtx *ssaContext
+	proveValues, proveOrder := needsCryptoValues(pkgs), assignsTLSFields(pkgs)
+	if proveValues || proveOrder {
+		ssaCtx = a.buildSSA(pkgs, progress)
+	}
+	if proveValues {
+		a.values = newValueResolver(a, ssaCtx)
+	}
+	if proveOrder {
+		a.deadTLSWrites = overwrittenTLSWrites(ssaCtx, pkgs)
+	}
 	for _, pkg := range pkgs {
 		pe := a.packageEvidence(pkg)
 		// The directives and signals read textually from files that import
@@ -295,8 +308,7 @@ func Analyze(options Options) (*model.Report, error) {
 	a.applyCryptoGodebugSettings(report)
 	report.SupplyChain = a.supplyChainEvidence(report.Modules)
 	report.Diagnostics = append(report.Diagnostics, languageVersionDiagnostics(report.Modules)...)
-	var ssaCtx *ssaContext
-	if options.CallGraphMode != "none" || options.DataFlowMode != "none" {
+	if ssaCtx == nil && (options.CallGraphMode != "none" || options.DataFlowMode != "none") {
 		ssaCtx = a.buildSSA(pkgs, progress)
 	}
 	// Native boundary records and build-shape diagnostics. Both are derived
@@ -307,10 +319,19 @@ func Analyze(options Options) (*model.Report, error) {
 	}
 	a.native = native.NewAnalyzer(a.fset, pkgs, program, a.packageByPath)
 	report.NativeBoundary = a.native.RecognizeBoundary()
+	if ssaCtx != nil && len(report.APIEndpoints) > 0 {
+		resolver := a.values
+		if resolver == nil {
+			resolver = newValueResolver(a, ssaCtx)
+		}
+		a.resolveHandlers(report.APIEndpoints, resolver)
+		report.Services = servicesFromEndpointFacts(report.APIEndpoints, report.ExternalURLs)
+	}
 	report.BuildShapeDeltas = native.BuildShapeCheck(absDir, pkgs)
 	if options.CallGraphMode != "none" {
 		progress.Memoryf("building call graph mode=%s", options.CallGraphMode)
 		report.CallGraph = a.buildCallGraph(ssaCtx)
+		a.appendLiteralCalls(report.CallGraph, ssaCtx)
 		progress.Memoryf("built call graph")
 	}
 	if options.DataFlowMode != "none" {

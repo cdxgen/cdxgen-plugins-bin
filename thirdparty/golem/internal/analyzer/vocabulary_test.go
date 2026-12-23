@@ -296,7 +296,14 @@ func TestEnginesAgreeOnCategoryForSharedSymbols(t *testing.T) {
 var coverageAllowlist = map[string]string{
 	// Legacy has no template rule family at all — defect 24, also recorded in
 	// testdata/seam-parity.json. These are not drift but a missing feature.
-	"sink html/template.HTML":               "legacy has no template rule family (defect 24)",
+	"sink html/template.HTML":       "legacy has no template rule family (defect 24)",
+	"sink crypto/hkdf.Expand":       "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+	"sink crypto/hkdf.Extract":      "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+	"sink crypto/hkdf.Key":          "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+	"sink crypto/hpke.NewRecipient": "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+	"sink crypto/hpke.Open":         "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+	"sink crypto/pbkdf2.Key":        "legacy matches it, and its instantiations, with an anchored regular expression, which this comparison does not read",
+
 	"sink html/template.JS":                 "legacy has no template rule family (defect 24)",
 	"sink html/template.URL":                "legacy has no template rule family (defect 24)",
 	"sink html/template.(Template).Execute": "legacy has no template rule family (defect 24)",

@@ -82,13 +82,14 @@ func (a *Analyzer) endpointFactsForFile(pkg *packages.Package, file *ast.File) e
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignStmt:
-			a.recordRouteGroups(x, prefixByIdent)
+			a.recordRouteGroups(pkg.TypesInfo, x, prefixByIdent)
 			a.recordGroupAuth(x, authByIdent)
 		case *ast.ValueSpec:
-			a.recordRouteGroupValues(x, prefixByIdent)
+			a.recordRouteGroupValues(pkg.TypesInfo, x, prefixByIdent)
 			a.recordGroupAuthValues(x, authByIdent)
 		case *ast.CallExpr:
 			a.recordUseMiddleware(x, useByIdent)
+			a.recordRouteBlock(pkg.TypesInfo, x, prefixByIdent)
 			if ep, handlerExpr, ok := a.endpointForCall(pkg, x, prefixByIdent, authByIdent, useByIdent); ok {
 				facts.endpoints = append(facts.endpoints, ep)
 				if lit, ok := handlerExpr.(*ast.FuncLit); ok {
@@ -108,7 +109,7 @@ func (a *Analyzer) endpointFactsForFile(pkg *packages.Package, file *ast.File) e
 	return facts
 }
 
-func (a *Analyzer) recordRouteGroups(stmt *ast.AssignStmt, groups map[string]string) {
+func (a *Analyzer) recordRouteGroups(info *types.Info, stmt *ast.AssignStmt, groups map[string]string) {
 	for i, rhs := range stmt.Rhs {
 		call, ok := rhs.(*ast.CallExpr)
 		if !ok || i >= len(stmt.Lhs) {
@@ -118,20 +119,20 @@ func (a *Analyzer) recordRouteGroups(stmt *ast.AssignStmt, groups map[string]str
 		if !ok || ident.Name == "_" {
 			continue
 		}
-		if prefix, ok := a.groupPrefixForCall(call, groups); ok {
-			groups[ident.Name] = prefix
+		if prefix, ok := a.groupPrefixForCall(info, call, groups); ok {
+			groups[groupKey(info, ident)] = prefix
 		}
 	}
 }
 
-func (a *Analyzer) recordRouteGroupValues(spec *ast.ValueSpec, groups map[string]string) {
+func (a *Analyzer) recordRouteGroupValues(info *types.Info, spec *ast.ValueSpec, groups map[string]string) {
 	for i, rhs := range spec.Values {
 		call, ok := rhs.(*ast.CallExpr)
 		if !ok || i >= len(spec.Names) || spec.Names[i] == nil {
 			continue
 		}
-		if prefix, ok := a.groupPrefixForCall(call, groups); ok {
-			groups[spec.Names[i].Name] = prefix
+		if prefix, ok := a.groupPrefixForCall(info, call, groups); ok {
+			groups[groupKey(info, spec.Names[i])] = prefix
 		}
 	}
 }
@@ -212,7 +213,7 @@ func (a *Analyzer) recordUseMiddleware(call *ast.CallExpr, useAuth map[string][]
 	}
 }
 
-func (a *Analyzer) groupPrefixForCall(call *ast.CallExpr, groups map[string]string) (string, bool) {
+func (a *Analyzer) groupPrefixForCall(info *types.Info, call *ast.CallExpr, groups map[string]string) (string, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel == nil || len(call.Args) == 0 {
 		return "", false
@@ -224,11 +225,89 @@ func (a *Analyzer) groupPrefixForCall(call *ast.CallExpr, groups map[string]stri
 	if !ok {
 		return "", false
 	}
-	base := ""
-	if ident, ok := sel.X.(*ast.Ident); ok {
-		base = groups[ident.Name]
+	return joinRoutePath(a.routePrefix(info, sel.X, groups), prefix), true
+}
+
+// routePrefix is the path prefix of the router an expression names: a variable
+// a group was assigned to, or a chain such as r.Group("/a").Group("/b"), in
+// which With and Use keep the prefix of their receiver.
+func (a *Analyzer) routePrefix(info *types.Info, router ast.Expr, groups map[string]string) string {
+	switch x := ast.Unparen(router).(type) {
+	case *ast.Ident:
+		return groups[groupKey(info, x)]
+	case *ast.CallExpr:
+		if prefix, ok := a.groupPrefixForCall(info, x, groups); ok {
+			return prefix
+		}
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "With" || sel.Sel.Name == "Use") {
+			return a.routePrefix(info, sel.X, groups)
+		}
 	}
-	return joinRoutePath(base, prefix), true
+	return ""
+}
+
+// recordRouteBlock gives the router parameter of a route block its prefix:
+// chi and fiber r.Route("/prefix", func(r Router) { ... }), and chi
+// r.Group(func(r Router) { ... }), which keeps the prefix it has.
+func (a *Analyzer) recordRouteBlock(info *types.Info, call *ast.CallExpr, groups map[string]string) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || len(call.Args) == 0 {
+		return
+	}
+	prefix := ""
+	switch {
+	case sel.Sel.Name == "Route" && len(call.Args) == 2:
+		if prefix, ok = stringLiteral(call.Args[0]); !ok {
+			return
+		}
+	case sel.Sel.Name == "Group" && len(call.Args) == 1:
+	default:
+		return
+	}
+	block, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
+	if !ok || len(block.Type.Params.List) != 1 || len(block.Type.Params.List[0].Names) != 1 {
+		return
+	}
+	groups[groupKey(info, block.Type.Params.List[0].Names[0])] = joinRoutePath(a.routePrefix(info, sel.X, groups), prefix)
+}
+
+// groupKey tells variables of the same name apart, such as the router
+// parameter of a nested route block.
+func groupKey(info *types.Info, ident *ast.Ident) string {
+	if info != nil {
+		if object := info.ObjectOf(ident); object != nil {
+			return fmt.Sprintf("%s@%d", ident.Name, object.Pos())
+		}
+	}
+	return ident.Name
+}
+
+// handlerFunction names the declared function a handler expression refers
+// to, the way the call graph names its node, through a conversion such as
+// http.HandlerFunc(f).
+func handlerFunction(pkg *packages.Package, expr ast.Expr) string {
+	if expr == nil || pkg.TypesInfo == nil {
+		return ""
+	}
+	expr = ast.Unparen(expr)
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		if tv, ok := pkg.TypesInfo.Types[call.Fun]; ok && tv.IsType() {
+			return handlerFunction(pkg, call.Args[0])
+		}
+	}
+	var ident *ast.Ident
+	switch x := expr.(type) {
+	case *ast.Ident:
+		ident = x
+	case *ast.SelectorExpr:
+		ident = x.Sel
+	default:
+		return ""
+	}
+	if function, ok := pkg.TypesInfo.Uses[ident].(*types.Func); ok {
+		return function.FullName()
+	}
+	return ""
 }
 
 // endpointForCall recognizes one route-registration (or listener / RPC
@@ -261,8 +340,8 @@ func (a *Analyzer) endpointForCall(pkg *packages.Package, call *ast.CallExpr, gr
 	// group's prefix instead of being dropped as pathless. Gin, chi, echo,
 	// iris, and fiber all support this pattern. Receivers with no known
 	// group still yield an empty path and are filtered below.
-	if receiver != "" {
-		path = joinRoutePath(groups[receiver], path)
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		path = joinRoutePath(a.routePrefix(pkg.TypesInfo, sel.X, groups), path)
 	}
 	if path == "" && kind != "http-listener" && kind != "rpc-service" {
 		return model.APIEndpoint{}, nil, false
@@ -286,7 +365,17 @@ func (a *Analyzer) endpointForCall(pkg *packages.Package, call *ast.CallExpr, gr
 	if cleanPath != "" {
 		path = cleanPath
 	}
-	return model.APIEndpoint{ID: stableID(pkg.ID, "endpoint", kind, method, path, handler, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Kind: kind, Framework: framework, Method: method, Path: path, Host: host, Scheme: scheme, URL: cleanURL, Handler: handler, PackagePath: pkg.PkgPath, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: cleanProperties(props), Authentication: auth, AuthenticationSource: authSource}, handlerExpr, true
+	id := stableID(pkg.ID, "endpoint", kind, method, path, handler, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column))
+	if a.registrations == nil {
+		a.registrations = map[string]token.Pos{}
+	}
+	a.registrations[id] = call.Lparen
+	// Without the SSA form only a handler named at the call is known.
+	var handlers []string
+	if function := handlerFunction(pkg, handlerExpr); function != "" {
+		handlers = []string{function}
+	}
+	return model.APIEndpoint{HandlerFunctions: handlers, ID: id, Kind: kind, Framework: framework, Method: method, Path: path, Host: host, Scheme: scheme, URL: cleanURL, Handler: handler, PackagePath: pkg.PkgPath, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: cleanProperties(props), Authentication: auth, AuthenticationSource: authSource}, handlerExpr, true
 }
 
 func classifyEndpointCall(symbol, name, framework string, argCount int) (endpointCallClassification, bool) {

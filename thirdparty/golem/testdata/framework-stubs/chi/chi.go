@@ -28,3 +28,9 @@ func (m *Mux) Delete(pattern string, handlerFn http.HandlerFunc) {}
 // ServeHTTP lets a *Mux be passed to http.ListenAndServe, as the real Mux
 // does.
 func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+
+func (m *Mux) Route(pattern string, fn func(r *Mux)) *Mux { return m }
+
+func (m *Mux) With(middleware ...func(http.Handler) http.Handler) *Mux { return m }
+
+func (m *Mux) Mount(pattern string, handler http.Handler) {}

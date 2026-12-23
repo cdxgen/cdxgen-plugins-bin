@@ -1,0 +1,350 @@
+package analyzer
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/types"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa"
+)
+
+// cryptoCurves are the registered named-curve identifiers: RFC 5480 section
+// 2.1.1.1 for the NIST curves and RFC 8410 section 3 for X25519.
+var cryptoCurves = map[string]string{
+	"P-224":  "1.3.132.0.33",
+	"P-256":  "1.2.840.10045.3.1.7",
+	"P-384":  "1.3.132.0.34",
+	"P-521":  "1.3.132.0.35",
+	"X25519": "1.3.101.110",
+}
+
+const (
+	rsaEncryptionOID = "1.2.840.113549.1.1.1"
+	ecdhOID          = "1.3.132.1.12"
+)
+
+func copyProperties(properties map[string]string) map[string]string {
+	if len(properties) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(properties))
+	for key, value := range properties {
+		out[key] = value
+	}
+	return out
+}
+
+func (c cryptoClassification) with(key, value string) cryptoClassification {
+	properties := copyProperties(c.properties)
+	if properties == nil {
+		properties = map[string]string{}
+	}
+	properties[key] = value
+	c.properties = properties
+	return c
+}
+
+// ecClass names the EC algorithm a curve makes of class: ECDSA-P256,
+// ECDH-P384. X25519 keeps the algorithm name it already has. An ECDSA asset
+// carries the OID of its curve. An ECDH asset keeps id-ecDH, with the curve
+// OID in curveOid: consumers read a NIST curve OID as ECDSA.
+func ecClass(class cryptoClassification, family, curve string) cryptoClassification {
+	oid, ok := cryptoCurves[curve]
+	if !ok {
+		return class
+	}
+	if curve == "X25519" {
+		class.name = "curveX25519"
+	} else {
+		class.name = family + "-" + strings.ReplaceAll(curve, "-", "")
+	}
+	switch {
+	case curve == "X25519" || family == "ECDSA":
+		class.oid = oid
+	default:
+		class.oid = ecdhOID
+	}
+	return class.with("curve", curve).with("curveOid", oid)
+}
+
+func rsaClass(class cryptoClassification, bits string) cryptoClassification {
+	class.name, class.oid = "RSA-"+bits, rsaEncryptionOID
+	return class.with("keySize", bits)
+}
+
+func mldsaClass(class cryptoClassification, set string) cryptoClassification {
+	for _, entry := range mldsaParameterSets {
+		if entry.name == set {
+			class.name, class.oid = entry.name, entry.oid
+			return class.with("parameterSet", set)
+		}
+	}
+	return class
+}
+
+// keyClass is the algorithm class of one described key ("ecdsa|P-384"),
+// starting from base.
+func keyClass(base cryptoClassification, key string) (cryptoClassification, bool) {
+	family, param, _ := strings.Cut(key, keySeparator)
+	class := base
+	class.assetType, class.strength = "algorithm", "strong"
+	switch family {
+	case "rsa":
+		class.name, class.oid, class.primitive, class.strength = "rsa", "2.5.8.1.1", "signature", "acceptable"
+		if param != "" {
+			class = rsaClass(class, param)
+		}
+	case "ecdsa":
+		class.name, class.oid, class.primitive = "ecdsa", "1.2.840.10045.2.1", "signature"
+		if param != "" {
+			class = ecClass(class, "ECDSA", param)
+		}
+	case "ecdh":
+		class.name, class.oid, class.primitive = "ECDH", ecdhOID, "key-agree"
+		if param != "" {
+			class = ecClass(class, "ECDH", param)
+		}
+	case "ed25519":
+		class.name, class.oid, class.primitive = "Ed25519", "1.3.101.112", "signature"
+	case "mldsa":
+		class.name, class.oid, class.primitive, class.standard = "ML-DSA", "", "signature", "FIPS 204"
+		if param != "" {
+			class = mldsaClass(class, param)
+		}
+	default:
+		return base, false
+	}
+	return class, true
+}
+
+// cryptoArgument is one argument of the SSA call behind a source call.
+func cryptoArgument(call ssa.CallInstruction, index int) ssa.Value {
+	if call == nil {
+		return nil
+	}
+	common := call.Common()
+	// A static method call takes its receiver as the first argument.
+	if !common.IsInvoke() {
+		if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil {
+			index++
+		}
+	}
+	if index < 0 || index >= len(common.Args) {
+		return nil
+	}
+	return common.Args[index]
+}
+
+// curvesOf proves the curves of a value of an elliptic.Curve or ecdh.Curve.
+func (a *Analyzer) curvesOf(value ssa.Value) ([]string, bool) {
+	if a.values == nil || value == nil {
+		return nil, false
+	}
+	return a.values.resolve(value, symbolLeaf(curveNames))
+}
+
+func (a *Analyzer) keysOf(value ssa.Value) ([]string, bool) {
+	if a.values == nil || value == nil {
+		return nil, false
+	}
+	return a.values.resolve(value, keyLeaf)
+}
+
+// bitsOf is the constant modulus length of an rsa key generation: folded by
+// the type checker, or proven on the SSA form.
+func (a *Analyzer) bitsOf(pkg *packages.Package, expr ast.Expr, value ssa.Value) ([]string, bool) {
+	if tv, ok := pkg.TypesInfo.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.Int && constant.Sign(tv.Value) > 0 {
+		return []string{tv.Value.ExactString()}, true
+	}
+	if a.values == nil || value == nil {
+		return nil, false
+	}
+	return a.values.resolve(value, sizeLeaf)
+}
+
+// cryptoVariants states what one use of a catalog symbol is, from what its
+// call proves. A call that proves several values gives one classification
+// for each; a call that proves none gives the catalog row unchanged.
+func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *ast.CallExpr, class cryptoClassification) []cryptoClassification {
+	single := []cryptoClassification{class}
+	if call == nil || pkg.TypesInfo == nil {
+		return single
+	}
+	var instruction ssa.CallInstruction
+	if a.values != nil {
+		instruction = a.values.callAt(call.Lparen)
+	}
+	each := func(values []string, ok bool, build func(string) cryptoClassification) []cryptoClassification {
+		if !ok {
+			return single
+		}
+		out := make([]cryptoClassification, 0, len(values))
+		for _, value := range values {
+			out = append(out, build(value))
+		}
+		return out
+	}
+	eachKey := func(value ssa.Value, want string) []cryptoClassification {
+		keys, ok := a.keysOf(value)
+		return each(keys, ok, func(key string) cryptoClassification {
+			family, param, _ := strings.Cut(key, keySeparator)
+			if family != want || param == "" {
+				return class
+			}
+			if want == "ecdsa" {
+				return ecClass(class, "ECDSA", param)
+			}
+			return ecClass(class, "ECDH", param)
+		})
+	}
+	switch symbol {
+	case "crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey":
+		if len(call.Args) == 0 {
+			return single
+		}
+		last := len(call.Args) - 1
+		bits, ok := a.bitsOf(pkg, call.Args[last], cryptoArgument(instruction, last))
+		return each(bits, ok, func(value string) cryptoClassification { return rsaClass(class, value) })
+	case "crypto/ecdsa.GenerateKey":
+		curves, ok := a.curvesOf(cryptoArgument(instruction, 0))
+		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDSA", curve) })
+	case "crypto/ecdsa.SignASN1":
+		return eachKey(cryptoArgument(instruction, 1), "ecdsa")
+	case "crypto/ecdh.GenerateKey", "crypto/ecdh.NewPrivateKey", "crypto/ecdh.NewPublicKey":
+		var receiver ssa.Value
+		if instruction != nil && instruction.Common().IsInvoke() {
+			receiver = instruction.Common().Value
+		}
+		curves, ok := a.curvesOf(receiver)
+		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
+	case "crypto/hpke.DHKEM":
+		curves, ok := a.curvesOf(cryptoArgument(instruction, 0))
+		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
+	case "crypto/ecdh.ECDH":
+		var receiver ssa.Value
+		if instruction != nil && len(instruction.Common().Args) > 0 {
+			receiver = instruction.Common().Args[0]
+		}
+		return eachKey(receiver, "ecdh")
+	case "crypto/mldsa.GenerateKey", "crypto/mldsa.NewPrivateKey", "crypto/mldsa.NewPublicKey":
+		// The parameter set may be named at the call; otherwise it may be
+		// proven through a variable.
+		if class.oid != "" || a.values == nil || cryptoArgument(instruction, 0) == nil {
+			return single
+		}
+		sets, ok := a.values.resolve(cryptoArgument(instruction, 0), symbolLeaf(mldsaSetNames))
+		return each(sets, ok, func(set string) cryptoClassification {
+			if symbol == "crypto/mldsa.GenerateKey" {
+				return mldsaClass(class, set)
+			}
+			named := mldsaClass(class, set)
+			named.name = class.name
+			return named
+		})
+	case "crypto/x509.CreateCertificate", "crypto/x509.CreateCertificateRequest":
+		return a.issuingVariants(pkg, symbol, call, instruction, class)
+	}
+	return single
+}
+
+// issuingVariants describes a certificate-creating call: the key that signs
+// and, for a certificate, whether the template is a CA.
+func (a *Analyzer) issuingVariants(pkg *packages.Package, symbol string, call *ast.CallExpr, instruction ssa.CallInstruction, class cryptoClassification) []cryptoClassification {
+	signer := 4
+	if symbol == "crypto/x509.CreateCertificateRequest" {
+		signer = 2
+	}
+	if len(call.Args) <= signer {
+		return []cryptoClassification{class}
+	}
+	if symbol == "crypto/x509.CreateCertificate" && instruction != nil {
+		if template := cryptoArgument(instruction, 1); template != nil && a.values != nil {
+			if isCA, ok := a.values.templateCA(instruction, template); ok {
+				class = class.with("isCA", isCA)
+			}
+		}
+	}
+	keys, ok := a.keysOf(cryptoArgument(instruction, signer))
+	if !ok {
+		family := keyFamilyOfType(pkg.TypesInfo.TypeOf(call.Args[signer]))
+		if family == "" {
+			return []cryptoClassification{class}
+		}
+		keys = []string{family + keySeparator}
+	}
+	// The certificate stays an asset of its own, used here; each proven
+	// signing key adds its algorithm, which carries the issuing operation.
+	certificate := class
+	certificate.operationType = "use"
+	out := []cryptoClassification{certificate}
+	for _, key := range keys {
+		variant, ok := keyClass(class, key)
+		if !ok {
+			return []cryptoClassification{class}
+		}
+		variant.materialType = ""
+		family, _, _ := strings.Cut(key, keySeparator)
+		out = append(out, variant.with("signerKeyType", family))
+	}
+	return out
+}
+
+// cryptoCallIdents indexes a file's calls by the identifier that names the
+// function called, so a use written bare (a dot import) or through a
+// selector finds its call.
+func cryptoCallIdents(file *ast.File) map[*ast.Ident]*ast.CallExpr {
+	calls := map[*ast.Ident]*ast.CallExpr{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			switch fun := ast.Unparen(call.Fun).(type) {
+			case *ast.SelectorExpr:
+				calls[fun.Sel] = call
+			case *ast.Ident:
+				calls[fun] = call
+			}
+		}
+		return true
+	})
+	return calls
+}
+
+// selectorIdents are the names that are the right side of a selector, which
+// the selector itself reports.
+func selectorIdents(file *ast.File) map[*ast.Ident]bool {
+	idents := map[*ast.Ident]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			idents[sel.Sel] = true
+		}
+		return true
+	})
+	return idents
+}
+
+// bareCryptoFunction is the catalog symbol of a function used without a
+// qualifier, which only a dot import allows.
+func bareCryptoFunction(pkg *packages.Package, ident *ast.Ident) (string, bool) {
+	function, ok := pkg.TypesInfo.Uses[ident].(*types.Func)
+	if !ok || function.Pkg() == nil {
+		return "", false
+	}
+	symbol := function.Pkg().Path() + "." + function.Name()
+	_, known := cryptoSymbolCatalog[symbol]
+	return symbol, known
+}
+
+// needsCryptoValues reports whether a package of the analysed modules uses a
+// package whose arguments the values of which are read on the SSA form.
+func needsCryptoValues(pkgs []*packages.Package) bool {
+	for _, pkg := range pkgs {
+		for path := range pkg.Imports {
+			switch path {
+			case "crypto/rsa", "crypto/ecdsa", "crypto/ecdh", "crypto/hpke", "crypto/mldsa", "crypto/x509":
+				return true
+			}
+		}
+	}
+	return false
+}

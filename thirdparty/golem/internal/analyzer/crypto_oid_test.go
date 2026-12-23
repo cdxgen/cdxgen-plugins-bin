@@ -20,6 +20,8 @@ import (
 //     FIPS 204 (the 2.16.840.1.101.3.4 arc)
 //   - TeleTrust (1.3.36) for DES, the X.500 algorithms arc (2.5.8) for RSA,
 //     and ANSI X9.62 via RFC 5480 (id-ecPublicKey) for ECDSA
+//   - RFC 5480 section 2.1.1.1 (named NIST curves) and RFC 5480 section
+//     2.1.2 (id-ecDH)
 type oidExpectation struct {
 	oid    string
 	source string
@@ -52,6 +54,25 @@ var registryOIDs = map[string]oidExpectation{
 	"crypto/ecdsa.SignASN1":                 {"1.2.840.10045.2.1", "ANSI X9.62 id-ecPublicKey, carried by RFC 5480 section 2.1"},
 	"crypto/ecdsa.GenerateKey":              {"1.2.840.10045.2.1", "ANSI X9.62 id-ecPublicKey, carried by RFC 5480 section 2.1"},
 	"crypto/ecdh.X25519":                    {"1.3.101.110", "RFC 8410 section 3, id-X25519"},
+	"crypto/rsa.GenerateMultiPrimeKey":      {"2.5.8.1.1", "X.500 algorithms id-alg-rsa (2.5.8.1.1)"},
+	"crypto/ecdh.P256":                      {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH; the curve OID is in curveOid"},
+	"crypto/ecdh.P384":                      {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH; the curve OID is in curveOid"},
+	"crypto/ecdh.P521":                      {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH; the curve OID is in curveOid"},
+	"crypto/ecdh.GenerateKey":               {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH"},
+	"crypto/ecdh.NewPrivateKey":             {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH"},
+	"crypto/ecdh.NewPublicKey":              {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH"},
+	"crypto/hpke.DHKEM":                     {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH"},
+	"crypto/hpke.MLKEM768":                  {"2.16.840.1.101.3.4.4.2", "NIST CSOR, id-alg-ml-kem-768"},
+	"crypto/hpke.MLKEM1024":                 {"2.16.840.1.101.3.4.4.3", "NIST CSOR, id-alg-ml-kem-1024"},
+	"crypto/hpke.HKDFSHA256":                {"1.2.840.113549.1.9.16.3.28", "RFC 8619 section 2"},
+	"crypto/hpke.HKDFSHA384":                {"1.2.840.113549.1.9.16.3.29", "RFC 8619 section 2"},
+	"crypto/hpke.HKDFSHA512":                {"1.2.840.113549.1.9.16.3.30", "RFC 8619 section 2"},
+	"crypto/hpke.SHAKE128":                  {"2.16.840.1.101.3.4.2.11", "NIST CSOR, id-shake128"},
+	"crypto/hpke.SHAKE256":                  {"2.16.840.1.101.3.4.2.12", "NIST CSOR, id-shake256"},
+	"crypto/hpke.AES128GCM":                 {"2.16.840.1.101.3.4.1.6", "NIST CSOR, id-aes128-GCM"},
+	"crypto/hpke.AES256GCM":                 {"2.16.840.1.101.3.4.1.46", "NIST CSOR, id-aes256-GCM"},
+	"crypto/hpke.ChaCha20Poly1305":          {"1.2.840.113549.1.9.16.3.18", "RFC 8103 section 4, id-alg-AEADChaCha20Poly1305"},
+	"crypto/ecdh.ECDH":                      {"1.3.132.1.12", "RFC 5480 section 2.1.2, id-ecDH"},
 	"crypto/pbkdf2.Key":                     {"1.2.840.113549.1.5.12", "RFC 8018 section A.2, id-PBKDF2"},
 	"crypto/mlkem.GenerateKey768":           {"2.16.840.1.101.3.4.4.2", "NIST CSOR id-ml-kem-768 (FIPS 203)"},
 	"crypto/mlkem.GenerateKey1024":          {"2.16.840.1.101.3.4.4.3", "NIST CSOR id-ml-kem-1024 (FIPS 203)"},
@@ -70,16 +91,29 @@ var registryOIDs = map[string]oidExpectation{
 // so no value is guessed; the resolution tables below carry the registered
 // values for the choices a call can state.
 var registryOIDsNoFixedOID = map[string]oidExpectation{
-	"crypto/hmac.New":                  {"", "RFC 4231 assigns one OID per underlying hash, which only the call states"},
-	"crypto/mldsa.GenerateKey":         {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
-	"crypto/mldsa.NewPrivateKey":       {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
-	"crypto/mldsa.NewPublicKey":        {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
-	"crypto/mldsa.Verify":              {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
-	"crypto/rand.Read":                 {"", "no OID is assigned for a random bit source"},
-	"crypto/x509.ParseCertificate":     {"", "an X.509 certificate is an object, not an algorithm"},
-	"crypto/x509.ParsePKCS1PrivateKey": {"", "a PKCS#1 private key is an object, not an algorithm"},
-	"crypto/tls.LoadX509KeyPair":       {"", "a protocol record, not an algorithm"},
-	"crypto/hkdf.Key":                  {"", "RFC 5869 assigns no OID to HKDF itself"},
+	"crypto/hmac.New":                      {"", "RFC 4231 assigns one OID per underlying hash, which only the call states"},
+	"crypto/mldsa.GenerateKey":             {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
+	"crypto/mldsa.NewPrivateKey":           {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
+	"crypto/mldsa.NewPublicKey":            {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
+	"crypto/mldsa.Verify":                  {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
+	"crypto/mldsa.Sign":                    {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
+	"crypto/mldsa.SignDeterministic":       {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
+	"crypto/rand.Read":                     {"", "no OID is assigned for a random bit source"},
+	"crypto/x509.ParseCertificate":         {"", "an X.509 certificate is an object, not an algorithm"},
+	"crypto/x509.ParsePKCS1PrivateKey":     {"", "a PKCS#1 private key is an object, not an algorithm"},
+	"crypto/tls.LoadX509KeyPair":           {"", "a protocol record, not an algorithm"},
+	"crypto/hkdf.Extract":                  {"", "RFC 8619 assigns one OID per hash, which only the call states"},
+	"crypto/hkdf.Expand":                   {"", "RFC 8619 assigns one OID per hash, which only the call states"},
+	"crypto/hpke.NewSender":                {"", "HPKE has no object identifier (RFC 9180)"},
+	"crypto/hpke.Seal":                     {"", "HPKE has no object identifier (RFC 9180)"},
+	"crypto/hpke.NewRecipient":             {"", "HPKE has no object identifier (RFC 9180)"},
+	"crypto/hpke.Open":                     {"", "HPKE has no object identifier (RFC 9180)"},
+	"crypto/hpke.MLKEM768X25519":           {"", "a hybrid KEM with no registered object identifier"},
+	"crypto/hpke.MLKEM768P256":             {"", "a hybrid KEM with no registered object identifier"},
+	"crypto/hpke.MLKEM1024P384":            {"", "a hybrid KEM with no registered object identifier"},
+	"crypto/x509.CreateCertificate":        {"", "a certificate-issuing call; the signing key names the algorithm"},
+	"crypto/x509.CreateCertificateRequest": {"", "a certificate request; the signing key names the algorithm"},
+	"crypto/hkdf.Key":                      {"", "RFC 5869 assigns no OID to HKDF itself"},
 }
 
 func TestCryptoOIDsMatchRegistry(t *testing.T) {
@@ -156,5 +190,27 @@ func TestMLDSAParameterSetsMatchRegistry(t *testing.T) {
 	}
 	if len(mldsaParameterSets) != len(want) {
 		t.Errorf("mldsaParameterSets has %d rows, registry list has %d", len(mldsaParameterSets), len(want))
+	}
+}
+
+// TestCurveOIDsMatchRegistry holds the curve table to the registered values.
+func TestCurveOIDsMatchRegistry(t *testing.T) {
+	want := map[string]string{
+		// SEC 2 section 2.3.2 (secp224r1), carried by RFC 5480.
+		"P-224": "1.3.132.0.33",
+		// RFC 5480 section 2.1.1.1.
+		"P-256": "1.2.840.10045.3.1.7",
+		"P-384": "1.3.132.0.34",
+		"P-521": "1.3.132.0.35",
+		// RFC 8410 section 3.
+		"X25519": "1.3.101.110",
+	}
+	if len(want) != len(cryptoCurves) {
+		t.Fatalf("curve table %v, registry list %v", cryptoCurves, want)
+	}
+	for curve, oid := range want {
+		if cryptoCurves[curve] != oid {
+			t.Errorf("%s carries OID %q, want %q", curve, cryptoCurves[curve], oid)
+		}
 	}
 }

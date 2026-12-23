@@ -62,3 +62,5 @@ func (e *Echo) PATCH(path string, h HandlerFunc, middleware ...MiddlewareFunc)  
 func (e *Echo) DELETE(path string, h HandlerFunc, middleware ...MiddlewareFunc) {}
 
 func (e *Echo) Start(addr string) error { return nil }
+
+func (g *Group) Group(prefix string, m ...MiddlewareFunc) *Group { return g }

@@ -78,6 +78,15 @@ type Options struct {
 }
 
 type Analyzer struct {
+	// values proves what the arguments of crypto calls hold; nil when no
+	// package needs it.
+	values *valueResolver
+	// deadTLSWrites holds the positions of the tls.Config writes that are
+	// overwritten before anything can read them.
+	deadTLSWrites map[token.Pos]bool
+	// registrations holds the position of the call that registered each
+	// endpoint, to find its handler values on the SSA form.
+	registrations map[string]token.Pos
 	fset          *token.FileSet
 	options       Options
 	packageByPath map[string]*packages.Package
