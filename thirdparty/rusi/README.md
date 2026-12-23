@@ -512,27 +512,32 @@ It records four kinds of evidence:
 1. `libraries` — crypto-relevant providers or namespaces such as `sha2`, `aes_gcm`, `argon2`, `rustls`, or `jsonwebtoken`
 2. `components` — concrete crypto API uses classified into algorithm, provider, kind, and operation
 3. `materials` — secret-like identifiers such as keys, tokens, salts, and nonces without copying raw secret values
-4. `findings` — review findings such as weak primitive usage (`MD5`, `SHA-1`)
+4. `findings`: review findings such as weak primitive usage (`MD5`, `SHA-1`, DES) and RSA keys below 2048 bits
 
-### Current CBOM-oriented strengths
+### What the stable backend recognizes
 
-The stable backend recognizes common real-world families such as:
+The rules are data tables in `crates/rusi-core/src/crypto_rules.rs`. Each names an item by the path its crate exports, and a path in the analyzed source matches only after its first segment has been resolved through the `use` declarations in scope. A user's own `Aes128Gcm` or a local module called `kx_group` therefore matches nothing, and neither does text in comments and strings.
 
-- hashes: `sha2`, `sha1`, `md5`, `blake3`
-- AEAD: `aes-gcm`, `chacha20poly1305`
-- MAC/KDF/password hashing: `hmac`, `pbkdf2`, `argon2`
-- asymmetric and key material: `rsa`, `ed25519-dalek`, plus import-level coverage for `x25519-dalek`, `p256`, `p384`, and `k256`
-- token/protocol libraries: `jsonwebtoken`, `rustls`
-- component-level `ring` digest/AEAD coverage plus import-level crypto library evidence for additional families such as `openssl`, `native_tls`, and `x509`-related crates
+- ring and aws-lc-rs: the `agreement`, `aead`, `digest`, `hmac`, `hkdf`, `pbkdf2` and `signature` constants, and for aws-lc-rs `kem::ML_KEM_*`, the ML-DSA constants (stable and `unstable::signature`), `cipher`, RSA OAEP and `rsa::KeySize`
+- rustls: the key exchange groups of the `aws_lc_rs` and `ring` providers, `version::TLS12` and `version::TLS13`, and the `ClientConfig` and `ServerConfig` builders, including through `tokio_rustls::rustls`
+- RustCrypto: the SHA-1, SHA-2 and SHA-3 digests, MD5, BLAKE3, the AES-GCM, AES-GCM-SIV, AES-SIV and ChaCha20-Poly1305 types, `AesGcm`, `Ccm`, `Eax`, `Ocb3` and CBC over an `aes` cipher, HMAC, HKDF, PBKDF2, Argon2, scrypt, RSA, Ed25519, X25519, the P-256, P-384, P-521 and secp256k1 crates, and the `ml-kem`, `ml-dsa` and `slh-dsa` crates
+- `jsonwebtoken::EncodingKey::from_secret`, and library evidence for further crates such as `openssl`, `native_tls` and `x509_parser`
+
+Each component names its algorithm and carries its object identifier in `properties.oid` where one is registered. A generic type argument names the variant (`Hmac<Sha384>`, `AesGcm<Aes192, _>`), and without one the component states no size.
+
+The bit size of `RsaPrivateKey::new` and `new_with_exp` is reported as `properties.keyBits` when it is an integer literal or a `const` of the same crate, and a size below 2048 adds a `weak-crypto` finding. A variable, a parameter or an expression states no size.
+
+A group or version carries `tlsRole` and `tlsConfig` (the line and column of the builder call) when it is written inside that builder chain, or is held by a `let` binding of the same function that is passed to it. Groups and versions named elsewhere, or passed to two configurations, carry neither.
 
 ### Current CBOM-oriented limitations
 
-Rusi is not yet a full cryptographic protocol analyzer. In particular, it is weaker at:
+Rusi is not yet a full cryptographic protocol analyzer. In particular:
 
-- proving which algorithm variant a generic wrapper resolves to when the syntax is ambiguous
-- validating TLS configuration correctness end to end
-- distinguishing all security-relevant uses of weak hashes from non-security checksum contexts
-- following custom wrapper layers or macro-generated crypto abstractions exhaustively
+- a glob import is followed only to names the rules know, and a re-export written in another file of the workspace is not followed
+- a dependency renamed in `Cargo.toml` (`package = "..."`) is read by the name the source uses
+- TLS values are followed only through the `let` bindings described above, not through fields, function returns or later mutation, and `DEFAULT_KX_GROUPS`, `ALL_KX_GROUPS` and cipher suites are not expanded
+- it does not validate TLS configuration correctness end to end
+- it does not distinguish security uses of weak hashes from checksum uses
 
 The stable engine also tracks crypto source-to-sink flows through common method chains (`.as_bytes()`, `.trim()`, `.to_lowercase()`, etc.) via built-in and auto-discovered passthrough patterns. Crypto data-flow slices are emitted in `cryptos` scope when an environment or file source flows into a classified crypto sink.
 
