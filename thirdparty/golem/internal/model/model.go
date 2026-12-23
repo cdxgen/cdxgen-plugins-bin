@@ -913,4 +913,8 @@ type Report struct {
 	CallGraph            *CallGraph            `json:"callGraph,omitempty"`
 	Diagnostics          []Diagnostic          `json:"diagnostics,omitempty"`
 	Stats                Stats                 `json:"stats"`
+	// LoadFailure is the first cause when no package of any requested module
+	// loaded because the load failed. It is not part of the document; the
+	// command line turns it into a non-zero exit after writing the report.
+	LoadFailure string `json:"-"`
 }

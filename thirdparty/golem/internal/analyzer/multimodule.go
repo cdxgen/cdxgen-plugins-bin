@@ -2,52 +2,66 @@ package analyzer
 
 import (
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
 )
 
-func analyzeAcrossChildModules(options Options, absDir string, progress *progressLogger) (*model.Report, bool, error) {
-	if options.NoRecurse || directoryHasGoModuleRoot(absDir) {
-		return nil, false, nil
-	}
-	moduleDirs, err := discoverChildGoModuleDirs(absDir)
-	if err != nil {
-		return nil, true, err
-	}
-	if len(moduleDirs) == 0 {
-		return nil, false, nil
-	}
-	progress.Logf("root has no go.mod/go.work; recursing into %d child modules", len(moduleDirs))
-	var merged *model.Report
-	var failures []string
-	for _, moduleDir := range moduleDirs {
+// analyzeAcrossChildModules analyses every module of the plan on its own and
+// merges the reports.
+func analyzeAcrossChildModules(options Options, plan modulePlan, absDir string, progress *progressLogger) (*model.Report, error) {
+	progress.Logf("analysing %d modules one at a time", len(plan.modules))
+	var reports []*model.Report
+	var moduleDirs, failures []string
+	for _, module := range plan.modules {
 		child := options
-		child.Dir = moduleDir
+		child.Dir = module.dir
 		child.NoRecurse = true
+		child.goWork = module.goWork
 		report, err := Analyze(child)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", moduleDir, err))
+			failures = append(failures, fmt.Sprintf("%s: %v", module.dir, err))
 			continue
 		}
-		if merged == nil {
-			merged = report
+		reports = append(reports, report)
+		moduleDirs = append(moduleDirs, module.dir)
+	}
+	if len(reports) == 0 {
+		return nil, fmt.Errorf("failed to analyze discovered modules: %s", strings.Join(failures, "; "))
+	}
+	var loadFailure string
+	loaded := 0
+	for i, report := range reports {
+		dropDeltasOfOtherModules(report, moduleDirs[i], moduleDirs)
+		if report.LoadFailure == "" {
+			loaded += len(report.Packages)
 			continue
 		}
+		message := fmt.Sprintf("%s: %s", moduleDirs[i], report.LoadFailure)
+		report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "recurse", Message: message})
+		if loadFailure == "" {
+			loadFailure = message
+		}
+	}
+	separateFunctionVersions(reports, absDir)
+	merged := reports[0]
+	for _, report := range reports[1:] {
 		mergeReports(merged, report)
 	}
-	if merged == nil {
-		if len(failures) > 0 {
-			return nil, true, fmt.Errorf("failed to analyze discovered modules: %s", strings.Join(failures, "; "))
-		}
-		return nil, true, fmt.Errorf("no analyzable child modules found under %s", absDir)
+	if loaded > 0 {
+		loadFailure = ""
 	}
+	merged.LoadFailure = loadFailure
 	for _, failure := range failures {
 		merged.Diagnostics = append(merged.Diagnostics, model.Diagnostic{Kind: "recurse", Message: failure})
+	}
+	merged.Diagnostics = append(merged.Diagnostics, plan.diagnostics...)
+	merged.RootModules = uniqueModules(merged.RootModules)
+	merged.Modules = uniqueModules(merged.Modules)
+	if plan.workspaceUses > 0 && merged.SupplyChain != nil {
+		merged.SupplyChain.GoWorkPresent = true
+		merged.SupplyChain.WorkspaceModuleCount = plan.workspaceUses
 	}
 	merged.Runtime.WorkingDir = absDir
 	merged.Runtime.Patterns = append([]string{}, options.Patterns...)
@@ -65,61 +79,55 @@ func analyzeAcrossChildModules(options Options, absDir string, progress *progres
 	merged.Options.DataFlowMode = options.DataFlowMode
 	merged.Options.DataFlowCallGraphMode = options.DataFlowCallGraphMode
 	applyReportView(merged, options)
+	// The counters of the first module are cleared, because populateStats adds
+	// to some of them.
+	merged.Stats = model.Stats{}
 	a := &Analyzer{}
 	a.populateStats(merged)
 	sortReport(merged)
-	return merged, true, nil
+	return merged, nil
 }
 
-func directoryHasGoModuleRoot(dir string) bool {
-	if dir == "" {
-		return false
+// uniqueModules drops the entries that two module loads both reported and
+// orders the rest the way a single load does. Two versions of one module are
+// different entries.
+func uniqueModules(modules []model.Module) []model.Module {
+	byKey := map[string]*model.Module{}
+	for i := range modules {
+		module := modules[i]
+		key := moduleKey(&module)
+		if module.Replace != nil {
+			key += "=>" + moduleKey(module.Replace)
+		}
+		if seen := byKey[key]; seen != nil {
+			seen.Main = seen.Main || module.Main
+			continue
+		}
+		byKey[key] = &module
 	}
-	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-		return true
-	}
-	if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
-		return true
-	}
-	return false
+	return sortedModules(byKey)
 }
 
-func discoverChildGoModuleDirs(root string) ([]string, error) {
-	var dirs []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "vendor", "node_modules":
-				return filepath.SkipDir
+// dropDeltasOfOtherModules removes the build shape entries a module load
+// recorded for files that belong to another analysed module. The walk behind
+// them starts at the module directory and so also sees nested modules.
+func dropDeltasOfOtherModules(report *model.Report, moduleDir string, moduleDirs []string) {
+	kept := report.BuildShapeDeltas[:0]
+	for _, delta := range report.BuildShapeDeltas {
+		owned := true
+		for _, other := range moduleDirs {
+			if other != moduleDir && isWithin(other, delta.Path) && isWithin(moduleDir, other) {
+				owned = false
+				break
 			}
-			if strings.HasPrefix(d.Name(), ".") && path != root {
-				return filepath.SkipDir
-			}
-			return nil
 		}
-		if d.Name() == "go.mod" {
-			dirs = append(dirs, filepath.Dir(path))
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(dirs) == 0 {
-		return nil, nil
-	}
-	sort.Strings(dirs)
-	out := dirs[:0]
-	for _, dir := range dirs {
-		if len(out) == 0 || out[len(out)-1] != dir {
-			out = append(out, dir)
+		if owned {
+			kept = append(kept, delta)
 		}
 	}
-	return out, nil
+	report.BuildShapeDeltas = kept
 }
+
 func mergeReports(dst *model.Report, src *model.Report) {
 	if dst == nil || src == nil {
 		return
@@ -135,7 +143,17 @@ func mergeReports(dst *model.Report, src *model.Report) {
 	dst.NativeArtifacts = append(dst.NativeArtifacts, src.NativeArtifacts...)
 	dst.APIEndpoints = dedupeEndpoints(append(dst.APIEndpoints, src.APIEndpoints...))
 	dst.ExternalURLs = dedupeExternalURLs(append(dst.ExternalURLs, src.ExternalURLs...))
-	dst.Services = append(dst.Services, src.Services...)
+	// Services are a grouping of the endpoints and URLs, so they are rebuilt
+	// rather than appended: two modules naming one host share one service.
+	if len(dst.APIEndpoints) > 0 || len(dst.ExternalURLs) > 0 {
+		dst.Services = servicesFromEndpointFacts(dst.APIEndpoints, dst.ExternalURLs)
+	} else {
+		dst.Services = append(dst.Services, src.Services...)
+	}
+	dst.NativeBoundary = appendUniqueBy(dst.NativeBoundary, src.NativeBoundary, func(c model.NativeCall) string {
+		return stableID(c.ID, c.GoSymbol, c.Position.Filename, fmt.Sprint(c.Position.Line), fmt.Sprint(c.Position.Column))
+	})
+	dst.BuildShapeDeltas = appendUniqueBy(dst.BuildShapeDeltas, src.BuildShapeDeltas, func(d model.BuildShapeDelta) string { return d.Path })
 	dst.SecuritySignals = dedupeSignals(append(dst.SecuritySignals, src.SecuritySignals...))
 	dst.MemorySafetyFindings = dedupeMemorySafetyFindings(append(dst.MemorySafetyFindings, src.MemorySafetyFindings...))
 	dst.Crypto = mergeCryptoEvidence(dst.Crypto, src.Crypto)
@@ -146,11 +164,7 @@ func mergeReports(dst *model.Report, src *model.Report) {
 		if dst.CallGraph == nil {
 			dst.CallGraph = src.CallGraph
 		} else {
-			dst.CallGraph.Nodes = appendUniqueCallGraphNodes(dst.CallGraph.Nodes, src.CallGraph.Nodes)
-			dst.CallGraph.Edges = appendUniqueCallGraphEdges(dst.CallGraph.Edges, src.CallGraph.Edges)
-			dst.CallGraph.Diagnostics = append(dst.CallGraph.Diagnostics, src.CallGraph.Diagnostics...)
-			dst.CallGraph.Stats.NodeCount = len(dst.CallGraph.Nodes)
-			dst.CallGraph.Stats.EdgeCount = len(dst.CallGraph.Edges)
+			mergeCallGraphs(dst.CallGraph, src.CallGraph)
 		}
 	}
 	if src.DataFlow != nil {
@@ -167,6 +181,7 @@ func mergeReports(dst *model.Report, src *model.Report) {
 			}
 			dst.DataFlow.Diagnostics = append(dst.DataFlow.Diagnostics, src.DataFlow.Diagnostics...)
 			dst.DataFlow.SliceReachability = mergeSliceReachability(dst.DataFlow.SliceReachability, src.DataFlow.SliceReachability)
+			settleSliceReachability(dst.DataFlow)
 			recomputeDataFlowStats(dst.DataFlow)
 			dst.DataFlow.Stats.SummaryCount = len(dst.DataFlow.Summaries)
 			dst.DataFlow.Stats.TruncationReasons = dataFlowTruncationReasons(dst.DataFlow.Diagnostics)
@@ -266,9 +281,9 @@ func mergeCgoEvidence(dst, src *model.CgoEvidence) *model.CgoEvidence {
 	dst.RiskyFlags = sortedUnique(append(dst.RiskyFlags, src.RiskyFlags...))
 	dst.RiskCategories = sortedUnique(append(dst.RiskCategories, src.RiskCategories...))
 	dst.RiskyFlagCount = len(dst.RiskyFlags)
-	// Call sites are keyed by package, path and position, which one module
-	// scan cannot produce twice, so the merge only orders them.
-	dst.CallSites = append(dst.CallSites, src.CallSites...)
+	// Call sites are keyed by package, path and position. A dependency that
+	// two modules both load is walked twice, and its sites are kept once.
+	dst.CallSites = appendUniqueBy(dst.CallSites, src.CallSites, func(site model.NativeCallSite) string { return site.ID })
 	sort.Slice(dst.CallSites, func(i, j int) bool {
 		a, b := dst.CallSites[i].Position, dst.CallSites[j].Position
 		if a.Filename != b.Filename {
@@ -385,29 +400,69 @@ func countVendoredModules(modules []model.ModuleCompliance) int {
 	return count
 }
 
-func appendUniqueCallGraphNodes(dst, src []model.CallGraphNode) []model.CallGraphNode {
-	seen := map[string]bool{}
-	for _, node := range dst {
-		seen[node.ID] = true
+// mergeCallGraphs adds one module's graph to another's. Function ids that name
+// different versions of a function were told apart before the merge, see
+// separateFunctionVersions.
+func mergeCallGraphs(dst, src *model.CallGraph) {
+	nodeID := func(n model.CallGraphNode) string { return n.ID }
+	dst.Algorithm = joinUniqueSorted(dst.Algorithm, src.Algorithm)
+	dst.Nodes = appendUniqueBy(dst.Nodes, src.Nodes, nodeID)
+	dst.Edges = appendUniqueBy(dst.Edges, src.Edges, func(e model.CallGraphEdge) string { return e.ID })
+	dst.Roots = appendUniqueBy(dst.Roots, src.Roots, func(r model.CallGraphRoot) string { return r.ID })
+	dst.Reachability = mergeReachability(dst.Reachability, src.Reachability)
+	dst.Diagnostics = append(dst.Diagnostics, src.Diagnostics...)
+	sort.Slice(dst.Nodes, func(i, j int) bool { return dst.Nodes[i].ID < dst.Nodes[j].ID })
+	sort.Slice(dst.Edges, func(i, j int) bool { return dst.Edges[i].ID < dst.Edges[j].ID })
+	sort.Slice(dst.Roots, func(i, j int) bool { return dst.Roots[i].ID < dst.Roots[j].ID })
+	dst.Stats.NodeCount = len(dst.Nodes)
+	dst.Stats.EdgeCount = len(dst.Edges)
+}
+
+// mergeReachability combines the verdicts of two modules: a node is reachable
+// when the roots of either module reach it.
+func mergeReachability(dst, src *model.ReachabilityInfo) *model.ReachabilityInfo {
+	if src == nil {
+		return dst
 	}
-	for _, node := range src {
-		if !seen[node.ID] {
-			seen[node.ID] = true
-			dst = append(dst, node)
+	if dst == nil {
+		return src
+	}
+	byID := map[string]int{}
+	for i, node := range dst.Nodes {
+		byID[node.NodeID] = i
+	}
+	for _, node := range src.Nodes {
+		i, ok := byID[node.NodeID]
+		if !ok {
+			byID[node.NodeID] = len(dst.Nodes)
+			dst.Nodes = append(dst.Nodes, node)
+			continue
 		}
+		existing := &dst.Nodes[i]
+		if node.ReachableFromRoots && (!existing.ReachableFromRoots || node.MinDepth < existing.MinDepth) {
+			existing.MinDepth = node.MinDepth
+		}
+		existing.ReachableFromRoots = existing.ReachableFromRoots || node.ReachableFromRoots
+		existing.RootIDs = unionSorted(existing.RootIDs, node.RootIDs)
 	}
+	sort.Slice(dst.Nodes, func(i, j int) bool { return dst.Nodes[i].NodeID < dst.Nodes[j].NodeID })
+	dst.Paths = appendUniqueBy(dst.Paths, src.Paths, func(p model.WitnessPath) string {
+		return p.Symbol + "\x00" + strings.Join(p.NodeIDs, "\x00")
+	})
+	sort.SliceStable(dst.Paths, func(i, j int) bool { return dst.Paths[i].Symbol < dst.Paths[j].Symbol })
 	return dst
 }
 
-func appendUniqueCallGraphEdges(dst, src []model.CallGraphEdge) []model.CallGraphEdge {
-	seen := map[string]bool{}
-	for _, edge := range dst {
-		seen[edge.ID] = true
+// appendUniqueBy appends the elements of src whose key dst does not hold yet.
+func appendUniqueBy[T any](dst, src []T, key func(T) string) []T {
+	seen := make(map[string]bool, len(dst))
+	for _, value := range dst {
+		seen[key(value)] = true
 	}
-	for _, edge := range src {
-		if !seen[edge.ID] {
-			seen[edge.ID] = true
-			dst = append(dst, edge)
+	for _, value := range src {
+		if k := key(value); !seen[k] {
+			seen[k] = true
+			dst = append(dst, value)
 		}
 	}
 	return dst
@@ -441,18 +496,50 @@ func appendUniqueDataFlowEdges(dst, src []model.DataFlowEdge) []model.DataFlowEd
 	return dst
 }
 
+// appendUniqueDataFlowSlices also keeps a verdict: a library module analysed
+// on its own has none for a slice that a module with entry points does have.
 func appendUniqueDataFlowSlices(dst, src []model.DataFlowSlice) []model.DataFlowSlice {
-	seen := map[string]bool{}
-	for _, slice := range dst {
-		seen[slice.ID] = true
+	seen := map[string]int{}
+	for i, slice := range dst {
+		seen[slice.ID] = i
 	}
 	for _, slice := range src {
-		if !seen[slice.ID] {
-			seen[slice.ID] = true
+		i, ok := seen[slice.ID]
+		if !ok {
+			seen[slice.ID] = len(dst)
 			dst = append(dst, slice)
+			continue
+		}
+		if verdict := slice.ReachableFromRoots; verdict != nil && (dst[i].ReachableFromRoots == nil || *verdict) {
+			dst[i].ReachableFromRoots = verdict
 		}
 	}
 	return dst
+}
+
+// settleSliceReachability states the status from the slices that are left after
+// a merge: computed when every slice has a verdict, skipped when none has and
+// partial otherwise. A module that could not give verdicts then does not turn
+// the whole report partial when another module judged all of its slices.
+func settleSliceReachability(df *model.DataFlowEvidence) {
+	info := df.SliceReachability
+	if info == nil || len(df.Slices) == 0 {
+		return
+	}
+	judged := 0
+	for _, slice := range df.Slices {
+		if slice.ReachableFromRoots != nil {
+			judged++
+		}
+	}
+	switch judged {
+	case len(df.Slices):
+		info.Status, info.Reason = "computed", ""
+	case 0:
+		info.Status = "skipped"
+	default:
+		info.Status = "partial"
+	}
 }
 
 func appendUniqueDataFlowSummaries(dst, src []model.DataFlowMethodSummary) []model.DataFlowMethodSummary {

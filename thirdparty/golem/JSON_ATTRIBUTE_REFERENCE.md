@@ -61,7 +61,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `options.patterns[]`            | string  | `go/packages` patterns analyzed.           | Explain missing packages due to narrowed scope.      |
 | `options.buildTags[]`           | string  | Build tags applied at load time.           | Compare prod versus test build surfaces.             |
 | `options.tests`                 | boolean | Test variants included or not.             | Separate runtime evidence from test-only evidence.   |
-| `options.noRecurse`             | boolean | Recursive module discovery disabled flag.  | Multi-module repository behavior auditing.           |
+| `options.noRecurse`             | boolean | True when `--no-recurse` was given.        | Multi-module repository behavior auditing.           |
 | `options.includeAllFlows`       | boolean | External-only flow filtering control.      | Keep or suppress third-party-only call/flow paths.   |
 | `options.callGraphMode`         | string  | Effective call graph mode.                 | Precision versus performance tuning.                 |
 | `options.dataFlowMode`          | string  | Effective data-flow mode.                  | Security-only or broad taint modeling.               |
@@ -313,7 +313,7 @@ Present whenever data flow ran. The counts are always serialized, so zero rooted
 
 | Field                                    | Type         | Purpose                                                                                                                          | Typical use case                                  |
 | ---------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `status`                                 | string       | `computed` (every slice has a verdict), `skipped` (none has), or `partial` (a multi-module run mixed the two).                   | Decide whether `reachableFromRoots` can be used. |
+| `status`                                 | string       | `computed` (every slice has a verdict), `skipped` (none has), or `partial` (a multi-module run left some slices without one).     | Decide whether `reachableFromRoots` can be used. |
 | `reason`                                 | string       | Why the verdict was withheld: `no-entry-roots` (only package initializers, e.g. a library) or `callgraph-unavailable`.           | Explaining missing verdicts.                      |
 | `algorithm`                              | string       | Graph the verdicts came from: `rta`, or `cha` when RTA panicked. Multi-module runs list distinct values comma-separated.          | Only act on `false` from a dispatch-aware graph.  |
 | `rootKinds[]`                            | string array | Distinct reasons the roots were selected (`main`, `init`, `exported`, `handler`, `synthetic-registration`).                      | Judging what "reachable" was measured against.    |

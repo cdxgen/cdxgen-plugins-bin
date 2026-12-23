@@ -87,6 +87,21 @@ func effectiveLoadEnv(extra []string, cgoEnabled string) ([]string, error) {
 	return out, nil
 }
 
+// withEnv sets one variable in a load environment, where nil stands for the
+// process environment.
+func withEnv(env []string, key, value string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); name != key {
+			out = append(out, entry)
+		}
+	}
+	return append(out, key+"="+value)
+}
+
 // cgoEnabledFor reports the CGO_ENABLED value the load must pin, or "" when
 // the environment already states the analyst's choice and the load may inherit
 // it. An unset or empty CGO_ENABLED would otherwise let the toolchain's own

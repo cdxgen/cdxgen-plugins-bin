@@ -99,7 +99,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("golem analyze", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dir := flags.String("dir", ".", "Go module/workspace directory to analyze")
-	noRecurse := flags.Bool("no-recurse", false, "disable recursive child go.mod discovery when --dir has no go.mod/go.work")
+	noRecurse := flags.Bool("no-recurse", false, "load --dir once, without looking for modules below it")
 	patterns := flags.String("patterns", "./...", "comma-separated go/packages patterns")
 	formatValue := flags.String("format", "json", "output format: json, graphml, gexf, or sarif")
 	outFile := flags.String("out", "", "output file path; defaults to stdout")
@@ -236,7 +236,14 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 		defer func() { _ = file.Close() }()
 		writer = file
 	}
-	return exporter.Write(writer, report, format, *pretty)
+	if err := exporter.Write(writer, report, format, *pretty); err != nil {
+		return err
+	}
+	// The report is written first: its diagnostics say what went wrong.
+	if report.LoadFailure != "" {
+		return fmt.Errorf("no package could be loaded: %s", report.LoadFailure)
+	}
+	return nil
 }
 
 // writeDataFlowGraphFile streams the graph export into the file: the document
@@ -292,9 +299,18 @@ Commands:
 Exit codes: 0 success; 1 expectations failed (bench/golden gates);
   2 usage error; 3 runtime error.
 
+analyze exits 3, after writing the report with its diagnostics, when the load
+failed and no package of any requested module loaded. It exits 0 for a module
+with no Go files or with every file excluded by build tags or platform, for
+packages that load with type errors, and when at least one of several modules
+loads.
+
 analyze Options:
   --dir <path>             Go module/workspace directory to analyze (default: .)
-  --no-recurse             Disable recursive child go.mod discovery when root has no go.mod/go.work
+                           With the default pattern, the module at this
+                           directory, the modules its go.work uses below it
+                           and all other modules below it are analyzed
+  --no-recurse             Load --dir once, without looking for other modules
   --patterns <patterns>    Comma-separated go/packages patterns (default: ./...)
   --format <format>        json, graphml, gexf, or sarif (default: json)
   --out <file>             Output file path (default: stdout)

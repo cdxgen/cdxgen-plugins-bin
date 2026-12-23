@@ -38,7 +38,19 @@ go run ./cmd/golem analyze --dir . --tags prod,linux --tests --out golem-tests.j
 
 The default package pattern is `./...`. Use `--patterns` to narrow the load set and `--tags` or `--tests` to match the build shape you want to inspect.
 
-If `--dir` does not contain `go.mod` or `go.work`, Golem automatically discovers child directories containing `go.mod` and merges results across them. Use `--no-recurse` to disable this behavior.
+### Workspaces and multiple modules
+
+The `./...` pattern of the go command matches one module only. With that default pattern, Golem therefore analyses the module at `--dir` if there is one, every module that the `go.work` at `--dir` uses below `--dir`, and every other module below `--dir`, one at a time, and merges the reports. A module that the `go.work` in effect does not use is loaded with `GOWORK=off`; so are the modules of a `go.work` that cannot be loaded (unparsable, a `use` of a directory without `go.mod`, or one module path twice), and a `workspace` diagnostic says so. If `GOWORK` is already set, including to `off`, Golem leaves it alone. Modules outside `--dir` are not analysed.
+
+Discovery skips `vendor`, `node_modules` and dot directories, and like the go command it ignores `testdata` directories and directories whose names start with `_`, unless `--dir` itself is one or `go.work` names a module there. Symlinked directories are not followed.
+
+The merged report keeps both versions when two modules select different versions of a dependency. A call graph or data-flow function id is the SSA name of the function; where that name stands for different versions in different modules, the later ones carry the version (or the directory of a local module) in brackets.
+
+Explicit `--patterns` load `--dir` once when it has a `go.mod` or `go.work`, and run in each module below it otherwise. `--no-recurse` always loads `--dir` once.
+
+### Exit codes
+
+`analyze` exits 0 on success, 2 on a usage error and 3 on a runtime error. When the load failed and no package of any requested module loaded, it writes the report with its diagnostics, prints the first cause to standard error and exits 3. A module without Go files, a module whose files are all excluded by build tags or platform, and a package that loads with type errors (for example because a dependency is not available offline) are not failures. In a run over several modules, one module loading is enough to exit 0, and the failures of the others stay in the diagnostics.
 
 ## What Golem Reads
 
