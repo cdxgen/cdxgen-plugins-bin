@@ -1,0 +1,32 @@
+thirdparty/rusi/README.md
+  s_77a8f913fe67d2::t_06b0be28cb8422 149
+  s_77a8f913fe67d2::t_455a275ed15c0b 137,147
+  s_77a8f913fe67d2::t_4de32579d9c5e3 141
+thirdparty/rusi/crates/rusi-cli/src/main.rs
+  s_77a8f913fe67d2::t_53afcc0b0a6172 554-555,557-566,622-647,1001-1016
+thirdparty/rusi/crates/rusi-rustc-wrapper/build.rs
+  s_77a8f913fe67d2::t_ef1bb58265c5b5 89-94,111-112
+  s_77a8f913fe67d2::t_69b463edf208cc 104-110
+  s_77a8f913fe67d2::t_d413e24fb46a97 87-88
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_77a8f913fe67d2::t_4de32579d9c5e3 214,221
+  s_77a8f913fe67d2::t_ef1bb58265c5b5 2870-2875
+  s_77a8f913fe67d2::t_47fecfce9d7b74 208-213,215-220,222-224
+  s_77a8f913fe67d2::t_69b463edf208cc 3175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2d410c50a324950d9eb35dceb368ff6a83625a30",
+  "prompts": {},
+  "sessions": {
+    "s_77a8f913fe67d2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e04668c2-602b-457d-afcc-76e03dbc6b58",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
