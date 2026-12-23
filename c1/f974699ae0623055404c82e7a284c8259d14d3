@@ -1,0 +1,24 @@
+scripts/egress-test.js
+  s_0006fa0aacffc5::t_df7b1b1505d3dc 305-307,309,317
+  s_0006fa0aacffc5::t_225a4b22cf3efc 393,395-401,416
+.github/workflows/egress-test.yml
+  s_0006fa0aacffc5::t_225a4b22cf3efc 61,64-66
+thirdparty/rusi/crates/rusi-cli/tests/offline.rs
+  s_0006fa0aacffc5::t_4178d08e049be7 395-401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1f974699ae0623055404c82e7a284c8259d14d3",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
