@@ -53,6 +53,10 @@ The backend needs `rustc` 1.98 or newer with the `rustc-dev` and `rust-src` comp
 
 The first backend run compiles the embedded wrapper on your machine with the resolved toolchain, which is also why `rusi-rustc-wrapper` and `rusi-schema` pin `rust-version = "1.98"` in their manifests instead of inheriting the workspace's 1.99: the embedded build must keep working on the oldest toolchain the window supports.
 
+## Offline runs
+
+`rusi analyze --offline` runs cargo with `--offline` and keeps rustup from installing anything, so a crate or toolchain that is not already present fails the run by name instead of being downloaded. `CARGO_NET_OFFLINE` and `net.offline` have the same effect, and the report records the choice in `runtime.network_mode`. What offline mode does not cover, such as build scripts run by the compiler backend, is listed in the [rusi README](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/rusi/README.md#network-access).
+
 ## Data flow and custom patterns
 
 Flows track environment, CLI, file, and HTTP sources into process execution, filesystem write, read, open, delete and permission, network, SQL, and HTML-response sinks. What the stable backend follows:

@@ -48,6 +48,7 @@ func fullyPopulatedReport() *model.Report {
 			LanguageVersion: "languageVersion <&>",
 			Goroot:          "goroot <&>",
 			WorkingDir:      "workingDir <&>",
+			NetworkMode:     "networkMode <&>",
 			Patterns:        []string{"e<&>"},
 			BuildTags:       []string{"e<&>"},
 			Tests:           true,

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cdxrs fetch envelopes",
+  "description": "The request read on stdin and the response written on stdout by cdxrs fetch.",
+  "oneOf": [{ "$ref": "#/$defs/request" }, { "$ref": "#/$defs/response" }],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["requests"],
+      "properties": {
+        "requests": { "type": "array", "items": { "$ref": "#/$defs/batchRequest" } },
+        "policy": { "oneOf": [{ "$ref": "#/$defs/policy" }, { "type": "null" }] }
+      }
+    },
+    "batchRequest": {
+      "type": "object",
+      "required": ["id", "url"],
+      "properties": {
+        "id": { "type": "string" },
+        "url": { "type": "string" },
+        "accept": { "type": ["string", "null"] },
+        "authRealm": { "type": ["string", "null"] },
+        "githubToken": { "type": ["string", "null"] }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["internalTokens"],
+      "properties": {
+        "trustedHosts": { "type": "array", "items": { "$ref": "#/$defs/host" } },
+        "internalTokens": { "type": "array", "items": { "$ref": "#/$defs/token" } }
+      }
+    },
+    "token": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "anchored"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "anchored": { "type": "boolean" },
+        "hosts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/host" } }
+      }
+    },
+    "host": {
+      "description": "A host name or IP address, optionally followed by a port.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/@?# ]+$"
+    },
+    "response": {
+      "type": "object",
+      "required": ["schemaVersion", "results", "stats"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "results": { "type": "array", "items": { "$ref": "#/$defs/result" } },
+        "stats": { "type": "object" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["id", "ok", "fromCache", "revalidated"],
+      "properties": {
+        "id": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "status": { "oneOf": [{ "type": "integer" }, { "const": "refused-internal" }] },
+        "body": true,
+        "error": { "type": "string" },
+        "refused": { "type": "boolean" },
+        "fromCache": { "type": "boolean" },
+        "revalidated": { "type": "boolean" },
+        "quotaExhausted": { "type": "boolean" },
+        "retryAfterSecs": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

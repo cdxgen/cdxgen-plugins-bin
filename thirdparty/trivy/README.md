@@ -64,6 +64,8 @@ The wrapper forces offline, no-update, no-progress operation. This means:
 - No progress bars are displayed
 - The binary is suitable for air-gapped environments
 
+The [helper egress test](../../.github/workflows/egress-test.yml) runs `rootfs` under safer-exec with the network disabled and fails on any attempt to use it.
+
 ### Language Package Limitation
 
 Language package collection is limited to Go modules and Go binaries. This is because cdxgen handles other language ecosystems through its own analyzers (golem for Go, rusi for Rust, etc.). The package manager scan (OS-level packages) is retained as it provides critical SBOM data.

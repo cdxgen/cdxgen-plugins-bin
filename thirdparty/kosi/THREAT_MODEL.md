@@ -100,7 +100,9 @@ Same discipline as rusi's, applied to a Kotlin front end.
 - Run at image startup any code path that needs AWT (the
   `Toolkit` static initializer loads `libawt`, whose linux `JNI_OnLoad`
   requires classes an image does not ship — see docs/BUILD.md).
-- Send any data anywhere (no telemetry, no network in default tiers).
+- Send any data anywhere (no telemetry, no network in default tiers). The
+  [helper egress test](../../.github/workflows/egress-test.yml) runs the default tier on a fixture
+  under safer-exec with the network disabled.
 - Copy source file contents into reports.
 - Report findings without positions, or slices without connected witness
   paths (`kosi bench` asserts `sourceId ∈ nodeIds`, `sinkId ∈ nodeIds`,

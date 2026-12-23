@@ -78,6 +78,10 @@ Options:
 
 `FETCH_LICENSE` set to `true` enables license fetching during generation, generating trace events for testing the activity indicator.
 
+## Network access
+
+cdxui reads local files and makes no network request; with `--generate`, what cdxgen does is up to its own settings. The [helper egress test](../../.github/workflows/egress-test.yml) loads a BOM under safer-exec with the network disabled. The sandbox has no pseudo terminal, so the interactive screens are not covered.
+
 ## Keyboard shortcuts
 
 | Key                              | Action                                                             |

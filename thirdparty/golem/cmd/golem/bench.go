@@ -30,6 +30,7 @@ func runBench(args []string, stdout io.Writer, stderr io.Writer) error {
 	sarifDir := flags.String("sarif", "", "write per-fixture SARIF findings to this directory")
 	compareTo := flags.String("compare", "", "results file from the incumbent engine; prints a promotion verdict for this run")
 	failUnlessPromotable := flags.Bool("fail-unless-promotable", false, "with --compare, exit non-zero unless the candidate meets every promotion criterion; use --tier full to include real-repository flow-count and wall-clock evidence")
+	offline := flags.Bool("offline", false, offlineUsage)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -45,6 +46,7 @@ func runBench(args []string, stdout io.Writer, stderr io.Writer) error {
 		Only:         splitCSV(*only),
 		TaintEngine:  *taintEngine,
 		Log:          stderr,
+		Offline:      *offline,
 	}
 	if *sarifDir != "" {
 		if err := os.MkdirAll(*sarifDir, 0o755); err != nil {

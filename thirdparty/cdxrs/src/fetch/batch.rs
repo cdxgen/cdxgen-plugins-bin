@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::body::Body;
 use super::cache::{CacheEntry, CacheKey, HttpCache, Lookup, unix_now};
-use super::client::{FetchClient, FetchFailure, Validators};
+use super::client::{FetchClient, FetchFailure, REFUSED_INTERNAL, Validators};
 
 /// Wire format version for the request/response envelope. The JS bridge
 /// asserts on this, so a change here is a change there.
@@ -79,6 +79,20 @@ const TOKEN_REALM: &str = "github-token";
 #[derive(Debug, Clone, Deserialize)]
 pub struct BatchInput {
     pub requests: Vec<BatchRequest>,
+    /// Trusted hosts and internal name tokens. The caller compiles it with
+    /// [`super::policy::InternalPolicy::from_value`] and gives the result to
+    /// the client, which enforces it; [`run_batch`] does not read this field.
+    #[serde(default)]
+    pub policy: Option<serde_json::Value>,
+}
+
+/// The `status` of a result: the HTTP code, or the word for a request the
+/// policy ruled out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ResultStatus {
+    Http(u16),
+    Refused(&'static str),
 }
 
 /// One result, correlated by `id`.
@@ -90,7 +104,7 @@ pub struct BatchResult {
     pub id: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
+    pub status: Option<ResultStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Body>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +151,9 @@ pub struct BatchStats {
     /// much of the batch it was.
     #[serde(rename = "budgetExhausted", skip_serializing_if = "is_zero")]
     pub budget_exhausted: usize,
+    /// Requests the policy ruled out. They count as failures too.
+    #[serde(rename = "refusedInternal", skip_serializing_if = "is_zero")]
+    pub refused_internal: usize,
     #[serde(rename = "elapsedMs")]
     pub elapsed_ms: u64,
     #[serde(rename = "peakConcurrency")]
@@ -155,6 +172,9 @@ pub struct HostStats {
     pub cache_hits: usize,
     #[serde(rename = "rateLimited")]
     pub rate_limited: u32,
+    /// Fetches the policy kept from reaching this host, redirects included.
+    #[serde(rename = "refusedInternal", skip_serializing_if = "is_zero")]
+    pub refused_internal: usize,
 }
 
 /// The complete response envelope.
@@ -240,9 +260,8 @@ pub async fn run_batch(
     let mut results: Vec<BatchResult> = Vec::with_capacity(input.requests.len());
     for (hash, task) in order.iter().zip(tasks) {
         let (key, _, ids) = by_key.get(hash).expect("hash was just inserted");
-        let host = super::client::extract_host(&key.url).unwrap_or_else(|| "?".to_string());
-        let host_stats = stats.hosts.entry(host).or_default();
-        host_stats.requests += 1;
+        let origin = super::client::extract_host(&key.url).unwrap_or_else(|| "?".to_string());
+        stats.hosts.entry(origin.clone()).or_default().requests += 1;
 
         // A panicking task must not take the batch down with it: the remaining
         // results are still worth returning.
@@ -254,14 +273,32 @@ pub async fn run_batch(
         let mut quota = None;
         let mut budget_exhausted = false;
         let mut refused = false;
+        let mut refused_host = None;
         let (ok, status, body, error, from_cache, revalidated) = match outcome {
-            Outcome::Fetched { status, body } => {
-                (true, Some(status), Some(body), None, false, false)
-            }
-            Outcome::Cached { status, body } => (true, Some(status), Some(body), None, true, false),
-            Outcome::Revalidated { status, body } => {
-                (true, Some(status), Some(body), None, true, true)
-            }
+            Outcome::Fetched { status, body } => (
+                true,
+                Some(ResultStatus::Http(status)),
+                Some(body),
+                None,
+                false,
+                false,
+            ),
+            Outcome::Cached { status, body } => (
+                true,
+                Some(ResultStatus::Http(status)),
+                Some(body),
+                None,
+                true,
+                false,
+            ),
+            Outcome::Revalidated { status, body } => (
+                true,
+                Some(ResultStatus::Http(status)),
+                Some(body),
+                None,
+                true,
+                true,
+            ),
             Outcome::OfflineMiss => (
                 false,
                 None,
@@ -272,7 +309,7 @@ pub async fn run_batch(
             ),
             Outcome::Status(code) => (
                 false,
-                Some(code),
+                Some(ResultStatus::Http(code)),
                 None,
                 Some(format!("http status {code}")),
                 false,
@@ -283,10 +320,10 @@ pub async fn run_batch(
                 retry_after_secs,
             } => {
                 quota = Some(retry_after_secs);
-                host_stats.rate_limited += 1;
+                stats.hosts.entry(origin.clone()).or_default().rate_limited += 1;
                 (
                     false,
-                    Some(status),
+                    Some(ResultStatus::Http(status)),
                     None,
                     Some(format!("http status {status} (request quota used up)")),
                     false,
@@ -305,6 +342,17 @@ pub async fn run_batch(
                     false,
                 )
             }
+            Outcome::RefusedInternal(host) => {
+                refused_host = Some(host);
+                (
+                    false,
+                    Some(ResultStatus::Refused(REFUSED_INTERNAL)),
+                    None,
+                    Some(REFUSED_INTERNAL.to_string()),
+                    false,
+                    false,
+                )
+            }
             Outcome::Refused(msg) => {
                 refused = true;
                 (false, None, None, Some(msg), false, false)
@@ -312,6 +360,13 @@ pub async fn run_batch(
             Outcome::Failed(msg) => (false, None, None, Some(msg), false, false),
         };
 
+        if let Some(host) = refused_host {
+            stats.refused_internal += ids.len();
+            // Counted against the host that was not contacted, which after a
+            // redirect is not the one the request named.
+            stats.hosts.entry(host).or_default().refused_internal += 1;
+        }
+        let host_stats = stats.hosts.entry(origin).or_default();
         if ok {
             stats.ok += ids.len();
         } else {
@@ -384,6 +439,8 @@ enum Outcome {
     /// The batch's decoded-byte budget was spent before this request's
     /// body could be held.
     BudgetExhausted,
+    /// The policy rules out the URL or a redirect from it; holds the host.
+    RefusedInternal(String),
     /// The body was refused by its own size or expansion ratio.
     Refused(String),
     Failed(String),
@@ -411,6 +468,11 @@ async fn fetch_one(
     token: Option<&RequestToken>,
     offline: bool,
 ) -> Outcome {
+    // First of all, so a ruled-out URL is never read from the cache, even
+    // offline, and never revalidated.
+    if let Some(host) = client.refused_host(&key.url) {
+        return Outcome::RefusedInternal(host);
+    }
     let lookup = cache.get(key);
 
     if offline {
@@ -503,6 +565,8 @@ async fn fetch_one(
             status,
             retry_after_secs,
         },
+        // A redirect the policy ruled out: nothing is served or written.
+        Err(FetchFailure::RefusedInternal { host }) => Outcome::RefusedInternal(host),
         // A spent budget cannot afford the stale copy either.
         Err(FetchFailure::BudgetExhausted) => Outcome::BudgetExhausted,
         Err(failure) => {

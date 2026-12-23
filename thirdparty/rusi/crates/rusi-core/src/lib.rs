@@ -50,6 +50,7 @@ mod metadata_cache;
 mod modeling;
 mod module_tree;
 pub mod multi;
+pub mod network;
 mod package_cache;
 mod package_key;
 pub mod package_store;
@@ -359,8 +360,12 @@ fn analyze_on_this_thread(
     // re-walking the resolve graph against the cfg set. A cargo too old to
     // read the flag falls back to the unfiltered graph, which is the
     // --all-platforms behaviour, with a note in the debug log.
+    let offline = network::is_offline(&analysis_root);
+    if offline {
+        network::require_toolchain(&analysis_root, None)?;
+    }
     let platform_filter = (!options.all_platforms && options.include_dependencies)
-        .then(host_triple)
+        .then(|| host_triple(offline))
         .flatten();
     // What the report says it planned: `host` only when cargo really
     // filtered the graph, so a run whose filter could not be applied (no
@@ -416,7 +421,7 @@ fn analyze_on_this_thread(
         )?;
     }
     debug_log(options.debug, format_args!("pass=runtime-info"));
-    let runtime_versions = collect_runtime_versions(compiler_payload.as_ref());
+    let runtime_versions = collect_runtime_versions(compiler_payload.as_ref(), offline);
     let mut diagnostics = Vec::new();
     // The unsafe API inventory the stable backend's call matching runs
     // against. A config file that does not parse is a usage error, and the
@@ -524,6 +529,7 @@ fn analyze_on_this_thread(
             rustc_version: runtime_versions.rustc_version,
             cargo_version: runtime_versions.cargo_version,
             host: runtime_versions.host,
+            network_mode: network::network_mode(offline).to_string(),
             working_directory: analysis_root.display().to_string(),
         },
         options: AnalysisOptions {

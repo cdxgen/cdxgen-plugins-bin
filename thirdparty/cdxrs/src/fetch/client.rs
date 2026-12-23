@@ -27,10 +27,12 @@ use std::time::{Duration, Instant};
 use reqwest::header::{
     ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, HeaderMap, HeaderValue, IF_NONE_MATCH,
 };
-use reqwest::{Client, NoProxy, Response, StatusCode};
+use reqwest::redirect::Policy;
+use reqwest::{Certificate, Client, NoProxy, Response, StatusCode};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::body::Body;
+use super::policy::InternalPolicy;
 use super::rate::{Credentials, RateLimiter};
 
 /// Default global concurrency cap.
@@ -118,6 +120,11 @@ pub struct FetchClientConfig {
     /// ceiling). See [`DEFAULT_MAX_TOTAL_BYTES`].
     pub max_total_bytes: u64,
     pub user_agent: String,
+    /// Extra trust anchors, added to the platform's own roots.
+    pub extra_roots: Vec<Certificate>,
+    /// URLs this policy rules out are never requested, on the first hop or
+    /// on a redirect.
+    pub policy: Option<Arc<InternalPolicy>>,
 }
 
 impl Default for FetchClientConfig {
@@ -132,6 +139,8 @@ impl Default for FetchClientConfig {
             max_body_bytes: MAX_BODY_BYTES,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
             user_agent: format!("cdxgen-cdxrs/{}", crate::CDXRS_VERSION),
+            extra_roots: Vec::new(),
+            policy: None,
         }
     }
 }
@@ -162,6 +171,45 @@ pub enum FetchFailure {
         status: u16,
         retry_after_secs: Option<u64>,
     },
+    /// The batch's policy rules out the URL, or one it redirected to. `host`
+    /// is the host that was not contacted.
+    RefusedInternal { host: String },
+}
+
+/// The status and error text of a request the policy rules out.
+pub const REFUSED_INTERNAL: &str = "refused-internal";
+
+/// Raised by the redirect policy to stop before a ruled-out hop.
+#[derive(Debug)]
+struct RefusedRedirect(String);
+
+impl std::fmt::Display for RefusedRedirect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(REFUSED_INTERNAL)
+    }
+}
+
+impl std::error::Error for RefusedRedirect {}
+
+/// The host of a refused redirect, if that is why `e` happened.
+fn refused_redirect(e: &reqwest::Error) -> Option<String> {
+    std::iter::successors(std::error::Error::source(e), |e| e.source())
+        .find_map(|e| e.downcast_ref::<RefusedRedirect>())
+        .map(|refused| refused.0.clone())
+}
+
+/// reqwest follows redirects itself, so the policy has to be applied from
+/// inside its redirect handling, before each hop is sent.
+fn checked_redirects(policy: Arc<InternalPolicy>) -> Policy {
+    Policy::custom(move |attempt| {
+        if let Some(host) = policy.refused_url(attempt.url()) {
+            attempt.error(RefusedRedirect(host))
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 impl FetchFailure {
@@ -197,6 +245,7 @@ impl std::fmt::Display for FetchFailure {
             Self::QuotaExhausted { status, .. } => {
                 write!(f, "http status {status} (request quota used up)")
             }
+            Self::RefusedInternal { .. } => f.write_str(REFUSED_INTERNAL),
         }
     }
 }
@@ -308,7 +357,7 @@ impl FetchClient {
             .connect_timeout(config.connect_timeout)
             .read_timeout(config.read_timeout)
             .timeout(config.total_timeout)
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .redirect(Policy::limited(MAX_REDIRECTS))
             // No automatic gzip: [`read_body_capped`] decodes it itself so
             // that the decoded size can be held against the bytes actually
             // received (see [`MAX_DECODE_RATIO`]). reqwest's transparent
@@ -339,6 +388,18 @@ impl FetchClient {
             builder = builder.proxy(proxy.no_proxy(no_proxy));
         }
 
+        if let Some(policy) = &config.policy {
+            // No Referer either: it would hand the URL of the previous hop,
+            // which may name an internal package on a trusted host, to
+            // wherever the redirect leads.
+            builder = builder
+                .redirect(checked_redirects(Arc::clone(policy)))
+                .referer(false);
+        }
+        if !config.extra_roots.is_empty() {
+            builder = builder.tls_certs_merge(config.extra_roots.clone());
+        }
+
         let client = builder.build()?;
 
         // A cap of zero would deadlock every request rather than disabling the
@@ -359,6 +420,24 @@ impl FetchClient {
         })
     }
 
+    /// The host to report when the policy rules `url` out, or `None` when it
+    /// may be requested.
+    pub fn refused_host(&self, url: &str) -> Option<String> {
+        self.config.policy.as_ref()?.refused_host(url)
+    }
+
+    /// How a log line names `url`. Under a policy a path can hold an internal
+    /// name, even on a trusted host, so only the origin is shown.
+    fn log_label(&self, url: &str) -> String {
+        if self.config.policy.is_none() {
+            return redact_url(url);
+        }
+        url::Url::parse(url).map_or_else(
+            |_| "<unparseable url>".to_string(),
+            |parsed| parsed.origin().ascii_serialization(),
+        )
+    }
+
     /// Execute a conditional GET with full retry, rate-limit, and concurrency
     /// handling.
     ///
@@ -371,6 +450,10 @@ impl FetchClient {
         auth_token: Option<&str>,
         validators: &Validators,
     ) -> Result<FetchSuccess, FetchFailure> {
+        // Before any permit or rate-limit slot is taken.
+        if let Some(host) = self.refused_host(url) {
+            return Err(FetchFailure::RefusedInternal { host });
+        }
         let host = extract_host(url).ok_or(FetchFailure::BadUrl)?;
 
         // Concurrency permits are acquired for the whole retry sequence,
@@ -452,9 +535,13 @@ impl FetchClient {
                     let last_modified = header_string(&resp, reqwest::header::LAST_MODIFIED);
                     let content_type =
                         header_string(&resp, reqwest::header::CONTENT_TYPE).unwrap_or_default();
-                    let bytes =
-                        read_body_capped(resp, url, self.config.max_body_bytes, &self.budget)
-                            .await?;
+                    let bytes = read_body_capped(
+                        resp,
+                        &self.log_label(url),
+                        self.config.max_body_bytes,
+                        &self.budget,
+                    )
+                    .await?;
 
                     let held = bytes.len();
                     let body =
@@ -481,6 +568,9 @@ impl FetchClient {
                     });
                 }
                 Err(e) => {
+                    if let Some(host) = refused_redirect(&e) {
+                        return Err(FetchFailure::RefusedInternal { host });
+                    }
                     // Note the parentheses. Without them this reads as
                     // `(attempt <= MAX_RETRIES && is_connect) || is_timeout`,
                     // which retried a timing-out host forever.
@@ -599,7 +689,7 @@ impl Drop for InFlightGuard {
 /// connection.
 async fn read_body_capped(
     mut resp: Response,
-    url: &str,
+    label: &str,
     max_body_bytes: usize,
     budget: &DecodedBudget,
 ) -> Result<Vec<u8>, FetchFailure> {
@@ -622,7 +712,7 @@ async fn read_body_capped(
     {
         crate::log::warn(&format!(
             "declared body length {len} exceeds {max_body_bytes} bytes for {}, skipping",
-            redact_url(url)
+            label
         ));
         return Err(FetchFailure::BodyTooLarge);
     }
@@ -633,7 +723,7 @@ async fn read_body_capped(
                 if wire.len() + chunk.len() > max_body_bytes {
                     crate::log::warn(&format!(
                         "body for {} exceeds {max_body_bytes} bytes on the wire, skipping",
-                        redact_url(url)
+                        label
                     ));
                     return Err(FetchFailure::BodyTooLarge);
                 }
@@ -650,7 +740,7 @@ async fn read_body_capped(
             crate::log::warn(&format!(
                 "batch decoded-body budget exhausted at {} for {}",
                 wire.len(),
-                redact_url(url)
+                label
             ));
             return Err(FetchFailure::BudgetExhausted);
         }
@@ -673,7 +763,7 @@ async fn read_body_capped(
                 if out.len() + n > max_body_bytes {
                     crate::log::warn(&format!(
                         "body for {} exceeds {max_body_bytes} bytes decoded, skipping",
-                        redact_url(url)
+                        label
                     ));
                     return refuse(&out, FetchFailure::BodyTooLarge);
                 }
@@ -682,7 +772,7 @@ async fn read_body_capped(
                 {
                     crate::log::warn(&format!(
                         "body for {} decodes to over {}x its {} wire bytes, skipping",
-                        redact_url(url),
+                        label,
                         MAX_DECODE_RATIO,
                         wire.len()
                     ));
@@ -692,7 +782,7 @@ async fn read_body_capped(
                     crate::log::warn(&format!(
                         "batch decoded-body budget exhausted at {} decoded bytes for {}",
                         out.len() + n,
-                        redact_url(url)
+                        label
                     ));
                     return Err(FetchFailure::BudgetExhausted);
                 }

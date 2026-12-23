@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use proc_macro2::Span;
 use quote::ToTokens;
 use rusi_core::cache_dir::{create_owner_only_dir, rusi_cache_base};
+use rusi_core::network;
 use rusi_core::{AnalyzeOptionsInput, CompilerBackendPayload};
 use rusi_schema::{
     CallGraph, CompilerEvidence, CryptoComponent, CryptoEvidence, CryptoFinding, CryptoLibrary,
@@ -252,6 +253,12 @@ fn run_driver_on_this_thread(options: &DriverOptions) -> Result<DriverProtocolEn
         options.debug,
         format_args!("pass=compiler-driver root={}", analysis_root.display()),
     );
+    if network::is_offline(&analysis_root) {
+        network::require_toolchain(&analysis_root, None)?;
+        if options.rustc_toolchain != "auto" {
+            network::require_toolchain(&analysis_root, Some(&options.rustc_toolchain))?;
+        }
+    }
     let metadata = load_metadata(&analysis_root)?;
     debug_log(
         options.debug,
@@ -409,8 +416,7 @@ fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
 fn load_metadata(dir: &Path) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
-    command
-        .exec()
+    network::exec_metadata(command, network::is_offline(dir), None)
         .context("cargo metadata failed for compiler backend")
 }
 
@@ -511,7 +517,8 @@ fn evaluate_backend_support(
 }
 
 fn detect_capabilities(options: &DriverOptions, analysis_root: &Path) -> DriverCapabilities {
-    let rustup_output = capture_command_output("rustup", &["toolchain", "list"]);
+    let offline = network::is_offline(analysis_root);
+    let rustup_output = capture_command_output("rustup", &["toolchain", "list"], offline);
     let rustup_available = !rustup_output.is_empty() && rustup_output != "unknown";
     let available_toolchains = if rustup_available {
         rustup_output
@@ -551,15 +558,23 @@ fn detect_capabilities(options: &DriverOptions, analysis_root: &Path) -> DriverC
                 "--toolchain",
                 &resolved_toolchain,
             ],
+            offline,
         )
     } else {
         String::new()
     };
-    let rustc_version = capture_toolchain_rustc_version(&resolved_toolchain, rustup_available);
+    let rustc_version =
+        capture_toolchain_rustc_version(&resolved_toolchain, rustup_available, offline);
     let support =
         evaluate_backend_support(toolchain_available, &installed_components, &rustc_version);
-    let cargo_version = capture_toolchain_cargo_version(&resolved_toolchain, rustup_available);
-    let host = detect_host(analysis_root, &resolved_toolchain, rustup_available);
+    let cargo_version =
+        capture_toolchain_cargo_version(&resolved_toolchain, rustup_available, offline);
+    let host = detect_host(
+        analysis_root,
+        &resolved_toolchain,
+        rustup_available,
+        offline,
+    );
 
     DriverCapabilities {
         rustup_available,
@@ -707,29 +722,42 @@ fn known_version(captured: &str) -> Option<String> {
     (!first.is_empty() && first != "unknown").then(|| first.to_string())
 }
 
-fn capture_toolchain_rustc_version(toolchain: &str, rustup_available: bool) -> String {
+fn capture_toolchain_rustc_version(
+    toolchain: &str,
+    rustup_available: bool,
+    offline: bool,
+) -> String {
     if rustup_available && !toolchain.is_empty() {
-        let value = capture_command_output("rustup", &["run", toolchain, "rustc", "-Vv"]);
+        let value = capture_command_output("rustup", &["run", toolchain, "rustc", "-Vv"], offline);
         if value != "unknown" && !value.is_empty() {
             return value;
         }
     }
-    capture_command_output("rustc", &["-Vv"])
+    capture_command_output("rustc", &["-Vv"], offline)
 }
 
-fn capture_toolchain_cargo_version(toolchain: &str, rustup_available: bool) -> String {
+fn capture_toolchain_cargo_version(
+    toolchain: &str,
+    rustup_available: bool,
+    offline: bool,
+) -> String {
     if rustup_available && !toolchain.is_empty() {
         let toolchain_arg = format!("+{toolchain}");
-        let value = capture_command_output("cargo", &[&toolchain_arg, "-V"]);
+        let value = capture_command_output("cargo", &[&toolchain_arg, "-V"], offline);
         if value != "unknown" && !value.is_empty() {
             return value;
         }
     }
-    capture_command_output("cargo", &["-V"])
+    capture_command_output("cargo", &["-V"], offline)
 }
 
-fn detect_host(_analysis_root: &Path, toolchain: &str, rustup_available: bool) -> String {
-    let version = capture_toolchain_rustc_version(toolchain, rustup_available);
+fn detect_host(
+    _analysis_root: &Path,
+    toolchain: &str,
+    rustup_available: bool,
+    offline: bool,
+) -> String {
+    let version = capture_toolchain_rustc_version(toolchain, rustup_available, offline);
     version
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
@@ -737,10 +765,13 @@ fn detect_host(_analysis_root: &Path, toolchain: &str, rustup_available: bool) -
         .unwrap_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS))
 }
 
-fn capture_command_output(binary: &str, args: &[&str]) -> String {
-    Command::new(binary)
-        .args(args)
-        .output()
+fn capture_command_output(binary: &str, args: &[&str], offline: bool) -> String {
+    let run = |program: &std::ffi::OsStr| {
+        let mut command = Command::new(program);
+        network::guard(&mut command, offline);
+        command.args(args).output()
+    };
+    run(binary.as_ref())
         .or_else(|error| {
             // Portable installs put rustup and cargo in the user's cargo
             // home without adding it to PATH, which non-interactive
@@ -759,9 +790,7 @@ fn capture_command_output(binary: &str, args: &[&str]) -> String {
                         .map(|home| std::path::PathBuf::from(home).join(".cargo"))
                 });
             match home {
-                Some(dir) => Command::new(dir.join("bin").join(binary))
-                    .args(args)
-                    .output(),
+                Some(dir) => run(dir.join("bin").join(binary).as_os_str()),
                 None => Err(error),
             }
         })
@@ -1061,6 +1090,7 @@ fn materialize_embedded_wrapper(root: &Path) -> Result<()> {
 fn ensure_embedded_wrapper_built(
     capabilities: &DriverCapabilities,
     debug: bool,
+    offline: bool,
 ) -> Result<PathBuf> {
     let workspace_root = rusi_workspace_root(debug)?;
     let manifest_path = workspace_root.join("Cargo.toml");
@@ -1081,6 +1111,10 @@ fn ensure_embedded_wrapper_built(
     command.args(["build", "--profile", WRAPPER_PROFILE, "--manifest-path"]);
     command.arg(&manifest_path);
     command.args(["-p", "rusi-rustc-wrapper"]);
+    if offline {
+        command.arg("--offline");
+    }
+    network::guard(&mut command, offline);
     if !capabilities.nightly_toolchain {
         // The wrapper declares `#![feature(rustc_private)]`, which a stable or
         // beta compiler rejects outright. `RUSTC_BOOTSTRAP=1` is how the Rust
@@ -1122,9 +1156,13 @@ fn ensure_embedded_wrapper_built(
             )
         })?;
         if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = offline
+                .then(|| network::missing_crate_message(&stderr))
+                .flatten()
+                .unwrap_or_else(|| stderr.into_owned());
             return Err(anyhow::anyhow!(
-                "failed to build embedded compiler wrapper: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "failed to build embedded compiler wrapper: {reason}"
             ));
         }
     }
@@ -1149,7 +1187,8 @@ fn collect_embedded_compiler_evidence(
     options: &DriverOptions,
     capabilities: &DriverCapabilities,
 ) -> Result<CompilerEvidence> {
-    let wrapper = ensure_embedded_wrapper_built(capabilities, options.debug)?;
+    let offline = network::is_offline(analysis_root);
+    let wrapper = ensure_embedded_wrapper_built(capabilities, options.debug, offline)?;
     let wrapper_hash = compiler_cache::file_hash(&wrapper)?;
     let emit_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded"])?;
     let build_target_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded-build"])?;
@@ -1293,6 +1332,10 @@ fn collect_embedded_compiler_evidence(
             clean.arg(format!("+{}", capabilities.resolved_toolchain));
         }
         clean.arg("clean");
+        if offline {
+            clean.arg("--offline");
+        }
+        network::guard(&mut clean, offline);
         for package in &packages {
             clean.args(["-p", package]);
         }
@@ -1376,6 +1419,11 @@ fn run_embedded_cargo_check(
     }
     command.arg("check");
     command.arg("--message-format=json");
+    let offline = network::is_offline(analysis_root);
+    if offline {
+        command.arg("--offline");
+    }
+    network::guard(&mut command, offline);
     command.args(cargo_check_target_args(options.include_tests));
     command.env("RUSTC_WRAPPER", wrapper);
     command.env("RUSI_EMIT_DIR", emit_dir);
@@ -1433,10 +1481,14 @@ fn run_embedded_cargo_check(
                 analysis_root.display()
             )
         } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = offline
+                .then(|| network::missing_crate_message(&stderr))
+                .flatten()
+                .unwrap_or_else(|| stderr.into_owned());
             anyhow::anyhow!(
-                "embedded compiler backend failed for {}: {}",
-                analysis_root.display(),
-                String::from_utf8_lossy(&output.stderr)
+                "embedded compiler backend failed for {}: {reason}",
+                analysis_root.display()
             )
         });
     }

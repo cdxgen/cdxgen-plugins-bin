@@ -217,7 +217,7 @@ func (f Fixture) Materialize(corpusRoot, cacheDir string) (string, error) {
 		return "", errFixtureUnavailable{"git is not on PATH"}
 	}
 	repoDir := filepath.Join(cacheDir, f.Name)
-	if current, err := os.ReadFile(filepath.Join(repoDir, ".golem-commit")); err == nil && strings.TrimSpace(string(current)) == f.Commit {
+	if f.isCached(cacheDir) {
 		return f.analyzeDir(repoDir), nil
 	}
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -245,6 +245,12 @@ func (f Fixture) Materialize(corpusRoot, cacheDir string) (string, error) {
 		return "", err
 	}
 	return f.analyzeDir(repoDir), nil
+}
+
+// isCached reports whether a remote fixture is in the cache at its pin.
+func (f Fixture) isCached(cacheDir string) bool {
+	current, err := os.ReadFile(filepath.Join(cacheDir, f.Name, ".golem-commit"))
+	return err == nil && strings.TrimSpace(string(current)) == f.Commit
 }
 
 func (f Fixture) analyzeDir(repoDir string) string {

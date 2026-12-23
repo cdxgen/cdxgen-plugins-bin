@@ -12,9 +12,11 @@
 //!   auth-realm identity.
 //! - `batch`  — request coalescing, fan-out and statistics.
 //! - `body`: a fetched document held as checked JSON text.
+//! - `policy`: refusal of URLs that name internal packages.
 
 pub mod batch;
 pub mod body;
 pub mod cache;
 pub mod client;
+pub mod policy;
 pub mod rate;

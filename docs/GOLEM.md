@@ -214,6 +214,10 @@ Findings land in the report's `memorySafetyFindings` section under eleven `GOLEM
 
 `json` is the full report. `graphml` and `gexf` export the call graph and require a call graph mode. Data-flow sidecars are written with `--dataflow-graph-out` in graphml or gexf.
 
+## Offline runs
+
+Package loading runs the `go` command, which downloads modules it does not have. `golem analyze --offline` runs it with the module proxy, the checksum database, direct fetches and toolchain downloads turned off, so a module that is neither cached nor vendored is reported by a `missing-module` diagnostic instead. The report records the choice in `runtime.networkMode`. The settings, and what offline mode does not cover, are listed in the [golem README](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/golem/README.md#network-access).
+
 ## What golem will not tell you
 
 It will not prove an exploit, verify a TLS configuration end to end, validate a protocol state machine, or analyze a module whose `go` directive exceeds its build toolchain. Those limits are stated in the README and in the report diagnostics where possible.

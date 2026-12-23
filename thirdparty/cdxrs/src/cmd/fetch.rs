@@ -1,7 +1,7 @@
 //! `cdxrs fetch` — batched, cached, concurrent registry GETs.
 //!
-//! Reads `{"requests":[{"id","url","accept"?,"authRealm"?,"githubToken"?}]}` on stdin and
-//! writes `{"schemaVersion","results":[...],"stats":{...}}` on stdout. Per-host
+//! Reads `{"requests":[{"id","url","accept"?,"authRealm"?,"githubToken"?}],"policy"?}` on
+//! stdin and writes `{"schemaVersion","results":[...],"stats":{...}}` on stdout. Per-host
 //! statistics go to stderr as NDJSON so `--debug` can surface them without
 //! disturbing the stdout contract.
 //!
@@ -10,14 +10,47 @@
 //! the URLs and derives every field from the returned documents, exactly as it
 //! does when the Rust path is unavailable. See `src/fetch/batch.rs` for why.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::CdxrsError;
 use crate::fetch::batch::{BatchInput, BatchOptions, run_batch};
 use crate::fetch::cache::{DEFAULT_CACHE_TTL_SECS, DEFAULT_MAX_CACHE_BYTES, HttpCache};
 use crate::fetch::client::{FetchClient, FetchClientConfig};
+use crate::fetch::policy::InternalPolicy;
 use crate::io as io_mod;
 use crate::log;
+use reqwest::Certificate;
+
+/// Names a PEM file of certificate authorities to trust as well as the
+/// platform's own roots.
+pub const EXTRA_CA_ENV: &str = "CDXRS_EXTRA_CA_FILE";
+
+/// Read every certificate in the file [`EXTRA_CA_ENV`] names.
+fn load_extra_roots(path: &Path) -> Result<Vec<Certificate>, CdxrsError> {
+    let fail =
+        |why: String| CdxrsError::Other(format!("{EXTRA_CA_ENV} ({}): {why}", path.display()));
+    let pem = std::fs::read(path).map_err(|e| fail(format!("cannot be read: {e}")))?;
+    let certs = Certificate::from_pem_bundle(&pem)
+        .map_err(|_| fail("is not a valid PEM certificate file".to_string()))?;
+    if certs.is_empty() {
+        return Err(fail("holds no PEM certificate".to_string()));
+    }
+    Ok(certs)
+}
+
+/// A serde type error quotes the offending value, which in a batch can be a
+/// URL or an internal name, so only its position is reported.
+fn parse_batch(data: &[u8]) -> Result<BatchInput, CdxrsError> {
+    serde_json::from_slice(data).map_err(|e| match e.classify() {
+        serde_json::error::Category::Data => CdxrsError::Other(format!(
+            "invalid batch envelope at line {} column {}",
+            e.line(),
+            e.column()
+        )),
+        _ => CdxrsError::Json(e),
+    })
+}
 
 /// Configuration for the fetch subcommand.
 pub struct FetchConfig {
@@ -53,7 +86,13 @@ pub async fn run(
 ) -> Result<(), CdxrsError> {
     let max_bytes = max_input_bytes.unwrap_or(crate::io::DEFAULT_MAX_INPUT_BYTES);
     let data = io_mod::read_input(input_path, max_bytes)?;
-    let input: BatchInput = serde_json::from_slice(&data)?;
+    let mut input = parse_batch(&data)?;
+    let policy = input
+        .policy
+        .take()
+        .map(|value| InternalPolicy::from_value(&value))
+        .transpose()
+        .map_err(CdxrsError::Other)?;
 
     if input.requests.is_empty() {
         // An empty batch is a valid, successful, no-op — the caller found
@@ -68,10 +107,20 @@ pub async fn run(
         return Ok(());
     }
 
-    let client = Arc::new(
-        FetchClient::new(config.client_config)
-            .map_err(|e| CdxrsError::Other(format!("failed to create HTTP client: {e}")))?,
-    );
+    let mut client_config = config.client_config;
+    client_config.policy = policy.map(Arc::new);
+    if let Some(path) = std::env::var_os(EXTRA_CA_ENV).filter(|p| !p.is_empty()) {
+        client_config.extra_roots = load_extra_roots(Path::new(&path))?;
+    }
+    let extra_roots = !client_config.extra_roots.is_empty();
+    let client = Arc::new(FetchClient::new(client_config).map_err(|e| {
+        let hint = if extra_roots {
+            format!(" (check the certificates in {EXTRA_CA_ENV})")
+        } else {
+            String::new()
+        };
+        CdxrsError::Other(format!("failed to create HTTP client: {e}{hint}"))
+    })?);
 
     // JS is the authority for the cache directory: when it passes --cache-dir,
     // that path wins. Rust's own resolution is the fallback for standalone CLI
@@ -112,16 +161,20 @@ pub async fn run(
 
     // Per-host report on stderr, one object per host.
     for (host, host_stats) in &output.stats.hosts {
+        let mut fields = serde_json::json!({
+            "host": host,
+            "requests": host_stats.requests,
+            "cacheHits": host_stats.cache_hits,
+            "failures": host_stats.failures,
+            "rateLimited": host_stats.rate_limited,
+        });
+        if host_stats.refused_internal > 0 {
+            fields["refusedInternal"] = host_stats.refused_internal.into();
+        }
         log::log(
             crate::log::Level::Info,
             &format!("fetch: {host}"),
-            Some(&serde_json::json!({
-                "host": host,
-                "requests": host_stats.requests,
-                "cacheHits": host_stats.cache_hits,
-                "failures": host_stats.failures,
-                "rateLimited": host_stats.rate_limited,
-            })),
+            Some(&fields),
         );
     }
     log::log(

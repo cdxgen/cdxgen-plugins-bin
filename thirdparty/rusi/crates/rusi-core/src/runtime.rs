@@ -3,17 +3,14 @@ use super::*;
 pub(crate) fn load_metadata(dir: &Path, filter_platform: Option<&str>) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
-    if let Some(triple) = filter_platform {
-        command.other_options(vec!["--filter-platform".to_string(), triple.to_string()]);
-    }
-    command.exec().context("cargo metadata failed")
+    network::exec_metadata(command, network::is_offline(dir), filter_platform)
 }
 
 /// The host target triple, as `rustc -vV` reports it, which
 /// `cargo metadata --filter-platform` reads. `None` when `rustc` cannot be
 /// asked, in which case the run plans every platform rather than guessing.
-pub(crate) fn host_triple() -> Option<String> {
-    capture_command_output("rustc", &["-vV"])
+pub(crate) fn host_triple(offline: bool) -> Option<String> {
+    capture_guarded_output("rustc", &["-vV"], offline)
         .lines()
         .find_map(|line| line.strip_prefix("host: ").map(str::to_string))
 }
@@ -49,13 +46,14 @@ pub(crate) fn build_framework_purls(metadata: &Metadata) -> BTreeMap<String, Str
 /// `PATH`.
 pub(crate) fn collect_runtime_versions(
     compiler_payload: Option<&CompilerBackendPayload>,
+    offline: bool,
 ) -> RuntimeVersions {
     let rustc_version = compiler_payload
         .and_then(|payload| payload.rustc_version.clone())
-        .unwrap_or_else(|| capture_command_output("rustc", &["--version"]));
+        .unwrap_or_else(|| capture_guarded_output("rustc", &["--version"], offline));
     let cargo_version = compiler_payload
         .and_then(|payload| payload.cargo_version.clone())
-        .unwrap_or_else(|| capture_command_output("cargo", &["--version"]));
+        .unwrap_or_else(|| capture_guarded_output("cargo", &["--version"], offline));
     let host = std::env::consts::ARCH.to_string() + "-" + std::env::consts::OS;
     RuntimeVersions {
         rustc_version,
@@ -65,7 +63,13 @@ pub(crate) fn collect_runtime_versions(
 }
 
 pub(crate) fn capture_command_output(binary: &str, args: &[&str]) -> String {
-    Command::new(binary)
+    capture_guarded_output(binary, args, network::is_offline(Path::new(".")))
+}
+
+fn capture_guarded_output(binary: &str, args: &[&str], offline: bool) -> String {
+    let mut command = Command::new(binary);
+    network::guard(&mut command, offline);
+    command
         .args(args)
         .output()
         .ok()

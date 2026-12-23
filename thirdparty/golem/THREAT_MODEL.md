@@ -14,11 +14,19 @@ Golem must not run `go:generate` commands. It records `//go:generate` directives
 
 Golem must not copy raw secret-bearing content into the report. This includes environment values, command output, embedded file contents, private keys, tokens, passwords, and literal string values that appear to contain cryptographic material. It may report names, categories, counts, symbols, file paths, source ranges, and material types.
 
-Golem should avoid network access initiated by its own logic. Package loading uses the local Go toolchain and module environment, so module downloads can still occur depending on the user's Go configuration. Run with a controlled module cache and proxy configuration when analyzing untrusted or sensitive projects.
+Golem must not access the network from its own logic. Package loading runs the local `go` command, which can download modules, checksums and toolchains; see "Network access" below.
+
+## Network access
+
+The module paths of an analysed project can be private names, and a module download sends them to whoever is asked. By default the `go` command runs with the analyst's `GOPROXY`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB` and `GOSUMDB`, so keeping private paths away from public services is the analyst's (or the calling tool's) configuration.
+
+With `--offline` each `go` command runs with `GOPROXY=off`, `GONOPROXY=none`, `GOVCS=*:off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, `GOPACKAGESDRIVER=off` and without `-mod=mod`. These are set in the child environment, so they win over the process environment and the `GOENV` file. A missing module is reported, not downloaded.
+
+Offline mode is a setting of the go command, not a sandbox. It does not restrain a `-toolexec` program or compiler wrapper the analyst configured, a `go` on `PATH` that is not the Go command, or telemetry upload that `go telemetry on` enabled. The evidence for the claims above is the network egress test in [.github/workflows/egress-test.yml](../../.github/workflows/egress-test.yml), which runs golem under safer-exec with the network disabled.
 
 ## Build-shape environment overrides
 
-Golem accepts build-shape overrides for the package load — the `--goexperiment` flag, `Options.Env` for API consumers, and `// golem:env` corpus annotations — and applies them to the environment the `go` command runs under. Keys are allowlisted to `GOEXPERIMENT`, `GOOS`, `GOARCH`, `GOAMD64` and `GOARM64`, and anything else is rejected with an error.
+Golem accepts overrides for the package load (the `--goexperiment` flag, `Options.Env` for API consumers, and `// golem:env` corpus annotations) and applies them to the environment the `go` command runs under. An annotation may set `GOEXPERIMENT`, `GOOS`, `GOARCH`, `GOAMD64` and `GOARM64`. `Options.Env` may also set `GOPROXY`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB` and `GOSUMDB`, which a file in the analysed tree may not, because it would choose where modules are fetched from. Anything else is rejected with an error, and `--offline` wins over all of them.
 
 The allowlist is a command-execution boundary, not a convenience. Keys that change how the toolchain invokes other programs must never be settable this way: `GOFLAGS` accepts `-toolexec`, which substitutes the compiler and linker with attacker-chosen commands, and `GOENV` would redirect the toolchain's whole configuration file. Because corpus annotations are untrusted input carried inside analyzed repositories, a key that can execute code in the analyst's environment is exactly as dangerous arriving through a `golem:env` line as through any other path. `CGO_ENABLED` and every other `CGO_*` key are rejected for the same reason and can never arrive through an annotation or an option.
 
@@ -50,6 +58,6 @@ The memory-safety inventory is intraprocedural and reads the analysed module's o
 
 ## Operator guidance
 
-Run Golem in a clean working tree or disposable environment when analyzing untrusted code. Pin the Go version and build tags when reproducibility matters. Consider disabling networked module downloads through Go environment settings if the repository is not trusted.
+Run Golem in a clean working tree or disposable environment when analyzing untrusted code. Pin the Go version and build tags when reproducibility matters. Use `--offline` if the repository is not trusted or its module paths must not leave the machine.
 
 Review diagnostics, package counts, build tags, test settings, and truncation reasons before consuming the output. Keep reports private unless metadata exposure is acceptable.

@@ -38,6 +38,9 @@ type RuntimeInfo struct {
 	GoExperiment string `json:"goExperiment,omitempty"`
 	TargetGOOS   string `json:"targetGoos,omitempty"`
 	TargetGOARCH string `json:"targetGoarch,omitempty"`
+	// NetworkMode is "offline" when the load ran with --offline and "default"
+	// when it used the go settings of the environment.
+	NetworkMode string `json:"networkMode,omitempty"`
 }
 type AnalysisOptions struct {
 	Directory                       string   `json:"directory"`
