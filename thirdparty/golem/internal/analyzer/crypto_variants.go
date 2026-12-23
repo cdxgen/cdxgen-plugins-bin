@@ -212,6 +212,9 @@ func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *as
 		}
 		curves, ok := a.curvesOf(receiver)
 		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
+	case "crypto/hpke.DHKEM":
+		curves, ok := a.curvesOf(cryptoArgument(instruction, 0))
+		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
 	case "crypto/ecdh.ECDH":
 		var receiver ssa.Value
 		if instruction != nil && len(instruction.Common().Args) > 0 {
@@ -331,7 +334,7 @@ func needsCryptoValues(pkgs []*packages.Package) bool {
 	for _, pkg := range pkgs {
 		for path := range pkg.Imports {
 			switch path {
-			case "crypto/rsa", "crypto/ecdsa", "crypto/ecdh", "crypto/mldsa", "crypto/x509":
+			case "crypto/rsa", "crypto/ecdsa", "crypto/ecdh", "crypto/hpke", "crypto/mldsa", "crypto/x509":
 				return true
 			}
 		}

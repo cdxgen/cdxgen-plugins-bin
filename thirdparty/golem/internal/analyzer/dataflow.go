@@ -738,6 +738,14 @@ func builtinDataFlowPatterns(packs []string) *model.DataFlowPatternSet {
 		for _, name := range []string{"crypto/aes.NewCipher", "crypto/des.NewCipher", "crypto/hmac.New", "crypto/x509.ParsePKCS1PrivateKey", "crypto/x509.ParsePKCS8PrivateKey", "crypto/x509.ParseCertificate", "crypto/tls.LoadX509KeyPair", "golang.org/x/crypto/pbkdf2.Key", "golang.org/x/crypto/bcrypt.GenerateFromPassword", "golang.org/x/crypto/scrypt.Key", "github.com/golang-jwt/jwt", "github.com/golang-jwt/jwt/v4", "github.com/golang-jwt/jwt/v5", "github.com/dgrijalva/jwt-go", "golang.org/x/oauth2"} {
 			addSink("function", name, "crypto", "secret", "crypto-key")
 		}
+		// The standard library's derivation functions are generic, and their
+		// names are prefixes of nothing else, so they are matched by their
+		// symbol and its instantiations.
+		for _, name := range []string{"crypto/pbkdf2.Key", "crypto/hkdf.Key", "crypto/hkdf.Extract", "crypto/hkdf.Expand", "crypto/hpke.NewRecipient", "crypto/hpke.Open"} {
+			p := dfPattern("sink", "function", "^"+regexp.QuoteMeta(name)+`(\[.*\])?$`, "crypto", "secret", "crypto-key")
+			p.Match = "regex"
+			set.Sinks = append(set.Sinks, p)
+		}
 		addSource("name", "(?i)(private.*key|secret|password|token|nonce|iv|salt)", "crypto-material", "secret", "crypto-key")
 		addSan("function", "crypto/rand.Read", "secure-random", "insecure-random")
 		// math/rand and math/rand/v2 draw from predictable sources. Both are

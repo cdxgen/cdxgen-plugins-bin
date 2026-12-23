@@ -929,5 +929,65 @@
   ],
   "severity": "medium",
   "confidence": "high"
+ },
+ {
+  "id": "x-crypto-pbkdf2-key.sink",
+  "kind": "sink",
+  "module": "golang.org/x/crypto",
+  "package": "golang.org/x/crypto/pbkdf2",
+  "function": "Key",
+  "category": "crypto",
+  "taintKinds": [
+   "secret",
+   "crypto-key"
+  ],
+  "arguments": [
+   {
+    "index": 0,
+    "role": "key"
+   }
+  ],
+  "severity": "high",
+  "confidence": "high"
+ },
+ {
+  "id": "x-crypto-bcrypt-generatefrompassword.sink",
+  "kind": "sink",
+  "module": "golang.org/x/crypto",
+  "package": "golang.org/x/crypto/bcrypt",
+  "function": "GenerateFromPassword",
+  "category": "crypto",
+  "taintKinds": [
+   "secret",
+   "crypto-key"
+  ],
+  "arguments": [
+   {
+    "index": 0,
+    "role": "key"
+   }
+  ],
+  "severity": "high",
+  "confidence": "high"
+ },
+ {
+  "id": "x-crypto-scrypt-key.sink",
+  "kind": "sink",
+  "module": "golang.org/x/crypto",
+  "package": "golang.org/x/crypto/scrypt",
+  "function": "Key",
+  "category": "crypto",
+  "taintKinds": [
+   "secret",
+   "crypto-key"
+  ],
+  "arguments": [
+   {
+    "index": 0,
+    "role": "key"
+   }
+  ],
+  "severity": "high",
+  "confidence": "high"
  }
 ]

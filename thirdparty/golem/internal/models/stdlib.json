@@ -4208,5 +4208,142 @@
     "package": "iter",
     "function": "Pull2",
     "category": "iteration"
+  },
+  {
+    "id": "go.crypto-pbkdf2-key.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/pbkdf2",
+    "function": "Key",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 1,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hkdf-key.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/hkdf",
+    "function": "Key",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 1,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hkdf-extract.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/hkdf",
+    "function": "Extract",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 1,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hkdf-expand.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/hkdf",
+    "function": "Expand",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 1,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hpke-newrecipient.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/hpke",
+    "function": "NewRecipient",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 1,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hpke-open.sink",
+    "kind": "sink",
+    "module": "std",
+    "package": "crypto/hpke",
+    "function": "Open",
+    "category": "crypto",
+    "taintKinds": [
+      "secret",
+      "crypto-key"
+    ],
+    "arguments": [
+      {
+        "index": 0,
+        "role": "key"
+      }
+    ],
+    "severity": "high",
+    "confidence": "high"
+  },
+  {
+    "id": "go.crypto-hpke-kem-newprivatekey.passthrough",
+    "kind": "passthrough",
+    "module": "std",
+    "package": "crypto/hpke",
+    "receiver": "KEM",
+    "function": "NewPrivateKey",
+    "category": "crypto",
+    "arguments": [
+      {
+        "index": 0,
+        "role": "key"
+      }
+    ],
+    "severity": "info",
+    "confidence": "high"
   }
 ]
