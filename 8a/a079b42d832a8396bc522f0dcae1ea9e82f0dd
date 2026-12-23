@@ -1,0 +1,33 @@
+thirdparty/golem/internal/analyzer/analyzer_test.go
+  s_0006fa0aacffc5::t_1f60f4aa40b748 694
+thirdparty/golem/internal/analyzer/endpoints.go
+  s_0006fa0aacffc5::t_caf2c1ab2369ee 85,88,92,112,122-123,128,134-135,216,228-280,282,343-344
+thirdparty/golem/internal/analyzer/endpoints_groups_test.go
+  s_0006fa0aacffc5::t_ec8b91c9d12fd5 1-33
+thirdparty/golem/testdata/framework-stubs/chi/chi.go
+  s_0006fa0aacffc5::t_ea746d13e9bb03 31-36
+thirdparty/golem/testdata/framework-stubs/echo/echo.go
+  s_0006fa0aacffc5::t_45b7f8ec02bee4 65-66
+thirdparty/golem/testdata/framework-stubs/fiber/fiber.go
+  s_0006fa0aacffc5::t_4908fd30c66313 43-52
+thirdparty/golem/testdata/routegroups/go.mod
+  s_0006fa0aacffc5::t_94af215bf80ffe 1-17
+thirdparty/golem/testdata/routegroups/main.go
+  s_0006fa0aacffc5::t_6eb6936b2b7f98 1-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8aa079b42d832a8396bc522f0dcae1ea9e82f0dd",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
