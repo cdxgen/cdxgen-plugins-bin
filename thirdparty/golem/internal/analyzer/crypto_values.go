@@ -269,7 +269,7 @@ func (r *valueResolver) follow(v ssa.Value, leaf valueLeaf, env valueEnv, depth 
 		}
 	case *ssa.UnOp:
 		if x.Op == token.MUL {
-			return r.load(x.X, leaf, env, depth, seen)
+			return r.load(x, leaf, env, depth, seen)
 		}
 	case *ssa.Field:
 		if key, ok := fieldKeyOf(x.X.Type(), x.Field); ok {
@@ -345,9 +345,9 @@ func (r *valueResolver) results(call *ssa.Call, index int, leaf valueLeaf, env v
 	return out, returns > 0
 }
 
-// load follows a read through an address.
-func (r *valueResolver) load(address ssa.Value, leaf valueLeaf, env valueEnv, depth int, seen map[ssa.Value]bool) ([]string, bool) {
-	switch x := address.(type) {
+// load follows a read through an address, made by the instruction at.
+func (r *valueResolver) load(at *ssa.UnOp, leaf valueLeaf, env valueEnv, depth int, seen map[ssa.Value]bool) ([]string, bool) {
+	switch x := at.X.(type) {
 	case *ssa.Global:
 		// Only a variable no other module can write and whose every store is
 		// in the package initializer has a proven value.
@@ -362,24 +362,17 @@ func (r *valueResolver) load(address ssa.Value, leaf valueLeaf, env valueEnv, de
 			values = append(values, store.Val)
 		}
 		return r.followAll(values, leaf, valueEnv{}, depth, seen)
-	case *ssa.Alloc:
-		values, ok := cellValues(x, map[ssa.Value]bool{})
-		if !ok {
-			return nil, false
+	case *ssa.Alloc, *ssa.FreeVar:
+		if cell, ok := rootCell(x); ok {
+			return r.readCell(cell, wholeCell, at, leaf, env, depth, seen)
 		}
-		return r.followAll(values, leaf, env, depth, seen)
-	case *ssa.FreeVar:
-		binding, ok := closureBinding(x)
-		if !ok {
-			return nil, false
-		}
-		return r.load(binding, leaf, valueEnv{}, depth+1, seen)
 	case *ssa.FieldAddr:
-		// A struct this function holds and hands to nobody is read from its
-		// own stores; any other one from every store of the field.
-		if alloc, ok := x.X.(*ssa.Alloc); ok {
-			if values, ok := localFieldValues(alloc, x.Field); ok {
-				return r.followAll(values, leaf, env, depth, seen)
+		// A struct this function or its closures hold and hand to nobody is
+		// read from its own stores; any other one from every store of the
+		// field.
+		if cell, ok := rootCell(x.X); ok {
+			if _, ok := collectCell(cell, x.Field, nil); ok {
+				return r.readCell(cell, x.Field, at, leaf, env, depth, seen)
 			}
 		}
 		if key, ok := fieldKeyOf(x.X.Type(), x.Field); ok {
@@ -387,6 +380,16 @@ func (r *valueResolver) load(address ssa.Value, leaf valueLeaf, env valueEnv, de
 		}
 	}
 	return nil, false
+}
+
+// readCell follows the values a read of a local variable, or of one field of
+// it, can see. A read that can see the zero value proves nothing.
+func (r *valueResolver) readCell(cell *ssa.Alloc, field int, at *ssa.UnOp, leaf valueLeaf, env valueEnv, depth int, seen map[ssa.Value]bool) ([]string, bool) {
+	values, zero, ok := reachingValues(cell, field, at, false, nil)
+	if !ok || zero {
+		return nil, false
+	}
+	return r.followAll(values, leaf, env, depth, seen)
 }
 
 // fieldValues answers for a struct field of any instance: an unexported
@@ -402,133 +405,6 @@ func (r *valueResolver) fieldValues(key fieldKey, leaf valueLeaf, depth int, see
 		return nil, false
 	}
 	return uniqueSorted(values), true
-}
-
-// cellValues returns what is stored into a variable that lives in memory,
-// because a closure captures it, when nothing else can write it.
-func cellValues(cell ssa.Value, seen map[ssa.Value]bool) ([]ssa.Value, bool) {
-	if seen[cell] {
-		return nil, true
-	}
-	seen[cell] = true
-	var values []ssa.Value
-	for _, ref := range referrers(cell) {
-		switch x := ref.(type) {
-		case *ssa.Store:
-			if x.Addr != cell {
-				return nil, false
-			}
-			values = append(values, x.Val)
-		case *ssa.UnOp, *ssa.DebugRef:
-		case *ssa.MakeClosure:
-			fn, ok := x.Fn.(*ssa.Function)
-			if !ok {
-				return nil, false
-			}
-			for i, binding := range x.Bindings {
-				if binding != cell {
-					continue
-				}
-				inner, ok := cellValues(fn.FreeVars[i], seen)
-				if !ok {
-					return nil, false
-				}
-				values = append(values, inner...)
-			}
-		default:
-			return nil, false
-		}
-	}
-	return values, true
-}
-
-// closureBinding returns the variable a captured name refers to, when the
-// closure is made in one place.
-func closureBinding(free *ssa.FreeVar) (ssa.Value, bool) {
-	fn := free.Parent()
-	parent := fn.Parent()
-	if parent == nil {
-		return nil, false
-	}
-	index := -1
-	for i, candidate := range fn.FreeVars {
-		if candidate == free {
-			index = i
-		}
-	}
-	var binding ssa.Value
-	for _, block := range parent.Blocks {
-		for _, instr := range block.Instrs {
-			closure, ok := instr.(*ssa.MakeClosure)
-			if !ok || closure.Fn != ssa.Value(fn) || index < 0 || index >= len(closure.Bindings) {
-				continue
-			}
-			if binding != nil && binding != closure.Bindings[index] {
-				return nil, false
-			}
-			binding = closure.Bindings[index]
-		}
-	}
-	return binding, binding != nil
-}
-
-// localFieldValues returns the stores to one field of a struct that only
-// this function sees: its address is not handed out. A literal assigned to
-// a variable is built in a cell of its own and copied, so the copy is
-// followed to that cell.
-func localFieldValues(alloc *ssa.Alloc, field int) ([]ssa.Value, bool) {
-	var values []ssa.Value
-	for _, ref := range referrers(alloc) {
-		switch x := ref.(type) {
-		case *ssa.FieldAddr:
-			for _, inner := range referrers(x) {
-				switch use := inner.(type) {
-				case *ssa.Store:
-					if use.Addr != ssa.Value(x) {
-						return nil, false
-					}
-					if x.Field == field {
-						values = append(values, use.Val)
-					}
-				case *ssa.UnOp, *ssa.DebugRef:
-				default:
-					return nil, false
-				}
-			}
-		case *ssa.Store:
-			source, ok := copiedCell(x, alloc)
-			if !ok {
-				return nil, false
-			}
-			if source != nil {
-				copied, ok := localFieldValues(source, field)
-				if !ok {
-					return nil, false
-				}
-				values = append(values, copied...)
-			}
-		case *ssa.UnOp, *ssa.DebugRef:
-		default:
-			return nil, false
-		}
-	}
-	return values, len(values) > 0
-}
-
-// copiedCell explains a store of a whole struct into cell: the zero value
-// (no source) or the value of another local cell.
-func copiedCell(store *ssa.Store, cell ssa.Value) (*ssa.Alloc, bool) {
-	if store.Addr != cell {
-		return nil, false
-	}
-	switch value := store.Val.(type) {
-	case *ssa.Const:
-		return nil, value.Value == nil
-	case *ssa.UnOp:
-		source, ok := value.X.(*ssa.Alloc)
-		return source, ok && value.Op == token.MUL && ssa.Value(source) != cell
-	}
-	return nil, false
 }
 
 // calleeSymbol names the function or interface method a call invokes, the
@@ -719,72 +595,20 @@ func templateLeaf(use ssa.CallInstruction) valueLeaf {
 		if !ok || named != "crypto/x509.Certificate" {
 			return nil, false, false
 		}
-		stores, ok := templateStores(alloc, use)
+		stores, zero, ok := templateValues(alloc, use)
 		if !ok {
 			return nil, false, true
 		}
-		if len(stores) == 0 {
-			return []string{"false"}, true, true
+		var values []string
+		if len(stores) > 0 {
+			values, ok = r.followAll(stores, constantLeaf, env, depth, seen)
 		}
-		values, ok := r.followAll(stores, constantLeaf, env, depth, seen)
+		// A field the template can reach the call without setting is false.
+		if zero {
+			values = append(values, "false")
+		}
 		return values, ok, true
 	}
-}
-
-// templateStores returns what is stored into the IsCA field of a template
-// that nothing but the certificate-creating calls can see.
-func templateStores(alloc *ssa.Alloc, use ssa.CallInstruction) ([]ssa.Value, bool) {
-	var stores []ssa.Value
-	for _, ref := range referrers(alloc) {
-		switch x := ref.(type) {
-		case *ssa.FieldAddr:
-			pointer, ok := x.X.Type().Underlying().(*types.Pointer)
-			if !ok {
-				return nil, false
-			}
-			strct, ok := pointer.Elem().Underlying().(*types.Struct)
-			if !ok {
-				return nil, false
-			}
-			if strct.Field(x.Field).Name() != "IsCA" {
-				continue
-			}
-			for _, inner := range referrers(x) {
-				switch value := inner.(type) {
-				case *ssa.Store:
-					if value.Addr != ssa.Value(x) {
-						return nil, false
-					}
-					stores = append(stores, value.Val)
-				case *ssa.UnOp, *ssa.DebugRef:
-				default:
-					return nil, false
-				}
-			}
-		case ssa.CallInstruction:
-			if x != use && !isCreateCertificate(x.Common()) {
-				return nil, false
-			}
-		case *ssa.MakeInterface:
-			return nil, false
-		case *ssa.Store:
-			source, ok := copiedCell(x, alloc)
-			if !ok {
-				return nil, false
-			}
-			if source != nil {
-				copied, ok := templateStores(source, use)
-				if !ok {
-					return nil, false
-				}
-				stores = append(stores, copied...)
-			}
-		case *ssa.UnOp, *ssa.DebugRef, *ssa.Return:
-		default:
-			return nil, false
-		}
-	}
-	return stores, true
 }
 
 func isCreateCertificate(common *ssa.CallCommon) bool {
