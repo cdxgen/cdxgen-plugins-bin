@@ -1,0 +1,47 @@
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_0006fa0aacffc5::t_46ea482008e313 501-504,543,546
+thirdparty/golem/internal/analyzer/endpoints.go
+  s_0006fa0aacffc5::t_7f245e56d3f2f7 317-327
+thirdparty/golem/internal/analyzer/function_versions.go
+  s_0006fa0aacffc5::t_0610fc0c994191 37-39,101-103,136-142
+thirdparty/golem/internal/analyzer/literals.go
+  s_0006fa0aacffc5::t_1cf3d223133f8c 1-279
+thirdparty/golem/internal/analyzer/literals_test.go
+  s_0006fa0aacffc5::t_9a3dc52966f2c0 1-124
+thirdparty/golem/internal/analyzer/multimodule.go
+  s_0006fa0aacffc5::t_7137ccf91b7d54 411-414
+thirdparty/golem/internal/analyzer/options.go
+  s_0006fa0aacffc5::t_bb6f31eb1c0fab 83-86
+thirdparty/golem/internal/analyzer/report.go
+  s_0006fa0aacffc5::t_1343088f2529fe 316-323,328
+thirdparty/golem/internal/model/model.go
+  s_0006fa0aacffc5::t_e1286c3a91a2a7 216-218,462-468
+thirdparty/golem/testdata/handlers-routers/go.mod
+  s_0006fa0aacffc5::t_7afb9fbe3e053f 1-19
+thirdparty/golem/testdata/handlers-routers/main.go
+  s_0006fa0aacffc5::t_0ae64dbf5dcf2c 1-59
+thirdparty/golem/testdata/handlers-routers/muxstub/go.mod
+  s_0006fa0aacffc5::t_33634527475e01 1-3
+thirdparty/golem/testdata/handlers-routers/muxstub/mux.go
+  s_0006fa0aacffc5::t_9602c221fd28b7 1-19
+thirdparty/golem/testdata/handlers/go.mod
+  s_0006fa0aacffc5::t_c456ca2a0457b0 1-3
+thirdparty/golem/testdata/handlers/main.go
+  s_0006fa0aacffc5::t_0fcecfe38b01fe 1-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "38942d59f380cd2cc5d93f453517cd55b3e247c0",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
