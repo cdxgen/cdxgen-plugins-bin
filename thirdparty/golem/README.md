@@ -38,7 +38,19 @@ go run ./cmd/golem analyze --dir . --tags prod,linux --tests --out golem-tests.j
 
 The default package pattern is `./...`. Use `--patterns` to narrow the load set and `--tags` or `--tests` to match the build shape you want to inspect.
 
-If `--dir` does not contain `go.mod` or `go.work`, Golem automatically discovers child directories containing `go.mod` and merges results across them. Use `--no-recurse` to disable this behavior.
+### Workspaces and multiple modules
+
+The `./...` pattern of the go command matches one module only. With that default pattern, Golem therefore analyses the module at `--dir` if there is one, every module that the `go.work` at `--dir` uses below `--dir`, and every other module below `--dir`, one at a time, and merges the reports. A module that the `go.work` in effect does not use is loaded with `GOWORK=off`; so are the modules of a `go.work` that cannot be loaded (unparsable, a `use` of a directory without `go.mod`, or one module path twice), and a `workspace` diagnostic says so. If `GOWORK` is already set, including to `off`, Golem leaves it alone. Modules outside `--dir` are not analysed.
+
+Discovery skips `vendor`, `node_modules` and dot directories, and like the go command it ignores `testdata` directories and directories whose names start with `_`, unless `--dir` itself is one or `go.work` names a module there. Symlinked directories are not followed.
+
+The merged report keeps both versions when two modules select different versions of a dependency. A call graph or data-flow function id is the SSA name of the function; where that name stands for different versions in different modules, the later ones carry the version (or the directory of a local module) in brackets.
+
+Explicit `--patterns` load `--dir` once when it has a `go.mod` or `go.work`, and run in each module below it otherwise. `--no-recurse` always loads `--dir` once.
+
+### Exit codes
+
+`analyze` exits 0 on success, 2 on a usage error and 3 on a runtime error. When the load failed and no package of any requested module loaded, it writes the report with its diagnostics, prints the first cause to standard error and exits 3. A module without Go files, a module whose files are all excluded by build tags or platform, and a package that loads with type errors (for example because a dependency is not available offline) are not failures. In a run over several modules, one module loading is enough to exit 0, and the failures of the others stay in the diagnostics.
 
 ## What Golem Reads
 
@@ -110,6 +122,8 @@ The analyzer starts by loading source, sink, passthrough, and sanitizer patterns
 A data-flow run has two phases. First, Golem infers per-function summaries for parameter-to-return flows, parameter-to-sink flows, and calls that return source values. This summary pass iterates up to four times so simple interprocedural relationships can stabilize. Second, Golem analyzes selected functions and materializes concrete source-to-sink slices.
 
 Within a function, taint is tracked through SSA values, stores, loads, map updates, field and index addresses, channel sends and receives, select, phi nodes, conversions, interface wrapping, type assertions, slices, binary operations, and closure bindings. Re-slices alias their base slice for writes, so a store through `out[1:]` is visible when `out` is read; like index writes, this is not range-sensitive, so disjoint sub-slices of one buffer (`hdr, body := buf[:8], buf[8:]`) share taint. The `append`, `copy`, `min` and `max` builtins are modelled directly — `append` and the ordering functions return the union of their arguments' taint, and `copy` writes the source's taint into its destination, including a struct field's slice (`copy(b.buf, in)`) and a helper's parameter, which the helper's summary records (`func fill(dst, src []byte) { copy(dst, src) }`) — which closes a class of flows that previously died at every builtin call. Calls are handled by matching patterns, replaying summaries for static callees, replaying dynamic summaries from the selected call graph, and using compatibility checks for interface method summaries. Known passthrough calls propagate taint from arguments or receivers to returns.
+
+The default SEAM engine also follows calls through function values: a converted function (`Handler(f)(x)`), an explicitly or inferred instantiated generic function, and a function taken from a slice, array, map, channel or package variable. The candidates are only the functions that are stored or returned along that value's definitions, at most sixteen per call. A range loop over a function iterator, and any callback a function calls, carry taint into the callback's parameters, and what the callback writes into captured variables or returns out of the loop is visible afterwards. The standard library's iterator functions in `slices`, `maps` and `iter` are described by the model database. Not followed: map keys, containers held in struct fields, containers filled by another function, and a function that is itself a modelled sink when it is called through a value. In `--callgraph static` output a range-over-func body has no incoming edge, because the iterator calls it through a function value; `rta` links the two.
 
 Sanitizers can either stop a trace completely or remove selected taint kinds. They can also mark categories as sanitized, which suppresses later sinks in those categories while allowing unrelated taint to continue. This lets a path sanitizer reduce filesystem findings without hiding a secret flowing to a log sink.
 

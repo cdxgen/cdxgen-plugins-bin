@@ -7,10 +7,10 @@ docker_cmd := docker
 # v0.74.0 — the newest release — is written against encoding/json/v2 as Go 1.26
 # exposes it under GOEXPERIMENT=jsonv2, and Go 1.27 stabilised that package
 # with a changed API (json.SkipFunc is gone), so 1.27 cannot compile it. go.mod
-# states the same 1.26.8 this pin carries: the two move together. Every recipe
+# states the same 1.26.12 this pin carries: the two move together. Every recipe
 # builds with the same toolchain whatever the host or CI has installed. Drop
 # both settings once a trivy release supports Go 1.27.
-GOPIN := GOTOOLCHAIN=go1.26.8 GOEXPERIMENT=jsonv2
+GOPIN := GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2
 
 # Release binaries link only the parts of Trivy the wrapper can run. Trivy's
 # core packages import its misconfiguration, vulnerability, Kubernetes and
@@ -123,7 +123,7 @@ build/linuxmusl_%: $(sources) $(overlay)
 		-v "$(PWD)":/src \
 		-w /src \
 		golang:1.26-alpine \
-		sh -c 'GOTOOLCHAIN=go1.26.8 GOEXPERIMENT=jsonv2 CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-linuxmusl-$* && cd build && sha256sum $(appname)-linuxmusl-$* > $(appname)-linuxmusl-$*.sha256'
+		sh -c 'GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2 CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-linuxmusl-$* && cd build && sha256sum $(appname)-linuxmusl-$* > $(appname)-linuxmusl-$*.sha256'
 
 build/linux_ppc64le: $(sources) $(overlay)
 	$(call build,linux,ppc64le,)

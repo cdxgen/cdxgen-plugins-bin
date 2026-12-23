@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -130,6 +131,11 @@ type intra struct {
 	// rather than to the whole parameter, or a summary cannot tell a caller
 	// which field it looked at.
 	spills map[string]bool
+
+	// invokes records calls of this function's own inputs, and applying
+	// guards against a callback that reaches itself. See funcvalue.go.
+	invokes  map[int][]LabelSet
+	applying map[*ssa.Function]bool
 }
 
 func newIntra(engine *Engine, fn *ssa.Function) *intra {
@@ -141,6 +147,9 @@ func newIntra(engine *Engine, fn *ssa.Function) *intra {
 		in:     make([]taintState, len(fn.Blocks)),
 		out:    make([]taintState, len(fn.Blocks)),
 		spills: map[string]bool{},
+
+		invokes:  map[int][]LabelSet{},
+		applying: map[*ssa.Function]bool{},
 	}
 	for i, block := range fn.Blocks {
 		s.index[block] = i
@@ -434,6 +443,13 @@ func (s *intra) transferCall(state taintState, common *ssa.CallCommon, pos token
 	for _, arg := range common.Args {
 		argLabels = argLabels.Merge(s.taintOf(state, arg)).Merge(s.variadicElementTaint(state, arg))
 	}
+	// An iterator over a map yields its elements, which are held apart from
+	// the map value itself.
+	if isMapsCall(common) {
+		for _, arg := range common.Args {
+			argLabels = argLabels.Merge(state.memory[s.pathKey(arg)+"[*]"])
+		}
+	}
 	var recvLabels LabelSet
 	if common.IsInvoke() && common.Value != nil {
 		recvLabels = s.taintOf(state, common.Value)
@@ -476,7 +492,30 @@ func (s *intra) transferCall(state taintState, common *ssa.CallCommon, pos token
 			}
 		}
 	}
-	result := s.engine.resolveCallTaint(s.fn, common, argLabels, recvLabels, pos, argAt)
+	var targets []funcTarget
+	if isDynamicCall(common) {
+		targets = s.engine.funcTargets(common.Value)
+	}
+	var result LabelSet
+	if len(targets) > 0 {
+		for _, t := range targets {
+			in := s.inputsFor(state, t, calleeValue{v: common.Value}, inputs{})
+			nArgs := len(common.Args)
+			targetArgAt := argResolver(func(i int, fields []string) LabelSet {
+				if i >= nArgs {
+					return in.labels(len(t.fn.Params) + i - nArgs)
+				}
+				return argAt(i, fields)
+			})
+			result = result.Merge(s.engine.resolveStaticCallTaint(s.fn, t.fn, common, argLabels, recvLabels, pos, targetArgAt))
+		}
+	} else {
+		result = s.engine.resolveCallTaint(s.fn, common, argLabels, recvLabels, pos, argAt)
+		if isDynamicCall(common) && s.fromModelledCall(common.Value) {
+			result = result.Merge(s.taintOf(state, common.Value))
+		}
+	}
+	s.applyFunctionValueCall(state, common, targets, pos)
 	s.applyCallArgumentWrites(state, common, argLabels, pos)
 	s.applyBuiltinArgumentWrites(state, common, pos)
 	s.applySimdStoreWrites(state, common, pos)
@@ -705,6 +744,14 @@ func (s *intra) checkSummarySinks(state taintState, common *ssa.CallCommon, pos 
 	// only the first candidate follows one route and misses the rest, so every
 	// candidate is checked. See funcfield.go.
 	if callee == nil {
+		if isDynamicCall(common) {
+			if targets := s.engine.funcTargets(common.Value); len(targets) > 0 {
+				for _, t := range targets {
+					s.checkTargetSinks(state, common, pos, t)
+				}
+				return
+			}
+		}
 		if candidates := s.engine.fieldFuncCandidates(common); len(candidates) > 0 {
 			for _, candidate := range candidates {
 				s.checkSummarySinksFor(state, common, pos, candidate)
@@ -756,45 +803,79 @@ func (s *intra) checkSummarySinksFor(state taintState, common *ssa.CallCommon, p
 	// callee's signature. Summary indices >= nParams correspond to FreeVars,
 	// whose taint comes from the MakeClosure bindings, not common.Args.
 	nParams := summary.NumParams()
-
 	hasReceiver := summary.HasReceiver()
-	for paramIdx, effects := range summary.ParamSink {
-		// labelsFor answers what the caller's value for this parameter carries,
-		// restricted to the fields the effect was recorded through when the
-		// summary named any and this call site knows the argument field by
-		// field. See argFieldTaint: without the restriction, a sink reached
-		// through one field of a struct parameter fires for every struct that
-		// has any tainted field at all.
-		labelsFor := func(fields []string) LabelSet {
-			if mc != nil && paramIdx >= nParams {
-				// FreeVar position: map to binding.
-				bi := paramIdx - nParams
-				if bi >= 0 && bi < len(mc.Bindings) {
-					return s.taintOf(state, mc.Bindings[bi])
-				}
+
+	// The caller's value for a parameter, restricted to the fields the effect
+	// was recorded through when the summary named any and this call site knows
+	// the argument field by field. See argFieldTaint: without the restriction,
+	// a sink reached through one field of a struct parameter fires for every
+	// struct that has any tainted field at all.
+	s.summarySinks(summary, callee, common, pos, func(paramIdx int, fields []string) LabelSet {
+		if mc != nil && paramIdx >= nParams {
+			// FreeVar position: map to binding.
+			bi := paramIdx - nParams
+			if bi >= 0 && bi < len(mc.Bindings) {
+				return s.taintOf(state, mc.Bindings[bi])
+			}
+			return LabelSet{}
+		}
+		if hasReceiver && paramIdx == 0 && common.IsInvoke() {
+			if common.Value != nil {
+				return s.taintOf(state, common.Value)
+			}
+			return LabelSet{}
+		}
+		argIdx := paramIdx
+		if hasReceiver && common.IsInvoke() {
+			argIdx = paramIdx - 1
+		}
+		if argIdx < 0 || argIdx >= len(common.Args) {
+			return LabelSet{}
+		}
+		arg := common.Args[argIdx]
+		if restricted, ok := s.argFieldTaint(state, arg, fields); ok {
+			return restricted
+		}
+		return s.taintOf(state, arg)
+	})
+}
+
+// checkTargetSinks is checkSummarySinksFor for a function a called value can
+// hold.
+func (s *intra) checkTargetSinks(state taintState, common *ssa.CallCommon, pos token.Pos, t funcTarget) {
+	summary := s.engine.summaryFor(t.fn)
+	if summary == nil || len(summary.ParamSink) == 0 || len(s.engine.sinkModelsFor(common)) > 0 {
+		return
+	}
+	in := s.inputsFor(state, t, calleeValue{v: common.Value}, inputs{
+		labels: func(i int) LabelSet {
+			if i >= len(common.Args) {
 				return LabelSet{}
 			}
-			if hasReceiver && paramIdx == 0 && common.IsInvoke() {
-				if common.Value != nil {
-					return s.taintOf(state, common.Value)
-				}
-				return LabelSet{}
-			}
-			argIdx := paramIdx
-			if hasReceiver && common.IsInvoke() {
-				argIdx = paramIdx - 1
-			}
-			if argIdx < 0 || argIdx >= len(common.Args) {
-				return LabelSet{}
-			}
-			arg := common.Args[argIdx]
-			if restricted, ok := s.argFieldTaint(state, arg, fields); ok {
+			return s.taintOf(state, common.Args[i]).Merge(s.variadicElementTaint(state, common.Args[i]))
+		},
+	})
+	s.summarySinks(summary, t.fn, common, pos, func(i int, fields []string) LabelSet {
+		if i < len(t.fn.Params) && i < len(common.Args) {
+			if restricted, ok := s.argFieldTaint(state, common.Args[i], fields); ok {
 				return restricted
 			}
-			return s.taintOf(state, arg)
 		}
-		for _, effect := range effects {
-			labels := labelsFor(effect.ParamFieldPaths)
+		return in.labels(i)
+	})
+}
+
+// summarySinks records a hit for every input of callee that carries taint to a
+// sink inside it.
+func (s *intra) summarySinks(summary *FuncSummary, callee *ssa.Function, common *ssa.CallCommon, pos token.Pos, labelsFor func(int, []string) LabelSet) {
+	indices := make([]int, 0, len(summary.ParamSink))
+	for idx := range summary.ParamSink {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	for _, paramIdx := range indices {
+		for _, effect := range summary.ParamSink[paramIdx] {
+			labels := labelsFor(paramIdx, effect.ParamFieldPaths)
 			if labels.IsEmpty() {
 				continue
 			}

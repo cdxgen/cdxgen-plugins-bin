@@ -233,7 +233,7 @@ jobs:
         package-manager-cache: false
     - uses: actions/setup-go@v7.1.0
       with:
-        go-version: '^1.27.4'
+        go-version: '^1.27.5'
         cache: false
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4.4.0

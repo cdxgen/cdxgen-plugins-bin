@@ -42,7 +42,11 @@ func (w *funcWalker) walkExpr(expr ast.Expr, through string) *valueFact {
 	case *ast.UnaryExpr:
 		return w.walkExpr(e.X, through)
 	case *ast.CompositeLit:
-		w.checkHeaderType(e.Type, e.Pos())
+		if e.Type != nil {
+			w.checkHeaderType(e.Type, e.Pos())
+		} else {
+			w.checkElidedHeaderType(e, e.Pos())
+		}
 		for _, elt := range e.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
 				w.walkExpr(kv.Value, through)

@@ -735,10 +735,11 @@ func TestDiscoverChildGoModuleDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".git", "hooks", "go.mod"), []byte("module should/not/be/seen\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dirs, err := discoverChildGoModuleDirs(root)
+	scan, err := scanGoModules(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	dirs := scan.dirs
 	if len(dirs) != 2 {
 		t.Fatalf("expected 2 discovered module dirs, got %#v", dirs)
 	}

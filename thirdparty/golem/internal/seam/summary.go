@@ -42,6 +42,14 @@ type FuncSummary struct {
 	// than from the merged argument set.
 	ParamArgumentWrites map[int][]int
 
+	// Invokes maps an input index, parameters followed by free variables, to
+	// the labels the function passes to each argument when it calls that
+	// input. FreeWrites holds what it writes into captured variables.
+	Invokes    map[int][]LabelSet
+	FreeWrites map[freeWriteKey]LabelSet
+	// effectSize counts the two above, so that growth is noticed.
+	effectSize int
+
 	// SourceReturns records that this function introduces new taint sources
 	// into its return value.
 	SourceReturns []SourcePattern
@@ -130,6 +138,36 @@ func NewSummary(fn *ssa.Function) *FuncSummary {
 		ReceiverFieldWrites: make(map[string][]int),
 		Sanitizes:           make(map[int][]SanitizeEffect),
 		Aliases:             make(map[int]int),
+	}
+}
+
+// addEffects merges the callback calls and captured writes one analysis found.
+func (s *FuncSummary) addEffects(invokes map[int][]LabelSet, writes map[freeWriteKey]LabelSet) {
+	for idx, args := range invokes {
+		if s.Invokes == nil {
+			s.Invokes = map[int][]LabelSet{}
+		}
+		have := s.Invokes[idx]
+		if _, ok := s.Invokes[idx]; !ok {
+			s.effectSize++
+		}
+		for i, labels := range args {
+			if i == len(have) {
+				have = append(have, LabelSet{})
+			}
+			before := have[i].Len()
+			have[i] = have[i].Merge(labels)
+			s.effectSize += have[i].Len() - before
+		}
+		s.Invokes[idx] = have
+	}
+	for key, labels := range writes {
+		if s.FreeWrites == nil {
+			s.FreeWrites = map[freeWriteKey]LabelSet{}
+		}
+		before := s.FreeWrites[key].Len()
+		s.FreeWrites[key] = s.FreeWrites[key].Merge(labels)
+		s.effectSize += s.FreeWrites[key].Len() - before
 	}
 }
 
@@ -273,6 +311,9 @@ func (s *FuncSummary) HasReceiver() bool {
 func (s *FuncSummary) Changed(other *FuncSummary) bool {
 	if s == nil || other == nil {
 		return s != other
+	}
+	if s.effectSize != other.effectSize {
+		return true
 	}
 	if len(s.ParamReturn) != len(other.ParamReturn) {
 		return true

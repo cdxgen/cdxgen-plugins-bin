@@ -66,6 +66,11 @@ type Options struct {
 	// memorySafetyFindings section.
 	MemorySafety bool
 	ToolVersion  string
+	// goWork, when set, is the GOWORK value this load runs with, and
+	// planDiagnostics are what module discovery has to say about it. Both are
+	// set by module discovery only.
+	goWork          string
+	planDiagnostics []model.Diagnostic
 }
 
 type Analyzer struct {

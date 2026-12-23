@@ -1,6 +1,6 @@
 module github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem
 
-go 1.27.1
+go 1.27.5
 
 require (
 	golang.org/x/mod v0.44.0

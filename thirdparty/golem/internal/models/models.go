@@ -350,6 +350,9 @@ func (db *DB) MatchFunction(fn *ssa.Function) []ModelEntry {
 	pkgPath := ""
 	if fn.Pkg != nil && fn.Pkg.Pkg != nil {
 		pkgPath = fn.Pkg.Pkg.Path()
+	} else if origin := fn.Origin(); origin != nil && origin.Pkg != nil && origin.Pkg.Pkg != nil {
+		// An instantiation of a generic function belongs to no package.
+		pkgPath = origin.Pkg.Pkg.Path()
 	}
 	name := fn.Name()
 	originName := name

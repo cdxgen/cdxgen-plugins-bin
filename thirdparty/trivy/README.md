@@ -181,7 +181,7 @@ pinned toolchain, not a floor (`make local` and every release target pass
 both):
 
 ```bash
-GOTOOLCHAIN=go1.26.8 GOEXPERIMENT=jsonv2 go build -o build/trivy-cdxgen-full .
+GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2 go build -o build/trivy-cdxgen-full .
 ```
 
 The `jsonv2` experiment is required for the JSON marshaling of enriched

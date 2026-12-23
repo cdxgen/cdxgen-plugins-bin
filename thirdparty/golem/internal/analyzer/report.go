@@ -49,8 +49,16 @@ func Analyze(options Options) (*model.Report, error) {
 	if options.DataFlowMax <= 0 {
 		options.DataFlowMax = 1000
 	}
-	if merged, ok, err := analyzeAcrossChildModules(options, absDir, progress); ok {
-		return merged, err
+	if !options.NoRecurse {
+		plan, err := planModules(options, absDir)
+		if err != nil {
+			return nil, err
+		}
+		if len(plan.modules) > 0 {
+			return analyzeAcrossChildModules(options, plan, absDir, progress)
+		}
+		options.goWork = plan.goWork
+		options.planDiagnostics = plan.diagnostics
 	}
 	progress.Logf("analysis starting dir=%s patterns=%s maxProcs=%d workers=%d memoryLimit=%s", options.Dir, strings.Join(options.Patterns, ","), runtime.GOMAXPROCS(0), dataFlowWorkerCount(options, 0), formatBytes(options.MemoryLimit))
 
@@ -69,6 +77,9 @@ func Analyze(options Options) (*model.Report, error) {
 	loadEnv, err := effectiveLoadEnv(options.Env, cgoPinned)
 	if err != nil {
 		return nil, err
+	}
+	if options.goWork != "" {
+		loadEnv = withEnv(loadEnv, "GOWORK", options.goWork)
 	}
 	// The build shape the packages are LOADED for, from one `go env -json`
 	// call under the same environment and directory the load uses. goos/goarch
@@ -204,8 +215,10 @@ func Analyze(options Options) (*model.Report, error) {
 			IncludeSSA:                      options.IncludeSSA,
 			IncludeSources:                  options.IncludeSources,
 		},
-		Cgo: cgoReport,
+		Cgo:         cgoReport,
+		LoadFailure: loadFailure(pkgs, loadErr),
 	}
+	report.Diagnostics = append(report.Diagnostics, options.planDiagnostics...)
 	if loadErr != nil {
 		report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "load", Message: loadErr.Error()})
 	}
@@ -310,6 +323,25 @@ func Analyze(options Options) (*model.Report, error) {
 	sortReport(report)
 	progress.Memoryf("analysis complete")
 	return report, nil
+}
+
+// loadFailure returns the first cause when the load produced no package at all
+// because it failed. A load that matched nothing, and a package that loaded
+// with errors but has files, are not failures.
+func loadFailure(pkgs []*packages.Package, loadErr error) string {
+	cause := ""
+	if loadErr != nil {
+		cause = loadErr.Error()
+	}
+	for _, pkg := range pkgs {
+		if len(pkg.GoFiles)+len(pkg.CompiledGoFiles)+len(pkg.OtherFiles)+len(pkg.IgnoredFiles)+len(pkg.Syntax) > 0 {
+			return ""
+		}
+		if cause == "" && len(pkg.Errors) > 0 {
+			cause = pkg.Errors[0].Msg
+		}
+	}
+	return cause
 }
 
 func (a *Analyzer) indexPackages(pkgs []*packages.Package) {
