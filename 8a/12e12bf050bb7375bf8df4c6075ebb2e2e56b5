@@ -1,0 +1,59 @@
+thirdparty/trustinspector/sweep.go
+  s_0006fa0aacffc5::t_6991ed61158df6 20-183
+  s_0006fa0aacffc5::t_f2d67601920308 1-19,184-197
+thirdparty/trustinspector/README.md
+  s_0006fa0aacffc5::t_6991ed61158df6 67-85,101-129,184-186,193-196,225-228,233-237
+  s_0006fa0aacffc5::t_710f24abef2205 32-34,46-66,238,377-379,408-409,538-539,610-616
+thirdparty/trustinspector/host.go
+  s_0006fa0aacffc5::t_6991ed61158df6 186-187
+  s_0006fa0aacffc5::t_273094d13ad6d7 185,189
+docs/TRUSTINSPECTOR.md
+  s_0006fa0aacffc5::t_7ec49322aaa662 16,22,30,34,87
+thirdparty/trustinspector/sweep_test.go
+  s_0006fa0aacffc5::t_6991ed61158df6 64-192
+  s_0006fa0aacffc5::t_aba5e93a1c5b79 1-63,193-214
+thirdparty/trustinspector/heads.go
+  s_0006fa0aacffc5::t_6991ed61158df6 6-244,247,250,258,260,268,273,276,280,283,287,289,305,313,315,322,328,330,339,348,351,354,356
+  s_0006fa0aacffc5::t_ece5d2d9ea3dc1 1-5,245-246,248-249,251-257,259,261-267,269-272,274-275,277-279,281-282,284-286,288,290-304,306-312,314,316-321,323-327,329,331-338,340-347,349-350,352-353,355
+thirdparty/trustinspector/rootfs.go
+  s_0006fa0aacffc5::t_6991ed61158df6 487-488
+  s_0006fa0aacffc5::t_ad4671b876d311 37-38,47-50,154-156,173,205-208,331-333,351-352,358-366,369,372,375-380,426-437,439,446-448,454,494-495,652,664-665
+thirdparty/trustinspector/Makefile
+  s_0006fa0aacffc5::t_7ca17a1348fe18 3
+thirdparty/trustinspector/crl_test.go
+  s_0006fa0aacffc5::t_a7e143c1b644f2 1-93
+thirdparty/trustinspector/formats.go
+  s_0006fa0aacffc5::t_a21fd4b1bd5086 34,53-54,58-63,85,117-129,140-143,166-167,180-186,207-209,212,353-355,374
+thirdparty/trustinspector/keys_test.go
+  s_0006fa0aacffc5::t_532c0396505fef 1-282
+thirdparty/trustinspector/keystores.go
+  s_0006fa0aacffc5::t_16a2b7d24a1031 9,101-105,107-114,147-148,150,178,184,202,212-215,218
+thirdparty/trustinspector/keystores_test.go
+  s_0006fa0aacffc5::t_3d55df9d26a6e9 9,302-362
+thirdparty/trustinspector/main.go
+  s_0006fa0aacffc5::t_6620c3a4fb07fc 135-137,143-145,147-156
+thirdparty/trustinspector/nonconformant_test.go
+  s_0006fa0aacffc5::t_1aa915a472de94 700-701,723-729
+thirdparty/trustinspector/privatekeys.go
+  s_0006fa0aacffc5::t_f2f1f519f80168 1-534
+thirdparty/trustinspector/rootfs_test.go
+  s_0006fa0aacffc5::t_303b8e29ac7883 52-55,58-59,63,65-67,70-79,214,217,221,278,475-477,492-493
+thirdparty/trustinspector/sweep_unix_test.go
+  s_0006fa0aacffc5::t_853287592e1b95 1-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a12e12bf050bb7375bf8df4c6075ebb2e2e56b5",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
