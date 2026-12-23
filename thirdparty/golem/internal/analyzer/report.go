@@ -313,10 +313,19 @@ func Analyze(options Options) (*model.Report, error) {
 	}
 	a.native = native.NewAnalyzer(a.fset, pkgs, program, a.packageByPath)
 	report.NativeBoundary = a.native.RecognizeBoundary()
+	if ssaCtx != nil && len(report.APIEndpoints) > 0 {
+		resolver := a.values
+		if resolver == nil {
+			resolver = newValueResolver(a, ssaCtx)
+		}
+		a.resolveHandlers(report.APIEndpoints, resolver)
+		report.Services = servicesFromEndpointFacts(report.APIEndpoints, report.ExternalURLs)
+	}
 	report.BuildShapeDeltas = native.BuildShapeCheck(absDir, pkgs)
 	if options.CallGraphMode != "none" {
 		progress.Memoryf("building call graph mode=%s", options.CallGraphMode)
 		report.CallGraph = a.buildCallGraph(ssaCtx)
+		a.appendLiteralCalls(report.CallGraph, ssaCtx)
 		progress.Memoryf("built call graph")
 	}
 	if options.DataFlowMode != "none" {

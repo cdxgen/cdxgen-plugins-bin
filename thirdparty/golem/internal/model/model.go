@@ -213,6 +213,9 @@ type APIEndpoint struct {
 	RequestBodyType string              `json:"requestBodyType,omitempty"`
 	ResponseType    string              `json:"responseType,omitempty"`
 	Properties      map[string]string   `json:"properties,omitempty"`
+	// HandlerFunctions names the functions the registered handler values
+	// run, as the call graph names its nodes.
+	HandlerFunctions []string `json:"handlerFunctions,omitempty"`
 	// Authentication holds the requirements this route DECLARES, in the
 	// same vocabulary kosi emits (`middleware(RequireAuth)`, `role(admin)`),
 	// so a consumer needs one code path rather than one per engine.
@@ -456,8 +459,13 @@ type CallGraph struct {
 	Reachability *ReachabilityInfo `json:"reachability,omitempty"`
 	Nodes        []CallGraphNode   `json:"nodes,omitempty"`
 	Edges        []CallGraphEdge   `json:"edges,omitempty"`
-	Diagnostics  []Diagnostic      `json:"diagnostics,omitempty"`
-	Stats        GraphStats        `json:"stats"`
+	// LiteralNodes and LiteralEdges are the function literals and the static
+	// calls into and out of them that the graph does not hold. Counts,
+	// reachability and data flow read Nodes and Edges only.
+	LiteralNodes []CallGraphNode `json:"literalNodes,omitempty"`
+	LiteralEdges []CallGraphEdge `json:"literalEdges,omitempty"`
+	Diagnostics  []Diagnostic    `json:"diagnostics,omitempty"`
+	Stats        GraphStats      `json:"stats"`
 }
 type ReachabilityInfo struct {
 	Nodes []ReachableNode `json:"nodes,omitempty"`

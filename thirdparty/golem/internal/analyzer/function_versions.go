@@ -34,6 +34,9 @@ func separateFunctionVersions(reports []*model.Report, root string) {
 			for _, node := range report.CallGraph.Nodes {
 				claim(node.ID, node.Module)
 			}
+			for _, node := range report.CallGraph.LiteralNodes {
+				claim(node.ID, node.Module)
+			}
 		}
 		if report.DataFlow != nil {
 			for _, summary := range report.DataFlow.Summaries {
@@ -95,6 +98,9 @@ func renameFunctions(report *model.Report, renames map[string]string) {
 			rename(&ids[i])
 		}
 	}
+	for i := range report.APIEndpoints {
+		renameAll(report.APIEndpoints[i].HandlerFunctions)
+	}
 	for i := range report.NativeBoundary {
 		rename(&report.NativeBoundary[i].GoFunctionID)
 	}
@@ -126,6 +132,13 @@ func renameFunctions(report *model.Report, renames map[string]string) {
 			}
 			edgeIDs[edge.ID], edge.ID = id, id
 		}
+	}
+	for i := range cg.LiteralNodes {
+		rename(&cg.LiteralNodes[i].ID)
+	}
+	for i := range cg.LiteralEdges {
+		rename(&cg.LiteralEdges[i].SourceID)
+		rename(&cg.LiteralEdges[i].TargetID)
 	}
 	for i := range cg.Roots {
 		rename(&cg.Roots[i].ID)

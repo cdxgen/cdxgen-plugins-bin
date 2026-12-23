@@ -308,19 +308,23 @@ func (a *Analyzer) endpointForCall(pkg *packages.Package, call *ast.CallExpr, gr
 		handlerExpr = call.Args[handlerArg]
 		handler = exprEndpointName(handlerExpr)
 	}
-	if function := handlerFunction(pkg, handlerExpr); function != "" {
-		if props == nil {
-			props = map[string]string{}
-		}
-		props["handlerFunction"] = function
-	}
 	auth, authSource := authForRoute(framework, receiver, call, handlerArg, groupAuth, useAuth[receiver])
 	r := a.nodeRange(call)
 	scheme, host, cleanPath, cleanURL := endpointAddressParts(kind, path)
 	if cleanPath != "" {
 		path = cleanPath
 	}
-	return model.APIEndpoint{ID: stableID(pkg.ID, "endpoint", kind, method, path, handler, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Kind: kind, Framework: framework, Method: method, Path: path, Host: host, Scheme: scheme, URL: cleanURL, Handler: handler, PackagePath: pkg.PkgPath, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: cleanProperties(props), Authentication: auth, AuthenticationSource: authSource}, handlerExpr, true
+	id := stableID(pkg.ID, "endpoint", kind, method, path, handler, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column))
+	if a.registrations == nil {
+		a.registrations = map[string]token.Pos{}
+	}
+	a.registrations[id] = call.Lparen
+	// Without the SSA form only a handler named at the call is known.
+	var handlers []string
+	if function := handlerFunction(pkg, handlerExpr); function != "" {
+		handlers = []string{function}
+	}
+	return model.APIEndpoint{HandlerFunctions: handlers, ID: id, Kind: kind, Framework: framework, Method: method, Path: path, Host: host, Scheme: scheme, URL: cleanURL, Handler: handler, PackagePath: pkg.PkgPath, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: cleanProperties(props), Authentication: auth, AuthenticationSource: authSource}, handlerExpr, true
 }
 
 func classifyEndpointCall(symbol, name, framework string, argCount int) (endpointCallClassification, bool) {

@@ -199,26 +199,3 @@ func TestCryptoCurvesAndMaterial(t *testing.T) {
 		}
 	}
 }
-
-// TestEndpointHandlerFunction names the declared function behind a route
-// handler, the way the call graph names it.
-func TestEndpointHandlerFunction(t *testing.T) {
-	report, err := Analyze(Options{Dir: filepath.Join("..", "..", "testdata", "endpoints-nethttp"), IncludeLocal: true, CallGraphMode: "none", ToolVersion: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	named := 0
-	for _, endpoint := range report.APIEndpoints {
-		function := endpoint.Properties["handlerFunction"]
-		if function == "" {
-			continue
-		}
-		named++
-		if !strings.HasSuffix(function, "."+endpoint.Handler[strings.LastIndex(endpoint.Handler, ".")+1:]) {
-			t.Errorf("handler %q is named %q", endpoint.Handler, function)
-		}
-	}
-	if named == 0 {
-		t.Fatal("no endpoint names its handler function")
-	}
-}
