@@ -1,0 +1,63 @@
+thirdparty/golem/README.md
+  s_77a8f913fe67d2::t_f9e8b21f83bbab 126-127
+thirdparty/golem/internal/analyzer/crypto.go
+  s_77a8f913fe67d2::t_07cbff6d094acc 363-364,366-371,383-391,394-426,615,867-869
+thirdparty/golem/internal/analyzer/extract.go
+  s_77a8f913fe67d2::t_0e1b87f34fae01 501,541-564
+thirdparty/golem/internal/analyzer/syntax_shape_test.go
+  s_77a8f913fe67d2::t_62b36cd975d4f5 1-76
+thirdparty/golem/internal/memsafe/expressions.go
+  s_77a8f913fe67d2::t_944864f4f0fab5 45-49
+thirdparty/golem/internal/memsafe/walk.go
+  s_77a8f913fe67d2::t_a389952b0ae105 433-435,465-499
+thirdparty/golem/internal/models/models.go
+  s_77a8f913fe67d2::t_337ddd46d0679c 353-355
+thirdparty/golem/internal/models/stdlib.json
+  s_77a8f913fe67d2::t_99d6f3aeb3f28c 4091-4210
+thirdparty/golem/internal/seam/funcvalue.go
+  s_77a8f913fe67d2::t_b5de7153289018 1-872
+thirdparty/golem/internal/seam/inter.go
+  s_77a8f913fe67d2::t_9854cd7ca39ad3 185-195,302,367,374-378
+thirdparty/golem/internal/seam/intra.go
+  s_77a8f913fe67d2::t_aca344df173e02 7,134-138,150-152,446-452,495-518,747-754,807-818,820-824,826-852,855-860,864-878
+thirdparty/golem/internal/seam/seam.go
+  s_77a8f913fe67d2::t_b50c7bd835060a 56-59,179-181
+thirdparty/golem/internal/seam/summary.go
+  s_77a8f913fe67d2::t_8556f251b41280 45-52,144-173,315-317
+thirdparty/golem/testdata/bench/manifest.json
+  s_77a8f913fe67d2::t_4910e0c76a8586 109-118,169-173,282-286
+thirdparty/golem/testdata/corpus/func-value-calls/go.mod
+  s_77a8f913fe67d2::t_c91eb943ed6c0c 1-3
+thirdparty/golem/testdata/corpus/func-value-calls/main.go
+  s_77a8f913fe67d2::t_c51cd9ca080b3c 1-65
+thirdparty/golem/testdata/corpus/func-value-negative/go.mod
+  s_77a8f913fe67d2::t_5828b9fb591c3b 1-3
+thirdparty/golem/testdata/corpus/func-value-negative/main.go
+  s_77a8f913fe67d2::t_613d8829e43f43 1-85
+thirdparty/golem/testdata/corpus/iterator-stdlib/go.mod
+  s_77a8f913fe67d2::t_b41938ec9541d6 1-3
+thirdparty/golem/testdata/corpus/iterator-stdlib/main.go
+  s_77a8f913fe67d2::t_c2a39064796188 1-69
+thirdparty/golem/testdata/corpus/range-over-func/go.mod
+  s_77a8f913fe67d2::t_577cea906c6625 1-3
+thirdparty/golem/testdata/corpus/range-over-func/main.go
+  s_77a8f913fe67d2::t_d2e9d87156ae1f 1-118
+thirdparty/golem/testdata/seam-parity.json
+  s_77a8f913fe67d2::t_27d28ff3740dbe 43-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "57c7f90f3ca0d607fc4d1dafcd41853d7c6753d2",
+  "prompts": {},
+  "sessions": {
+    "s_77a8f913fe67d2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e04668c2-602b-457d-afcc-76e03dbc6b58",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
