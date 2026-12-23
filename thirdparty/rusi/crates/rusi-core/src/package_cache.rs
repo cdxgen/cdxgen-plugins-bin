@@ -67,7 +67,10 @@ use crate::{AnalyzedFile, HashMap};
 /// which a loading run recomputes when it rebases the stored paths.
 /// Version 5 marks the endpoint-discovery facts as collected for all files
 /// when their package key says the run needs them.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 5;
+/// Version 6 carries the crypto components of the import-resolved rules and
+/// the constants their key sizes name, so evidence stored by an older rule set
+/// is not reused.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 6;
 
 /// The analysis values of one dependency package.
 ///
@@ -721,6 +724,11 @@ mod tests {
             expanded_from: None,
         };
         let analyzed = AnalyzedFile {
+            crypto_consts: vec![(
+                "m::BITS".to_string(),
+                crate::crypto_collect::ConstInit::Value(4096),
+            )],
+            crypto_pending: Vec::new(),
             file: FileEvidence {
                 path: "/registry/src/app-0.1.0/src/lib.rs".to_string(),
                 package_name: "app".to_string(),

@@ -6018,7 +6018,7 @@ fn real_cbom_fixture_emits_crypto_evidence() {
         crypto
             .components
             .iter()
-            .any(|component| component.algorithm == "AES-GCM")
+            .any(|component| component.algorithm == "AES-256-GCM")
     );
     assert!(
         crypto
@@ -6121,7 +6121,7 @@ fn asymmetric_cbom_fixture_emits_ring_rsa_and_ed25519_evidence() {
         crypto
             .components
             .iter()
-            .any(|component| component.algorithm == "Ring-AEAD")
+            .any(|component| component.algorithm == "AES-256-GCM")
     );
     assert!(
         crypto

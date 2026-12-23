@@ -53,12 +53,18 @@ data class CryptoOperation(
     val modulePath: String,
     val filePath: String,
     val position: Position,
+    /** The key size a generator was given here, or null when the code states none. */
+    val keySizeBits: Int? = null,
+    /** The curve a generator was given here. */
+    val curve: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.str("asset", asset)
+        if (curve != null) w.str("curve", curve)
         w.str("filePath", filePath)
         w.str("function", function)
+        if (keySizeBits != null) w.num("keySizeBits", keySizeBits)
         w.str("kind", kind)
         w.str("modulePath", modulePath)
         position.writeJson(w, "position")
