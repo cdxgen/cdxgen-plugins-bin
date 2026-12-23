@@ -1,0 +1,39 @@
+thirdparty/cdxui/README.md
+  s_0006fa0aacffc5::t_87c1032dacdf80 83
+  s_0006fa0aacffc5::t_f7f7d5f1a1caf9 81-82,84
+scripts/egress-test.js
+  s_0006fa0aacffc5::t_27a95ba1a72ee2 1-146,149-369,376-521,543-602,605,607-678
+  s_0006fa0aacffc5::t_87c1032dacdf80 148,528-542,603-604,606
+  s_0006fa0aacffc5::t_b1ded2efb30cad 370-375
+  s_0006fa0aacffc5::t_2c4abcf5a32a9c 147,522-527
+.github/workflows/actions.lock
+  s_0006fa0aacffc5::t_055a1e07c0a16b 15-19
+.github/workflows/egress-test.yml
+  s_0006fa0aacffc5::t_00e954cf0e884a 1-146
+.github/workflows/test.yml
+  s_0006fa0aacffc5::t_625602c1344746 595
+scripts/egress-test.test.js
+  s_0006fa0aacffc5::t_2a482cc3e717a7 1-34
+thirdparty/kosi/THREAT_MODEL.md
+  s_0006fa0aacffc5::t_aa34d980e1695b 103-105
+thirdparty/trivy/README.md
+  s_0006fa0aacffc5::t_926bed66346ac4 67-68
+thirdparty/trustinspector/README.md
+  s_0006fa0aacffc5::t_a9aac23d78e685 647-648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "100fe669b606627d9689fa42f0623a230d908f1b",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
