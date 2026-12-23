@@ -32,6 +32,9 @@ type cryptoClassification struct {
 	severity        string
 	summary         string
 	recommendation  string
+	// properties are what the call proves beyond the algorithm: curve,
+	// keySize, parameterSet, signerKeyType, isCA.
+	properties map[string]string
 }
 
 var cryptoImportFamilies = map[string]string{
@@ -81,6 +84,7 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/aes.NewCipher":             {assetType: "algorithm", name: "aes", primitive: "block-cipher", strength: "strong", standard: "FIPS 197", oid: "2.16.840.1.101.3.4.1", operationType: "encrypt/decrypt"},
 	"crypto/des.NewCipher":             {assetType: "algorithm", name: "des", primitive: "block-cipher", strength: "weak", oid: "1.3.36.3.1.1", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-DES", severity: "high", summary: "DES cryptographic primitive detected.", recommendation: "Use AES-GCM or another modern authenticated encryption mode."},
 	"crypto/rsa.GenerateKey":           {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "key-generation", materialType: "private-key"},
+	"crypto/rsa.GenerateMultiPrimeKey": {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "key-generation", materialType: "private-key"},
 	"crypto/ed25519.Sign":              {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "sign", materialType: "private-key"},
 	"crypto/hmac.New":                  {assetType: "algorithm", name: "HMAC", primitive: "mac", strength: "strong", operationType: "mac"},
 	"crypto/rand.Read":                 {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
@@ -94,9 +98,20 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	// would claim a hash the code never named.
 	"crypto/ecdsa.SignASN1":    {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "sign", materialType: "private-key"},
 	"crypto/ecdsa.GenerateKey": {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
-	"crypto/ecdh.X25519":       {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
-	"crypto/hkdf.Key":          {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
-	"crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
+	// The ecdh curve constructors name the algorithm and hold no key; the
+	// methods of the curve and of the key make the material.
+	"crypto/ecdh.X25519":                   {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", properties: map[string]string{"curve": "X25519", "curveOid": "1.3.101.110"}},
+	"crypto/ecdh.P256":                     {assetType: "algorithm", name: "ECDH-P256", primitive: "key-agree", strength: "strong", oid: "1.2.840.10045.3.1.7", operationType: "key-agreement", properties: map[string]string{"curve": "P-256", "curveOid": "1.2.840.10045.3.1.7"}},
+	"crypto/ecdh.P384":                     {assetType: "algorithm", name: "ECDH-P384", primitive: "key-agree", strength: "strong", oid: "1.3.132.0.34", operationType: "key-agreement", properties: map[string]string{"curve": "P-384", "curveOid": "1.3.132.0.34"}},
+	"crypto/ecdh.P521":                     {assetType: "algorithm", name: "ECDH-P521", primitive: "key-agree", strength: "strong", oid: "1.3.132.0.35", operationType: "key-agreement", properties: map[string]string{"curve": "P-521", "curveOid": "1.3.132.0.35"}},
+	"crypto/ecdh.GenerateKey":              {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-generation", materialType: "private-key"},
+	"crypto/ecdh.NewPrivateKey":            {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parse", materialType: "private-key"},
+	"crypto/ecdh.NewPublicKey":             {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parse", materialType: "public-key"},
+	"crypto/ecdh.ECDH":                     {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-agreement", materialType: "shared-secret"},
+	"crypto/x509.CreateCertificate":        {assetType: "certificate", name: "X.509 certificate", operationType: "issue-certificate", materialType: "public-key"},
+	"crypto/x509.CreateCertificateRequest": {assetType: "certificate", name: "X.509 certificate", operationType: "request-certificate", materialType: "public-key"},
+	"crypto/hkdf.Key":                      {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"crypto/pbkdf2.Key":                    {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	// Post-quantum: crypto/mlkem shipped in Go 1.24, crypto/mldsa in Go 1.27.
 	// A CBOM consumer needs these to tell a quantum-ready build from a
 	// classical one, so they are catalogued per parameter set.
@@ -150,21 +165,6 @@ var mldsaParameterSets = map[string]cryptoHashClass{
 	"crypto/mldsa.MLDSA87": {name: "ML-DSA-87", oid: "2.16.840.1.101.3.4.3.19"},
 }
 
-// cryptoCallArguments indexes a file's calls by the selector they call, so a
-// classification that reads an argument can find its call.
-func cryptoCallArguments(file *ast.File) map[*ast.SelectorExpr]*ast.CallExpr {
-	calls := map[*ast.SelectorExpr]*ast.CallExpr{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-				calls[sel] = call
-			}
-		}
-		return true
-	})
-	return calls
-}
-
 // cryptoArgumentSymbol names the object an argument refers to, through
 // parentheses and a call: sha256.New names itself, mldsa.MLDSA44() names its
 // callee. Anything else names nothing.
@@ -198,10 +198,12 @@ func refineCryptoClassification(pkg *packages.Package, symbol string, call *ast.
 	case "crypto/mldsa.GenerateKey":
 		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
 			class.name, class.oid = entry.name, entry.oid
+			class = class.with("parameterSet", entry.name)
 		}
 	case "crypto/mldsa.NewPrivateKey", "crypto/mldsa.NewPublicKey":
 		if entry, ok := mldsaParameterSets[cryptoArgumentSymbol(pkg, call.Args[0])]; ok {
 			class.oid = entry.oid
+			class = class.with("parameterSet", entry.name)
 		}
 	}
 	return class
@@ -223,7 +225,8 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 			appendCryptoLibrary(crypto, seenLibraries, lib)
 		}
 	}
-	calls := cryptoCallArguments(file)
+	calls := cryptoCallIdents(file)
+	qualified := selectorIdents(file)
 	initIndices := cryptoInitIndices(pkg)
 	var functions []cryptoFunctionScope
 	rangeBodies := map[*ast.BlockStmt]bool{}
@@ -263,7 +266,17 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
 			if class, ok := a.cryptoClassificationForSelector(pkg, x, calls); ok {
-				a.addCryptoClassification(crypto, pkg, x, class, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+				symbol := cryptoNodeSymbol(pkg, x)
+				for _, variant := range a.cryptoVariants(pkg, symbol, calls[x.Sel], class) {
+					a.addCryptoClassification(crypto, pkg, x, variant, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+				}
+			}
+		case *ast.Ident:
+			if symbol, ok := bareCryptoFunction(pkg, x); ok && !qualified[x] {
+				class := refineCryptoClassification(pkg, symbol, calls[x], cryptoSymbolCatalog[symbol])
+				for _, variant := range a.cryptoVariants(pkg, symbol, calls[x], class) {
+					a.addCryptoClassification(crypto, pkg, x, variant, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+				}
 			}
 		case *ast.KeyValueExpr:
 			if ident, ok := x.Key.(*ast.Ident); ok && ident.Name == "InsecureSkipVerify" && insecureValue(pkg, x.Value) {
@@ -1386,14 +1399,14 @@ func cryptoDeclSymbol(pkg *packages.Package, decl *ast.FuncDecl, initIndex int) 
 	return pkg.PkgPath + "." + name
 }
 
-func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr, calls map[*ast.SelectorExpr]*ast.CallExpr) (cryptoClassification, bool) {
+func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *ast.SelectorExpr, calls map[*ast.Ident]*ast.CallExpr) (cryptoClassification, bool) {
 	obj := pkg.TypesInfo.Uses[sel.Sel]
 	if obj == nil || obj.Pkg() == nil {
 		return cryptoClassification{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
 	if class, ok := cryptoSymbolCatalog[symbol]; ok {
-		return refineCryptoClassification(pkg, symbol, calls[sel], class), true
+		return refineCryptoClassification(pkg, symbol, calls[sel.Sel], class), true
 	}
 	pkgPath := obj.Pkg().Path()
 	if strings.HasPrefix(pkgPath, "crypto/tls") {
@@ -1415,7 +1428,7 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		// The asset is one record per algorithm per enclosing function, so
 		// a consumer joins every use to the call graph at function grain;
 		// cdxgen merges the records back into one component.
-		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid, function), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r}
+		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid, function), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties)}
 		appendCryptoAsset(crypto, seenAssets, asset)
 		assetID = asset.ID
 	} else if class.assetType == "certificate" {
@@ -1424,23 +1437,48 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		assetID = asset.ID
 	} else if class.assetType == "related-crypto-material" && class.materialType != "" {
 		materialID = a.addCryptoMaterial(crypto, seenMaterials, pkg, node, class.materialType, firstNonEmptyCrypto(class.name, class.materialType), symbol)
+		// The parameter set a parsed key states, where the call proves it.
+		if set := class.properties["parameterSet"]; set != "" {
+			for i := range crypto.Materials {
+				if crypto.Materials[i].ID == materialID {
+					crypto.Materials[i].Properties = map[string]string{"algorithm": set, "parameterSet": set}
+				}
+			}
+		}
 	}
 	if class.protocolType != "" {
 		protocol := model.CryptoProtocol{ID: stableID("crypto-protocol", class.protocolType, class.protocolVersion), Name: firstNonEmptyCrypto(class.protocolName, class.name, strings.ToUpper(class.protocolType)), Type: class.protocolType, Version: class.protocolVersion, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: usageScope, Range: r}
 		appendCryptoProtocol(crypto, seenProtocols, protocol)
 	}
 	if class.operationType != "" {
-		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r}
+		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties)}
 		appendCryptoOperation(crypto, seenOperations, op)
 		operationID = op.ID
 	}
 	if class.materialType != "" && materialID == "" {
-		materialID = a.addCryptoMaterial(crypto, seenMaterials, pkg, node, class.materialType, class.materialType, symbol)
+		materialID = a.addKeyMaterial(crypto, seenMaterials, pkg, node, class, assetID, symbol)
 	}
 	if class.ruleID != "" {
 		finding := model.CryptoFinding{ID: stableID(pkg.ID, class.ruleID, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: class.ruleID, Severity: class.severity, Confidence: "type-resolved", Summary: class.summary, Recommendation: class.recommendation, PackagePath: pkg.PkgPath, UsageScope: usageScope, AssetID: assetID, OperationID: operationID, MaterialID: materialID, Range: r}
 		appendCryptoFinding(crypto, seenFindings, finding)
 	}
+}
+
+// addKeyMaterial records the key or secret a catalog use makes, tied to the
+// algorithm it belongs to and to the size or curve that use proved. Two
+// algorithms at one place are two keys.
+func (a *Analyzer) addKeyMaterial(crypto *model.CryptoEvidence, seen map[string]bool, pkg *packages.Package, node ast.Node, class cryptoClassification, assetID string, symbol string) string {
+	r := a.nodeRange(node)
+	properties := copyProperties(class.properties)
+	if assetID != "" && class.assetType == "algorithm" {
+		if properties == nil {
+			properties = map[string]string{}
+		}
+		properties["algorithm"], properties["assetId"] = class.name, assetID
+	}
+	material := model.CryptoMaterial{ID: stableID(pkg.ID, "crypto-material", class.materialType, class.name, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Type: class.materialType, Name: class.materialType, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: properties}
+	appendCryptoMaterial(crypto, seen, material)
+	return material.ID
 }
 func (a *Analyzer) addCryptoMaterial(crypto *model.CryptoEvidence, seen map[string]bool, pkg *packages.Package, node ast.Node, materialType string, name string, symbol string) string {
 	r := a.nodeRange(node)
@@ -1500,8 +1538,12 @@ func materialTypeFromName(name string) string {
 	return ""
 }
 func cryptoNodeSymbol(pkg *packages.Package, node ast.Node) string {
-	if sel, ok := node.(*ast.SelectorExpr); ok && pkg.TypesInfo != nil {
-		if obj := pkg.TypesInfo.Uses[sel.Sel]; obj != nil && obj.Pkg() != nil {
+	name, ok := node.(*ast.Ident)
+	if sel, isSelector := node.(*ast.SelectorExpr); isSelector {
+		name, ok = sel.Sel, true
+	}
+	if ok && pkg.TypesInfo != nil {
+		if obj := pkg.TypesInfo.Uses[name]; obj != nil && obj.Pkg() != nil {
 			return obj.Pkg().Path() + "." + obj.Name()
 		}
 	}

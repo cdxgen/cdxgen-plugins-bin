@@ -78,6 +78,9 @@ type Options struct {
 }
 
 type Analyzer struct {
+	// values proves what the arguments of crypto calls hold; nil when no
+	// package needs it.
+	values        *valueResolver
 	fset          *token.FileSet
 	options       Options
 	packageByPath map[string]*packages.Package

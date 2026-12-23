@@ -231,6 +231,13 @@ func Analyze(options Options) (*model.Report, error) {
 	if options.Offline {
 		report.Diagnostics = append(report.Diagnostics, missingModuleDiagnostics(absDir, loadEnv, pkgs, loadErr)...)
 	}
+	// The crypto evidence proves argument values on the SSA form, so it is
+	// built before the packages are read when a package needs that.
+	var ssaCtx *ssaContext
+	if needsCryptoValues(pkgs) {
+		ssaCtx = a.buildSSA(pkgs, progress)
+		a.values = newValueResolver(a, ssaCtx)
+	}
 	for _, pkg := range pkgs {
 		pe := a.packageEvidence(pkg)
 		// The directives and signals read textually from files that import
@@ -295,8 +302,7 @@ func Analyze(options Options) (*model.Report, error) {
 	a.applyCryptoGodebugSettings(report)
 	report.SupplyChain = a.supplyChainEvidence(report.Modules)
 	report.Diagnostics = append(report.Diagnostics, languageVersionDiagnostics(report.Modules)...)
-	var ssaCtx *ssaContext
-	if options.CallGraphMode != "none" || options.DataFlowMode != "none" {
+	if ssaCtx == nil && (options.CallGraphMode != "none" || options.DataFlowMode != "none") {
 		ssaCtx = a.buildSSA(pkgs, progress)
 	}
 	// Native boundary records and build-shape diagnostics. Both are derived

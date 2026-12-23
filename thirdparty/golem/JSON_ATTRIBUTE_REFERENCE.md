@@ -436,6 +436,23 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `range.*`                             | object  | Source range.                             | Review navigation.                |
 | `properties`                          | object  | Optional metadata.                        | Additional context transport.     |
 
+### Sizes, curves and keys
+
+Where the source proves them, a crypto record names the size, curve or parameter set of its algorithm. A value is proven through constants, named constants, local variables, struct fields, function results and the parameters of functions whose every caller is visible. Every value that can reach a call is reported, one record each; when one path to the call is unknown (a value from the environment, an exported function's parameter, a field written from outside), the record stays generic (`rsa`, `ecdsa`, `ECDH`, `ML-DSA`) and carries none of these keys.
+
+| Property key    | Records                      | Meaning |
+| --------------- | ---------------------------- | ------- |
+| `keySize`       | assets, operations, materials | RSA modulus length in bits. The asset is named `RSA-<bits>` and carries the OID of `rsaEncryption`. |
+| `curve`, `curveOid` | assets, operations, materials | `P-224`, `P-256`, `P-384`, `P-521` or `X25519` and its registered OID. The asset is named `ECDSA-P256`, `ECDH-P384` and so on; X25519 keeps the name `curveX25519`. An ECDSA or ECDH asset carries the OID of its curve. |
+| `parameterSet`  | assets, operations, materials | ML-DSA parameter set, such as `ML-DSA-65`. |
+| `algorithm`, `assetId` | materials              | The algorithm name and asset id the key belongs to. |
+| `signerKeyType` | the signing algorithm of an issuing call | `rsa`, `ecdsa`, `ed25519` or `mldsa`. |
+| `isCA`          | `crypto/x509.CreateCertificate` records | `true` or `false`, only when the template proves it. |
+
+`x509.CreateCertificate` and `x509.CreateCertificateRequest` are uses of an X.509 certificate and its public key. When the signing key's type is known, the signing algorithm also gets an asset and an operation of type `issue-certificate` or `request-certificate`. No key material or template content is recorded.
+
+A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm and holds no key.
+
 ### `CryptoProtocol` fields
 
 | Field                                 | Type    | Purpose                          | Typical use case               |
@@ -521,7 +538,7 @@ framework so a consumer can render an inventory by owning service.
 | `parameters[]`          | array, optional   | Path and query parameters the handler reads through a recognized framework helper — `c.Param("id")`, `c.Query("name")`, `chi.URLParam(r, "name")`, `r.PathValue("id")`, `r.URL.Query().Get("q")`. Best-effort; absent when no helper is recognized. | OpenAPI parameter generation. |
 | `requestBodyType`       | string, optional  | Named type of the value bound by `c.ShouldBindJSON(&x)`, `c.Bind(&x)`, `render.DecodeJSON(r.Body, &x)`, `json.NewDecoder(r.Body).Decode(&x)`, etc. Framework ad-hoc map aliases (`gin.H`, `echo.Map`) and plain maps collapse to `object`. | OpenAPI request-body schema. |
 | `responseType`          | string, optional  | Named type of the value passed to the primary response emitter (`c.JSON(status, expr)`, `render.JSON(w, r, expr)`, `json.NewEncoder(w).Encode(expr)`). Slice multiplicity is preserved (`[]User`). | OpenAPI response-body schema. |
-| `properties`            | object, optional  | Extension map for detector hints such as `{"listener": "true", "tls": "true"}` on `ListenAndServeTLS`. The enrichment extractor never writes scratch data here. | Downstream tooling extension without schema churn.        |
+| `properties`            | object, optional  | Extension map for detector hints such as `{"listener": "true", "tls": "true"}` on `ListenAndServeTLS`. `handlerFunction` names the declared function or method registered as the handler, in the call graph's node-name form; a function literal or a computed handler has none. The enrichment extractor never writes scratch data here. | Downstream tooling extension without schema churn.        |
 
 ### `EndpointParameter` fields
 

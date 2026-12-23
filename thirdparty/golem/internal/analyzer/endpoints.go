@@ -231,6 +231,34 @@ func (a *Analyzer) groupPrefixForCall(call *ast.CallExpr, groups map[string]stri
 	return joinRoutePath(base, prefix), true
 }
 
+// handlerFunction names the declared function a handler expression refers
+// to, the way the call graph names its node, through a conversion such as
+// http.HandlerFunc(f).
+func handlerFunction(pkg *packages.Package, expr ast.Expr) string {
+	if expr == nil || pkg.TypesInfo == nil {
+		return ""
+	}
+	expr = ast.Unparen(expr)
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		if tv, ok := pkg.TypesInfo.Types[call.Fun]; ok && tv.IsType() {
+			return handlerFunction(pkg, call.Args[0])
+		}
+	}
+	var ident *ast.Ident
+	switch x := expr.(type) {
+	case *ast.Ident:
+		ident = x
+	case *ast.SelectorExpr:
+		ident = x.Sel
+	default:
+		return ""
+	}
+	if function, ok := pkg.TypesInfo.Uses[ident].(*types.Func); ok {
+		return function.FullName()
+	}
+	return ""
+}
+
 // endpointForCall recognizes one route-registration (or listener / RPC
 // registration) call. It returns the call's handler argument expression so
 // inline func literals can be joined back to the endpoint by position.
@@ -279,6 +307,12 @@ func (a *Analyzer) endpointForCall(pkg *packages.Package, call *ast.CallExpr, gr
 	if len(call.Args) > handlerArg {
 		handlerExpr = call.Args[handlerArg]
 		handler = exprEndpointName(handlerExpr)
+	}
+	if function := handlerFunction(pkg, handlerExpr); function != "" {
+		if props == nil {
+			props = map[string]string{}
+		}
+		props["handlerFunction"] = function
 	}
 	auth, authSource := authForRoute(framework, receiver, call, handlerArg, groupAuth, useAuth[receiver])
 	r := a.nodeRange(call)
