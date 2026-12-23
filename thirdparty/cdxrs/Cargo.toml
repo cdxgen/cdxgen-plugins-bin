@@ -37,6 +37,9 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# Decodes URL paths and queries for the fetch policy. Already in the tree
+# via url.
+percent-encoding = "2"
 url = "2"
 httpdate = "1"
 
@@ -44,6 +47,9 @@ httpdate = "1"
 insta = "1"
 tempfile = "3"
 wiremock = "0.6"
+# The server side of the extra certificate authority tests. The same build of
+# rustls that reqwest already uses.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # For building gzip fixtures in the fetch integration tests. Already a
 # regular dependency of the crate, so this adds nothing to the build.
 flate2 = "1"

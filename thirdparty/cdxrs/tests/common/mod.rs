@@ -76,6 +76,7 @@ pub fn run_fetch_env(input_json: &str, extra_args: &[&str], env: &[(&str, &str)]
         "CDXGEN_CACHE_DIR",
         "CDXGEN_CACHE_LOOPBACK",
         "GITHUB_TOKEN",
+        "CDXRS_EXTRA_CA_FILE",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",

@@ -29,7 +29,7 @@ cdxrs [OPTIONS] [COMMAND]
       --max-input-bytes <BYTES> Maximum input size (default: 2 GB)
 ```
 
-cdxgen routes only `validate` and `fetch`. The other two exist for direct use and for the bridge's probes: `--version` for the major version, and `schema-version`, whose `capabilities` list names optional behaviour such as `fetch-github-token`.
+cdxgen routes only `validate` and `fetch`. The other two exist for direct use and for the bridge's probes: `--version` for the major version, and `schema-version`, whose `capabilities` list names optional behaviour such as `fetch-github-token` and `fetch-internal-policy`.
 
 ## validate
 
@@ -71,6 +71,69 @@ Bodies are held as the JSON text received, checked to be well formed but never p
 The cache directory for a host is `<cache dir>/cdxrs-fetch/<host>/`, and the host is validated before it becomes a directory name: `.`, `..`, percent-encoded dot spellings, separators, characters Windows forbids, reserved device names and trailing dots are all refused, so such a URL is neither cached nor swept.
 
 `fetch` reads no credential from its environment. A request may carry a `githubToken` field, which cdxgen sets only on GitHub API URLs it composed itself (the repository licence lookups), never on a URL taken from the scanned project. cdxrs sends that token as `Authorization: Bearer` with that request alone, and only when the URL is https on the default port to `github.com` or `api.github.com` with no userinfo; any other request goes out without it. A host that receives the token gets its authenticated concurrency and rate budget for that run. A redirect to another host, port or scheme drops the header. The token keeps the request out of the anonymous cache entries for the same URL, and it is never written to the cache, logged or echoed. A 403 or 429 that reports a spent quota comes back with `quotaExhausted: true` and, when the host said, `retryAfterSecs`, so cdxgen can pause the host. cdxrs builds that support this list `fetch-github-token` under `capabilities` in `cdxrs schema-version`, and cdxgen sends GitHub requests to cdxrs only when it sees that marker.
+
+### Internal package names
+
+A batch may carry a `policy` object next to `requests`, which tells cdxrs which URLs it must not send because they name the organization's own packages. cdxgen filters those names before it hands a batch over, so this is a second check, and the only one that sees where a redirect leads.
+
+```json
+{
+  "requests": [
+    {
+      "id": "https://registry.npmjs.org/@acme%2Fbilling",
+      "url": "https://registry.npmjs.org/@acme%2Fbilling"
+    }
+  ],
+  "policy": {
+    "trustedHosts": ["npm.corp.invalid", "mirror.corp.invalid:8443"],
+    "internalTokens": [
+      { "text": "@acme/", "anchored": true },
+      { "text": "com/acme/", "anchored": true, "hosts": ["repo1.maven.org"] },
+      { "text": "acme-internal", "anchored": false }
+    ]
+  }
+}
+```
+
+The request above is answered without being sent:
+
+```json
+{
+  "id": "https://registry.npmjs.org/@acme%2Fbilling",
+  "ok": false,
+  "status": "refused-internal",
+  "error": "refused-internal",
+  "fromCache": false,
+  "revalidated": false
+}
+```
+
+A URL is refused when its host is not in `trustedHosts` and its path or query contains one of the tokens.
+
+| Field | Meaning |
+| --- | --- |
+| `trustedHosts` | Optional. Hosts that may receive internal names. A name is compared whole and without regard to case or a trailing dot, never by suffix, so `corp.invalid` does not cover `npm.corp.invalid`. An entry with a port covers that port only; without one it covers every port. |
+| `internalTokens[].text` | The literal part of a pattern, folded and lowercased by the caller. It may not be empty. |
+| `internalTokens[].anchored` | `true`: the token must begin a path segment or a query value, so `acme-` matches `/pypi/acme-lib/json` and not `/pypi/not-acme-lib/json`. `false`: it may appear anywhere in the path or query. |
+| `internalTokens[].hosts` | Optional, not empty. The token applies to these hosts only, written as in `trustedHosts`. Without it the token applies to every untrusted host. |
+
+Before comparing, the path and the query are percent-decoded once, lowercased, stripped of the `!` in Go module proxy case escapes (`!acme` becomes `acme`), and runs of `/` are folded into one. The host is the one the request would go to, so user info such as `https://npm.corp.invalid@registry.npmjs.org/` does not pass for it. A `+` in a query is compared both as written and as a space. A malformed percent escape is left as written and bytes that are not UTF-8 are replaced, so neither hides the rest of the URL. A URL that does not parse, or has no host, is refused while a policy is present.
+
+The host name itself and the fragment are not searched. An anchored token is matched at the start of a query value only, not inside it, so a value such as `q=g:"com.acme"` needs an unanchored token.
+
+A refused request takes no connection or rate limit slot and is neither read from nor written to the cache, offline mode included. Every redirect is checked the same way before it is followed, and a refused one is reported as `refused-internal` without falling back to a cached copy. With a policy, cdxrs also sends no `Referer` when it follows a redirect, because the previous URL may name an internal package on a trusted host.
+
+Refusals are counted in `stats.refusedInternal` (requests) and `stats.hosts.<host>.refusedInternal` (fetches kept from that host, which after a redirect is the redirect target). A URL that does not parse is counted under `?`. The per-host stderr records carry the same count, and no log record holds a refused URL, a token or a package name. While a policy is present, warnings about other responses name the origin only, without the path.
+
+A policy with a missing, mistyped or unknown field is a protocol error: cdxrs exits with code 1 and sends nothing. The error names the field by position and never quotes it. A batch with no `policy` (or `null`) is handled as it always was. The JSON Schema for both envelopes is `thirdparty/cdxrs/schemas/fetch/batch.schema.json`.
+
+A build that enforces the policy lists `fetch-internal-policy` under `capabilities` in `cdxrs schema-version`. An older build ignores the field, so a caller must see that entry before it relies on the policy.
+
+### Extra certificate authority
+
+cdxrs verifies TLS with the platform's own trust store (through `rustls-platform-verifier`): the keychain on macOS, the system certificate APIs on Windows and the system certificate files on Linux. Set `CDXRS_EXTRA_CA_FILE` to a PEM file to trust the certificate authorities in it as well, for example those of a recording or inspecting proxy. A file that cannot be read, holds no certificate or holds a broken one stops the run with exit code 1.
+
+`SSL_CERT_FILE` keeps the meaning the platform gives it. On Linux and other non-Apple Unix systems it (with `SSL_CERT_DIR`) replaces the system certificate files, and `CDXRS_EXTRA_CA_FILE` adds to whatever it names. macOS and Windows do not read it.
 
 ## Byte-identical round-trips
 

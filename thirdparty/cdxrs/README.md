@@ -86,6 +86,16 @@ when the host gave a wait) on the result. `cdxrs schema-version` lists
 `fetch-github-token` under `capabilities` so a caller can tell this build from
 one that ignores the field.
 
+A batch may also carry a `policy` object, which names trusted hosts and the
+literal parts of internal package names. A request to any other host whose path
+or query holds one of those parts is not sent, cached or served from the cache,
+and is answered with the status `refused-internal`; redirects are checked the
+same way. `cdxrs schema-version` lists `fetch-internal-policy` under
+`capabilities` in builds that enforce it. `CDXRS_EXTRA_CA_FILE` names a PEM
+file of certificate authorities to trust as well as the platform's own. Both
+are described in [docs/CDXRS.md](../../docs/CDXRS.md), and the envelopes in
+[schemas/fetch/batch.schema.json](schemas/fetch/batch.schema.json).
+
 ## Spec version support
 
 1.6 and 1.7. Schemas are vendored under `schemas/` and guarded against drift by
@@ -158,4 +168,9 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Snapshot tests use `cargo-insta`. `tests/fetch.rs` runs against a local mock
-server and makes no outbound requests.
+server and makes no outbound requests. `tests/policy.rs` uses local servers
+only and needs the `openssl` command to make its test certificates.
+
+The [helper egress test](../../.github/workflows/egress-test.yml) runs
+`cdxrs fetch --offline` against a filled cache under safer-exec with the network
+disabled.
