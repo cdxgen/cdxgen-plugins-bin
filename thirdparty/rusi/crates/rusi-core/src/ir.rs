@@ -1227,6 +1227,13 @@ pub(crate) struct AnalyzedFile {
     /// Endpoint-discovery facts collected while the parsed file was alive.
     #[serde(default)]
     pub(crate) api_facts: crate::api_discovery::ApiDiscoveryFacts,
+    /// The file's integer constants, which an RSA key size in another file of
+    /// the crate may name.
+    #[serde(default)]
+    pub(crate) crypto_consts: Vec<(String, crate::crypto_collect::ConstInit)>,
+    /// Components waiting for such a constant.
+    #[serde(default)]
+    pub(crate) crypto_pending: Vec<crate::crypto_collect::PendingKeySize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1238,14 +1245,4 @@ pub(crate) struct SourcePatternMatch {
 pub(crate) struct SinkPatternMatch {
     pub(crate) category: String,
     pub(crate) relevant_arguments: Vec<usize>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct StableCryptoRule {
-    pub(crate) kind: &'static str,
-    pub(crate) algorithm: &'static str,
-    pub(crate) provider: &'static str,
-    pub(crate) operation: &'static str,
-    pub(crate) symbol: &'static str,
-    pub(crate) finding: Option<(&'static str, &'static str, &'static str)>,
 }
