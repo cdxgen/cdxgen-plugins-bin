@@ -96,6 +96,8 @@ var registryOIDsNoFixedOID = map[string]oidExpectation{
 	"crypto/mldsa.NewPrivateKey":           {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
 	"crypto/mldsa.NewPublicKey":            {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set, which only the call states"},
 	"crypto/mldsa.Verify":                  {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
+	"crypto/mldsa.Sign":                    {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
+	"crypto/mldsa.SignDeterministic":       {"", "NIST CSOR (FIPS 204) assigns one OID per parameter set; the key hides it"},
 	"crypto/rand.Read":                     {"", "no OID is assigned for a random bit source"},
 	"crypto/x509.ParseCertificate":         {"", "an X.509 certificate is an object, not an algorithm"},
 	"crypto/x509.ParsePKCS1PrivateKey":     {"", "a PKCS#1 private key is an object, not an algorithm"},
