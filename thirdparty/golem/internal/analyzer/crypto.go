@@ -895,7 +895,7 @@ func (a *Analyzer) addTLSConfigSiteEvidence(crypto *model.CryptoEvidence, pkg *p
 		if !ok {
 			return
 		}
-		if !tlsConfigFields[ident.Name] {
+		if !tlsConfigFields[ident.Name] || a.deadTLSWrites[keyValue.Colon] {
 			continue
 		}
 		if owner, ok := literalKeyOwner(pkg, lit, ident); ok && owner == "crypto/tls.Config" {
@@ -913,16 +913,11 @@ func (a *Analyzer) addTLSConfigAssignmentEvidence(crypto *model.CryptoEvidence, 
 	}
 	for i, lhs := range stmt.Lhs {
 		selector, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
-		if !ok || !tlsConfigFields[selector.Sel.Name] {
+		if !ok || !tlsConfigFields[selector.Sel.Name] || a.deadTLSWrites[selector.Sel.Pos()] {
 			continue
 		}
 		typePath, ok := fieldOwnerTypePath(pkg, selector)
 		if !ok || typePath != "crypto/tls.Config" {
-			continue
-		}
-		if compositeLiteralOf(stmt.Rhs[i]) != nil {
-			// A whole configuration assigned in one literal is reported at
-			// the literal by addTLSConfigSiteEvidence.
 			continue
 		}
 		settings := &tlsConfigSettings{}

@@ -234,9 +234,15 @@ func Analyze(options Options) (*model.Report, error) {
 	// The crypto evidence proves argument values on the SSA form, so it is
 	// built before the packages are read when a package needs that.
 	var ssaCtx *ssaContext
-	if needsCryptoValues(pkgs) {
+	proveValues, proveOrder := needsCryptoValues(pkgs), assignsTLSFields(pkgs)
+	if proveValues || proveOrder {
 		ssaCtx = a.buildSSA(pkgs, progress)
+	}
+	if proveValues {
 		a.values = newValueResolver(a, ssaCtx)
+	}
+	if proveOrder {
+		a.deadTLSWrites = overwrittenTLSWrites(ssaCtx, pkgs)
 	}
 	for _, pkg := range pkgs {
 		pe := a.packageEvidence(pkg)
