@@ -1,0 +1,21 @@
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_0006fa0aacffc5::t_2f483f2ebe2d98 307-308,310-311,315-329
+thirdparty/rusi/README.md
+  s_0006fa0aacffc5::t_3d6d301b899943 515,517,519,521-530,534,536-540
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a741a6d23ff911b742b9c983cc212217edeae6de",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
