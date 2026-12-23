@@ -848,6 +848,11 @@ another function, returned, or captured by a lambda is not followed. The
 code states. `KeyFactory`, `KeyAgreement`, `KEM` and `KDF` assets carry no
 key size.
 
+An `operations[]` entry of these three generators repeats the `keySizeBits` and
+the `curve` its generator was given, so that two assets of one algorithm can
+each be tied to a line. Both keys are left out when the code states no value,
+and a generator given two sizes has an operation for each.
+
 `securitySignals` is POPULATED — `native-interop` emits on a JNI seam, a
 resolved `loadLibrary` binding site and a cinterop `.def` file, three rows on
 the `native-interop` fixture. Two earlier readings of this document said the

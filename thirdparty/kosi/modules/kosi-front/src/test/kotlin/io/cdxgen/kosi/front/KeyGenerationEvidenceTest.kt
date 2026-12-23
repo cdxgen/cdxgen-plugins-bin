@@ -135,6 +135,31 @@ class KeyGenerationEvidenceTest {
     }
 
     @Test
+    fun anOperationStatesWhatItsGeneratorWasGiven() {
+        val evidence = crypto(
+            kotlin(
+                """
+                fun small() { KeyPairGenerator.getInstance("RSA").initialize(1024) }
+                fun large() { KeyPairGenerator.getInstance("RSA").initialize(4096) }
+                fun curve() { KeyPairGenerator.getInstance("EC").initialize(ECGenParameterSpec("secp384r1")) }
+                fun cipher() { javax.crypto.Cipher.getInstance("AES/GCM/NoPadding") }
+                """,
+            ),
+        )
+        assertEquals(
+            listOf(
+                "cipher AES/GCM/NoPadding null null",
+                "curve EC 384 secp384r1",
+                "large RSA 4096 null",
+                "small RSA 1024 null",
+            ),
+            evidence.operations
+                .map { "${it.function.substringAfterLast('.')} ${it.asset} ${it.keySizeBits} ${it.curve}" }
+                .sorted(),
+        )
+    }
+
+    @Test
     fun aGeneratorHeldInAFieldIsConfiguredFromAnotherFunction() {
         val evidence = crypto(
             kotlin(

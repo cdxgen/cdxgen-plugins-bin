@@ -257,7 +257,12 @@ object CryptoCollector {
                     )
                 }
             }
-            for (name in found.map { it.name }.distinct()) {
+            // The size of a generator, so that a reader can tell which of two
+            // RSA assets was made where; elsewhere it is a table default.
+            val stated = found.map {
+                Triple(it.name, it.keySizeBits.takeIf { service.configure != null }, it.curve)
+            }.distinct()
+            for ((name, keySizeBits, curve) in stated) {
                 operations.add(
                     CryptoOperation(
                         kind = service.op,
@@ -266,6 +271,8 @@ object CryptoCollector {
                         modulePath = "",
                         filePath = fn.file,
                         position = position,
+                        keySizeBits = keySizeBits,
+                        curve = curve,
                     ),
                 )
             }
