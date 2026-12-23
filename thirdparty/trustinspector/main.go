@@ -132,19 +132,28 @@ type trustMaterial struct {
 	SecretKeyEntries   int    `json:"secretKeyEntries,omitempty"`
 	SecretKeyAlgorithm string `json:"secretKeyAlgorithm,omitempty"`
 	SecretKeySize      int    `json:"secretKeySize,omitempty"`
-	// KeyPairings pairs each private-key entry of a PKCS#12 store with the
-	// certificate that carries the same localKeyId attribute (RFC 2985
-	// pkcs-9-at-localKeyID): in PKCS#12 that is how a key and a certificate
-	// belong to one alias. Every key or shrouded-key bag yields one row,
-	// with certSha256 absent when no certificate matches. The key is never
+	// KeyPairings pairs each private-key entry of a keystore with its
+	// certificate (see keystoreKeyPair). Every entry yields one row, with
+	// certSha256 absent when there is no certificate for it. The key is never
 	// decrypted or exported.
 	KeyPairings           []keystoreKeyPair `json:"keyPairings,omitempty"`
 	TrustAcceptedPurposes []string          `json:"trustAcceptedPurposes,omitempty"`
 	TrustRejectedPurposes []string          `json:"trustRejectedPurposes,omitempty"`
 
-	// Curve is the elliptic curve an OpenPGP public-key material's key works
-	// on ("Ed25519", "P-256"), when the key material reveals one.
+	// Curve is the elliptic curve an OpenPGP public-key or a private-key
+	// material's key works on ("Ed25519", "P-256"), when the key material
+	// reveals one.
 	Curve string `json:"curve,omitempty"`
+	// A private-key material carries KeyName, KeyBits, KeyAlgorithmOid,
+	// Curve and, when the file holds the public key, SPKISHA256. KeyEncrypted
+	// is set when the container says whether the key is encrypted, and the
+	// fields after it describe that encryption, not the key.
+	KeyEncrypted           *bool  `json:"keyEncrypted,omitempty"`
+	EncryptionAlgorithmOid string `json:"encryptionAlgorithmOid,omitempty"`
+	KDF                    string `json:"kdf,omitempty"`
+	Cipher                 string `json:"cipher,omitempty"`
+	PRF                    string `json:"prf,omitempty"`
+	KDFIterations          int64  `json:"kdfIterations,omitempty"`
 
 	node *certNode `json:"-"`
 	// dedupID overrides the dedup identity of materials that have no

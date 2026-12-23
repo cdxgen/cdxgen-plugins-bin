@@ -697,8 +697,8 @@ func TestECCurveNames(t *testing.T) {
 	}
 }
 
-// A private key, a CSR and a PKCS#7 are not certificates, whatever their
-// framing, and are never decoded.
+// A private key and a CSR are not certificates, whatever their framing. A key
+// is reported as a key.
 func TestDERNonCertificatesAreNotClaimed(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -720,8 +720,13 @@ func TestDERNonCertificatesAreNotClaimed(t *testing.T) {
 		if entries := parseDERCertificates(data); len(entries) != 0 {
 			t.Errorf("%s DER claimed as %d certificate entries", name, len(entries))
 		}
-		if _, err := sniffTrustMaterial(data, "test"); err == nil {
-			t.Errorf("%s DER sniffed as trust material", name)
+		sniffed, err := sniffTrustMaterial(data, "test")
+		if name == "csr" {
+			if err == nil {
+				t.Errorf("%s DER sniffed as trust material", name)
+			}
+		} else if err != nil || len(sniffed.certificates) != 0 || len(sniffed.privateKeys) != 1 {
+			t.Errorf("%s DER: want one private key, got %+v (%v)", name, sniffed, err)
 		}
 	}
 	// A truncated certificate is still one (unreadable) entry.

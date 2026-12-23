@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Java keystore readers (JKS and JCEKS) and the PKCS#12 trust store reader.
@@ -97,9 +98,20 @@ func (r *jksReader) readUint32() uint32 {
 }
 
 // readUTF matches DataInputStream.readUTF: an unsigned 2-byte length followed
-// by that many bytes (modified UTF-8). Aliases are skipped, not decoded.
+// by that many bytes (modified UTF-8).
+func (r *jksReader) readUTF() []byte {
+	return r.take(uint64(r.readUint16()))
+}
+
 func (r *jksReader) skipUTF() {
-	r.take(uint64(r.readUint16()))
+	r.readUTF()
+}
+
+// jksAlias is an alias as it is reported, cut to the length a PKCS#12
+// friendlyName is cut to.
+func jksAlias(alias []byte) string {
+	decoded := []rune(strings.ToValidUTF8(string(alias), "\uFFFD"))
+	return string(decoded[:min(len(decoded), maxFriendlyNameRunes)])
 }
 
 // skipBytes consumes a 4-byte-length-prefixed field without decoding it; this
@@ -132,8 +144,10 @@ type javaStore struct {
 	// certs holds the certificate entries in file order: trusted
 	// certificates, and the certificate chain of each private-key entry.
 	certs []certEntry
-	// privateKeys counts the private-key entries.
+	// privateKeys counts the private-key entries, and keyPairings pairs each
+	// alias with the first certificate of its chain.
 	privateKeys int
+	keyPairings []keystoreKeyPair
 	// complete is false when the store could not be read to the end or an
 	// entry could not be read at all.
 	complete bool
@@ -161,12 +175,13 @@ func readJavaTrustStore(data []byte) javaStore {
 		return store
 	}
 	store.complete = true
-	addCertificate := func(der []byte) {
+	addCertificate := func(der []byte) string {
 		entry, _ := newCertEntry(der, der, true)
 		if entry.unreadable {
 			store.complete = false
 		}
 		store.certs = append(store.certs, entry)
+		return entry.sha256
 	}
 	stop := func() javaStore {
 		store.complete, store.stoppedEarly = false, true
@@ -184,7 +199,7 @@ func readJavaTrustStore(data []byte) javaStore {
 			addCertificate(der)
 		case jksTagPrivateKey:
 			// alias, date, protected key bytes, then the certificate chain.
-			reader.skipUTF()
+			pair := keystoreKeyPair{Alias: jksAlias(reader.readUTF())}
 			reader.take(8)
 			reader.skipBytes()
 			chainLength := reader.readUint32()
@@ -194,9 +209,13 @@ func readJavaTrustStore(data []byte) javaStore {
 			store.privateKeys++
 			for j := uint32(0); j < chainLength && reader.err == nil; j++ {
 				if der := reader.readCertificateBytes(version); reader.err == nil {
-					addCertificate(der)
+					digest := addCertificate(der)
+					if j == 0 {
+						pair.CertSHA256 = digest
+					}
 				}
 			}
+			store.keyPairings = append(store.keyPairings, pair)
 		default:
 			// jksTagSecretKey, or an unknown tag: the rest cannot be framed.
 			return stop()

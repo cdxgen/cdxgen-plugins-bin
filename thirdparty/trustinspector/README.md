@@ -29,8 +29,9 @@ The tool inspects two categories of trust material:
 trustinspector-cdxgen rootfs [--extra-dir <rel>] [--embedded] <dir>
 ```
 
-Inspect trust anchors inside an unpacked root filesystem. Directories are
-scanned relative to the root with a sourceType each:
+Inspect trust material inside an unpacked root filesystem. The directories of
+the coverage table are read first, relative to the root, with a sourceType
+each. Then the whole tree is swept for what lies anywhere else.
 
 | sourceType        | Locations (relative to the root)                                                                                                                                                                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,11 +43,46 @@ scanned relative to the root with a sourceType each:
 | `server-config`   | `etc/nginx`, `etc/apache2`, `etc/httpd`, `etc/haproxy`, `etc/letsencrypt`, `etc/kubernetes/pki`, `var/lib/kubelet/pki`, `etc/docker/certs.d`, `etc/containerd/certs.d`, `etc/envoy`, `etc/traefik`                                    |
 | `generic`         | `--extra-dir <rel>` (repeatable; `..` and absolute paths are rejected)                                                                                                                                                                |
 
-The `private` directory exclusion matches only `etc/ssl/private` and
-`etc/pki/tls/private` **relative to the scanned root**, so scanning a tree
-whose absolute host path contains `/private/` (macOS temp dirs) works. A file
-inside two candidate directories (Debian's `etc/ssl/certs/java/cacerts`) takes
-the more specific one's `sourceType`.
+A file inside two table directories (Debian's `etc/ssl/certs/java/cacerts`)
+takes the more specific one's `sourceType`. The table walks leave
+`etc/ssl/private` and `etc/pki/tls/private` (relative to the scanned root) to
+the sweep.
+
+#### The sweep
+
+The sweep walks the whole root once and reads every regular file the table did
+not. It makes the same choice of files as cdxgen's own reader
+(`lib/inventory/rootfsCerts.js`), so both list the same certificates,
+keystores and private keys:
+
+- A file named `cacerts` or `jssecacerts`, or ending in `.pem`, `.crt`,
+  `.cer`, `.der`, `.p7b`, `.p7c`, `.p12`, `.pfx`, `.jks`, `.jceks`,
+  `.truststore` or `.key`, in any letter case, is read in full. A table row
+  that reads only some names (`language-bundle`, `java-truststore`) leaves the
+  others to the sweep.
+- Of any other file the first 4 KiB are read, and the file is read in full only
+  when they name key material: a PEM header (after at most a byte order mark
+  and white space), a Java keystore magic, an OpenSSH container, an OpenPGP key
+  packet, a DER certificate, a PKCS#7 or PKCS#12 container, or a bare DER key.
+- The private key directories are read, and so are `dev` and `run`. Only `proc`
+  and `sys` at the root are left out: they hold no certificates, and on a live
+  root their entries alone can use up the entry limit.
+- A file that only mentions PEM markers, as documentation does, is dropped
+  unless a certificate in it can be read.
+- A damaged certificate in a file that also holds a private key is not
+  reported.
+- OpenPGP public keys outside the table are not reported: cdxgen reads them
+  itself.
+
+A swept file gets `ca-store` when its path holds one of the CA store locations
+above, `language-bundle` below a `certifi` or `botocore` directory,
+`server-config` below `etc/nginx`, `etc/apache2`, `etc/httpd`, `etc/haproxy`,
+`etc/letsencrypt`, `etc/kubernetes`, `etc/docker` or `etc/containerd`,
+`java-truststore` for a path containing `cacerts` or ending in `.jks`,
+`.jceks`, `.p12`, `.pfx` or `.truststore`, and `generic` otherwise. A file of
+an `--extra-dir` directory that the extra walk reads stays `generic`.
+
+The `host` command on Linux runs the table only, without the sweep.
 
 **The scan never leaves the root.** Every file is opened through Go's
 `os.Root`, which refuses a symlink leading outside the root in any path
@@ -62,11 +98,35 @@ alias, an extension) cannot shadow their entries; then PEM `CERTIFICATE` (and
 OpenSSL's legacy `X509 CERTIFICATE`), `TRUSTED CERTIFICATE` (the OpenSSL
 `X509_CERT_AUX` trust and reject lists become `trustAcceptedPurposes` and
 `trustRejectedPurposes`; OpenSSL rejects any purpose missing from a
-non-empty trust list), `PKCS7`, and private keys classified from the PEM
-header only (`kind: "private-key"`, one per key, `RSA`/`EC`/`DSA`/`PKCS8`/
-`OPENSSH` with an `ENCRYPTED-` prefix when encrypted; the body is never
-decoded). Certificates with a negative serial number, which Go rejects by
-default but OpenSSL and Java accept, are parsed (`x509negativeserial=1`).
+non-empty trust list), `PKCS7`, and private keys (see below). Certificate
+revocation lists are not certificates and are passed over, also between the
+certificates of a DER file. Certificates with a negative serial number, which
+Go rejects by default but OpenSSL and Java accept, are parsed
+(`x509negativeserial=1`).
+
+**Private keys.** Every private key is one `kind: "private-key"` material:
+a PEM block, a DER file (PKCS#8, encrypted PKCS#8, SEC1, PKCS#1 RSA, the
+OpenSSL DSA form) or an OpenSSH container. `format` is `RSA`, `EC`, `DSA`,
+`PKCS8` or `OPENSSH`, with an `ENCRYPTED-` prefix for an encrypted PKCS#8 or
+legacy PEM key. The material reports what the file says about the public side
+of the key:
+
+- `keyName`, `keyAlgorithmOid`, `keyBits` and `curve`, named as certificate
+  keys are (`RSA-2048`, `ECDSA-P256` with curve `P-256`, `Ed25519`,
+  `ML-DSA-65`), and `rsaPublicExponent` for RSA.
+- `spkiSha256` and `spkiSha256Base64` when the file carries the public key,
+  which matches the `spkiSha256` of a certificate built on it. PKCS#1, the
+  OpenSSL DSA form and OpenSSH containers always do, SEC1 and PKCS#8 EC keys
+  usually do. A PKCS#8 Ed25519, X25519, DSA or post-quantum key without a
+  public key field does not, and nothing is derived from the private value.
+- `keyEncrypted` for an OpenSSH container, which keeps its public key in the
+  clear, and for an encrypted key. `kdf` and `cipher` describe the
+  encryption; an encrypted PKCS#8 adds `encryptionAlgorithmOid`, `prf` and
+  `kdfIterations`, and never names the algorithm of the key inside.
+
+To read these facts the body of a key block or file is decoded in memory. The
+private value is skipped by its length or walked over, never copied into the
+report, a warning or an error, and the buffers that held the key are cleared.
 
 **PKCS#12.** A PKCS#12 store is read by trustinspector's own reader, not by
 go-pkcs12's `DecodeTrustStore`, which failed the whole store when one
@@ -121,15 +181,19 @@ BSD-3-Clause notice.
 **JKS and JCEKS.** Stores are read from the OpenJDK on-disk layout directly,
 listing trusted-certificate entries and the certificate chain of every
 private-key entry. The key of a private-key entry is skipped by its length
-prefix and never read. The trailing integrity digest is **not** verified: a
+prefix and never read. Each private-key entry gives one `keyPairings` row: its
+alias (cut at 128 characters) and the `certSha256` of the first certificate of
+its chain. The trailing integrity digest is **not** verified: a
 store with a corrupted digest still lists its certificates. A JCEKS
 secret-key entry, which `JceKeyStore` writes as a Java-serialized
 `SealedObject` with no length to skip by, ends the walk with a warning.
 
 **Keystore materials.** The store itself is a `kind: "keystore"` material when
 it was not read in full (`cdx:crypto:keystoreReadable` is `false` when nothing
-was read, `partial` when some certificates were) or when it holds private-key
-entries or secret-key entries. `privateKeyEntries` counts the private-key
+was read, `partial` when some certificates were), when it holds private-key
+entries or secret-key entries, or when it holds no certificate at all. A file
+named as a keystore with a damaged Java magic, and a PKCS#12 written with BER
+lengths, are stores that were not read. `privateKeyEntries` counts the private-key
 entries, `secretKeyEntries` the secret-key ones, and a store read in full
 that holds either has `keystoreReadable=true`. A store with only
 certificates, read in full, is not a material: its certificates are.
@@ -158,12 +222,19 @@ comparable with a classical key size. `createdAt` and
 subpacket.
 
 **Bounds.** Files over 16 MiB are skipped (and reads are capped, so a file
-cannot grow past the check), a walk reads at most 20,000 files and visits
-at most 500,000 entries of any type, and directories deeper than 12 levels
-are not descended. Every bound hit adds an entry to the envelope's
+cannot grow past the check). Each table directory walk reads at most 20,000
+files, visits at most 500,000 entries of any type and descends 12 levels. The
+sweep has its own counters with the same file and entry limits and descends 64
+levels. A bound hit that leaves something out adds an entry to the envelope's
 `warnings` array, as does skipping issuer linking past 5,000 certificates.
 `certs` mode holds the files it is given to the same size and regular-file
 rules.
+
+**Limits.** cdxgen reads these itself in every mode, and trustinspector does
+not: `kubernetes.io/tls` Secrets in YAML files, certificate pins of Android
+network security XML files, and SSH and SubjectPublicKeyInfo public key files.
+A file without one of the names above whose certificate or key starts after
+other text is not found.
 
 ### Certificates Go refuses
 
@@ -303,8 +374,9 @@ scan regular files that are ELF, Mach-O or PE binaries (magic check, at most
 trustinspector-cdxgen certs [--stdin] [--embedded] [--root <dir>] <file>...
 ```
 
-Parse exactly the given files with the same parsers as `rootfs`, with
-sourceType `generic` (host materials excepted). `--root` reports paths
+Parse exactly the given files with the same parsers as `rootfs` (certificate
+revocation lists are passed over, DER and OpenSSH private keys are reported),
+with sourceType `generic` (host materials excepted). `--root` reports paths
 relative to that directory with a leading `/`. This mode exists for cdxgen's
 source CBOM, which passes a curated file list.
 
@@ -333,7 +405,8 @@ Inspect host trust posture such as Gatekeeper (macOS) or WDAC active policies (W
 - **Windows**: one PowerShell call enumerating
   `Cert:\LocalMachine\{Root,CA,AuthRoot,Disallowed}`; certificates in
   `Disallowed` are OS-level distrust and get `sourceType: "ca-blocklist"`.
-- **Linux**: the rootfs scan runs on `/` (without `--embedded`).
+- **Linux**: the table part of the rootfs scan runs on `/` (without
+  `--embedded` and without the sweep).
 
 Both host readers use the same entry point and give the same warnings as
 `certs` mode: a certificate that cannot be read at all is listed as an
@@ -462,8 +535,8 @@ The report-1 `algorithm` and `keyStrength` fields are unchanged.
 A report-2 certificate material, trimmed from a real run over a demo tree
 (`trustinspector-cdxgen rootfs --embedded`), showing a cross-signed
 intermediate found in a CA bundle, a certifi language bundle, an nginx
-fullchain and a Go binary that embeds it, and the nginx private key, of which
-only the format is reported:
+fullchain and a Go binary that embeds it, and the nginx private key, with the
+facts about its public side:
 
 ```json
 {
@@ -534,7 +607,13 @@ only the format is reported:
       "paths": ["/etc/nginx/ssl/privkey.pem"],
       "sourceType": "server-config",
       "sourceTypes": ["server-config"],
-      "format": "PKCS8"
+      "format": "PKCS8",
+      "keyName": "ECDSA-P256",
+      "keyBits": 256,
+      "keyAlgorithmOid": "1.2.840.10045.2.1",
+      "curve": "P-256",
+      "spkiSha256": "033972c3850cdfaf5d05c4e2449e1c2292ba5ddee1a0ec6a45d9fcd5d45bfb8e",
+      "spkiSha256Base64": "Azlyw4UM369dBcTiRJ4cIpK6Xd7hoOxqRdn81dRb+44="
     }
   ]
 }
