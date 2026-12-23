@@ -551,8 +551,19 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         let envelope = run_driver(&driver_options)?;
         if envelope.backend_kind != rusi_driver::BACKEND_KIND_EMBEDDED {
             eprintln!(
-                "warning: the compiler backend could not run for this toolchain, so the              memory-safety fact passes produced nothing; the report diagnostics name the cause"
+                "warning: the compiler backend could not run for this toolchain, so the \
+                 memory-safety fact passes produced nothing"
             );
+            // The findings are the only output of this command, so the cause
+            // is printed here or nowhere.
+            for diagnostic in &envelope.payload.diagnostics {
+                if matches!(
+                    diagnostic.kind.as_str(),
+                    "backend-error" | "backend-unsupported"
+                ) {
+                    eprintln!("{}", diagnostic_excerpt(&diagnostic.message));
+                }
+            }
         }
         // The findings the command prints come from the report the analysis
         // built, so a run over several crates merges them the way analyze does.
@@ -606,6 +617,32 @@ fn run_memory_safety_command(args: MemorySafetyArgs) -> Result<()> {
         }
     );
     Ok(())
+}
+
+/// The most lines of one backend diagnostic that are printed.
+const DIAGNOSTIC_LINE_LIMIT: usize = 60;
+
+/// A backend diagnostic cut down for the terminal. A failed build carries all
+/// of cargo's output, so the excerpt keeps the first line, which says what
+/// failed, and continues from the first compiler error.
+fn diagnostic_excerpt(message: &str) -> String {
+    let mut lines = message.lines();
+    let Some(summary) = lines.next() else {
+        return String::new();
+    };
+    let rest = lines.collect::<Vec<_>>();
+    let start = rest
+        .iter()
+        .position(|line| line.starts_with("error"))
+        .unwrap_or(0);
+    let mut excerpt = vec![summary];
+    excerpt.extend(rest[start..].iter().take(DIAGNOSTIC_LINE_LIMIT));
+    let left_out = (rest.len() - start).saturating_sub(DIAGNOSTIC_LINE_LIMIT);
+    let note = format!("({left_out} more lines; rerun with --debug to see them all)");
+    if left_out > 0 {
+        excerpt.push(&note);
+    }
+    excerpt.join("\n")
 }
 
 /// The longest `function` or `path` text a record carries, in characters.
@@ -961,6 +998,22 @@ fn write_json<W: Write, T: serde::Serialize>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diagnostic_excerpt_starts_at_the_first_error_and_is_bounded() {
+        let mut message =
+            String::from("build failed: Compiling a\n   Compiling b\nerror[E0004]: x");
+        for line in 0..100 {
+            message.push_str(&format!("\nline {line}"));
+        }
+        let excerpt = super::diagnostic_excerpt(&message);
+        let lines = excerpt.lines().collect::<Vec<_>>();
+        assert_eq!(lines[0], "build failed: Compiling a");
+        assert_eq!(lines[1], "error[E0004]: x");
+        assert_eq!(lines.len(), super::DIAGNOSTIC_LINE_LIMIT + 2);
+        assert!(lines.last().unwrap().starts_with("(41 more lines"));
+        assert_eq!(super::diagnostic_excerpt("one line"), "one line");
+    }
+
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 

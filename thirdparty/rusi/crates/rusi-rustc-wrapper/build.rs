@@ -84,6 +84,14 @@ const PROBES: &[Probe] = &[
                      matches!(elem, rustc_middle::mir::ProjectionElem::Wrap(_))
                  }",
     },
+    // rust-lang/rust#166587 added `ProjectionElem::View` for the
+    // `view_types` feature (first nightly 2026-12-19, 1.103).
+    Probe {
+        cfg: "rusi_rustc_mir_view_projection",
+        source: "pub fn probe(elem: rustc_middle::mir::PlaceElem<'_>) -> bool {
+                     matches!(elem, rustc_middle::mir::ProjectionElem::View(_))
+                 }",
+    },
     // The predicates query renamed: `predicates_of` became
     // `explicit_clauses_of` returning `GenericClauses` (1.100). The
     // memory-safety impl-bound pass reads the clauses either way.
@@ -91,6 +99,15 @@ const PROBES: &[Probe] = &[
         cfg: "rusi_rustc_clauses_query",
         source: "pub fn probe(tcx: rustc_middle::ty::TyCtxt<'_>, id: rustc_hir::def_id::DefId) {
                      let _ = tcx.explicit_clauses_of(id);
+                 }",
+    },
+    // `predicates_of` became `clauses_of`, with the list in `clauses`
+    // (1.99). The bound-mediated call pass reads the callee's bounds through
+    // whichever the toolchain has.
+    Probe {
+        cfg: "rusi_rustc_clauses_of",
+        source: "pub fn probe(tcx: rustc_middle::ty::TyCtxt<'_>, id: rustc_hir::def_id::DefId) -> usize {
+                     tcx.clauses_of(id).clauses.len()
                  }",
     },
     // `EarlyBinder::instantiate_identity` began returning

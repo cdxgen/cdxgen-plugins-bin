@@ -205,6 +205,23 @@ fn block_terminator<'a, 'tcx>(
     block.terminator.as_ref()
 }
 
+/// The bounds an item declares, with their spans. rustc 1.99 names the query
+/// `clauses_of`; 1.98 names it `predicates_of`.
+#[cfg(rusi_rustc_clauses_of)]
+fn item_clauses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    owner: DefId,
+) -> impl Iterator<Item = (ty::Clause<'tcx>, Span)> {
+    tcx.clauses_of(owner).clauses.iter().copied()
+}
+#[cfg(not(rusi_rustc_clauses_of))]
+fn item_clauses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    owner: DefId,
+) -> impl Iterator<Item = (ty::Clause<'tcx>, Span)> {
+    tcx.predicates_of(owner).predicates.iter().copied()
+}
+
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let mut callbacks = WrapperCallbacks::from_env();
@@ -2850,6 +2867,12 @@ fn place_to_path(debug_names: &HashMap<Local, String>, place: Place<'_>) -> Plac
             // path keeps the base place and drops the projection.
             #[cfg(rusi_rustc_projection_wrap)]
             ProjectionElem::Wrap(_) => {}
+            // A view projection (`view_types`) narrows the type to a subset
+            // of a struct's fields and stays on the same memory, and a field
+            // projection after it keeps the struct's field index, so the
+            // path keeps the base place.
+            #[cfg(rusi_rustc_mir_view_projection)]
+            ProjectionElem::View(_) => {}
         }
     }
     current
@@ -3149,7 +3172,7 @@ fn trait_callback_targets<'tcx>(
         call_args.arg_at(param_index as usize)
     };
     let mut targets: Vec<DefId> = Vec::new();
-    for (clause, _) in tcx.clauses_of(callee_def_id).clauses {
+    for (clause, _) in item_clauses(tcx, callee_def_id) {
         let Some(trait_clause) = clause.as_trait_clause() else {
             continue;
         };
