@@ -814,12 +814,44 @@ business. `resolution` is the value's provenance (`literal`/`folded`/
 (`literal`/`const`/`template`/`config`) — the gate counts mode/padding
 extraction per form. `materials[]` carry secret material BY NAME (kind,
 file, position) — never a value. `findings[]` are the mapping rows' risk
-codes (`ecb-mode`, `weak-digest`, `weak-cipher`, `insecure-tls-version`,
-`jwt-alg-none`, `trust-all-manager`, `predictable-random`,
-`low-iteration-pbkdf2`). Crypto-flow slices are ordinary
+codes (`ecb-mode`, `weak-digest`, `weak-cipher`, `weak-key`,
+`insecure-tls-version`, `jwt-alg-none`, `trust-all-manager`,
+`predictable-random`, `low-iteration-pbkdf2`). Crypto-flow slices are ordinary
 `dataFlow.slices[]` whose source is a `hardcoded-secret` literal source
 (the pack's `literalSources[]` name rule) and whose sink is
 `crypto-asset` or `insecure-tls`.
+
+`operation` is the JCA service whose `getInstance` named the algorithm:
+`Cipher`, `MessageDigest`, `Mac`, `Signature`, `SecretKeyFactory`,
+`KeyFactory`, `SSLContext`, `KeyStore`, `KeyGenerator`, `KeyPairGenerator`,
+`AlgorithmParameterGenerator`, `KeyAgreement`, `KEM` or `KDF`. Each such call
+adds an asset and an `operations[]` entry, whose `kind` is the same value, at
+the call site. Kotlin and Java sources are read alike, with or without a
+provider argument, including a class the attached JDK does not have (`KDF`
+before JDK 25). Names match the mapping table without regard to case or
+alias, and are reported in the table's spelling (`ARCFOUR` as `RC4`,
+`DiffieHellman` as `DH`). A name the code does not prove (a parameter, for
+example) gives an asset named after the service with `resolution:
+unresolved`.
+
+For `KeyGenerator`, `KeyPairGenerator` and `AlgorithmParameterGenerator`,
+`keySizeBits` and `curve` come from the `initialize`/`init` calls made on that
+generator: an int argument, `RSAKeyGenParameterSpec`, `DSAGenParameterSpec`,
+`DHGenParameterSpec`, `ECGenParameterSpec` or `NamedParameterSpec`. A
+parameter set narrows the name (`XDH` with `NamedParameterSpec.X25519` is
+reported as `X25519`). A generator with no such call, or with a size that is
+not constant, has a null `keySizeBits`; the table's default is not used. Two
+different sizes (on two branches, or in two calls) give two assets. A curve
+spec that goes to a generator adds no asset of its own. A generator passed to
+another function, returned, or captured by a lambda is not followed. The
+`weak-key` finding is an RSA, RSASSA-PSS, DSA or DH size below 2048 that the
+code states. `KeyFactory`, `KeyAgreement`, `KEM` and `KDF` assets carry no
+key size.
+
+An `operations[]` entry of these three generators repeats the `keySizeBits` and
+the `curve` its generator was given, so that two assets of one algorithm can
+each be tied to a line. Both keys are left out when the code states no value,
+and a generator given two sizes has an operation for each.
 
 `securitySignals` is POPULATED — `native-interop` emits on a JNI seam, a
 resolved `loadLibrary` binding site and a cinterop `.def` file, three rows on

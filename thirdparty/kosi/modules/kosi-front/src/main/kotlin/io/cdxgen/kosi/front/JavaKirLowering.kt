@@ -1908,11 +1908,17 @@ object JavaKirLowering {
             // Kotlin call names its own.
             val name = referenceName ?: "call"
             val candidates = mutableListOf<String>()
+            // `KDF.getInstance(..)` on a class the classpath lacks: the class
+            // import names the callee, as it does for a Kotlin call.
+            val typeName = (qualifier as? PsiReferenceExpression)?.takeIf { qualifierIsType }?.referenceName
             for (import in imports) {
                 if (import.onDemand) {
                     candidates.add("${import.path}.$name")
+                    if (typeName != null) candidates.add("${import.path}.$typeName.$name")
                 } else if (import.path.endsWith(".$name") || import.path == name) {
                     candidates.add(import.path)
+                } else if (typeName != null && import.path.endsWith(".$typeName")) {
+                    candidates.add("${import.path}.$name")
                 }
             }
             emit(

@@ -304,15 +304,29 @@ are outside it.
 | Field          | Type                    | Meaning                                                                        |
 | -------------- | ----------------------- | ------------------------------------------------------------------------------ |
 | `id`           | `string`                | Stable crypto-component ID.                                                    |
-| `kind`         | `string`                | Component family such as `hash`, `aead`, `mac`, `kdf`, `token`, or `protocol`. |
-| `algorithm`    | `string`                | Classified algorithm label such as `SHA-256`, `AES-GCM`, or `TLS`.             |
+| `kind`         | `string`                | CycloneDX primitive such as `hash`, `ae`, `mac`, `kdf`, `kem`, `key-agree`, `signature`, `combiner` or `unknown`, or `protocol` for TLS. The compiler backend also uses `aead`, `asymmetric`, `token`. |
+| `algorithm`    | `string`                | Algorithm name such as `SHA-256`, `AES-256-GCM`, `ML-KEM-768`, a TLS group's IANA name, or `TLS`. |
 | `provider`     | `string`                | Library/provider name.                                                         |
-| `operation`    | `string`                | Operation such as `digest`, `derive`, `key-init`, or `config-builder`.         |
-| `symbol`       | `string`                | Canonical symbol label used by the classifier.                                 |
+| `operation`    | `string`                | Operation such as `digest`, `derive`, `key-init`, `config-builder`, `tls-key-exchange-group` or `tls-protocol-version`. |
+| `symbol`       | `string`                | Canonical path of the API, such as `aws_lc_rs::agreement::X25519`. |
 | `package_path` | `string`                | Owning package path.                                                           |
 | `file_path`    | `string`                | Relative file path.                                                            |
 | `position`     | `Position`              | Evidence location.                                                             |
-| `properties`   | `object<string,string>` | Detection metadata, for example heuristic/source provenance.                   |
+| `properties`   | `object<string,string>` | Detection provenance, and the attributes listed below. |
+
+Component properties of the stable backend, each present only when known:
+
+| Property         | Meaning                                                    |
+| ---------------- | ---------------------------------------------------------- |
+| `oid`            | Object identifier of the algorithm.                        |
+| `keyBits`        | RSA modulus size.                                          |
+| `curve`          | Curve of an ECDH, ECDSA or X25519 use.                     |
+| `hash`           | Hash of a PBKDF2, HMAC, HKDF or RSA use.                   |
+| `group`          | IANA name of a rustls key exchange group.                  |
+| `cryptoProvider` | rustls provider of the group, `aws_lc_rs` or `ring`.       |
+| `tlsVersion`     | `1.2` or `1.3`.                                            |
+| `tlsRole`        | `client` or `server`, when the TLS configuration is known. |
+| `tlsConfig`      | Line and column of the builder call of that configuration. |
 
 ### `CryptoMaterial`
 

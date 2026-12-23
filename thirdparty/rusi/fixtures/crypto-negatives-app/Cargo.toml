@@ -1,0 +1,10 @@
+[package]
+name = "crypto-negatives-app"
+version = "0.1.0"
+edition = "2021"
+
+# The stable backend reads the sources without building them, so the crates the
+# sources name are left out and the fixture resolves without a registry.
+[dependencies]
+
+[workspace]

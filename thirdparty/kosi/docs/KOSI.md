@@ -271,8 +271,12 @@ declared. `--endpoint-sources` makes endpoint handler parameters taint
 sources, which is how a route becomes the root of a slice.
 
 **Crypto.** `crypto` carries transform strings parsed for mode/padding/key
-size/curve, TLS and JWT misconfiguration, Android keystore use, secret
-material by name, and crypto-flow slices.
+size/curve, key generation and key exchange (`KeyPairGenerator`,
+`KeyGenerator`, `KeyAgreement`, `KEM`, `KDF`) with the sizes and parameter
+sets the code gives each generator, weak keys and ciphers, TLS and JWT
+misconfiguration, Android keystore use, secret material by name, and
+crypto-flow slices. `JSON_ATTRIBUTE_REFERENCE.md` states what is and is not
+followed.
 
 ## What it does not see, and how it says so
 
