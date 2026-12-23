@@ -1,0 +1,35 @@
+thirdparty/golem/internal/analyzer/crypto.go
+  s_0006fa0aacffc5::t_a30c70f4bf1a98 55,115-134
+thirdparty/golem/internal/analyzer/crypto_kdf_test.go
+  s_0006fa0aacffc5::t_bba41a88ded6bd 1-42
+thirdparty/golem/internal/analyzer/crypto_oid_test.go
+  s_0006fa0aacffc5::t_73c12c34829a98 64-74,103-111
+thirdparty/golem/internal/analyzer/crypto_variants.go
+  s_0006fa0aacffc5::t_e2299408b8baeb 215-217,337
+thirdparty/golem/internal/analyzer/dataflow.go
+  s_0006fa0aacffc5::t_41a29b597fff41 741-748
+thirdparty/golem/internal/models/stdlib.json
+  s_0006fa0aacffc5::t_2848ed45d2c607 4211-4347
+thirdparty/golem/internal/models/thirdparty.json
+  s_0006fa0aacffc5::t_2264b567213511 932-991
+thirdparty/golem/testdata/kdfflow/go.mod
+  s_0006fa0aacffc5::t_bac9231dc329ad 1-3
+thirdparty/golem/testdata/kdfflow/main.go
+  s_0006fa0aacffc5::t_43078c427f432d 1-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b23ea94b444e9359bc4b4385d7d053be546c51ad",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
