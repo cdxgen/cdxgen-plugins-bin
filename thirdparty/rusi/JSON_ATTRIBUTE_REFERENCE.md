@@ -62,6 +62,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `rustc_version`     | `string` | `rustc --version` of the toolchain the compiler backend resolved (`--toolchain`, or the one `auto` picked). The stable backend reports the `rustc` on `PATH`. |
 | `cargo_version`     | `string` | `cargo --version` of that same toolchain, or of the `cargo` on `PATH` for the stable backend.                                                                 |
 | `host`              | `string` | Host triple or host approximation.                                                                                                                            |
+| `network_mode`      | `string` | `offline` when the run made cargo, rustc and rustup work without network access, `default` otherwise. Absent in reports from builds without `--offline`.      |
 | `working_directory` | `string` | Canonical analysis root directory.                                                                                                                            |
 
 ### `AnalysisOptions`

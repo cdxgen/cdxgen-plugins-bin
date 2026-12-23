@@ -307,6 +307,10 @@ fn absorb(mut into: Report, from: Report) -> Report {
     into.api_endpoints.extend(from.api_endpoints);
     into.diagnostics.extend(from.diagnostics);
     into.hygiene_renamed |= from.hygiene_renamed;
+    // A merged report is offline only when every directory's analysis was.
+    if from.runtime.network_mode == crate::network::NETWORK_MODE_DEFAULT {
+        into.runtime.network_mode = from.runtime.network_mode;
+    }
     into.crypto = merge_crypto(into.crypto.take(), from.crypto);
     into.call_graph = merge_call_graph(into.call_graph.take(), from.call_graph);
     into.data_flow = merge_data_flow(into.data_flow.take(), from.data_flow);

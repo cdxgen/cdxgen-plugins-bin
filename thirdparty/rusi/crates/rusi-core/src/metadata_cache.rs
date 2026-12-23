@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use cargo_metadata::{Metadata, MetadataCommand};
 use sha2::{Digest, Sha256};
 
@@ -338,7 +338,9 @@ fn cargo_home_dir(root: &Path) -> Option<PathBuf> {
 }
 
 fn command_output(binary: &OsStr, args: &[&str], dir: &Path) -> String {
-    Command::new(binary)
+    let mut command = Command::new(binary);
+    crate::network::guard(&mut command, crate::network::is_offline(dir));
+    command
         .args(args)
         .current_dir(dir)
         .output()
@@ -595,10 +597,7 @@ fn run_cargo_metadata(
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
     command.no_deps();
-    if let Some(triple) = filter_platform {
-        command.other_options(vec!["--filter-platform".to_string(), triple.to_string()]);
-    }
-    command.exec().context("cargo metadata failed")
+    crate::network::exec_metadata(command, crate::network::is_offline(dir), filter_platform)
 }
 
 /// Loads metadata through the cache under `base`, falling back to the cargo

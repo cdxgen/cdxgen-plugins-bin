@@ -23,6 +23,11 @@ use modeling::{ModelingArgs, apply_modeling};
 #[derive(Debug, Parser)]
 #[command(name = "rusi", version, about = "Rust source analysis inspector")]
 struct Cli {
+    /// Make no network request: cargo runs with --offline, rustup installs
+    /// nothing, and a missing crate or toolchain fails the run with its name.
+    /// Cargo's CARGO_NET_OFFLINE and net.offline settings do the same
+    #[arg(long, global = true)]
+    offline: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -206,6 +211,9 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if cli.offline {
+        rusi_core::network::request_offline();
+    }
     match cli.command {
         Command::Analyze(args) => run_analysis_command(args, AnalysisScope::Default),
         Command::Cryptos(args) => run_analysis_command(args, AnalysisScope::Cryptos),

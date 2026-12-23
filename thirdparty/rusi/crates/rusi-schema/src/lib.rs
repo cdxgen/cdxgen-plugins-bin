@@ -320,6 +320,11 @@ pub struct RuntimeInfo {
     pub rustc_version: String,
     pub cargo_version: String,
     pub host: String,
+    /// `offline` when cargo, rustc and rustup ran without network access,
+    /// `default` when they used their own settings. Empty in reports written
+    /// before the field existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub network_mode: String,
     pub working_directory: String,
 }
 

@@ -36,6 +36,21 @@ cargo run -p rusi-cli -- cache stats --json   # what the dependency package cach
 cargo run -p rusi-cli -- cache prune --all    # remove every cached package entry
 ```
 
+## Network access
+
+Rusi makes no requests of its own, but it runs `cargo`, `rustc` and `rustup`, which can download crates, registry indexes, git repositories and toolchains. By default they use their own settings, and the report's `runtime.network_mode` is `default`.
+
+A run is offline with `--offline`, which every analysing command accepts, or when Cargo itself would be offline: `CARGO_NET_OFFLINE=true`, or `net.offline = true` in a `.cargo/config.toml` above the analysed directory or in the cargo home. In an offline run:
+
+- `cargo metadata`, and in compiler mode `cargo check`, `cargo clean` and the wrapper build, run with `--offline`.
+- rustup installs nothing (`RUSTUP_AUTO_INSTALL=0`; its download servers are also pointed at a closed local port for rustup older than 1.28). A toolchain that `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN` or `--toolchain` names and that is not installed fails the run, naming it.
+- Crates come from the cargo home or a vendor directory. A crate in neither fails the run with its name and exit status 3. In compiler mode the wrapper's own dependencies must be in the cargo home too; when they are not, a `backend-error` diagnostic names the missing crate and the report carries the syntax evidence only.
+- `runtime.network_mode` is `offline`. A report merged from several directories says `offline` only when every directory's run was.
+
+Offline mode does not sandbox anything. The compiler backend's `cargo check` runs the project's build scripts and procedural macros, which can open connections themselves, and Cargo settings in the analysed tree can name other programs to run. Use `--backend stable`, a sandbox or a host without a network where that matters.
+
+A caller can tell whether a build of rusi has the flag from `rusi analyze --help`, which lists `--offline`; an older build exits 2 when given it.
+
 ## What Rusi reads
 
 Rusi always starts from Cargo workspace/package discovery via `cargo metadata`.
