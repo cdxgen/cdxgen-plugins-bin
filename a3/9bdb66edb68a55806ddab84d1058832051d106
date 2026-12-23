@@ -1,0 +1,57 @@
+package-lock.json
+  s_0006fa0aacffc5::t_3d2a1e8e8c1b5f 3,9
+package.json
+  s_0006fa0aacffc5::t_8e0777b705c4fb 3
+packages/darwin-amd64/package.json
+  s_0006fa0aacffc5::t_a2c748019097df 3
+packages/darwin-arm64/package.json
+  s_0006fa0aacffc5::t_5dbc7154bde3ce 3
+packages/linux-amd64/package.json
+  s_0006fa0aacffc5::t_e8abc272e43656 3
+packages/linux-arm/package.json
+  s_0006fa0aacffc5::t_900a6b32aed09a 3
+packages/linux-arm64/package.json
+  s_0006fa0aacffc5::t_d61f76772e9326 3
+packages/linux-riscv64/package.json
+  s_0006fa0aacffc5::t_e31e8bad33be19 3
+packages/linuxmusl-amd64/package.json
+  s_0006fa0aacffc5::t_2b16bf825f104c 3
+packages/linuxmusl-arm64/package.json
+  s_0006fa0aacffc5::t_a6278f141d0d98 3
+packages/ppc64/package.json
+  s_0006fa0aacffc5::t_159ad43635a72a 3
+packages/windows-amd64/package.json
+  s_0006fa0aacffc5::t_47d00b4647e254 3
+packages/windows-arm64/package.json
+  s_0006fa0aacffc5::t_3569c2f1babbbe 3
+thirdparty/cdxrs/Cargo.lock
+  s_0006fa0aacffc5::t_fd2566e8e4f58f 215
+thirdparty/cdxrs/Cargo.toml
+  s_0006fa0aacffc5::t_7fc4ee4af34ca6 3
+thirdparty/cdxui/Cargo.lock
+  s_0006fa0aacffc5::t_a25b42dafd7b34 175
+thirdparty/cdxui/Cargo.toml
+  s_0006fa0aacffc5::t_94dc273f0f19ea 3
+thirdparty/rusi/Cargo.lock
+  s_0006fa0aacffc5::t_9f9cc3724e7bfa 546,560,580,598,609
+thirdparty/rusi/Cargo.toml
+  s_0006fa0aacffc5::t_0afadfa239fb8a 25
+thirdparty/rusi/fuzz/Cargo.lock
+  s_0006fa0aacffc5::t_345b72966c9f83 238,264
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a39bdb66edb68a55806ddab84d1058832051d106",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
