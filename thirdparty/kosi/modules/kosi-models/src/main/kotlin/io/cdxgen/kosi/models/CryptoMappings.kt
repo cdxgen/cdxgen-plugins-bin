@@ -24,11 +24,18 @@ data class AlgorithmMapping(
     val primitive: String,
     val keySizeBits: Int?,
     val findings: List<String>,
+    /** Other JCA names for the same algorithm (`ARCFOUR` for `RC4`). */
+    val aliases: List<String> = emptyList(),
+    /** The names a parameter spec may narrow this one to (`XDH` to `X25519`). */
+    val parameterSets: List<String> = emptyList(),
+    /** A generated key shorter than this is a weak-key finding. */
+    val minKeySizeBits: Int? = null,
 )
 
 data class CurveMapping(
     val name: String,
     val keySizeBits: Int?,
+    val aliases: List<String> = emptyList(),
 )
 
 data class CryptoMappings(
@@ -42,6 +49,17 @@ data class CryptoMappings(
 ) {
     /** The shipped mapping population the coverage gate divides by. */
     val mappingCount: Int get() = transforms.size + algorithms.size + curves.size
+
+    private val algorithmsByName: Map<String, AlgorithmMapping> =
+        algorithms.flatMap { a -> (a.aliases + a.name).map { it.lowercase() to a } }.toMap()
+
+    private val curvesByName: Map<String, CurveMapping> =
+        curves.flatMap { c -> (c.aliases + c.name).map { it.lowercase() to c } }.toMap()
+
+    /** The row for a JCA name or alias; JCA names are case insensitive. */
+    fun algorithm(name: String): AlgorithmMapping? = algorithmsByName[name.lowercase()]
+
+    fun curve(name: String): CurveMapping? = curvesByName[name.lowercase()]
 }
 
 object CryptoMappingModels {
@@ -77,12 +95,16 @@ object CryptoMappingModels {
                 primitive = require(a.str("primitive"), "algorithms[].primitive"),
                 keySizeBits = a.long("keySizeBits")?.toInt(),
                 findings = a.arr("findings")?.strings() ?: emptyList(),
+                aliases = a.arr("aliases")?.strings() ?: emptyList(),
+                parameterSets = a.arr("parameterSets")?.strings() ?: emptyList(),
+                minKeySizeBits = a.long("minKeySizeBits")?.toInt(),
             )
         } ?: emptyList()
         val curves = root.arr("curves")?.objects()?.map { c ->
             CurveMapping(
                 name = require(c.str("name"), "curves[].name"),
                 keySizeBits = c.long("keySizeBits")?.toInt(),
+                aliases = c.arr("aliases")?.strings() ?: emptyList(),
             )
         } ?: emptyList()
         return CryptoMappings(

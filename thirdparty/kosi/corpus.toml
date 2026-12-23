@@ -687,6 +687,14 @@ capabilities = ["crypto", "digests", "signatures", "asymmetric"]
 tolerated_resolution_errors = []
 
 [[fixtures]]
+slug = "crypto-key-generation"
+tier = "crypto"
+path = "fixtures/crypto-key-generation"
+capabilities = ["crypto", "key-generation", "key-agreement", "kem", "weak-key", "java-interop"]
+# `javax.crypto.KDF` is JDK 25 API; the tier attaches JDK 21.
+tolerated_resolution_errors = ["UNRESOLVED_IMPORT", "UNRESOLVED_REFERENCE"]
+
+[[fixtures]]
 slug = "crypto-tls-jwt"
 tier = "crypto"
 path = "fixtures/crypto-tls-jwt"

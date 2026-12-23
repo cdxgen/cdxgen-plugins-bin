@@ -3,6 +3,7 @@ package io.cdxgen.kosi.crypto
 import io.cdxgen.kosi.kir.KirBlock
 import io.cdxgen.kosi.kir.KirCall
 import io.cdxgen.kosi.kir.KirConstant
+import io.cdxgen.kosi.kir.KirDynamicCall
 import io.cdxgen.kosi.kir.KirFunction
 import io.cdxgen.kosi.kir.KirLoad
 import io.cdxgen.kosi.kir.KirModule
@@ -80,21 +81,24 @@ object CryptoCollector {
             compareBy({ it.canonicalName }, { it.jvmDescriptor ?: "" }, { it.file }, { it.line }),
         )
 
-        // KeyGenerator/KeyPairGenerator `init` tracking: the receiver register
-        // of an `init` call within the same block, after the getInstance.
-        data class GeneratorInit(val algorithm: String, val assetName: String)
+        val tracking = GeneratorTracking.of(input.module, functions, folder) { fn, block, index, call ->
+            call.args.firstOrNull()
+                ?.let { folder.valueAt(fn, block, index, it)?.value }
+                ?.let { mappings.algorithm(it)?.name ?: it }
+        }
+        // ECGenParameterSpec constructors whose curve went to the generator
+        // they initialise; they get no second asset of their own.
+        val attachedSpecs: MutableSet<KirCall> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        val calls = CallContext(input, folder, mappings, tracking, attachedSpecs, assets, operations, findings, protocols, modePaddingByForm)
 
         for (fn in functions) {
             val body = fn.body ?: continue
             for (block in body.blocks) {
                 for ((index, ins) in block.instructions.withIndex()) {
                     when (ins) {
-                        is KirCall -> {
-                            collectCryptoCall(
-                                fn, block, index, ins, input, folder, mappings,
-                                assets, operations, findings, protocols, modePaddingByForm,
-                            )
-                        }
+                        is KirCall -> calls.collect(fn, block, index, ins)
+
+                        is KirDynamicCall -> calls.collectUnresolved(fn, block, index, ins)
 
                         is KirLoad -> {
                             // Material by name: a literal stored into a
@@ -126,8 +130,10 @@ object CryptoCollector {
             collectTrustAll(fn, findings)
         }
 
+        calls.collectUnattachedCurves()
+
         // Android Keystore: KeyStore.getInstance("AndroidKeyStore") arrives
-        // through collectCryptoCall; the "AndroidKeyStore" mapping row carries
+        // as an ordinary call; the "AndroidKeyStore" mapping row carries
         // the keystore family.
 
         return Result(
@@ -143,87 +149,184 @@ object CryptoCollector {
 
     // ---- the JCA/JCE entry points --------------------------------------------
 
-    private fun collectCryptoCall(
-        fn: KirFunction,
-        block: KirBlock,
-        index: Int,
-        ins: KirCall,
-        input: Input,
-        folder: KirValueFolder,
-        mappings: CryptoMappings,
-        assets: MutableList<CryptoAsset>,
-        operations: MutableList<CryptoOperation>,
-        findings: MutableList<CryptoFinding>,
-        protocols: MutableSet<String>,
-        modePaddingByForm: MutableMap<String, Pair<Int, Int>>,
+    private class CallContext(
+        private val input: Input,
+        private val folder: KirValueFolder,
+        private val mappings: CryptoMappings,
+        private val tracking: GeneratorTracking,
+        private val attachedSpecs: MutableSet<KirCall>,
+        private val assets: MutableList<CryptoAsset>,
+        private val operations: MutableList<CryptoOperation>,
+        private val findings: MutableList<CryptoFinding>,
+        private val protocols: MutableSet<String>,
+        private val modePaddingByForm: MutableMap<String, Pair<Int, Int>>,
     ) {
-        val fqn = ins.callee.fqn
-        val api = CryptoApis.of(fqn)
-        if (api == null) {
+        /** ECGenParameterSpec constructors seen, reported unless a generator takes them. */
+        private val curveSpecs = mutableListOf<Pair<KirCall, CryptoAsset>>()
+
+        fun collect(fn: KirFunction, block: KirBlock, index: Int, ins: KirCall) {
+            val fqn = ins.callee.fqn
+            val service = JcaService.ofGetInstance(fqn)
+            if (service != null) {
+                collectGetInstance(service, fn, block, index, ins, ins.args.firstOrNull(), ins.line)
+                return
+            }
             // Constructor-shaped evidence arrives as resolved CONSTRUCTOR
             // calls: named EC curve specs and PBEKeySpec iteration counts.
             if (ins.callee.kind == io.cdxgen.kosi.kir.CallKind.CONSTRUCTOR) {
                 if (fqn.endsWith("ECGenParameterSpec")) {
-                    collectEcCurve(fn, block, index, ins, input, assets)
+                    curveAsset(fn, block, index, ins)?.let { curveSpecs.add(ins to it) }
                 } else if (fqn.endsWith("PBEKeySpec")) {
                     collectPbeIterations(fn, block, index, ins, findings)
                 }
             }
             collectJwtSignWith(fn, block, index, ins, assets)
-            return
         }
-        // An env-resolved or argument-shaped value: fold the naming argument.
-        val folded = ins.args.getOrNull(api.argument)?.let { folder.valueAt(fn, block, index, it) }
-        val value = folded?.value
-        val position = Position(fn.file, if (ins.line > 0) ins.line else fn.line, fn.line)
-        val filePathForReport = fn.file
 
-        when (api.op) {
-            "Cipher", "MessageDigest", "Mac", "Signature", "SecretKeyFactory", "SSLContext", "KeyStore" -> {
-                val form = formOf(folded)
-                if (api.op == "Cipher") {
-                    val total = modePaddingByForm[form] ?: (0 to 0)
-                    modePaddingByForm[form] = total.first to total.second + 1
+        /**
+         * A `getInstance` of a class the attached JDK does not have (KDF
+         * before JDK 25, KEM before JDK 21) stays unresolved; the file's
+         * imports still name the class.
+         */
+        fun collectUnresolved(fn: KirFunction, block: KirBlock, index: Int, ins: KirDynamicCall) {
+            if (ins.name != "getInstance" || !ins.importedStatic) return
+            val service = ins.importedCallees.firstNotNullOfOrNull { JcaService.ofGetInstance(it) } ?: return
+            collectGetInstance(service, fn, block, index, null, ins.args.firstOrNull(), ins.line)
+        }
+
+        fun collectUnattachedCurves() {
+            for ((constructor, asset) in curveSpecs) {
+                if (constructor !in attachedSpecs) assets.add(asset)
+            }
+        }
+
+        private fun collectGetInstance(
+            service: JcaService,
+            fn: KirFunction,
+            block: KirBlock,
+            index: Int,
+            site: KirCall?,
+            nameRegister: String?,
+            line: Int,
+        ) {
+            val folded = nameRegister?.let { folder.valueAt(fn, block, index, it) }
+            val value = folded?.value
+            val position = Position(fn.file, if (line > 0) line else fn.line, fn.line)
+            val found = when (service) {
+                JcaService.CIPHER,
+                JcaService.MESSAGE_DIGEST,
+                JcaService.MAC,
+                JcaService.SIGNATURE,
+                JcaService.SECRET_KEY_FACTORY,
+                JcaService.SSL_CONTEXT,
+                JcaService.KEY_STORE,
+                -> listOf(assetFor(value, service, folded?.status, mappings))
+
+                // What these state about a key size is what the code passes
+                // to them, never the table's default for the algorithm.
+                JcaService.KEY_FACTORY,
+                JcaService.KEY_AGREEMENT,
+                JcaService.KEM,
+                JcaService.KDF,
+                -> listOf(assetFor(value, service, folded?.status, mappings).copy(keySizeBits = null))
+
+                JcaService.KEY_GENERATOR,
+                JcaService.KEY_PAIR_GENERATOR,
+                JcaService.ALGORITHM_PARAMETER_GENERATOR,
+                -> generatedAssets(assetFor(value, service, folded?.status, mappings).copy(keySizeBits = null), site)
+            }.distinct()
+
+            if (service == JcaService.CIPHER) {
+                val form = formOf(folded?.status)
+                val counts = modePaddingByForm[form] ?: (0 to 0)
+                val extracted = found.any { it.mode != null || it.padding != null }
+                modePaddingByForm[form] = counts.first + (if (extracted) 1 else 0) to counts.second + 1
+            }
+            for (asset in found) {
+                assets.add(asset)
+                for (finding in findingsFor(asset, service, mappings)) {
+                    findings.add(
+                        CryptoFinding(
+                            code = finding,
+                            severity = "high",
+                            message = findingMessage(finding, asset),
+                            asset = asset.name,
+                            filePath = fn.file,
+                            position = position,
+                        ),
+                    )
                 }
-                val asset = assetFor(value, api.op, folded?.status, mappings)
-                if (asset != null) {
-                    assets.add(asset)
-                    if (api.op == "Cipher") {
-                        val counts = modePaddingByForm[form] ?: (0 to 0)
-                        val extracts = if (asset.mode != null || asset.padding != null) counts.first + 1 else counts.first
-                        modePaddingByForm[form] = extracts to counts.second
-                    }
-                    for (finding in mappingFindings(asset.name, mappings, asset.mode)) {
-                        findings.add(
-                            CryptoFinding(
-                                code = finding,
-                                severity = "high",
-                                message = findingMessage(finding, asset.name),
-                                asset = asset.name,
-                                filePath = filePathForReport,
-                                position = position,
-                            ),
-                        )
-                    }
-                }
+            }
+            for (name in found.map { it.name }.distinct()) {
                 operations.add(
                     CryptoOperation(
-                        kind = api.op,
-                        asset = asset?.name ?: value ?: api.op,
+                        kind = service.op,
+                        asset = name,
                         function = fn.canonicalName,
                         modulePath = "",
-                        filePath = filePathForReport,
+                        filePath = fn.file,
                         position = position,
                     ),
                 )
-                if (api.op == "SSLContext" && value != null) {
-                    val algorithm = mappings.algorithms.firstOrNull { it.name == value }
-                    if (algorithm?.family == "tls") protocols.add(value)
-                }
             }
+            if (service == JcaService.SSL_CONTEXT && value != null) {
+                val algorithm = mappings.algorithm(value)
+                if (algorithm?.family == "tls") protocols.add(algorithm.name)
+            }
+        }
 
-            else -> {}
+        /**
+         * A generator's assets: one for each distinct size or parameter set
+         * its `initialize`/`init` calls state, so two branches with two
+         * sizes report both rather than one of them.
+         */
+        private fun generatedAssets(base: CryptoAsset, site: KirCall?): List<CryptoAsset> {
+            val sizings = site?.let { tracking.sizingsOf(it) }.orEmpty()
+            if (sizings.isEmpty()) return listOf(base)
+            val algorithm = mappings.algorithm(base.name)
+            return sizings.map { (sizing, constructor) ->
+                val specName = sizing.specName
+                if (specName == null) {
+                    return@map base.copy(keySizeBits = sizing.keySizeBits)
+                }
+                // A parameter set (`X25519` on an `XDH` generator) names the
+                // algorithm; a curve belongs to an elliptic-curve generator.
+                val parameterSet = mappings.algorithm(specName)
+                    ?.takeIf { it.name == algorithm?.name || it.name in algorithm?.parameterSets.orEmpty() }
+                if (parameterSet != null) {
+                    constructor?.let { attachedSpecs.add(it) }
+                    return@map base.copy(
+                        name = parameterSet.name,
+                        algorithmFamily = parameterSet.family,
+                        primitive = parameterSet.primitive,
+                    )
+                }
+                val curve = mappings.curve(specName)?.takeIf { algorithm?.name in EC_ALGORITHMS }
+                    ?: return@map base
+                constructor?.let { attachedSpecs.add(it) }
+                base.copy(curve = curve.name, keySizeBits = curve.keySizeBits)
             }
+        }
+
+        /** Named EC curves: the curve is reported only when the literal names a table row. */
+        private fun curveAsset(fn: KirFunction, block: KirBlock, index: Int, ins: KirCall): CryptoAsset? {
+            val folded = ins.args.firstOrNull()?.let { folder.valueAt(fn, block, index, it) }
+            val curve = folded?.value?.let { mappings.curve(it) } ?: return null
+            val ec = mappings.algorithm("EC")
+            return CryptoAsset(
+                name = "EC",
+                algorithmFamily = ec?.family,
+                primitive = ec?.primitive,
+                mode = null,
+                padding = null,
+                keySizeBits = curve.keySizeBits,
+                curve = curve.name,
+                position = null,
+                resolution = "literal",
+                operation = "KeyPairGenerator",
+                form = FORM_LITERAL,
+            )
+        }
     }
 
     /**
@@ -269,7 +372,7 @@ object CryptoCollector {
     }
 
     /** The syntactic form the value was read in (the per-form gate's key). */
-    private fun formOf(folded: KirValueFolder.FoldedValue?): String = when (folded?.status) {
+    private fun formOf(status: KirValueFolder.ValueStatus?): String = when (status) {
         KirValueFolder.ValueStatus.LITERAL -> FORM_LITERAL
         KirValueFolder.ValueStatus.FOLDED_CONST -> FORM_CONST
         KirValueFolder.ValueStatus.FOLDED_TEMPLATE -> FORM_TEMPLATE
@@ -278,16 +381,20 @@ object CryptoCollector {
         else -> FORM_UNRESOLVED
     }
 
-    /** The transform/algorithm mapping resolved for a folded value, or a structural parse. */
+    /**
+     * The transform/algorithm mapping resolved for a folded value, or a
+     * structural parse. JCA names are case insensitive and have aliases, so
+     * a name the table knows is reported in the table's spelling.
+     */
     private fun assetFor(
         value: String?,
-        op: String,
+        service: JcaService,
         status: KirValueFolder.ValueStatus?,
         mappings: CryptoMappings,
-    ): CryptoAsset? {
+    ): CryptoAsset {
         if (value == null) {
             return CryptoAsset(
-                name = op,
+                name = service.op,
                 algorithmFamily = null,
                 primitive = null,
                 mode = null,
@@ -296,10 +403,10 @@ object CryptoCollector {
                 curve = null,
                 position = null,
                 resolution = "unresolved",
-                operation = op,
+                operation = service.op,
             )
         }
-        val transform = mappings.transforms.firstOrNull { it.transform == value }
+        val transform = mappings.transforms.firstOrNull { it.transform.equals(value, ignoreCase = true) }
         val resolution = when (status) {
             KirValueFolder.ValueStatus.LITERAL -> "literal"
             KirValueFolder.ValueStatus.FOLDED_CONST, KirValueFolder.ValueStatus.FOLDED_TEMPLATE -> "folded"
@@ -307,9 +414,9 @@ object CryptoCollector {
             KirValueFolder.ValueStatus.ENV -> "env"
             else -> "unresolved"
         }
-        return if (transform != null) {
-            CryptoAsset(
-                name = value,
+        if (transform != null) {
+            return CryptoAsset(
+                name = transform.transform,
                 algorithmFamily = transform.family,
                 primitive = transform.primitive,
                 mode = transform.mode,
@@ -318,96 +425,66 @@ object CryptoCollector {
                 curve = null,
                 position = null,
                 resolution = resolution,
-                operation = op,
-                form = formOfName(status),
-            )
-        } else {
-            // Structural parse through the vocabularies, then the algorithm
-            // table. An unknown algorithm still reports its name.
-            val segments = value.split('/')
-            val algorithmName = segments.firstOrNull() ?: value
-            val mode = segments.getOrNull(1)?.takeIf { it in mappings.modeVocabulary }
-            val padding = segments.getOrNull(2)?.takeIf { it in mappings.paddingVocabulary }
-            val algorithm = mappings.algorithms.firstOrNull { it.name == algorithmName }
-            CryptoAsset(
-                name = value,
-                algorithmFamily = algorithm?.family,
-                primitive = algorithm?.primitive,
-                mode = mode,
-                padding = padding,
-                keySizeBits = algorithm?.keySizeBits,
-                curve = null,
-                position = null,
-                resolution = resolution,
-                operation = op,
-                form = formOfName(status),
+                operation = service.op,
+                form = formOf(status),
             )
         }
+        // Structural parse through the vocabularies, then the algorithm
+        // table. Only a Cipher transformation has segments: the slash in
+        // `SHA-512/256` is part of the name. An unknown algorithm still
+        // reports its name.
+        val segments = if (service == JcaService.CIPHER) value.split('/') else listOf(value)
+        val algorithm = mappings.algorithm(segments.first())
+        val mode = segments.getOrNull(1)?.let { part ->
+            mappings.modeVocabulary.firstOrNull { it.equals(part, ignoreCase = true) }
+        }
+        val padding = segments.getOrNull(2)?.let { part ->
+            mappings.paddingVocabulary.firstOrNull { it.equals(part, ignoreCase = true) }
+        }
+        val spelled = listOf(algorithm?.name ?: segments.first()) +
+            segments.drop(1).mapIndexed { i, part -> (if (i == 0) mode else padding) ?: part }
+        return CryptoAsset(
+            name = spelled.joinToString("/"),
+            algorithmFamily = algorithm?.family,
+            primitive = algorithm?.primitive,
+            mode = mode,
+            padding = padding,
+            keySizeBits = algorithm?.keySizeBits,
+            curve = null,
+            position = null,
+            resolution = resolution,
+            operation = service.op,
+            form = formOf(status),
+        )
     }
 
-    private fun formOfName(status: KirValueFolder.ValueStatus?): String = when (status) {
-        KirValueFolder.ValueStatus.LITERAL -> FORM_LITERAL
-        KirValueFolder.ValueStatus.FOLDED_CONST -> FORM_CONST
-        KirValueFolder.ValueStatus.FOLDED_TEMPLATE -> FORM_TEMPLATE
-        KirValueFolder.ValueStatus.CONFIG -> FORM_CONFIG
-        KirValueFolder.ValueStatus.ENV -> FORM_CONFIG
-        else -> FORM_UNRESOLVED
-    }
-
-    /** Findings carried by the mapping rows this asset matched. */
-    private fun mappingFindings(name: String, mappings: CryptoMappings, mode: String?): List<String> {
+    /** Findings carried by the mapping rows this asset matched, and the weak-key rule. */
+    private fun findingsFor(asset: CryptoAsset, service: JcaService, mappings: CryptoMappings): List<String> {
+        if (asset.resolution == "unresolved") return emptyList()
         val out = mutableListOf<String>()
-        mappings.transforms.firstOrNull { it.transform == name }?.let { out.addAll(it.findings) }
-        mappings.algorithms.firstOrNull { it.name == name }?.let { out.addAll(it.findings) }
-        if (mode == "ECB") out.add("ecb-mode")
+        mappings.transforms.firstOrNull { it.transform == asset.name }?.let { out.addAll(it.findings) }
+        val name = if (service == JcaService.CIPHER) asset.name.substringBefore('/') else asset.name
+        val algorithm = mappings.algorithm(name)
+        algorithm?.let { out.addAll(it.findings) }
+        if (asset.mode == "ECB") out.add("ecb-mode")
+        val bits = asset.keySizeBits
+        val minimum = algorithm?.minKeySizeBits
+        // Only a size the code states counts: a table default proves nothing.
+        if (service.configure != null && bits != null && minimum != null && bits < minimum) out.add("weak-key")
         return out.distinct()
     }
 
-    private fun findingMessage(finding: String, name: String): String = when (finding) {
+    private fun findingMessage(finding: String, asset: CryptoAsset): String = when (finding) {
         "ecb-mode" -> "ECB mode provides no semantic security; the same plaintext block always encrypts to the same ciphertext block"
-        "weak-digest" -> "$name is a broken or deprecated hash and must not be used in new designs"
-        "weak-cipher" -> "$name is a deprecated cipher; prefer AES in an authenticated mode"
-        "insecure-tls-version" -> "$name is a deprecated TLS protocol version"
+        "weak-digest" -> "${asset.name} is a broken or deprecated hash and must not be used in new designs"
+        "weak-cipher" -> "${asset.name} is a deprecated cipher; prefer AES in an authenticated mode"
+        "weak-key" -> "${asset.name} is configured with a ${asset.keySizeBits}-bit key, below the 2048-bit minimum"
+        "insecure-tls-version" -> "${asset.name} is a deprecated TLS protocol version"
         "jwt-alg-none" -> "JWT signed with alg=none carries no integrity protection"
         "trust-all-manager" -> "an X509TrustManager whose check methods accept every certificate disables certificate validation"
         "predictable-random" -> "java.util.Random is not cryptographically strong; key or token material from it is predictable"
         "low-iteration-pbkdf2" -> "PBKDF2 iteration count below the shipped minimum weakens the derived key"
         else -> finding
-    }
-
-    /** Named EC curves: the curve is reported only when the literal names a table row. */
-    private fun collectEcCurve(
-        fn: KirFunction,
-        block: KirBlock,
-        index: Int,
-        ins: KirCall,
-        input: Input,
-        assets: MutableList<CryptoAsset>,
-    ) {
-        val folder = KirValueFolder(
-            module = input.module,
-            constValues = ConstTable.fromSources(input.sourceTexts),
-        )
-        val folded = ins.args.firstOrNull()?.let { folder.valueAt(fn, block, index, it) }
-        val curveName = folded?.value ?: return
-        val mappings = CryptoMappingModels.loadBuiltin()
-        val curve = mappings.curves.firstOrNull { it.name == curveName } ?: return
-        val ec = mappings.algorithms.firstOrNull { it.name == "EC" }
-        assets.add(
-            CryptoAsset(
-                name = "EC",
-                algorithmFamily = ec?.family,
-                primitive = ec?.primitive,
-                mode = null,
-                padding = null,
-                keySizeBits = curve.keySizeBits,
-                curve = curve.name,
-                position = null,
-                resolution = "literal",
-                operation = "KeyPairGenerator",
-                form = FORM_LITERAL,
-            ),
-        )
     }
 
     /** PBEKeySpec(pass, salt, iterations, ...): only a PROVABLE constant counts. */
@@ -520,30 +597,7 @@ internal object CryptoLibraries {
         LIBRARIES.firstOrNull { calleeFqn.startsWith(it.first) }?.second
 }
 
-/**
- * The JCA's own entry points, keyed by operation. These are the Java
- * platform's fixed API surface — collector logic, not project model data;
- * the mapping table (DATA) decides what each algorithm MEANS.
- */
-internal data class CryptoApi(val op: String, val argument: Int)
-
-internal object CryptoApis {
-    private val APIS = listOf(
-        CryptoApi("Cipher", 0) to "javax.crypto.Cipher.getInstance",
-        CryptoApi("MessageDigest", 0) to "java.security.MessageDigest.getInstance",
-        CryptoApi("Mac", 0) to "javax.crypto.Mac.getInstance",
-        CryptoApi("Signature", 0) to "java.security.Signature.getInstance",
-        CryptoApi("SecretKeyFactory", 0) to "javax.crypto.SecretKeyFactory.getInstance",
-        CryptoApi("SSLContext", 0) to "javax.net.ssl.SSLContext.getInstance",
-        CryptoApi("KeyStore", 0) to "java.security.KeyStore.getInstance",
-        CryptoApi("KeyGenerator", 0) to "javax.crypto.KeyGenerator.getInstance",
-        CryptoApi("KeyPairGenerator", 0) to "java.security.KeyPairGenerator.getInstance",
-    )
-
-    private val byFqn = APIS.associate { (api, fqn) -> fqn to api }
-
-    fun of(fqn: String): CryptoApi? = byFqn[fqn]
-}
+private val EC_ALGORITHMS = setOf("EC", "ECDH", "ECDSA")
 
 internal const val FORM_LITERAL = "literal"
 internal const val FORM_CONST = "const"
