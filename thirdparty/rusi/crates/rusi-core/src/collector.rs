@@ -1638,6 +1638,7 @@ impl SourceCollector {
         properties.insert("confidence".to_string(), "medium".to_string());
         properties.extend(detection.properties.clone());
         let evidence_key = self.evidence_span_key(span);
+        let (argument_kind, argument_key) = detection.choice.fields();
         let component = CryptoComponent {
             id: self.path_dependent_id(
                 "crypto-component",
@@ -1652,6 +1653,8 @@ impl SourceCollector {
             file_path: file_path.clone(),
             position: position.clone(),
             properties,
+            algorithm_argument_kind: argument_kind.clone(),
+            algorithm_argument_key: argument_key.clone(),
         };
         if !self
             .crypto
@@ -1676,6 +1679,8 @@ impl SourceCollector {
                 file_path,
                 position,
                 properties: IndexMap::new(),
+                algorithm_argument_kind: argument_kind,
+                algorithm_argument_key: argument_key,
             };
             if !self
                 .crypto

@@ -301,18 +301,20 @@ are outside it.
 
 ### `CryptoComponent`
 
-| Field          | Type                    | Meaning                                                                        |
-| -------------- | ----------------------- | ------------------------------------------------------------------------------ |
-| `id`           | `string`                | Stable crypto-component ID.                                                    |
-| `kind`         | `string`                | CycloneDX primitive such as `hash`, `ae`, `mac`, `kdf`, `kem`, `key-agree`, `signature`, `combiner` or `unknown`, or `protocol` for TLS. The compiler backend also uses `aead`, `asymmetric`, `token`. |
-| `algorithm`    | `string`                | Algorithm name such as `SHA-256`, `AES-256-GCM`, `ML-KEM-768`, a TLS group's IANA name, or `TLS`. |
-| `provider`     | `string`                | Library/provider name.                                                         |
-| `operation`    | `string`                | Operation such as `digest`, `derive`, `key-init`, `config-builder`, `tls-key-exchange-group` or `tls-protocol-version`. |
-| `symbol`       | `string`                | Canonical path of the API, such as `aws_lc_rs::agreement::X25519`. |
-| `package_path` | `string`                | Owning package path.                                                           |
-| `file_path`    | `string`                | Relative file path.                                                            |
-| `position`     | `Position`              | Evidence location.                                                             |
-| `properties`   | `object<string,string>` | Detection provenance, and the attributes listed below. |
+| Field                   | Type                    | Meaning                                                                                                                                                                                                |
+| ----------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                    | `string`                | Stable crypto-component ID.                                                                                                                                                                            |
+| `kind`                  | `string`                | CycloneDX primitive such as `hash`, `ae`, `mac`, `kdf`, `kem`, `key-agree`, `signature`, `combiner` or `unknown`, or `protocol` for TLS. The compiler backend also uses `aead`, `asymmetric`, `token`. |
+| `algorithm`             | `string`                | Algorithm name such as `SHA-256`, `AES-256-GCM`, `ML-KEM-768`, a TLS group's IANA name, or `TLS`.                                                                                                      |
+| `provider`              | `string`                | Library/provider name.                                                                                                                                                                                 |
+| `operation`             | `string`                | Operation such as `digest`, `derive`, `key-init`, `config-builder`, `tls-key-exchange-group` or `tls-protocol-version`.                                                                                |
+| `symbol`                | `string`                | Canonical path of the API, such as `aws_lc_rs::agreement::X25519`.                                                                                                                                     |
+| `package_path`          | `string`                | Owning package path.                                                                                                                                                                                   |
+| `file_path`             | `string`                | Relative file path.                                                                                                                                                                                    |
+| `position`              | `Position`              | Evidence location.                                                                                                                                                                                     |
+| `properties`            | `object<string,string>` | Detection provenance, and the attributes listed below.                                                                                                                                                 |
+| `algorithmArgumentKind` | `string`                | How the algorithm was chosen, when known.                                                                                                                                                              |
+| `algorithmArgumentKey`  | `string`                | Environment variable read, if `configuration`.                                                                                                                                                         |
 
 Component properties of the stable backend, each present only when known:
 
@@ -327,6 +329,29 @@ Component properties of the stable backend, each present only when known:
 | `tlsVersion`     | `1.2` or `1.3`.                                            |
 | `tlsRole`        | `client` or `server`, when the TLS configuration is known. |
 | `tlsConfig`      | Line and column of the builder call of that configuration. |
+
+### How the algorithm was chosen
+
+A crypto component, and a finding of one, records one use of an algorithm. The
+stable backend adds `algorithmArgumentKind` to it when the source shows how the
+algorithm was chosen. Both fields are left out when it does not. For RSA key
+generation and ECDSA key pairs the kind describes the argument that selects the
+parameter set (the modulus size, or the signing algorithm), not the name RSA or
+ECDSA.
+
+| Kind            | Meaning                                                                                                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `literal`       | Written at the use: the type or function names it (`Sha256::digest`, also under a `use .. as` rename), the constant is passed directly (`&digest::SHA256`), or the size is an integer literal. A type alias is reported where it is declared. |
+| `constant`      | Held by a `const`, an immutable `static`, or a `let` without `mut` that has this one value.                                                                                                                                                   |
+| `configuration` | Selected or read by `std::env::var` or `var_os`, with a constant default at most. `algorithmArgumentKey` is the variable's name. The value is never read.                                                                                     |
+| `parameter`     | A parameter of the enclosing function, unchanged, or a type parameter such as the `D` of `Hmac<D>`.                                                                                                                                           |
+| `conditional`   | One of several constants that an `if` or a `match` picks at run time.                                                                                                                                                                         |
+
+The fields are absent for a `mut` binding, a value returned by another function,
+a name bound by a macro or a `#[cfg]`-gated `let`, a constant of another crate,
+a constant listed in an array outside a call, and `JWT`. The compiler backend's
+own records never carry them, because it picks a record from the callee alone.
+The syntax analysis runs in the same scan and its records at the same calls do.
 
 ### `CryptoMaterial`
 
@@ -344,17 +369,19 @@ Component properties of the stable backend, each present only when known:
 
 ### `CryptoFinding`
 
-| Field          | Type                    | Meaning                                  |
-| -------------- | ----------------------- | ---------------------------------------- |
-| `id`           | `string`                | Stable crypto-finding ID.                |
-| `category`     | `string`                | Finding category, such as `weak-crypto`. |
-| `severity`     | `string`                | Severity label.                          |
-| `confidence`   | `string`                | Confidence label.                        |
-| `summary`      | `string`                | Short human-readable finding summary.    |
-| `package_path` | `string`                | Owning package path.                     |
-| `file_path`    | `string`                | Relative file path.                      |
-| `position`     | `Position`              | Finding location.                        |
-| `properties`   | `object<string,string>` | Reserved extension metadata.             |
+| Field                   | Type                    | Meaning                                        |
+| ----------------------- | ----------------------- | ---------------------------------------------- |
+| `id`                    | `string`                | Stable crypto-finding ID.                      |
+| `category`              | `string`                | Finding category, such as `weak-crypto`.       |
+| `severity`              | `string`                | Severity label.                                |
+| `confidence`            | `string`                | Confidence label.                              |
+| `summary`               | `string`                | Short human-readable finding summary.          |
+| `package_path`          | `string`                | Owning package path.                           |
+| `file_path`             | `string`                | Relative file path.                            |
+| `position`              | `Position`              | Finding location.                              |
+| `properties`            | `object<string,string>` | Reserved extension metadata.                   |
+| `algorithmArgumentKind` | `string`                | How the algorithm was chosen, when known.      |
+| `algorithmArgumentKey`  | `string`                | Environment variable read, if `configuration`. |
 
 ## Call graph
 

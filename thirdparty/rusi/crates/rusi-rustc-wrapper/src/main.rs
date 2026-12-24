@@ -1891,6 +1891,10 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
             file_path: file_path.clone(),
             position: position.clone(),
             properties: IndexMap::new(),
+            // The callee alone picks the record here, and no argument is read.
+            // The syntax analysis of the same run states the choice.
+            algorithm_argument_kind: None,
+            algorithm_argument_key: None,
         };
         if !self
             .crypto
@@ -1911,6 +1915,8 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                 file_path: file_path.clone(),
                 position,
                 properties: IndexMap::new(),
+                algorithm_argument_kind: None,
+                algorithm_argument_key: None,
             };
             if !self
                 .crypto

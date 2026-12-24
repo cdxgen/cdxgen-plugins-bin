@@ -6597,6 +6597,8 @@ fn compiler_payload_merges_source_evidence_into_report() {
                     column: 1,
                 },
                 properties: Default::default(),
+                algorithm_argument_kind: None,
+                algorithm_argument_key: None,
             }],
             ..CryptoEvidence::default()
         }),

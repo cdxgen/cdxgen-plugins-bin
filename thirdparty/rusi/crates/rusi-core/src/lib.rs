@@ -42,6 +42,7 @@ mod api_discovery;
 mod body_stage;
 pub mod cache_dir;
 mod cfg;
+mod crypto_choice;
 mod crypto_collect;
 mod crypto_rules;
 mod endpoint_auth;
@@ -253,6 +254,8 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+mod crypto_choice_tests;
 #[cfg(test)]
 mod crypto_rules_tests;
 #[cfg(test)]
