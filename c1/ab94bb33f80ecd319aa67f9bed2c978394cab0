@@ -1,0 +1,27 @@
+.github/workflows/egress-test.yml
+  s_5fa97db11e8ab0::t_7c053038a9ea68 80
+.github/workflows/kosi-eap.yml
+  s_5fa97db11e8ab0::t_0a1437ff919675 38
+.github/workflows/kosi-test.yml
+  s_5fa97db11e8ab0::t_036b3d96ded69a 80,128,224,298
+.github/workflows/native-builds.yml
+  s_5fa97db11e8ab0::t_7321d594531e6f 146,197,249
+.github/workflows/test.yml
+  s_5fa97db11e8ab0::t_669838d970c268 231,328,382
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1ab94bb33f80ecd319aa67f9bed2c978394cab0",
+  "prompts": {},
+  "sessions": {
+    "s_5fa97db11e8ab0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "862c30a8-6628-400b-8c09-ebcb9fa6d5fb",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
