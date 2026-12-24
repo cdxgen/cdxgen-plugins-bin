@@ -22,7 +22,7 @@ The module paths of an analysed project can be private names, and a module downl
 
 With `--offline` each `go` command runs with `GOPROXY=off`, `GONOPROXY=none`, `GOVCS=*:off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, `GOPACKAGESDRIVER=off` and without `-mod=mod`. These are set in the child environment, so they win over the process environment and the `GOENV` file. A missing module is reported, not downloaded.
 
-Offline mode is a setting of the go command, not a sandbox. It does not restrain a `-toolexec` program or compiler wrapper the analyst configured, a `go` on `PATH` that is not the Go command, or telemetry upload that `go telemetry on` enabled. The evidence for the claims above is the network egress test in [.github/workflows/egress-test.yml](../../.github/workflows/egress-test.yml), which runs golem under safer-exec with the network disabled.
+Offline mode is a setting of the go command, not a sandbox. It does not restrain a `-toolexec` program or compiler wrapper the analyst configured, a `go` on `PATH` that is not the Go command, or telemetry upload that `go telemetry on` enabled.
 
 ## Build-shape environment overrides
 

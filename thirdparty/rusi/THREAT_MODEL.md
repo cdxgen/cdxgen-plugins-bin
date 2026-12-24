@@ -62,7 +62,7 @@ For that reason, the compiler backend should be treated as **trusted-input or is
 
 The crate and registry names of an analysed project can be private, and resolving a missing crate sends its name to the registry. By default cargo, rustc and rustup use the analyst's settings. With `--offline`, `CARGO_NET_OFFLINE` or `net.offline`, each cargo command runs with `--offline`, rustup is kept from installing toolchains or components, and a missing crate or toolchain fails with its name.
 
-This is a setting of the tools, not a sandbox. It does not restrain build scripts and procedural macros run by the compiler backend's `cargo check`, programs that Cargo configuration in the analysed tree names (`build.rustc`, `build.rustc-wrapper`, linkers), or a `cargo` on `PATH` that is not Cargo. The stable backend runs none of the project's code. The evidence for these claims is the network egress test in [.github/workflows/egress-test.yml](../../.github/workflows/egress-test.yml), which runs rusi under safer-exec with the network disabled.
+This is a setting of the tools, not a sandbox. It does not restrain build scripts and procedural macros run by the compiler backend's `cargo check`, programs that Cargo configuration in the analysed tree names (`build.rustc`, `build.rustc-wrapper`, linkers), or a `cargo` on `PATH` that is not Cargo. The stable backend runs none of the project's code.
 
 ### Dependency package cache
 

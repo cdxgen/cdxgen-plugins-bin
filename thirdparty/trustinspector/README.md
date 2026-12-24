@@ -723,6 +723,4 @@ On macOS the `properties` array instead contains keys such as `cdx:darwin:codesi
 
 ## CI Notes
 
-The [helper egress test](../../.github/workflows/egress-test.yml) runs `rootfs` and `certs` under safer-exec with the network disabled and fails on any attempt to use it.
-
 The repository test workflow includes a Windows smoke path that builds the helper, validates manifest generation, runs `trustinspector host`, and inspects a signed Windows system binary with `trustinspector paths`.

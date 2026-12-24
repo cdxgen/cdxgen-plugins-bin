@@ -170,7 +170,3 @@ cargo clippy --all-targets -- -D warnings
 Snapshot tests use `cargo-insta`. `tests/fetch.rs` runs against a local mock
 server and makes no outbound requests. `tests/policy.rs` uses local servers
 only and needs the `openssl` command to make its test certificates.
-
-The [helper egress test](../../.github/workflows/egress-test.yml) runs
-`cdxrs fetch --offline` against a filled cache under safer-exec with the network
-disabled.
