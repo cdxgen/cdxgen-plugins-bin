@@ -226,7 +226,33 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let mut callbacks = WrapperCallbacks::from_env();
     callbacks.unit_id = cargo_unit_id(&args);
-    run_compiler(args.get(1..).unwrap_or(&[]), &mut callbacks);
+    let compiler_args = without_path_remapping(args.get(1..).unwrap_or(&[]));
+    run_compiler(&compiler_args, &mut callbacks);
+}
+
+/// The compiler arguments without `--remap-path-prefix` and
+/// `--remap-path-scope`, which cargo passes for `profile.trim-paths`. The
+/// wrapper only checks, so nothing it emits ships, and remapped paths would
+/// change evidence ids and hide where a workspace dependency's macro is
+/// written. Every crate of the build compiles through here, so the metadata
+/// one crate reads from another carries the local paths too.
+fn without_path_remapping(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (flag, joined) = match arg.split_once('=') {
+            Some((flag, _)) => (flag, true),
+            None => (arg.as_str(), false),
+        };
+        if matches!(flag, "--remap-path-prefix" | "--remap-path-scope") {
+            if !joined {
+                args.next();
+            }
+            continue;
+        }
+        kept.push(arg.clone());
+    }
+    kept
 }
 
 /// The identity of the cargo unit this process compiles, which keys the
@@ -398,8 +424,12 @@ fn collect_and_write_artifact(
         // The unit takes part in the name: a library and its test build
         // compile the same root, as do a crate built twice with different
         // features, and each unit's artifact is merged.
+        // The driver merges artifacts in file name order, and the first one
+        // to declare an external item places it. The crate leads the name
+        // because the unit's hash moves with the profile and the toolchain.
         let file_name = format!(
-            "{}.json",
+            "{crate_name}-{}-{}.json",
+            stable_id("root", &[&crate_root]),
             stable_id(
                 "artifact",
                 &[&crate_name, &crate_root, unit_id.as_deref().unwrap_or("")]
@@ -9452,6 +9482,27 @@ fn strip_generic_arguments(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_remapping_is_dropped_from_the_compiler_arguments() {
+        let args = [
+            "rustc",
+            "--remap-path-scope=object",
+            "--remap-path-prefix=/work/app=.",
+            "--remap-path-prefix",
+            "/work/target=/cargo/build-dir",
+            "--edition=2024",
+            "--remap-path-scope",
+            "all",
+            "-C",
+            "metadata=abc",
+        ]
+        .map(String::from);
+        assert_eq!(
+            without_path_remapping(&args),
+            ["rustc", "--edition=2024", "-C", "metadata=abc"]
+        );
+    }
 
     fn place(base: &str, projections: &[PlaceProjection]) -> PlacePath {
         PlacePath {

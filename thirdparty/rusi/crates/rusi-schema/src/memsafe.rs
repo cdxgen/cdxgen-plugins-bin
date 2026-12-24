@@ -220,6 +220,38 @@ impl MemorySafetyRuleRegistry {
 // Unsafe API inventory
 // ---------------------------------------------------------------------------
 
+/// An API path as entries and callees are compared. The compiler prints the
+/// facade path a call can be written with (`std::slice::from_raw_parts`,
+/// `std::mem::ManuallyDrop::<T>::new`) where an entry names the definition
+/// (`core::slice::raw::from_raw_parts`), so a leading `std` or `alloc` reads
+/// as `core`, the private `raw` module is left out of those paths, and
+/// generic argument segments are left out of every path.
+fn canonical_api_path(path: &str) -> String {
+    let mut segments = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let path = path.trim_start_matches(':');
+    for (index, byte) in path.bytes().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            // The `>` of a `->` in a function type closes nothing.
+            b'>' if !path[..index].ends_with('-') => depth = depth.saturating_sub(1),
+            b':' if depth == 0 => {
+                segments.push(&path[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push(&path[start..]);
+    segments.retain(|segment| !segment.is_empty() && !segment.starts_with('<'));
+    if matches!(segments.first(), Some(&("core" | "std" | "alloc"))) {
+        segments[0] = "core";
+        segments.retain(|segment| *segment != "raw");
+    }
+    segments.join("::")
+}
+
 /// One unsafe API: what each argument means and what a call breaks.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -306,12 +338,13 @@ impl MemoryApiInventory {
         callee: &str,
         receiver: Option<&str>,
     ) -> Option<&'a MemoryApiEntry> {
-        let callee_trimmed = callee.trim_start_matches(':');
+        let callee_trimmed = canonical_api_path(callee);
+        let callee_trimmed = callee_trimmed.as_str();
         let last_segment = callee_trimmed.rsplit("::").next().unwrap_or(callee_trimmed);
         let mut best: Option<&MemoryApiEntry> = None;
         for entry in &self.apis {
             let matched = if entry.path.contains("::") {
-                callee_trimmed.ends_with(entry.path.as_str())
+                callee_trimmed.ends_with(canonical_api_path(&entry.path).as_str())
             } else {
                 // A bare name matches the callee's last segment, the way a
                 // method call or a short function import spells it.
@@ -518,6 +551,58 @@ mod tests {
         // The longer path wins over a shorter one.
         let forget = inventory.match_call("core::mem::forget", None).unwrap();
         assert_eq!(forget.name, "mem-forget");
+    }
+
+    #[test]
+    fn inventory_matches_the_paths_the_compiler_prints() {
+        let inventory = MemoryApiInventory::builtin();
+        let name = |callee: &str, receiver: Option<&str>| {
+            inventory
+                .match_call(callee, receiver)
+                .map(|entry| entry.name.as_str())
+        };
+        for (callee, entry) in [
+            ("std::slice::from_raw_parts", "slice-from_raw_parts"),
+            ("core::slice::from_raw_parts", "slice-from_raw_parts"),
+            ("std::slice::from_raw_parts_mut", "slice-from_raw_parts_mut"),
+            ("std::ptr::read", "ptr-read"),
+            ("std::mem::forget", "mem-forget"),
+            ("std::str::from_utf8_unchecked", "str-from_utf8_unchecked"),
+            ("std::mem::ManuallyDrop::<T>::new", "manuallydrop-new"),
+            (
+                "std::mem::ManuallyDrop::<std::vec::Vec<u8>>::new",
+                "manuallydrop-new",
+            ),
+        ] {
+            assert_eq!(name(callee, None), Some(entry), "{callee}");
+        }
+        assert_eq!(
+            name(
+                "std::ptr::const_ptr::<impl *const T>::cast_slice",
+                Some("*const u8")
+            ),
+            Some("ptr-cast-slice")
+        );
+        assert_eq!(
+            name(
+                "std::ptr::NonNull::<T>::cast_slice",
+                Some("std::ptr::NonNull<u8>")
+            ),
+            Some("nonnull-cast-slice")
+        );
+        // Only the standard library's `raw` modules are private detail.
+        assert_eq!(
+            super::canonical_api_path("my_lib::raw::free"),
+            "my_lib::raw::free"
+        );
+        // A checked cast is not in the inventory.
+        assert_eq!(
+            name(
+                "std::ptr::const_ptr::<impl *const T>::try_cast_aligned",
+                Some("*const u8")
+            ),
+            None
+        );
     }
 
     #[test]
