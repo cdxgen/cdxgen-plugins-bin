@@ -111,7 +111,7 @@ bash scripts/publish-helper-oras.sh <helper> <platform-tuple>
 | `docs.yml`                  | deploys the documentation site                                     |
 | `verify-actions-lock.yml`   | verifies workflow actions against `.github/workflows/actions.lock` |
 
-The workflows pin their third-party actions through `actions.lock`, so a tag reference in a workflow must match the locked release; `verify-actions-lock` is the gate that keeps a stray `uses:` from drifting. The rusi suite runs a matrix over stable, beta, a pinned nightly and the rolling nightly, and the rolling nightly gates the required check: the embedded rustc wrapper compiles against a moving compiler, so a break should surface in CI the day the nightly changes, not in a user's terminal weeks later.
+The workflows pin their third-party actions through `actions.lock`, so a tag reference in a workflow must match the locked release; `verify-actions-lock` is the gate that keeps a stray `uses:` from drifting. The rusi suite runs a matrix over stable, beta, the pinned releases 1.100.0 and 1.101.0, a pinned nightly and the rolling nightly, and the rolling nightly gates the required check: the embedded rustc wrapper compiles against a moving compiler, so a break should surface in CI the day the nightly changes, not in a user's terminal weeks later.
 
 ## Troubleshooting builds
 

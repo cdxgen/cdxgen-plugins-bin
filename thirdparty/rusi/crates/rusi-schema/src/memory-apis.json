@@ -9,6 +9,8 @@
     "Matching: a call matches an entry when its callee path ends with `path`",
     "and, for an entry with `receiverContains`, the receiver type spelled by",
     "the compiler contains that text. `path` is written without leading `::`.",
+    "Both sides are compared without generic arguments, and a standard library",
+    "path may start with `core`, `alloc` or `std`.",
     "Field meanings: `breaks` names the invariant a call breaks (`len`,",
     "`init`, `ownership-dup`, `utf8`), `restores` marks the calls that",
     "restore or disarm an invariant instead (mem::forget, ManuallyDrop::new,",
@@ -117,6 +119,22 @@
         "ptr": 1
       },
       "breaks": "len"
+    },
+    {
+      "name": "ptr-cast-slice",
+      "path": "cast_slice",
+      "receiverContains": "*",
+      "roles": {
+        "len": 2
+      }
+    },
+    {
+      "name": "nonnull-cast-slice",
+      "path": "cast_slice",
+      "receiverContains": "NonNull",
+      "roles": {
+        "len": 2
+      }
     },
     {
       "name": "get-unchecked",

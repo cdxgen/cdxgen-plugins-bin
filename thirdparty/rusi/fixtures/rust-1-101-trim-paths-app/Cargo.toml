@@ -1,0 +1,10 @@
+[package]
+name = "rust-1-101-trim-paths-app"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["helper"]
+
+[dependencies]
+helper = { path = "helper" }

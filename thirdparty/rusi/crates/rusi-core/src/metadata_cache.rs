@@ -337,8 +337,11 @@ fn cargo_home_dir(root: &Path) -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".cargo"))
 }
 
-fn command_output(binary: &OsStr, args: &[&str], dir: &Path) -> String {
+fn command_output(binary: &OsStr, args: &[&str], dir: &Path, toolchain: Option<&str>) -> String {
     let mut command = Command::new(binary);
+    if let Some(toolchain) = toolchain {
+        command.env(crate::network::TOOLCHAIN_ENV, toolchain);
+    }
     crate::network::guard(&mut command, crate::network::is_offline(dir));
     command
         .args(args)
@@ -351,17 +354,19 @@ fn command_output(binary: &OsStr, args: &[&str], dir: &Path) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn toolchain_fingerprint(dir: &Path) -> String {
+/// The cargo that reads the metadata and the rustc it asks. With a named
+/// `toolchain`, `$CARGO` is passed over the way `network::exec_metadata` does.
+fn toolchain_fingerprint(dir: &Path, toolchain: Option<&str>) -> String {
     let cargo = std::env::var_os("CARGO")
-        .filter(|value| !value.is_empty())
+        .filter(|value| toolchain.is_none() && !value.is_empty())
         .unwrap_or_else(|| "cargo".into());
     let rustc = std::env::var_os("RUSTC")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "rustc".into());
     format!(
         "cargo={}\0rustc={}",
-        command_output(&cargo, &["--version"], dir),
-        command_output(&rustc, &["-vV"], dir)
+        command_output(&cargo, &["--version"], dir, toolchain),
+        command_output(&rustc, &["-vV"], dir, toolchain)
     )
 }
 
@@ -588,16 +593,22 @@ pub(crate) fn metadata_requires_resolved(metadata: &Metadata, include_tests: boo
 fn run_cargo_metadata(
     dir: &Path,
     filter_platform: Option<&str>,
+    toolchain: Option<&str>,
     no_deps: bool,
 ) -> Result<Metadata> {
     record_subprocess();
     if !no_deps {
-        return crate::load_metadata(dir, filter_platform);
+        return crate::load_metadata(dir, filter_platform, toolchain);
     }
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
     command.no_deps();
-    crate::network::exec_metadata(command, crate::network::is_offline(dir), filter_platform)
+    crate::network::exec_metadata(
+        command,
+        toolchain,
+        crate::network::is_offline(dir),
+        filter_platform,
+    )
 }
 
 /// Loads metadata through the cache under `base`, falling back to the cargo
@@ -606,6 +617,7 @@ pub(crate) fn load_metadata_cached_at(
     base: &Path,
     dir: &Path,
     filter_platform: Option<&str>,
+    toolchain: Option<&str>,
     no_deps: bool,
     use_cache: bool,
 ) -> Result<Metadata> {
@@ -615,8 +627,8 @@ pub(crate) fn load_metadata_cached_at(
         None
     };
     let key = cache.as_ref().map(|_| {
-        let toolchain = toolchain_fingerprint(dir);
-        metadata_key(dir, filter_platform, no_deps, &toolchain)
+        let fingerprint = toolchain_fingerprint(dir, toolchain);
+        metadata_key(dir, filter_platform, no_deps, &fingerprint)
     });
     if let (Some(cache), Some(key)) = (cache.as_ref(), key.as_ref())
         && let Some(bytes) = cache.get(key)
@@ -624,7 +636,7 @@ pub(crate) fn load_metadata_cached_at(
     {
         return Ok(metadata);
     }
-    let metadata = run_cargo_metadata(dir, filter_platform, no_deps)?;
+    let metadata = run_cargo_metadata(dir, filter_platform, toolchain, no_deps)?;
     if let (Some(cache), Some(key)) = (cache.as_ref(), key.as_ref())
         && let Ok(bytes) = serde_json::to_vec(&metadata)
         && bytes.len() <= METADATA_MAX_BYTES as usize
@@ -638,6 +650,7 @@ pub(crate) fn load_metadata_cached_at(
 pub(crate) fn load_metadata_cached(
     dir: &Path,
     filter_platform: Option<&str>,
+    toolchain: Option<&str>,
     no_deps: bool,
     use_cache: bool,
 ) -> Result<Metadata> {
@@ -647,8 +660,10 @@ pub(crate) fn load_metadata_cached(
         None
     };
     match base {
-        Some(base) => load_metadata_cached_at(&base, dir, filter_platform, no_deps, true),
-        None => run_cargo_metadata(dir, filter_platform, no_deps),
+        Some(base) => {
+            load_metadata_cached_at(&base, dir, filter_platform, toolchain, no_deps, true)
+        }
+        None => run_cargo_metadata(dir, filter_platform, toolchain, no_deps),
     }
 }
 
@@ -691,20 +706,20 @@ mod tests {
         fs::write(project.join("src").join("lib.rs"), "pub fn f() {}\n").expect("lib");
         // Give the fixture a lockfile before the cache is exercised, as a
         // real project has one; the first cached run then caches the entry.
-        crate::load_metadata(&project, None).expect("fixture metadata succeeds");
+        crate::load_metadata(&project, None, None).expect("fixture metadata succeeds");
         reset_subprocess_runs();
-        let first = load_metadata_cached_at(&cache, &project, None, false, true)
+        let first = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("first metadata run succeeds");
         assert_eq!(first.packages.len(), 1);
         let after_first = subprocess_runs();
-        let second = load_metadata_cached_at(&cache, &project, None, false, true)
+        let second = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("second metadata run succeeds");
         assert_eq!(second.packages[0].name, "meta-cache-fixture");
         assert_eq!(subprocess_runs(), after_first, "cache hit must skip cargo");
         let lock_path = project.join("Cargo.lock");
         let lock = fs::read_to_string(&lock_path).expect("lockfile exists");
         fs::write(&lock_path, format!("{lock}\n# changed\n")).expect("modify lockfile");
-        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+        let _ = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("metadata after lockfile change succeeds");
         assert!(
             subprocess_runs() > after_first,
@@ -750,18 +765,18 @@ mod tests {
         )
         .expect("dep manifest");
         fs::write(dependency.join("src/lib.rs"), "pub fn d() {}\n").expect("dep lib");
-        crate::load_metadata(&project, None).expect("fixture metadata succeeds");
+        crate::load_metadata(&project, None, None).expect("fixture metadata succeeds");
         reset_subprocess_runs();
-        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+        let _ = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("first cached run succeeds");
         let after_first = subprocess_runs();
-        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+        let _ = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("second cached run succeeds");
         assert_eq!(subprocess_runs(), after_first, "the warm run hits");
         let dep_manifest = dependency.join("Cargo.toml");
         let text = fs::read_to_string(&dep_manifest).expect("dep manifest exists");
         fs::write(&dep_manifest, text.replace("0.1.0", "0.2.0")).expect("change dep version");
-        let _ = load_metadata_cached_at(&cache, &project, None, false, true)
+        let _ = load_metadata_cached_at(&cache, &project, None, None, false, true)
             .expect("metadata after path dependency change succeeds");
         assert!(
             subprocess_runs() > after_first,
@@ -792,7 +807,7 @@ mod tests {
         )
         .unwrap();
         fs::write(opt.join("src/lib.rs"), "pub fn o() {}\n").unwrap();
-        let metadata = crate::load_metadata(&strong, None).expect("strong metadata");
+        let metadata = crate::load_metadata(&strong, None, None).expect("strong metadata");
         assert!(
             super::metadata_requires_resolved(&metadata, false),
             "a strong dependency feature enables the optional dependency"
@@ -815,7 +830,7 @@ mod tests {
         )
         .unwrap();
         fs::write(devdep.join("src/lib.rs"), "pub fn d() {}\n").unwrap();
-        let metadata = crate::load_metadata(&dev, None).expect("dev metadata");
+        let metadata = crate::load_metadata(&dev, None, None).expect("dev metadata");
         assert!(!super::metadata_requires_resolved(&metadata, false));
         assert!(super::metadata_requires_resolved(&metadata, true));
         let _ = fs::remove_dir_all(&root);

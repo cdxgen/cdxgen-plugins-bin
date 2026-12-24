@@ -38,7 +38,7 @@ cargo run -p rusi-cli -- cache prune --all    # remove every cached package entr
 
 ## Network access
 
-Rusi makes no requests of its own, but it runs `cargo`, `rustc` and `rustup`, which can download crates, registry indexes, git repositories and toolchains. By default they use their own settings, and the report's `runtime.network_mode` is `default`.
+Rusi makes no requests of its own, but it runs `cargo`, `rustc` and `rustup`, which can download crates, registry indexes, git repositories and toolchains. By default they use their own settings, and the report's `runtime.network_mode` is `default`. From Cargo 1.101, git dependencies are fetched by running the `git` program when it is installed, so git's global and system configuration, including its credential helpers, applies to those fetches. Setting `CARGO_NET_GIT_FETCH_WITH_CLI=false` or `net.git-fetch-with-cli = false` keeps Cargo's built-in client.
 
 A run is offline with `--offline`, which every analysing command accepts, or when Cargo itself would be offline: `CARGO_NET_OFFLINE=true`, or `net.offline = true` in a `.cargo/config.toml` above the analysed directory or in the cargo home. In an offline run:
 
@@ -139,6 +139,8 @@ This backend is higher fidelity, but it runs Cargo/rustc for the target reposito
 - `--toolchain nightly` runs the compiler backend through `cargo +nightly ...`.
 - A fully named toolchain such as `--toolchain nightly-2026-06-01` or `--toolchain stable` is passed through to Cargo/rustup in the same way.
 
+A named toolchain also reads the project's metadata, so a manifest that needs a newer Cargo than the default one can be analyzed by naming it. With `auto`, the default `cargo` reads the metadata, which follows the project's `rust-toolchain.toml`.
+
 The embedded MIR/HIR collector requires the `rustc-dev` and `rust-src` components, and `rustc` 1.98 or newer. It does **not** require a nightly channel: a stable toolchain carrying those components works, because Rusi builds the wrapper with `RUSTC_BOOTSTRAP=1` to unlock `#![feature(rustc_private)]`. Either of these is a working setup:
 
 ```bash
@@ -149,7 +151,7 @@ rustup component add rustc-dev rust-src --toolchain stable
 rustup toolchain install nightly --component rustc-dev --component rust-src
 ```
 
-Because the `rustc_private` APIs carry no stability guarantee, the wrapper compiles against one narrow window of compiler versions: currently 1.98 through stable 1.100 and the 1.101 to 1.103 nightlies. API differences inside that window are bridged by small shims at the top of `crates/rusi-rustc-wrapper/src/main.rs` wherever the change is in types. Changes to item names or variant arity cannot be bridged that way, so each hangs off its own cfg, which the wrapper's `build.rs` sets by compiling a small probe against the toolchain building it:
+Because the `rustc_private` APIs carry no stability guarantee, the wrapper compiles against one narrow window of compiler versions: currently 1.98 through stable 1.101 and the 1.102 and 1.103 nightlies. API differences inside that window are bridged by small shims at the top of `crates/rusi-rustc-wrapper/src/main.rs` wherever the change is in types. Changes to item names or variant arity cannot be bridged that way, so each hangs off its own cfg, which the wrapper's `build.rs` sets by compiling a small probe against the toolchain building it:
 
 | cfg                                  | Change                                                                                               | First nightly      |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------ |
@@ -170,7 +172,7 @@ Because that build happens on the analyzing machine with the resolved toolchain 
 When embedded compiler collection is available, Rusi builds its local `rusi-rustc-wrapper` with the resolved toolchain and then runs the target repository with:
 
 ```bash
-cargo +<resolved-toolchain> check
+cargo +<resolved-toolchain> check --profile dev
 ```
 
 The wrapper is built with the `rusi-wrapper` cargo profile (optimized, without the size-first settings and LTO of the release profile), since it runs the MIR data-flow passes; the build happens once per toolchain and is reused. The wrapper sources are embedded in the `rusi` binary, so a released binary does not need a rusi checkout. On first use they are written to `$RUSI_CACHE_DIR` (default `$XDG_CACHE_HOME/rusi`, `~/.cache/rusi`, or `%LOCALAPPDATA%\rusi` on Windows) and the wrapper is built there. Each of those must be an absolute path: a relative `RUSI_CACHE_DIR` is an error, and a relative `XDG_CACHE_HOME`, `HOME` or `LOCALAPPDATA` is ignored as the XDG specification requires, because a relative path would put a tree that is compiled and run inside whatever directory rusi happens to be analyzing. There is no fallback to the system temp directory, for the same reason; with none of those variables set the compiler backend reports a `backend-error` and the stable analysis is used. Set `RUSI_WRAPPER_SOURCE` to a rusi workspace to build from a different source tree instead.
@@ -178,8 +180,10 @@ The wrapper is built with the `rusi-wrapper` cargo profile (optimized, without t
 under a Rusi `RUSTC_WRAPPER`. This is where most compiler-mode time is spent on real repositories. Test targets are skipped by default. Add `--tests` to opt into test/example/bench target analysis, which makes compiler mode run:
 
 ```bash
-cargo +<resolved-toolchain> check --all-targets
+cargo +<resolved-toolchain> check --profile dev --all-targets
 ```
+
+The profile is always `dev`, so a `build.profile` setting in Cargo configuration does not change which code is analyzed. Path remapping, which `profile.trim-paths` turns on, is left out of these compilations, so file paths in the report stay relative to the analyzed directory.
 
 Use `--debug` to print progress to stderr without changing the JSON report. In compiler mode this includes the driver passes, wrapper build, Cargo check invocation, and rustc-wrapper file/function progress where available:
 

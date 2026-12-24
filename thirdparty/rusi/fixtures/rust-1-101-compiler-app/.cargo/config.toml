@@ -1,0 +1,4 @@
+# Rust 1.101 lets configuration pick the profile cargo builds with. The
+# compiler backend checks with the dev profile whatever this says.
+[build]
+profile = "release"

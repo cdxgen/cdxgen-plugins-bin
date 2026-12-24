@@ -29,6 +29,9 @@ pub const OFFLINE_ENV: [(&str, &str); 4] = [
     ("RUSTUP_UPDATE_ROOT", "http://127.0.0.1:9"),
 ];
 
+/// The variable that names the toolchain rustup's proxies run.
+pub(crate) const TOOLCHAIN_ENV: &str = "RUSTUP_TOOLCHAIN";
+
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Makes every analysis of this process offline, as `--offline` asks.
@@ -127,10 +130,12 @@ fn net_offline_setting(config: &str) -> Option<bool> {
     setting
 }
 
-/// Runs `cargo metadata`, with `--offline` and [`OFFLINE_ENV`] when
-/// `offline`, naming the crate when that is why it failed.
+/// Runs `cargo metadata` with the cargo of `toolchain`, or the default one
+/// when it is `None`. An `offline` run adds `--offline` and [`OFFLINE_ENV`],
+/// and names the crate when that is why it failed.
 pub fn exec_metadata(
     mut command: MetadataCommand,
+    toolchain: Option<&str>,
     offline: bool,
     filter_platform: Option<&str>,
 ) -> anyhow::Result<Metadata> {
@@ -143,6 +148,13 @@ pub fn exec_metadata(
         for (key, value) in OFFLINE_ENV {
             command.env(key, value);
         }
+    }
+    if let Some(toolchain) = toolchain {
+        // The variable selects a toolchain only through rustup's `cargo`, and
+        // `$CARGO`, which cargo sets for the programs it runs, names one
+        // toolchain's own binary.
+        command.cargo_path("cargo");
+        command.env(TOOLCHAIN_ENV, toolchain);
     }
     command.other_options(arguments);
     command.exec().map_err(|error| {

@@ -108,6 +108,16 @@ pub struct DriverCapabilities {
     pub host: String,
 }
 
+impl DriverCapabilities {
+    /// The installed toolchain that `--toolchain` named, whose cargo then
+    /// reads the project's metadata. `auto` leaves that to the default cargo,
+    /// which follows the project's own `rust-toolchain.toml`.
+    fn named_toolchain(&self) -> Option<&str> {
+        (self.rustup_available && self.toolchain_available && self.requested_toolchain != "auto")
+            .then_some(self.resolved_toolchain.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DriverProtocolEnvelope {
     pub protocol_version: String,
@@ -158,6 +168,7 @@ impl DriverProtocolEnvelope {
         CompilerBackendPayload {
             rustc_version: known_version(&self.capabilities.rustc_version),
             cargo_version: known_version(&self.capabilities.cargo_version),
+            toolchain: self.capabilities.named_toolchain().map(str::to_string),
             diagnostics: self.payload.diagnostics,
             files: self.payload.files,
             imports: self.payload.imports,
@@ -259,12 +270,12 @@ fn run_driver_on_this_thread(options: &DriverOptions) -> Result<DriverProtocolEn
             network::require_toolchain(&analysis_root, Some(&options.rustc_toolchain))?;
         }
     }
-    let metadata = load_metadata(&analysis_root)?;
     debug_log(
         options.debug,
         format_args!("pass=compiler-capability-detection"),
     );
     let mut capabilities = detect_capabilities(options, &analysis_root);
+    let metadata = load_metadata(&analysis_root, capabilities.named_toolchain())?;
     let mut payload = DriverProtocolPayload::default();
     payload
         .diagnostics
@@ -413,10 +424,10 @@ fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
     }
 }
 
-fn load_metadata(dir: &Path) -> Result<Metadata> {
+fn load_metadata(dir: &Path, toolchain: Option<&str>) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
-    network::exec_metadata(command, network::is_offline(dir), None)
+    network::exec_metadata(command, toolchain, network::is_offline(dir), None)
         .context("cargo metadata failed for compiler backend")
 }
 
@@ -887,6 +898,9 @@ const EMBEDDED_WRAPPER_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The cargo profile the analysed project is checked with.
+const CHECK_PROFILE: &str = "dev";
+
 /// The cargo profile the embedded wrapper is built with.
 const WRAPPER_PROFILE: &str = "rusi-wrapper";
 
@@ -1331,7 +1345,9 @@ fn collect_embedded_compiler_evidence(
         if capabilities.rustup_available && !capabilities.resolved_toolchain.is_empty() {
             clean.arg(format!("+{}", capabilities.resolved_toolchain));
         }
-        clean.arg("clean");
+        // The profile is the check's own, or a `build.profile` setting would
+        // clean another profile's artifacts and leave these units fresh.
+        clean.args(["clean", "--profile", CHECK_PROFILE]);
         if offline {
             clean.arg("--offline");
         }
@@ -1419,6 +1435,10 @@ fn run_embedded_cargo_check(
     }
     command.arg("check");
     command.arg("--message-format=json");
+    // Named explicitly, because a `build.profile` setting would otherwise
+    // pick the profile, and with it `debug_assertions`, overflow checks and
+    // the MIR the wrapper reads.
+    command.args(["--profile", CHECK_PROFILE]);
     let offline = network::is_offline(analysis_root);
     if offline {
         command.arg("--offline");
@@ -3388,8 +3408,8 @@ mod tests {
 
     use super::{
         BACKEND_KIND_EMBEDDED, BACKEND_KIND_STUB, DRIVER_PROTOCOL_VERSION, DriverOptions,
-        DriverProtocolEnvelope, cargo_check_target_args, detect_capabilities, known_version,
-        run_driver,
+        DriverProtocolEnvelope, DriverProtocolPayload, cargo_check_target_args,
+        detect_capabilities, known_version, parse_rustc_release, run_driver,
     };
     // Used only by the symlink tests, which need directory symlinks.
     #[cfg(unix)]
@@ -5407,6 +5427,254 @@ mod tests {
         } else {
             assert_eq!(envelope.backend_kind, BACKEND_KIND_STUB);
         }
+    }
+
+    /// Whether the test toolchain is rustc 1.101 or newer, which the
+    /// `rust-1-101-*` fixtures need. Prints why a test skips.
+    fn has_rust_1_101(test: &str, root: &Path) -> bool {
+        let options = driver_options(root, "security", true);
+        let version = detect_capabilities(&options, root).rustc_version;
+        let supported = parse_rustc_release(&version).is_some_and(|release| release >= (1, 101, 0));
+        if !supported {
+            let release = version.lines().next().unwrap_or_default();
+            eprintln!("SKIP {test}: needs rustc 1.101 or newer, found {release:?}");
+        }
+        supported
+    }
+
+    /// The evidence of one compiler-backend run that reached the wrapper.
+    fn compiler_payload(options: &DriverOptions) -> DriverProtocolPayload {
+        let envelope = run_driver(options).expect("driver run succeeds");
+        assert_eq!(
+            envelope.backend_kind, BACKEND_KIND_EMBEDDED,
+            "{:?}",
+            envelope.payload.diagnostics
+        );
+        envelope.payload
+    }
+
+    /// The `(target, call type)` pairs of the edges leaving `caller`.
+    fn calls_from(payload: &DriverProtocolPayload, caller: &str) -> BTreeSet<(String, String)> {
+        let graph = payload.call_graph.as_ref().expect("call graph");
+        graph
+            .edges
+            .iter()
+            .filter(|edge| graph.source_name(edge) == format!("rust_1_101_compiler_app::{caller}"))
+            .map(|edge| (graph.target_name(edge).to_string(), edge.call_type.clone()))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn rust_1_101_build_profile_does_not_pick_what_is_checked() {
+        let _guard = test_guard();
+        let root = fixture_copy("rust-1-101-compiler-app", "build-profile");
+        if !has_rust_1_101(
+            "rust_1_101_build_profile_does_not_pick_what_is_checked",
+            &root,
+        ) {
+            return;
+        }
+        let cache = temp_dir("build-profile-cache");
+        with_cache_dir(&cache, || {
+            // The fixture's configuration says `build.profile = "release"`.
+            let options = driver_options(&root, "security", false);
+            let first = compiler_payload(&options);
+            let main_calls: BTreeSet<String> = calls_from(&first, "main")
+                .into_iter()
+                .map(|(target, _)| target)
+                .collect();
+            assert!(main_calls.contains("rust_1_101_compiler_app::debug_build_only"));
+            assert!(
+                !main_calls
+                    .iter()
+                    .any(|target| target.contains("release_build_only")),
+                "{main_calls:?}"
+            );
+
+            // Without its payload a fresh unit is cleaned and checked again,
+            // and `cargo clean` follows `build.profile` too.
+            for entry in compiler_payload_entries(&cache) {
+                fs::remove_file(entry).expect("evict payload");
+            }
+            let rebuilt = compiler_payload(&options);
+            assert!(
+                !rebuilt
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.kind == "compiler-cache"),
+                "{:?}",
+                rebuilt.diagnostics
+            );
+            assert_eq!(rebuilt.call_graph, first.call_graph);
+        });
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn rust_1_101_any_abi_functions_and_attributed_bodies_keep_their_flows() {
+        let _guard = test_guard();
+        let root = fixture_copy("rust-1-101-compiler-app", "any-abi");
+        if !has_rust_1_101(
+            "rust_1_101_any_abi_functions_and_attributed_bodies_keep_their_flows",
+            &root,
+        ) {
+            return;
+        }
+        let payload = compiler_payload(&driver_options(&root, "security", true));
+
+        // A safe `extern "C"` function is called, passed and dispatched the
+        // way its Rust-ABI twin is.
+        for pair in ["run", "generic", "dynamic", "map"] {
+            let rust = calls_from(&payload, &format!("{pair}_rust_abi"));
+            assert!(!rust.is_empty(), "{pair}_rust_abi has no calls");
+            assert_eq!(
+                calls_from(&payload, &format!("{pair}_c_abi")),
+                rust,
+                "{pair}"
+            );
+        }
+        let flow = payload.data_flow.as_ref().expect("data flow");
+        let sinks_of = |function: &str| {
+            flow.summaries
+                .iter()
+                .find(|summary| summary.function == format!("rust_1_101_compiler_app::{function}"))
+                .unwrap_or_else(|| panic!("no summary of {function}"))
+                .param_to_sink
+                .clone()
+        };
+        assert!(sinks_of("run_c_abi").contains_key("process-exec"));
+        assert_eq!(sinks_of("run_c_abi"), sinks_of("run_rust_abi"));
+
+        // Exactly the bodies that start a process: each attributed function,
+        // the async body and the closures, one of them the guard's.
+        let exec: BTreeSet<&str> = flow
+            .summaries
+            .iter()
+            .filter(|summary| summary.param_to_sink.contains_key("process-exec"))
+            .filter_map(|summary| summary.function.strip_prefix("rust_1_101_compiler_app::"))
+            .collect();
+        assert_eq!(
+            exec,
+            BTreeSet::from([
+                "drop_guard_runs_at_once",
+                "drop_guard_runs_at_once::{closure#0}",
+                "inline_async::{closure#0}",
+                "inline_with_target_feature",
+                "optimize_none",
+                "optimize_size",
+                "optimize_size::{closure#0}",
+                "run_c_abi",
+                "run_held",
+                "run_rust_abi",
+            ])
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn rust_1_101_pointer_casts_are_judged_by_where_their_length_comes_from() {
+        let _guard = test_guard();
+        let root = fixture_copy("rust-1-101-compiler-app", "pointer-casts");
+        if !has_rust_1_101(
+            "rust_1_101_pointer_casts_are_judged_by_where_their_length_comes_from",
+            &root,
+        ) {
+            return;
+        }
+        let mut options = driver_options(&root, "security", true);
+        options.memory_safety = true;
+        let mut found: Vec<(String, String)> = compiler_payload(&options)
+            .memory_safety_findings
+            .iter()
+            .map(|finding| (finding.rule_id.clone(), finding.function.clone()))
+            .collect();
+        found.sort();
+        let expected: Vec<(String, String)> = [
+            ("RUSI-MS-SEND-001", "Shared<T>"),
+            (
+                "RUSI-MS-TRUST-001",
+                "rust_1_101_compiler_app::bad_const_cast_slice",
+            ),
+            (
+                "RUSI-MS-TRUST-001",
+                "rust_1_101_compiler_app::bad_from_raw_parts",
+            ),
+            (
+                "RUSI-MS-TRUST-001",
+                "rust_1_101_compiler_app::bad_mut_cast_slice",
+            ),
+            (
+                "RUSI-MS-TRUST-001",
+                "rust_1_101_compiler_app::bad_non_null_cast_slice",
+            ),
+        ]
+        .map(|(rule, function)| (rule.to_string(), function.to_string()))
+        .to_vec();
+        assert_eq!(found, expected);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+    fn rust_1_101_trim_paths_leaves_the_evidence_as_it_was() {
+        let _guard = test_guard();
+        let root = fixture_copy("rust-1-101-trim-paths-app", "trim-paths");
+        if !has_rust_1_101("rust_1_101_trim_paths_leaves_the_evidence_as_it_was", &root) {
+            return;
+        }
+        let manifest_path = root.join("Cargo.toml");
+        let manifest = fs::read_to_string(&manifest_path).expect("manifest");
+        let options = driver_options(&root, "security", true);
+        let baseline = compiler_payload(&options);
+        let expansion = baseline
+            .security_signals
+            .iter()
+            .find_map(|signal| {
+                let origin = signal.expanded_from.as_ref()?;
+                Some((signal.file_path.as_str(), origin))
+            })
+            .expect("the unsafe block `helper::peek!` writes");
+        assert_eq!(expansion.0, "src/main.rs");
+        assert_eq!(expansion.1.macro_path, "helper::peek");
+        assert_eq!(expansion.1.file_path, "helper/src/lib.rs");
+        assert_eq!(expansion.1.line, 12);
+
+        for profile in [
+            "[profile.dev]\ntrim-paths = \"object\"\n",
+            "[profile.dev]\ntrim-paths = \"all\"\n",
+            "[profile.dev.package.helper]\ntrim-paths = \"all\"\n",
+        ] {
+            fs::write(&manifest_path, format!("{manifest}\n{profile}")).expect("write manifest");
+            // The driver reads the manifest with the default cargo, which
+            // has to accept the setting.
+            let metadata = std::process::Command::new("cargo")
+                .args(["metadata", "--no-deps", "--format-version", "1"])
+                .current_dir(&root)
+                .output()
+                .expect("cargo metadata runs");
+            if !metadata.status.success() {
+                eprintln!(
+                    "SKIP rust_1_101_trim_paths_leaves_the_evidence_as_it_was: the default \
+                     cargo does not read trim-paths"
+                );
+                return;
+            }
+            let trimmed = compiler_payload(&options);
+            assert_eq!(trimmed.files, baseline.files, "{profile}");
+            assert_eq!(trimmed.declarations, baseline.declarations, "{profile}");
+            assert_eq!(trimmed.usages, baseline.usages, "{profile}");
+            assert_eq!(
+                trimmed.security_signals, baseline.security_signals,
+                "{profile}"
+            );
+            assert_eq!(trimmed.call_graph, baseline.call_graph, "{profile}");
+            assert_eq!(trimmed.data_flow, baseline.data_flow, "{profile}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

@@ -2362,6 +2362,62 @@ pub fn built_in_dataflow_patterns() -> DataFlowPatternSet {
                 relevant_arguments: vec![0],
                 receiver_type: None,
             },
+            // Rust 1.101 APIs that hand their input back. `try_remove` is
+            // `remove` with an `Option` around the element.
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "into_chars".to_string(),
+                category: "iterator-adapter".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "try_remove".to_string(),
+                category: "collection-accessor".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            // `SyncView` only hands out the value it wraps. `into_inner`,
+            // `clone`, `into` and `as_ref` are matched by the entries above,
+            // and `as_mut` is the mutable counterpart of `as_ref`.
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "SyncView::new".to_string(),
+                category: "smart-pointer".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "SyncView::from".to_string(),
+                category: "smart-pointer".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "SyncView::from_mut".to_string(),
+                category: "smart-pointer".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "as_mut".to_string(),
+                category: "value-wrapper".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
+            // A `NonZero` holds the integer it was built from. Without this the
+            // conversions out of it have nothing to carry.
+            DataFlowPattern {
+                target: "passthrough".to_string(),
+                pattern: "NonZero::new".to_string(),
+                category: "value-wrapper".to_string(),
+                relevant_arguments: vec![0],
+                receiver_type: None,
+            },
         ],
     }
 }

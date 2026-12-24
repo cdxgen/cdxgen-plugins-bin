@@ -2422,3 +2422,39 @@ fn compiler_backend_keeps_context_impl_probes_apart() -> Result<()> {
     );
     Ok(())
 }
+
+/// The default toolchain here is one that is not installed, so any
+/// `cargo metadata` call that ignored `--toolchain` would fail the run.
+#[test]
+#[ignore = "compiler backend: needs the rustc-dev and rust-src components and runs nested cargo. Run: RUSTC_BOOTSTRAP=1 cargo test -- --ignored --test-threads=1"]
+fn the_named_toolchain_reads_the_project_metadata() -> Result<()> {
+    // rustup's cargo sets this for the test; without rustup there is no
+    // toolchain to name.
+    let Ok(toolchain) = std::env::var("RUSTUP_TOOLCHAIN") else {
+        eprintln!("skipped: the tests do not run through rustup");
+        return Ok(());
+    };
+    let analyze = |extra: &[&str]| {
+        Command::new(std::env::var("CARGO_BIN_EXE_rusi").expect("rusi binary"))
+            .args(["analyze", "--backend", "compiler", "--no-cache", "--deps"])
+            .arg("--dir")
+            .arg(fixture_path("basic-app"))
+            .args(extra)
+            .env("RUSTUP_TOOLCHAIN", "rusi-absent-toolchain")
+            .env_remove("CARGO")
+            .output()
+    };
+
+    let output = analyze(&["--toolchain", &toolchain])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let report: Report = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report.packages.len(), 1);
+
+    // The control: the default cargo cannot run.
+    let output = analyze(&[])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("rusi-absent-toolchain"), "{stderr}");
+    Ok(())
+}
