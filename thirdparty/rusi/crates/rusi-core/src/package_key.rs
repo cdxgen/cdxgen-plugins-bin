@@ -841,7 +841,7 @@ edition = "2021"
 
     /// Plans the workspace and computes every key, mirroring the run.
     fn keys_for(root: &Path, rusi_version: &str) -> HashMap<PackageId, String> {
-        let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
+        let metadata = load_metadata(root, None, None).expect("cargo metadata succeeds");
         let analysis_root = std::fs::canonicalize(root).unwrap();
         let plans = {
             let pool = crate::module_tree::DiscoveryPool::spawn(1);
@@ -864,7 +864,7 @@ edition = "2021"
     /// The key of the metadata package whose name is exactly `name`; the
     /// ids carry absolute paths, so a substring match would lie.
     fn key_of(root: &Path, name: &str) -> String {
-        let metadata = load_metadata(root, None).expect("cargo metadata succeeds");
+        let metadata = load_metadata(root, None, None).expect("cargo metadata succeeds");
         let keys = keys_for(root, env!("CARGO_PKG_VERSION"));
         let package = metadata
             .packages
@@ -1003,7 +1003,7 @@ resolver = "2"
     fn the_rusi_version_moves_every_key() {
         let _guard = serial();
         let ws = temp_workspace("version");
-        let metadata = load_metadata(&ws, None).unwrap();
+        let metadata = load_metadata(&ws, None, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
         let plans = {
             let pool = crate::module_tree::DiscoveryPool::spawn(1);
@@ -1147,7 +1147,7 @@ resolver = "2"
     fn the_input_order_and_the_thread_count_do_not_move_a_key() {
         let _guard = serial();
         let ws = temp_workspace("order");
-        let metadata = load_metadata(&ws, None).unwrap();
+        let metadata = load_metadata(&ws, None, None).unwrap();
         let analysis_root = std::fs::canonicalize(&ws).unwrap();
         let plans = {
             let pool = crate::module_tree::DiscoveryPool::spawn(1);

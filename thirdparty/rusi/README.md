@@ -139,6 +139,8 @@ This backend is higher fidelity, but it runs Cargo/rustc for the target reposito
 - `--toolchain nightly` runs the compiler backend through `cargo +nightly ...`.
 - A fully named toolchain such as `--toolchain nightly-2026-06-01` or `--toolchain stable` is passed through to Cargo/rustup in the same way.
 
+A named toolchain also reads the project's metadata, so a manifest that needs a newer Cargo than the default one can be analyzed by naming it. With `auto`, the default `cargo` reads the metadata, which follows the project's `rust-toolchain.toml`.
+
 The embedded MIR/HIR collector requires the `rustc-dev` and `rust-src` components, and `rustc` 1.98 or newer. It does **not** require a nightly channel: a stable toolchain carrying those components works, because Rusi builds the wrapper with `RUSTC_BOOTSTRAP=1` to unlock `#![feature(rustc_private)]`. Either of these is a working setup:
 
 ```bash

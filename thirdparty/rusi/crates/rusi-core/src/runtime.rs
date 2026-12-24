@@ -1,16 +1,28 @@
 use super::*;
 
-pub(crate) fn load_metadata(dir: &Path, filter_platform: Option<&str>) -> Result<Metadata> {
+pub(crate) fn load_metadata(
+    dir: &Path,
+    filter_platform: Option<&str>,
+    toolchain: Option<&str>,
+) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
-    network::exec_metadata(command, network::is_offline(dir), filter_platform)
+    network::exec_metadata(
+        command,
+        toolchain,
+        network::is_offline(dir),
+        filter_platform,
+    )
 }
 
 /// The host target triple, as `rustc -vV` reports it, which
 /// `cargo metadata --filter-platform` reads. `None` when `rustc` cannot be
 /// asked, in which case the run plans every platform rather than guessing.
-pub(crate) fn host_triple(offline: bool) -> Option<String> {
-    capture_guarded_output("rustc", &["-vV"], offline)
+/// A named `toolchain` is the one asked, since the metadata comes from it.
+pub(crate) fn host_triple(toolchain: Option<&str>, offline: bool) -> Option<String> {
+    let selector = toolchain.map(|toolchain| format!("+{toolchain}"));
+    let args: Vec<&str> = selector.as_deref().into_iter().chain(["-vV"]).collect();
+    capture_guarded_output("rustc", &args, offline)
         .lines()
         .find_map(|line| line.strip_prefix("host: ").map(str::to_string))
 }

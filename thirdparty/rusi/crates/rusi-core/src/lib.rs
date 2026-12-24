@@ -201,6 +201,9 @@ pub struct CompilerBackendPayload {
     pub rustc_version: Option<String>,
     /// `cargo --version` of that same toolchain.
     pub cargo_version: Option<String>,
+    /// The toolchain `--toolchain` named, whose cargo reads the project's
+    /// metadata. `None` reads it with the default cargo.
+    pub toolchain: Option<String>,
     /// Work counters the wrapper's data-flow passes measured, summed over the
     /// crate artifacts the driver merged. None for a payload with no counts.
     pub work_counts: Option<rusi_schema::WrapperWorkCounts>,
@@ -375,8 +378,11 @@ fn analyze_on_this_thread(
     if offline {
         network::require_toolchain(&analysis_root, None)?;
     }
+    let toolchain = compiler_payload
+        .as_ref()
+        .and_then(|payload| payload.toolchain.clone());
     let platform_filter = (!options.all_platforms && options.include_dependencies)
-        .then(|| host_triple(offline))
+        .then(|| host_triple(toolchain.as_deref(), offline))
         .flatten();
     // What the report says it planned: `host` only when cargo really
     // filtered the graph, so a run whose filter could not be applied (no
@@ -399,6 +405,7 @@ fn analyze_on_this_thread(
     let mut metadata = match metadata_cache::load_metadata_cached(
         &analysis_root,
         platform_filter.as_deref(),
+        toolchain.as_deref(),
         request_no_deps,
         metadata_cache_enabled,
     ) {
@@ -415,6 +422,7 @@ fn analyze_on_this_thread(
             metadata_cache::load_metadata_cached(
                 &analysis_root,
                 None,
+                toolchain.as_deref(),
                 false,
                 metadata_cache_enabled,
             )?
@@ -427,6 +435,7 @@ fn analyze_on_this_thread(
         metadata = metadata_cache::load_metadata_cached(
             &analysis_root,
             platform_filter.as_deref(),
+            toolchain.as_deref(),
             false,
             metadata_cache_enabled,
         )?;

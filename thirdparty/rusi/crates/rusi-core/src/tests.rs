@@ -6205,6 +6205,7 @@ fn report_records_selected_backend() {
 #[test]
 fn compiler_payload_is_merged_into_report_diagnostics() {
     let compiler_payload = CompilerBackendPayload {
+        toolchain: None,
         memory_safety_findings: Vec::new(),
         diagnostics: vec![Diagnostic {
             kind: "backend".to_string(),
@@ -6529,6 +6530,7 @@ fn compiler_declarations_take_the_place_of_their_stable_twins() {
 #[test]
 fn compiler_payload_merges_source_evidence_into_report() {
     let compiler_payload = CompilerBackendPayload {
+        toolchain: None,
         memory_safety_findings: Vec::new(),
         diagnostics: Vec::new(),
         files: vec![FileEvidence {
@@ -6977,6 +6979,7 @@ fn api_discovery_runs_under_compiler_backend() {
     // nightly toolchain components and is exercised by the
     // rusi-cli smoke tests).
     let compiler_payload = CompilerBackendPayload {
+        toolchain: None,
         memory_safety_findings: Vec::new(),
         diagnostics: Vec::new(),
         files: Vec::new(),

@@ -108,6 +108,16 @@ pub struct DriverCapabilities {
     pub host: String,
 }
 
+impl DriverCapabilities {
+    /// The installed toolchain that `--toolchain` named, whose cargo then
+    /// reads the project's metadata. `auto` leaves that to the default cargo,
+    /// which follows the project's own `rust-toolchain.toml`.
+    fn named_toolchain(&self) -> Option<&str> {
+        (self.rustup_available && self.toolchain_available && self.requested_toolchain != "auto")
+            .then_some(self.resolved_toolchain.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DriverProtocolEnvelope {
     pub protocol_version: String,
@@ -158,6 +168,7 @@ impl DriverProtocolEnvelope {
         CompilerBackendPayload {
             rustc_version: known_version(&self.capabilities.rustc_version),
             cargo_version: known_version(&self.capabilities.cargo_version),
+            toolchain: self.capabilities.named_toolchain().map(str::to_string),
             diagnostics: self.payload.diagnostics,
             files: self.payload.files,
             imports: self.payload.imports,
@@ -259,12 +270,12 @@ fn run_driver_on_this_thread(options: &DriverOptions) -> Result<DriverProtocolEn
             network::require_toolchain(&analysis_root, Some(&options.rustc_toolchain))?;
         }
     }
-    let metadata = load_metadata(&analysis_root)?;
     debug_log(
         options.debug,
         format_args!("pass=compiler-capability-detection"),
     );
     let mut capabilities = detect_capabilities(options, &analysis_root);
+    let metadata = load_metadata(&analysis_root, capabilities.named_toolchain())?;
     let mut payload = DriverProtocolPayload::default();
     payload
         .diagnostics
@@ -413,10 +424,10 @@ fn debug_log(enabled: bool, args: std::fmt::Arguments<'_>) {
     }
 }
 
-fn load_metadata(dir: &Path) -> Result<Metadata> {
+fn load_metadata(dir: &Path, toolchain: Option<&str>) -> Result<Metadata> {
     let mut command = MetadataCommand::new();
     command.current_dir(dir);
-    network::exec_metadata(command, network::is_offline(dir), None)
+    network::exec_metadata(command, toolchain, network::is_offline(dir), None)
         .context("cargo metadata failed for compiler backend")
 }
 
