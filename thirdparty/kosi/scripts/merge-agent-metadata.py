@@ -42,9 +42,8 @@ def merge():
     root, out_path = sys.argv[1], sys.argv[2]
     reflection, resources = {}, {}
     # Reflection entries under jdk.internal.* describe the substrate of the
-    # native image itself (docs/KOSI.md defect 3: the jimage reader for the
-    # resolved tier's JDK). The tracing agent runs on the JVM, where that
-    # code path never executes, so regeneration would silently drop them.
+    # native image itself. The tracing agent runs on the JVM, where such a code
+    # path may never execute, so regeneration would silently drop them.
     # R66 adds the second member of that class: java.awt.GraphicsEnvironment
     # is registered for JNI access so libawt's AWT_OnLoad (FindClass +
     # GetStaticMethodID isHeadless) succeeds inside the linux image — the

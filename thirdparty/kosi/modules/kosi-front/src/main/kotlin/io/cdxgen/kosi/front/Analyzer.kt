@@ -613,6 +613,7 @@ object Analyzer {
                 functionCount = kir.functionCount + javaKir.functionCount,
                 symbolFactFailures = kir.symbolFactFailures,
                 skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
+                algorithmArguments = kir.algorithmArguments + javaKir.algorithmArguments,
             )
             val kirDiagnostic = if (lowered.failures.isNotEmpty()) {
                 val breakdown = lowered.failures.entries.sortedWith(compareBy({ it.key }, { it.value })).joinToString(", ") { "${it.key}=${it.value}" }
@@ -865,6 +866,7 @@ object Analyzer {
                     sourceTexts = sourceTexts,
                     configValues = configValuesForCrypto(root),
                     configKeys = io.cdxgen.kosi.endpoints.ConfigResolver.load(root).keys(),
+                    algorithmArguments = lowered.algorithmArguments,
                 ),
             ).let { result ->
                 // Evidence carries RELATIVE paths, like every other array.

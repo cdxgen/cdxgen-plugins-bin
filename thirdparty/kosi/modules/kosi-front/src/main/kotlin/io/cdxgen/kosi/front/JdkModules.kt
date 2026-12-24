@@ -24,12 +24,10 @@ import java.util.zip.ZipOutputStream
  * `jar:` URL protocol that loader needs). Those are substrate facts, probed
  * against the pinned GraalVM — see docs/KOSI.md defect 3.
  *
- * So in an image kosi reads `<jdk>/lib/modules` DIRECTLY through the image's
- * own `jdk.internal.jimage.BasicImageReader` (part of the image runtime's
- * java.base; reflection entries live in the checked-in reachability metadata
- * and the image build opens the package) and materializes ONE JAR PER
- * MODULE, handed to the SDK module as plain `.jar` binary roots — the root
- * shape library jars already use, which the platform reads on every
+ * So in an image kosi reads `<jdk>/lib/modules` DIRECTLY through
+ * [JimageReader], which reads the image of any modular JDK, and materializes
+ * ONE JAR PER MODULE, handed to the SDK module as plain `.jar` binary roots —
+ * the root shape library jars already use, which the platform reads on every
  * substrate without jrt.
  *
  * The per-module split is not an optimization: the roots feed the search
@@ -85,9 +83,22 @@ internal object JdkModules {
         property: (String) -> String? = { System.getProperty(it) },
         env: (String) -> String? = { System.getenv(it) },
         installed: () -> List<Path> = { installedHomes(env) },
+        unreadable: (Resolution.Found) -> String? = ::unreadableReason,
     ): Resolution {
+        // A home whose module image this substrate cannot read is passed over
+        // like one that holds no JDK: another may be installed, and a report
+        // without java.* symbols is worth more than no report.
+        val skipped = mutableListOf<String>()
+        fun usable(home: Path): Resolution.Found? {
+            val found = classifyCandidate(home) ?: return null
+            val reason = unreadable(found) ?: return found
+            if (reason !in skipped) skipped.add(reason)
+            return null
+        }
         if (explicit != null) {
-            return classifyCandidate(explicit) ?: Resolution.Invalid(
+            usable(explicit)?.let { return it }
+            skipped.firstOrNull()?.let { return Resolution.Invalid("--jdk-home $explicit cannot be used: $it") }
+            return Resolution.Invalid(
                 "--jdk-home $explicit is not a modular JDK home: no lib/modules image and no " +
                     "exploded modules/ tree. kosi resolves the JDK from a modular (9+) JDK home; " +
                     "the resolved backend cannot attach a JDK from this path.",
@@ -96,29 +107,30 @@ internal object JdkModules {
         val tried = mutableListOf<String>()
         val prop = property("java.home")
         if (prop != null) {
-            classifyCandidate(Path.of(prop))?.let { return it }
-            tried.add("java.home=$prop (not a modular JDK home)")
+            usable(Path.of(prop))?.let { return it }
+            tried.add("java.home=$prop (no modular JDK that can be read)")
         } else {
             tried.add("java.home is unset")
         }
         val envHome = env("JAVA_HOME")
         if (envHome != null) {
-            classifyCandidate(Path.of(envHome))?.let { return it }
-            tried.add("JAVA_HOME=$envHome (not a modular JDK home)")
+            usable(Path.of(envHome))?.let { return it }
+            tried.add("JAVA_HOME=$envHome (no modular JDK that can be read)")
         } else {
             tried.add("JAVA_HOME is unset")
         }
         val scanned = installed()
         for (candidate in scanned) {
-            classifyCandidate(candidate)?.let { return it }
+            usable(candidate)?.let { return it }
         }
         tried.add(
             if (scanned.isEmpty()) {
                 "no java launcher on PATH and no JDK in the conventional install roots"
             } else {
-                "${scanned.size} installed location(s) hold no modular JDK"
+                "${scanned.size} installed location(s) hold no modular JDK that can be read"
             },
         )
+        tried.addAll(skipped)
         return Resolution.NotFound(
             "no JDK home found (${tried.joinToString("; ")}); pass --jdk-home to name one",
         )
@@ -192,6 +204,19 @@ internal object JdkModules {
      */
     private fun classifyCandidate(home: Path): Resolution.Found? =
         classify(home) ?: classify(home.resolve("Contents").resolve("Home"))
+
+    /** Why this process cannot read the JDK at [found], or null when it can.
+     *  The JVM reads an image through the reader that JDK ships with, so only
+     *  a native image, which brings its own, has to ask. */
+    private fun unreadableReason(found: Resolution.Found): String? {
+        if (found.exploded || !Analyzer.isNativeImage()) return null
+        return try {
+            JimageReader.open(found.home.resolve("lib").resolve("modules"))
+            null
+        } catch (e: IOException) {
+            e.message ?: e.toString()
+        }
+    }
 
     /** Modular (`lib/modules` image) or exploded (`modules/java.base` tree); null for neither. */
     private fun classify(home: Path): Resolution.Found? = when {
@@ -291,16 +316,15 @@ internal object JdkModules {
      * Module entries of the jimage, grouped by module: `<module>` to its
      * `<path-within-module> to bytes` map, modules sorted by name. The JVM
      * reads through the public jrt filesystem (no internals, no flags); a
-     * native image has no jrt provider and reads through its own
-     * `jdk.internal.jimage.BasicImageReader` (reflection metadata +
-     * `--add-opens`, build-time facts). Both routes see the same entries.
+     * native image has no jrt provider and reads through [JimageReader].
+     * Both routes see the same entries.
      */
     private fun readModuleEntries(image: Path): Map<String, Map<String, ByteArray>> =
         if (Analyzer.isNativeImage()) readViaImageReader(image) else readViaJrt(image)
 
     /** The public jrt filesystem, opened against the TARGET home (env key
      *  `java.home`), so a JVM run can read any JDK's module image. */
-    private fun readViaJrt(image: Path): Map<String, Map<String, ByteArray>> {
+    internal fun readViaJrt(image: Path): Map<String, Map<String, ByteArray>> {
         val home = image.parent?.parent ?: throw IOException("module image not under <home>/lib/modules: $image")
         val env = mapOf<String, Any>("java.home" to home.toString())
         val jrt = try {
@@ -335,49 +359,21 @@ internal object JdkModules {
         return out
     }
 
-    private fun readViaImageReader(image: Path): Map<String, SortedMap<String, ByteArray>> {
-        val readerClass = Class.forName("jdk.internal.jimage.BasicImageReader")
-        val reader = openImageReader(readerClass, image)
-        try {
-            val getEntryNames = readerClass.getMethod("getEntryNames")
-            val getResource = readerClass.getMethod("getResource", String::class.java)
-            val names = getEntryNames.invoke(reader) as Array<String>
-            val out = sortedMapOf<String, SortedMap<String, ByteArray>>()
-            for (raw in names) {
-                val rel = normalizeEntryName(raw)
-                if (!isModuleEntry(rel)) continue
-                val module = rel.substringBefore('/')
-                val within = rel.substringAfter('/')
-                if (within.isEmpty()) continue
-                out.getOrPut(module) { sortedMapOf() }[within] = getResource.invoke(reader, raw) as ByteArray
-            }
-            return out
-        } finally {
-            runCatching { readerClass.getMethod("close").invoke(reader) }
+    internal fun readViaImageReader(image: Path): Map<String, SortedMap<String, ByteArray>> {
+        val reader = JimageReader.open(image)
+        val out = sortedMapOf<String, SortedMap<String, ByteArray>>()
+        for (entry in reader.entries()) {
+            // The preview form of a class that is also there in its normal
+            // form; the jrt view hides it unless preview features are on.
+            if (entry.path.startsWith("META-INF/preview/")) continue
+            out.getOrPut(entry.module) { sortedMapOf() }[entry.path] = reader.content(entry)
         }
-    }
-
-    /**
-     * Stored entry names differ between JDK builds (`/<m>/...` vs
-     * `/modules/<m>/...`); the jrt view is `/modules/<m>/...`. Normalized
-     * form is `<module>/<path-within-module>`.
-     */
-    private fun normalizeEntryName(name: String): String {
-        val trimmed = name.trimStart('/')
-        return if (trimmed.startsWith("modules/")) trimmed.substring("modules/".length) else trimmed
+        return out
     }
 
     private fun isModuleEntry(name: String): Boolean {
         val segments = name.split('/')
         return segments.size >= 2 && segments[0] !in NON_MODULE_SEGMENTS
-    }
-
-    // ---- reflection over the image's own jimage reader ------------------------
-
-    private fun openImageReader(readerClass: Class<*>, image: Path): Any {
-        val open = readerClass.getMethod("open", Path::class.java)
-        open.isAccessible = true
-        return open.invoke(null, image) ?: throw IOException("BasicImageReader.open($image) returned null")
     }
 
     // ---- zip writer ------------------------------------------------------------

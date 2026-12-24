@@ -853,6 +853,35 @@ the `curve` its generator was given, so that two assets of one algorithm can
 each be tied to a line. Both keys are left out when the code states no value,
 and a generator given two sizes has an operation for each.
 
+`assets[]`, `operations[]` and `findings[]` entries about one use of an
+algorithm may carry `algorithmArgumentKind`, which says how the argument that
+chooses the algorithm was written. Both fields are left out when nothing can be
+shown, so a missing field means unknown.
+
+| Kind | Meaning |
+|---|---|
+| `literal` | A string literal at the call, or an enum constant or static field written directly in a JWT `signWith`. |
+| `constant` | A `const val`, a `val` with one known value, a static final Java field, a template of constants, or a `var` with one value. |
+| `configuration` | `System.getenv`, `System.getProperty`, `Properties.getProperty`, Spring `Environment.getProperty`, or a Spring `@Value` placeholder. `?: "..."` and a literal default stay `configuration`. |
+| `parameter` | A parameter of the enclosing function or constructor, passed on unmodified, including one with a default value. A `val` constructor property (or a `val` holding a constructor parameter) read on the same instance counts, because the value is still the caller's. |
+| `conditional` | One of several known constants: an `if` or `when` over constants, an element of a `listOf`/`mapOf` of constants picked at run time, an enum property or name, or a `var` whose values are all known. |
+
+`algorithmArgumentKey` is the name of the environment variable or property, and
+appears only with `configuration` when that name is a literal or constant. The
+value read is never reported.
+
+The argument read is the name given to `getInstance`. A curve or a key size
+given to a generator does not change it, because `getInstance` chose the
+algorithm. When a parameter spec names the algorithm (`NamedParameterSpec` for
+`X25519` on an `XDH` generator) or a curve spec has an asset of its own
+(`ECGenParameterSpec`), the spec's argument is read instead.
+
+The fields are absent for a value changed on the way, a property with a custom
+getter or delegate, an open or overridden property, a lambda parameter, the
+result of another function, a `var` with an unknown value, and two calls on one
+line that disagree. In Java sources only a string literal given to
+`getInstance` is read.
+
 `securitySignals` is POPULATED — `native-interop` emits on a JNI seam, a
 resolved `loadLibrary` binding site and a cinterop `.def` file, three rows on
 the `native-interop` fixture. Two earlier readings of this document said the

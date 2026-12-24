@@ -70,7 +70,9 @@ use crate::{AnalyzedFile, HashMap};
 /// Version 6 carries the crypto components of the import-resolved rules and
 /// the constants their key sizes name, so evidence stored by an older rule set
 /// is not reused.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 6;
+/// Version 7 carries how the algorithm of a crypto record was chosen, which
+/// evidence stored before does not say.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 7;
 
 /// The analysis values of one dependency package.
 ///

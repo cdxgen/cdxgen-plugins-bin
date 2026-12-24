@@ -39,6 +39,8 @@ object CryptoCollector {
         val sourceTexts: Map<String, String>,
         val configValues: Map<String, String>,
         val configKeys: Set<String>,
+        /** How the calls that choose an algorithm wrote that argument, read from source. */
+        val algorithmArguments: Map<AlgorithmCallSite, AlgorithmArgument> = emptyMap(),
     )
 
     data class Result(
@@ -164,24 +166,33 @@ object CryptoCollector {
         /** ECGenParameterSpec constructors seen, reported unless a generator takes them. */
         private val curveSpecs = mutableListOf<Pair<KirCall, CryptoAsset>>()
 
+        /** Asset names of the current generator that a parameter spec chose. */
+        private val chosenBySpec = mutableSetOf<String>()
+
         fun collect(fn: KirFunction, block: KirBlock, index: Int, ins: KirCall) {
             val fqn = ins.callee.fqn
             val service = JcaService.ofGetInstance(fqn)
             if (service != null) {
-                collectGetInstance(service, fn, block, index, ins, ins.args.firstOrNull(), ins.line)
+                val argument = argumentAt(fn, ins.line, "getInstance")
+                collectGetInstance(service, fn, block, index, ins, ins.args.firstOrNull(), ins.line, argument)
                 return
             }
             // Constructor-shaped evidence arrives as resolved CONSTRUCTOR
             // calls: named EC curve specs and PBEKeySpec iteration counts.
             if (ins.callee.kind == io.cdxgen.kosi.kir.CallKind.CONSTRUCTOR) {
                 if (fqn.endsWith("ECGenParameterSpec")) {
-                    curveAsset(fn, block, index, ins)?.let { curveSpecs.add(ins to it) }
+                    curveAsset(fn, block, index, ins)?.let {
+                        curveSpecs.add(ins to it.withArgument(argumentAt(fn, ins.line, "ECGenParameterSpec")))
+                    }
                 } else if (fqn.endsWith("PBEKeySpec")) {
                     collectPbeIterations(fn, block, index, ins, findings)
                 }
             }
-            collectJwtSignWith(fn, block, index, ins, assets)
+            collectJwtSignWith(fn, block, index, ins, argumentAt(fn, ins.line, "signWith"), assets)
         }
+
+        private fun argumentAt(fn: KirFunction, line: Int, name: String): AlgorithmArgument? =
+            input.algorithmArguments[AlgorithmCallSite(fn.file, line, name)]
 
         /**
          * A `getInstance` of a class the attached JDK does not have (KDF
@@ -191,7 +202,8 @@ object CryptoCollector {
         fun collectUnresolved(fn: KirFunction, block: KirBlock, index: Int, ins: KirDynamicCall) {
             if (ins.name != "getInstance" || !ins.importedStatic) return
             val service = ins.importedCallees.firstNotNullOfOrNull { JcaService.ofGetInstance(it) } ?: return
-            collectGetInstance(service, fn, block, index, null, ins.args.firstOrNull(), ins.line)
+            val argument = argumentAt(fn, ins.line, "getInstance")
+            collectGetInstance(service, fn, block, index, null, ins.args.firstOrNull(), ins.line, argument)
         }
 
         fun collectUnattachedCurves() {
@@ -208,6 +220,7 @@ object CryptoCollector {
             site: KirCall?,
             nameRegister: String?,
             line: Int,
+            argument: AlgorithmArgument?,
         ) {
             val folded = nameRegister?.let { folder.valueAt(fn, block, index, it) }
             val value = folded?.value
@@ -233,8 +246,12 @@ object CryptoCollector {
                 JcaService.KEY_GENERATOR,
                 JcaService.KEY_PAIR_GENERATOR,
                 JcaService.ALGORITHM_PARAMETER_GENERATOR,
-                -> generatedAssets(assetFor(value, service, folded?.status, mappings).copy(keySizeBits = null), site)
-            }.distinct()
+                -> generatedAssets(fn, assetFor(value, service, folded?.status, mappings).copy(keySizeBits = null), site)
+            }.distinct().map {
+                // A parameter set named by its spec was chosen there, and
+                // carries that spec's argument already.
+                if (it.name in chosenBySpec) it else it.withArgument(argument)
+            }
 
             if (service == JcaService.CIPHER) {
                 val form = formOf(folded?.status)
@@ -253,6 +270,8 @@ object CryptoCollector {
                             asset = asset.name,
                             filePath = fn.file,
                             position = position,
+                            algorithmArgumentKind = asset.algorithmArgumentKind,
+                            algorithmArgumentKey = asset.algorithmArgumentKey,
                         ),
                     )
                 }
@@ -260,9 +279,11 @@ object CryptoCollector {
             // The size of a generator, so that a reader can tell which of two
             // RSA assets was made where; elsewhere it is a table default.
             val stated = found.map {
-                Triple(it.name, it.keySizeBits.takeIf { service.configure != null }, it.curve)
-            }.distinct()
-            for ((name, keySizeBits, curve) in stated) {
+                Triple(it.name, it.keySizeBits.takeIf { service.configure != null }, it.curve) to
+                    (it.algorithmArgumentKind to it.algorithmArgumentKey)
+            }.distinctBy { it.first }
+            for ((operation, chosen) in stated) {
+                val (name, keySizeBits, curve) = operation
                 operations.add(
                     CryptoOperation(
                         kind = service.op,
@@ -273,6 +294,8 @@ object CryptoCollector {
                         position = position,
                         keySizeBits = keySizeBits,
                         curve = curve,
+                        algorithmArgumentKind = chosen.first,
+                        algorithmArgumentKey = chosen.second,
                     ),
                 )
             }
@@ -287,7 +310,8 @@ object CryptoCollector {
          * its `initialize`/`init` calls state, so two branches with two
          * sizes report both rather than one of them.
          */
-        private fun generatedAssets(base: CryptoAsset, site: KirCall?): List<CryptoAsset> {
+        private fun generatedAssets(fn: KirFunction, base: CryptoAsset, site: KirCall?): List<CryptoAsset> {
+            chosenBySpec.clear()
             val sizings = site?.let { tracking.sizingsOf(it) }.orEmpty()
             if (sizings.isEmpty()) return listOf(base)
             val algorithm = mappings.algorithm(base.name)
@@ -302,10 +326,23 @@ object CryptoCollector {
                     ?.takeIf { it.name == algorithm?.name || it.name in algorithm?.parameterSets.orEmpty() }
                 if (parameterSet != null) {
                     constructor?.let { attachedSpecs.add(it) }
-                    return@map base.copy(
+                    val named = base.copy(
                         name = parameterSet.name,
                         algorithmFamily = parameterSet.family,
                         primitive = parameterSet.primitive,
+                    )
+                    if (parameterSet.name == base.name) return@map named
+                    chosenBySpec.add(parameterSet.name)
+                    return@map named.withArgument(
+                        if (constructor != null) {
+                            argumentAt(fn, constructor.line, constructor.callee.fqn.substringAfterLast('.'))
+                        } else {
+                            // A static field: the `initialize` calls that
+                            // took it must all say the same.
+                            tracking.configuredAt(site!!, specName)
+                                .map { argumentAt(fn, it, "initialize") ?: argumentAt(fn, it, "init") }
+                                .distinct().singleOrNull()
+                        },
                     )
                 }
                 val curve = mappings.curve(specName)?.takeIf { algorithm?.name in EC_ALGORITHMS }
@@ -346,6 +383,7 @@ object CryptoCollector {
         block: KirBlock,
         index: Int,
         ins: KirCall,
+        argument: AlgorithmArgument?,
         assets: MutableList<CryptoAsset>,
     ) {
         if (ins.callee.fqn.substringAfterLast('.') != "signWith") return
@@ -371,12 +409,15 @@ object CryptoCollector {
                         resolution = "literal",
                         operation = "JwtSign",
                         form = FORM_LITERAL,
-                    ),
+                    ).withArgument(argument),
                 )
                 return
             }
         }
     }
+
+    private fun CryptoAsset.withArgument(argument: AlgorithmArgument?): CryptoAsset =
+        copy(algorithmArgumentKind = argument?.kind, algorithmArgumentKey = argument?.key)
 
     /** The syntactic form the value was read in (the per-form gate's key). */
     private fun formOf(status: KirValueFolder.ValueStatus?): String = when (status) {

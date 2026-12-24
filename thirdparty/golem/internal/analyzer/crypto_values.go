@@ -52,6 +52,9 @@ type valueResolver struct {
 	escaped      map[*ssa.Function]bool
 	globalStores map[*ssa.Global][]*ssa.Store
 	globalLeaks  map[*ssa.Global]bool
+	globalLoads  map[*ssa.Global][]*ssa.UnOp
+	maps         map[ssa.Value]writtenMap
+	readOnly     map[*ssa.Global]bool
 	fieldStores  map[fieldKey][]ssa.Value
 	fieldLeaks   map[fieldKey]bool
 }
@@ -79,6 +82,9 @@ func (r *valueResolver) index() {
 	r.escaped = map[*ssa.Function]bool{}
 	r.globalStores = map[*ssa.Global][]*ssa.Store{}
 	r.globalLeaks = map[*ssa.Global]bool{}
+	r.globalLoads = map[*ssa.Global][]*ssa.UnOp{}
+	r.maps = map[ssa.Value]writtenMap{}
+	r.readOnly = map[*ssa.Global]bool{}
 	r.fieldStores = map[fieldKey][]ssa.Value{}
 	r.fieldLeaks = map[fieldKey]bool{}
 	if r.ctx == nil {
@@ -137,7 +143,9 @@ func (r *valueResolver) indexInstruction(instr ssa.Instruction) {
 					continue
 				}
 				r.globalLeaks[value] = true
-			case *ssa.UnOp, *ssa.DebugRef:
+			case *ssa.UnOp:
+				r.globalLoads[value] = append(r.globalLoads[value], x)
+			case *ssa.DebugRef:
 			default:
 				r.globalLeaks[value] = true
 			}

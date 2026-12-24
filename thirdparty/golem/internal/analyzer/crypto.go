@@ -35,6 +35,7 @@ type cryptoClassification struct {
 	// properties are what the call proves beyond the algorithm: curve,
 	// keySize, parameterSet, signerKeyType, isCA.
 	properties map[string]string
+	argument   model.AlgorithmArgument
 }
 
 var cryptoImportFamilies = map[string]string{
@@ -290,14 +291,18 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 		case *ast.SelectorExpr:
 			if class, ok := a.cryptoClassificationForSelector(pkg, x, calls); ok {
 				symbol := cryptoNodeSymbol(pkg, x)
+				argument := a.algorithmArgument(pkg, symbol, x, calls[x.Sel])
 				for _, variant := range a.cryptoVariants(pkg, symbol, calls[x.Sel], class) {
+					variant.argument = argument
 					a.addCryptoClassification(crypto, pkg, x, variant, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 				}
 			}
 		case *ast.Ident:
 			if symbol, ok := bareCryptoFunction(pkg, x); ok && !qualified[x] {
 				class := refineCryptoClassification(pkg, symbol, calls[x], cryptoSymbolCatalog[symbol])
+				argument := a.algorithmArgument(pkg, symbol, nil, calls[x])
 				for _, variant := range a.cryptoVariants(pkg, symbol, calls[x], class) {
+					variant.argument = argument
 					a.addCryptoClassification(crypto, pkg, x, variant, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 				}
 			}
@@ -701,6 +706,8 @@ type tlsConfigSettings struct {
 	minVersion, maxVersion                tlsSetting
 	curves, ciphers                       []tlsSetting
 	hasMin, hasMax, hasCurves, hasCiphers bool
+	// curveKind and cipherKind state how each list was chosen.
+	curveKind, cipherKind string
 }
 
 // tlsVersionNames resolves the crypto/tls version constants, including the
@@ -841,10 +848,12 @@ func (s *tlsConfigSettings) apply(pkg *packages.Package, field string, value ast
 	case "CurvePreferences":
 		if curves := resolveTLSList(pkg, value, tlsCurveNames); len(curves) > 0 {
 			s.curves, s.hasCurves = curves, true
+			s.curveKind = writtenList(pkg, value)
 		}
 	case "CipherSuites":
 		if ciphers := resolveTLSList(pkg, value, nil); len(ciphers) > 0 {
 			s.ciphers, s.hasCiphers = ciphers, true
+			s.cipherKind = writtenList(pkg, value)
 		}
 	}
 }
@@ -877,6 +886,45 @@ func tlsSettingValues(settings []tlsSetting) string {
 		values[i] = setting.value
 	}
 	return strings.Join(values, ",")
+}
+
+// writtenList is "literal" or "constant" when every element of a composite
+// list states its value the same way, and "" otherwise.
+func writtenList(pkg *packages.Package, expr ast.Expr) string {
+	lit, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok || pkg.TypesInfo == nil {
+		return ""
+	}
+	kind := ""
+	for _, element := range lit.Elts {
+		tv, ok := pkg.TypesInfo.Types[element]
+		if !ok || tv.Value == nil {
+			return ""
+		}
+		each := constantKind(pkg, element)
+		if kind != "" && kind != each {
+			return ""
+		}
+		kind = each
+	}
+	return kind
+}
+
+// argument is how the algorithms the site names were chosen. A site that
+// names only versions, or whose two lists differ, states nothing.
+func (s *tlsConfigSettings) argument() model.AlgorithmArgument {
+	var kind string
+	switch {
+	case s.hasCurves && s.hasCiphers:
+		if s.curveKind == s.cipherKind {
+			kind = s.curveKind
+		}
+	case s.hasCurves:
+		kind = s.curveKind
+	case s.hasCiphers:
+		kind = s.cipherKind
+	}
+	return model.AlgorithmArgument{AlgorithmArgumentKind: kind}
 }
 
 func (s *tlsConfigSettings) empty() bool {
@@ -936,7 +984,7 @@ func (a *Analyzer) addTLSConfigRecord(crypto *model.CryptoEvidence, pkg *package
 	}
 	r := a.nodeRange(node)
 	usageScope := fileRole(r.Start.Filename)
-	protocol := model.CryptoProtocol{ID: stableID("crypto-protocol", "tls", "config", r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Name: "TLS", Type: "tls", PackagePath: pkg.PkgPath, Symbol: "crypto/tls.Config", UsageScope: usageScope, Range: r, Properties: settings.properties()}
+	protocol := model.CryptoProtocol{ID: stableID("crypto-protocol", "tls", "config", r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Name: "TLS", Type: "tls", PackagePath: pkg.PkgPath, Symbol: "crypto/tls.Config", UsageScope: usageScope, Range: r, Properties: settings.properties(), AlgorithmArgument: settings.argument()}
 	appendCryptoProtocol(crypto, seenProtocols, protocol)
 	// RFC 8996 deprecates everything below TLS 1.2: a minimum below it lets
 	// a legacy version through, and a maximum below it allows nothing else.
@@ -1439,6 +1487,11 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 	r := a.nodeRange(node)
 	usageScope := fileRole(r.Start.Filename)
 	symbol := cryptoNodeSymbol(pkg, node)
+	// A certificate record names no algorithm; the signing key's record does.
+	argument := class.argument
+	if class.assetType == "certificate" {
+		argument = model.AlgorithmArgument{}
+	}
 	assetID := ""
 	operationID := ""
 	materialID := ""
@@ -1446,7 +1499,7 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		// The asset is one record per algorithm per enclosing function, so
 		// a consumer joins every use to the call graph at function grain;
 		// cdxgen merges the records back into one component.
-		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid, function), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties)}
+		asset := model.CryptoAsset{ID: stableID("crypto-asset", class.assetType, class.name, class.primitive, class.oid, function), Name: class.name, AssetType: class.assetType, Primitive: class.primitive, Strength: class.strength, Standard: class.standard, OID: class.oid, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties), AlgorithmArgument: argument}
 		appendCryptoAsset(crypto, seenAssets, asset)
 		assetID = asset.ID
 	} else if class.assetType == "certificate" {
@@ -1455,6 +1508,12 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		assetID = asset.ID
 	} else if class.assetType == "related-crypto-material" && class.materialType != "" {
 		materialID = a.addCryptoMaterial(crypto, seenMaterials, pkg, node, class.materialType, firstNonEmptyCrypto(class.name, class.materialType), symbol)
+		for i := len(crypto.Materials) - 1; i >= 0; i-- {
+			if crypto.Materials[i].ID == materialID {
+				crypto.Materials[i].AlgorithmArgument = argument
+				break
+			}
+		}
 		// The parameter set a parsed key states, where the call proves it.
 		if set := class.properties["parameterSet"]; set != "" {
 			for i := range crypto.Materials {
@@ -1469,7 +1528,7 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		appendCryptoProtocol(crypto, seenProtocols, protocol)
 	}
 	if class.operationType != "" {
-		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties)}
+		op := model.CryptoOperation{ID: stableID(pkg.ID, "crypto-operation", class.operationType, firstNonEmptyCrypto(class.name, class.protocolType), r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), OperationType: class.operationType, Algorithm: class.name, AssetID: assetID, PackagePath: pkg.PkgPath, Symbol: symbol, Function: function, UsageScope: usageScope, Range: r, Properties: copyProperties(class.properties), AlgorithmArgument: argument}
 		appendCryptoOperation(crypto, seenOperations, op)
 		operationID = op.ID
 	}
@@ -1477,7 +1536,7 @@ func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *pa
 		materialID = a.addKeyMaterial(crypto, seenMaterials, pkg, node, class, assetID, symbol)
 	}
 	if class.ruleID != "" {
-		finding := model.CryptoFinding{ID: stableID(pkg.ID, class.ruleID, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: class.ruleID, Severity: class.severity, Confidence: "type-resolved", Summary: class.summary, Recommendation: class.recommendation, PackagePath: pkg.PkgPath, UsageScope: usageScope, AssetID: assetID, OperationID: operationID, MaterialID: materialID, Range: r}
+		finding := model.CryptoFinding{ID: stableID(pkg.ID, class.ruleID, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), RuleID: class.ruleID, Severity: class.severity, Confidence: "type-resolved", Summary: class.summary, Recommendation: class.recommendation, PackagePath: pkg.PkgPath, UsageScope: usageScope, AssetID: assetID, OperationID: operationID, MaterialID: materialID, Range: r, AlgorithmArgument: argument}
 		appendCryptoFinding(crypto, seenFindings, finding)
 	}
 }
@@ -1494,7 +1553,7 @@ func (a *Analyzer) addKeyMaterial(crypto *model.CryptoEvidence, seen map[string]
 		}
 		properties["algorithm"], properties["assetId"] = class.name, assetID
 	}
-	material := model.CryptoMaterial{ID: stableID(pkg.ID, "crypto-material", class.materialType, class.name, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Type: class.materialType, Name: class.materialType, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: properties}
+	material := model.CryptoMaterial{ID: stableID(pkg.ID, "crypto-material", class.materialType, class.name, r.Start.Filename, fmt.Sprint(r.Start.Line), fmt.Sprint(r.Start.Column)), Type: class.materialType, Name: class.materialType, PackagePath: pkg.PkgPath, Symbol: symbol, UsageScope: fileRole(r.Start.Filename), Range: r, Properties: properties, AlgorithmArgument: class.argument}
 	appendCryptoMaterial(crypto, seen, material)
 	return material.ID
 }

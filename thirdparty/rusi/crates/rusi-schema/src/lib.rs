@@ -450,6 +450,24 @@ pub struct CryptoComponent {
     pub file_path: String,
     pub position: Position,
     pub properties: IndexMap<String, String>,
+    /// How the algorithm of this use was chosen: `literal`, `constant`,
+    /// `configuration`, `parameter` or `conditional`. Absent when unknown.
+    /// For RSA key generation and ECDSA keys it describes the argument that
+    /// selects the parameter set.
+    #[serde(
+        rename = "algorithmArgumentKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub algorithm_argument_kind: Option<String>,
+    /// The name of the environment variable, only with `configuration`. The
+    /// value is never read.
+    #[serde(
+        rename = "algorithmArgumentKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub algorithm_argument_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -476,6 +494,24 @@ pub struct CryptoFinding {
     pub file_path: String,
     pub position: Position,
     pub properties: IndexMap<String, String>,
+    /// How the algorithm of this use was chosen: `literal`, `constant`,
+    /// `configuration`, `parameter` or `conditional`. Absent when unknown.
+    /// For RSA key generation and ECDSA keys it describes the argument that
+    /// selects the parameter set.
+    #[serde(
+        rename = "algorithmArgumentKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub algorithm_argument_kind: Option<String>,
+    /// The name of the environment variable, only with `configuration`. The
+    /// value is never read.
+    #[serde(
+        rename = "algorithmArgumentKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub algorithm_argument_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

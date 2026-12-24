@@ -275,8 +275,10 @@ size/curve, key generation and key exchange (`KeyPairGenerator`,
 `KeyGenerator`, `KeyAgreement`, `KEM`, `KDF`) with the sizes and parameter
 sets the code gives each generator, weak keys and ciphers, TLS and JWT
 misconfiguration, Android keystore use, secret material by name, and
-crypto-flow slices. `JSON_ATTRIBUTE_REFERENCE.md` states what is and is not
-followed.
+crypto-flow slices. A record about one use of an algorithm also says, when it
+can be shown, whether the algorithm was written at the call, named by a
+constant, read from configuration, passed in by the caller or picked from known
+constants. `JSON_ATTRIBUTE_REFERENCE.md` states what is and is not followed.
 
 ## What it does not see, and how it says so
 

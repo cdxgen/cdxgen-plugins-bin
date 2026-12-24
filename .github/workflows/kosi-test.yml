@@ -218,6 +218,16 @@ jobs:
         run: make native-agreement
       - name: Reachability metadata drift check
         run: make native-metadata-check
+      - name: Set up JDK 27
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 27
+      - name: Native/JVM agreement on the newest JDK
+        # The image reads the class library of whatever JDK the machine has,
+        # and the format of that file can change with a JDK release, as it did
+        # in 27.
+        run: make native-agreement
 
   # On-demand (workflow_dispatch): the linux-native path through the pinned
   # GraalVM, exercising `make linux` exactly as the release workflow calls it.
@@ -281,6 +291,16 @@ jobs:
       - name: Native/JVM agreement (subset)
         # See the darwin job. A metadata or substrate gap is not confined to
         # one OS, so the comparison runs on both images that are built.
+        run: make native-agreement
+      - name: Set up JDK 27
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 27
+      - name: Native/JVM agreement on the newest JDK
+        # The image reads the class library of whatever JDK the machine has,
+        # and the format of that file can change with a JDK release, as it did
+        # in 27.
         run: make native-agreement
 
   # The required status check for this workflow. It passes when every test job

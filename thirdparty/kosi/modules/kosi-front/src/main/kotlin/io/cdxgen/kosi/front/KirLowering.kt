@@ -144,6 +144,8 @@ object KirLowering {
          * for a lowering that does not count it separately.
          */
         val callablesLoweredClean: Int = functionCount,
+        /** How the calls that choose an algorithm wrote that argument. */
+        val algorithmArguments: Map<io.cdxgen.kosi.crypto.AlgorithmCallSite, io.cdxgen.kosi.crypto.AlgorithmArgument> = emptyMap(),
     )
 
     /** A file the lowering did not walk, and the reason it was not. */
@@ -325,6 +327,7 @@ object KirLowering {
         val skippedFiles = mutableListOf<SkippedFile>()
         var functionCount = 0
         var symbolFactFailures = 0
+        var readArguments = emptyMap<io.cdxgen.kosi.crypto.AlgorithmCallSite, io.cdxgen.kosi.crypto.AlgorithmArgument>()
         analyze(module) {
             // resolveCall and the JVM-descriptor mapping are Analysis API
             // operations: they resolve only lexically inside this block, so
@@ -776,6 +779,42 @@ object KirLowering {
                 false
             }
 
+            val algorithmArguments = AlgorithmArguments(
+                object : AlgorithmArguments.Lookup {
+                    override fun declarationOf(reference: KtNameReferenceExpression): PsiElement? = try {
+                        reference.mainReference.resolveToSymbol()?.psi
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    override fun calleeOf(call: KtCallExpression): String? = try {
+                        (call.resolveCall()?.symbol as? KaCallableSymbol)?.callableId?.asSingleFqName()?.asString()
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    override fun readsOwnInstance(
+                        reference: KtNameReferenceExpression,
+                        owner: org.jetbrains.kotlin.psi.KtClassOrObject,
+                    ): Boolean = try {
+                        val call: org.jetbrains.kotlin.analysis.api.resolution.KaSingleCall<*, *>? =
+                            reference.resolveCall()
+                        val receiver = call?.dispatchReceiver
+                            as? org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
+                        (receiver?.symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol)?.psi == owner
+                    } catch (_: Exception) {
+                        false
+                    }
+
+                    override fun enumClassOf(expression: KtExpression): org.jetbrains.kotlin.psi.KtClass? = try {
+                        val type = expression.expressionType as? org.jetbrains.kotlin.analysis.api.types.KaClassType
+                        (type?.symbol?.psi as? org.jetbrains.kotlin.psi.KtClass)?.takeIf { it.isEnum() }
+                    } catch (_: Exception) {
+                        null
+                    }
+                },
+            )
+
             val lambdaContext =
                 LambdaContext(
                     failures,
@@ -798,6 +837,7 @@ object KirLowering {
                     continue
                 }
                 try {
+                algorithmArguments.read(file)
                 for (functionLike in collectFunctionLikes(file)) {
                     functionCount++
                     lowerFunction(functionLike, failures, ::resolve, ::resolveProperty, ::factsFor, lambdaContext)?.let { functions.add(it) }
@@ -827,8 +867,9 @@ object KirLowering {
                 }
             }
             functions.addAll(lambdaContext.functions)
+            readArguments = algorithmArguments.result()
         }
-        return Result(functions, failures, functionCount, symbolFactFailures, skippedFiles)
+        return Result(functions, failures, functionCount, symbolFactFailures, skippedFiles, algorithmArguments = readArguments)
     }
 
     /**

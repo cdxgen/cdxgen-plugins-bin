@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 
+use super::crypto_choice::{ChoiceScanner, Choices, Value};
 use super::crypto_rules::{
     Generic, Rule, TLS_CONFIG_OPERATION, TLS_GROUP_OPERATION, TLS_VERSION_OPERATION, apply_generic,
     canonical_segments, classify_crypto_import_path, is_rule_root, lookup, member_operation,
@@ -34,6 +35,9 @@ pub(crate) struct PendingKeySize {
     pub(crate) component: usize,
     /// The keys the constant may be declared under, nearest first.
     pub(crate) candidates: Vec<String>,
+    /// The function binds no variable of the argument's name, so finding the
+    /// constant also shows that the size comes from it.
+    pub(crate) free_name: bool,
 }
 
 /// One crypto API the file uses.
@@ -42,13 +46,16 @@ pub(crate) struct CryptoDetection {
     pub(crate) operation: &'static str,
     pub(crate) symbol: String,
     pub(crate) properties: IndexMap<String, String>,
+    /// How the algorithm, or for RSA and ECDSA the argument that selects the
+    /// parameter set, was chosen.
+    pub(crate) choice: Value,
 }
 
 /// The `use` bindings visible at one position.
 #[derive(Default)]
-struct Bindings {
+pub(crate) struct Bindings {
     /// Name and imported path, nearest binding last.
-    named: Vec<(String, Vec<String>)>,
+    pub(crate) named: Vec<(String, Vec<String>)>,
     globs: Vec<Vec<String>>,
 }
 
@@ -72,6 +79,7 @@ pub(crate) struct CryptoScope {
     bound: HashMap<(String, String), std::ops::Range<usize>>,
     /// Components two configurations use, which belong to neither.
     shared: HashSet<usize>,
+    choices: Choices,
 }
 
 fn scoped_key(module: &[String], blocks: &[String], name: &str) -> String {
@@ -191,9 +199,13 @@ impl SourceCollector {
                 .consts
                 .push((scoped_key(&module, &blocks, &name), init));
         }
+        let mut scanner = ChoiceScanner::new(self);
+        scanner.visit_file(file);
+        let choices = scanner.choices;
+        self.crypto_scope.choices = choices;
     }
 
-    fn bindings_at(&mut self, module: &[String], blocks: &[String]) -> Rc<Bindings> {
+    pub(crate) fn bindings_at(&mut self, module: &[String], blocks: &[String]) -> Rc<Bindings> {
         let key = (module.to_vec(), blocks.to_vec());
         if let Some(found) = self.crypto_scope.bindings.get(&key) {
             return Rc::clone(found);
@@ -220,7 +232,7 @@ impl SourceCollector {
         bindings
     }
 
-    fn declares(&self, module: &[String], blocks: &[String], name: &str) -> bool {
+    pub(crate) fn declares(&self, module: &[String], blocks: &[String], name: &str) -> bool {
         (0..=blocks.len()).any(|depth| {
             self.crypto_scope
                 .items
@@ -273,7 +285,7 @@ impl SourceCollector {
     }
 
     /// The canonical path a path written here names.
-    fn canonical_path(&mut self, path: &syn::Path) -> Option<Vec<String>> {
+    pub(crate) fn canonical_path(&mut self, path: &syn::Path) -> Option<Vec<String>> {
         let segments = path_segments(path);
         let mut full = if path.leading_colon.is_some() {
             segments
@@ -337,6 +349,49 @@ impl SourceCollector {
             operation,
             symbol,
             properties,
+            choice: Value::Unknown,
+        }
+    }
+
+    /// How the choice behind the record of a path was made. A constant is
+    /// chosen by the position it stands in. A type or function names its
+    /// algorithm, unless an argument or a type argument still selects it.
+    fn path_choice(&self, detection: &CryptoDetection, path: &syn::Path) -> Value {
+        let key = self.evidence_span_key(path.span());
+        let choices = &self.crypto_scope.choices;
+        let argument = |index: usize| {
+            choices
+                .arguments
+                .get(&key)
+                .and_then(|arguments| arguments.get(index))
+                .map_or(Value::Unknown, |argument| argument.value.clone())
+        };
+        let rule = &detection.rule;
+        let symbol = detection.symbol.as_str();
+        if !rule.allows_members {
+            return choices
+                .constants
+                .get(&key)
+                .cloned()
+                .unwrap_or(Value::Unknown);
+        }
+        if rule.generic != Generic::None {
+            return if choices.generic_parameters.contains(&key) {
+                Value::Parameter
+            } else {
+                Value::Unknown
+            };
+        }
+        match rule.algorithm.as_str() {
+            // The key alone does not say which JWT algorithm signs with it.
+            "JWT" => Value::Unknown,
+            // The first argument of `UnboundKey::new` is the algorithm.
+            "Ring-AEAD" | "AWS-LC-AEAD" => argument(0),
+            // The modulus size passed to a key generation.
+            "RSA" if detection.operation == "keygen" => argument(0),
+            // The first argument of these selects the curve and the hash.
+            "ECDSA" if symbol.contains("::EcdsaKeyPair::") => argument(0),
+            _ => Value::Literal,
         }
     }
 
@@ -382,7 +437,8 @@ impl SourceCollector {
         if rule.function && path.segments.len() == 1 {
             return;
         }
-        let detection = self.detection(rule, operation, symbol);
+        let mut detection = self.detection(rule, operation, symbol);
+        detection.choice = self.path_choice(&detection, path);
         self.record_detection(detection, path.span());
     }
 
@@ -427,7 +483,8 @@ impl SourceCollector {
             // The key size passed in reports the key generation.
             self.consume(path);
         } else if rule.function {
-            let detection = self.detection(rule, operation, symbol);
+            let mut detection = self.detection(rule, operation, symbol);
+            detection.choice = self.path_choice(&detection, path);
             self.consume(path);
             self.record_detection(detection, call.span());
         }
@@ -446,6 +503,25 @@ impl SourceCollector {
                 .properties
                 .insert("keyBits".to_string(), bits.to_string());
         }
+        // The choice recorded is that of the modulus size.
+        let argument = match &*call.func {
+            Expr::Path(function) => {
+                let key = self.evidence_span_key(function.path.span());
+                self.crypto_scope
+                    .choices
+                    .arguments
+                    .get(&key)
+                    .and_then(|arguments| arguments.get(1))
+                    .cloned()
+            }
+            _ => None,
+        };
+        detection.choice = match &argument {
+            Some(argument) => argument.value.clone(),
+            None if literal.is_some() => Value::Literal,
+            None => Value::Unknown,
+        };
+        let free_name = argument.is_some_and(|argument| argument.free_name);
         let symbol = detection.symbol.clone();
         let components = self.crypto.components.len();
         self.record_detection(detection, call.span());
@@ -467,6 +543,7 @@ impl SourceCollector {
                     self.crypto_scope.pending.push(PendingKeySize {
                         component: components,
                         candidates,
+                        free_name,
                     });
                 }
             }
@@ -667,6 +744,8 @@ fn push_weak_rsa_finding(
         file_path: component.file_path.clone(),
         position: component.position.clone(),
         properties: IndexMap::new(),
+        algorithm_argument_kind: component.algorithm_argument_kind.clone(),
+        algorithm_argument_key: component.algorithm_argument_key.clone(),
     };
     if !crypto
         .findings
@@ -718,12 +797,12 @@ pub(crate) fn resolve_pending_key_sizes(files: &mut [AnalyzedFile]) {
         for (index, file) in files.iter().enumerate() {
             for pending in &file.crypto_pending {
                 if let Some(bits) = const_value(&consts, &file.crate_path, &pending.candidates, 0) {
-                    resolved.push((index, pending.component, bits));
+                    resolved.push((index, pending.component, bits, pending.free_name));
                 }
             }
         }
     }
-    for (file, component, bits) in resolved {
+    for (file, component, bits, free_name) in resolved {
         let Some(crypto) = files[file].file.crypto.as_mut() else {
             continue;
         };
@@ -733,6 +812,10 @@ pub(crate) fn resolve_pending_key_sizes(files: &mut [AnalyzedFile]) {
         entry
             .properties
             .insert("keyBits".to_string(), bits.to_string());
+        if free_name && entry.algorithm_argument_kind.is_none() {
+            (entry.algorithm_argument_kind, entry.algorithm_argument_key) =
+                Value::Constant.fields();
+        }
         if bits < MIN_RSA_BITS {
             let entry = entry.clone();
             let symbol = entry.symbol.clone();

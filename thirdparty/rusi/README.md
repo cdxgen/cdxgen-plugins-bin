@@ -527,6 +527,8 @@ Each component names its algorithm and carries its object identifier in `propert
 
 The bit size of `RsaPrivateKey::new` and `new_with_exp` is reported as `properties.keyBits` when it is an integer literal or a `const` of the same crate, and a size below 2048 adds a `weak-crypto` finding. A variable, a parameter or an expression states no size.
 
+Components and findings of the stable backend say how the algorithm was chosen, in `algorithmArgumentKind` (`literal`, `constant`, `configuration`, `parameter` or `conditional`) and, for an environment variable, `algorithmArgumentKey`. Both are absent when the source does not show it. See [JSON_ATTRIBUTE_REFERENCE.md](JSON_ATTRIBUTE_REFERENCE.md#how-the-algorithm-was-chosen).
+
 A group or version carries `tlsRole` and `tlsConfig` (the line and column of the builder call) when it is written inside that builder chain, or is held by a `let` binding of the same function that is passed to it. Groups and versions named elsewhere, or passed to two configurations, carry neither.
 
 ### Current CBOM-oriented limitations

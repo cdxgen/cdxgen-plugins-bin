@@ -1128,6 +1128,8 @@ pub(crate) fn member_operation(rule: &Rule, member: &str) -> &'static str {
 /// The algorithm of a `Generic` rule once its type argument is known.
 pub(crate) fn apply_generic(rule: &Rule, argument: &Rule) -> Option<Rule> {
     let mut applied = rule.clone();
+    // The applied rule no longer depends on an argument.
+    applied.generic = Generic::None;
     match rule.generic {
         Generic::None => return None,
         Generic::Hash => {

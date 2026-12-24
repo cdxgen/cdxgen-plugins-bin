@@ -436,6 +436,36 @@ The `crypto` section is populated from core analysis and does not require `--dat
 | `range.*`                             | object  | Source range.                             | Review navigation.                |
 | `properties`                          | object  | Optional metadata.                        | Additional context transport.     |
 
+### How an algorithm was chosen
+
+`assets`, `operations`, `materials`, `findings` and the per-site `crypto/tls.Config` records of `protocols` can carry two fields about one use of an algorithm. Both are absent when the choice cannot be shown.
+
+| Field                   | Meaning |
+| ----------------------- | ------- |
+| `algorithmArgumentKind` | `literal`, `constant`, `configuration`, `parameter` or `conditional`. |
+| `algorithmArgumentKey`  | With `configuration` only: the name of the environment variable, viper property or command-line flag. The value read is never reported. |
+
+A function that names its algorithm (`sha256.New`, `md5.Sum`, `ecdh.P256`, `mlkem.GenerateKey768`) is `literal`. Where the API fixes the algorithm and an argument selects the rest, the fields describe that argument:
+
+| Call | Argument described |
+| ---- | ------------------ |
+| `rsa.GenerateKey`, `rsa.GenerateMultiPrimeKey` | the modulus length |
+| `ecdsa.GenerateKey`, `hpke.DHKEM` | the curve |
+| `GenerateKey`, `NewPrivateKey`, `NewPublicKey` of an `ecdh.Curve` | the receiver |
+| `mldsa.GenerateKey`, `NewPrivateKey`, `NewPublicKey` | the parameter set |
+| `hmac.New` | the hash |
+| `ecdsa.SignASN1`, `(*ecdh.PrivateKey).ECDH`, `mldsa.Sign`, `SignDeterministic` and `Verify`, the signer of `x509.CreateCertificate` and `CreateCertificateRequest` | the key: a key parameter, or the size, curve or parameter set argument of the call that generated it |
+
+PBKDF2, HKDF and HPKE records name no hash or suite, so their use is `literal`; each HPKE suite constructor has a record of its own.
+
+- `literal`: written at the call, including the constants of `crypto` and `crypto/tls` and `crypto.SHA256.New`.
+- `constant`: another named constant, or a variable that holds one constant value wherever the call can read it.
+- `configuration`: read by `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, a viper getter or a `flag` pointer, directly or through `strconv` and `strings` parsing. Constant defaults beside the lookup keep it `configuration`. The key is absent when the name is not a constant, when two names can supply the value, or for a `*viper.Viper` that may be a sub tree.
+- `parameter`: an unmodified parameter of the enclosing function, whatever its callers pass.
+- `conditional`: several constants, all known, joined by branches or looked up in a map that is only written where it is made.
+
+A value is followed through local variables, closures, fields of local structs and package variables that only their initializer writes. It is not followed into another function: a call result, a field of a parameter or receiver, arithmetic and a value that may be zero leave both fields absent. An asset is one record per algorithm per function and its `range` is the first use, which is the use its fields describe; each use has its own operation. A `crypto/tls.Config` record describes its `CurvePreferences` and `CipherSuites` lists when both are chosen the same way; a list held in a variable, and a site that sets only versions, carry nothing. The generic TLS and certificate records carry nothing.
+
 ### Sizes, curves and keys
 
 Where the source proves them, a crypto record names the size, curve or parameter set of its algorithm. A value is proven through constants, named constants, local variables, struct fields, function results and the parameters of functions whose every caller is visible. Every value that can reach a call is reported, one record each; when one path to the call is unknown (a value from the environment, an exported function's parameter, a field written from outside), the record stays generic (`rsa`, `ecdsa`, `ECDH`, `ML-DSA`) and carries none of these keys.

@@ -487,6 +487,23 @@
         {
           "name": "<init>",
           "parameterTypes": [
+            "org.jetbrains.kotlin.psi.stubs.KotlinAnnotationUseSiteTargetStub"
+          ]
+        }
+      ],
+      "type": "org.jetbrains.kotlin.psi.KtAnnotationUseSiteTarget"
+    },
+    {
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "com.intellij.lang.ASTNode"
+          ]
+        },
+        {
+          "name": "<init>",
+          "parameterTypes": [
             "org.jetbrains.kotlin.psi.stubs.KotlinBackingFieldStub"
           ]
         }
@@ -1617,6 +1634,15 @@
           "parameterTypes": []
         }
       ],
+      "type": "com.intellij.psi.impl.JavaClassSupersImpl"
+    },
+    {
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ],
       "type": "org.jetbrains.kotlin.analysis.api.fir.projectStructure.KaFirLibraryTargetPlatformContentScopeRefiner"
     },
     {
@@ -1968,31 +1994,6 @@
     {
       "methods": [
         {
-          "name": "open",
-          "parameterTypes": [
-            "java.nio.file.Path"
-          ]
-        },
-        {
-          "name": "getEntryNames",
-          "parameterTypes": []
-        },
-        {
-          "name": "getResource",
-          "parameterTypes": [
-            "java.lang.String"
-          ]
-        },
-        {
-          "name": "close",
-          "parameterTypes": []
-        }
-      ],
-      "type": "jdk.internal.jimage.BasicImageReader"
-    },
-    {
-      "methods": [
-        {
           "name": "setStubTree",
           "parameterTypes": [
             "com.intellij.psi.stubs.PsiFileStub"
@@ -2153,6 +2154,9 @@
     },
     {
       "type": "java.lang.String"
+    },
+    {
+      "type": "java.lang.String[]"
     },
     {
       "type": "java.lang.Throwable"
@@ -2450,9 +2454,6 @@
     },
     {
       "type": "org.jetbrains.kotlin.psi.KtAnnotationEntry[]"
-    },
-    {
-      "type": "org.jetbrains.kotlin.psi.KtAnnotationUseSiteTarget"
     },
     {
       "type": "org.jetbrains.kotlin.psi.KtAnnotationUseSiteTarget[]"
@@ -2761,6 +2762,16 @@
     },
     {
       "type": {
+        "lambda": {
+          "declaringClass": "org.jetbrains.kotlin.idea.references.ReadWriteAccessChecker",
+          "interfaces": [
+            "kotlin.jvm.functions.Function0"
+          ]
+        }
+      }
+    },
+    {
+      "type": {
         "proxy": [
           "com.intellij.openapi.command.CommandListener"
         ]
@@ -2872,6 +2883,12 @@
     },
     {
       "glob": "localization/messages/JavaPsiBundle_en_US.properties"
+    },
+    {
+      "glob": "memsafe-apis.json"
+    },
+    {
+      "glob": "memsafe-rules.json"
     },
     {
       "glob": "messages/JavaPsiBundle.properties"

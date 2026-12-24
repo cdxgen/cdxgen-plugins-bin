@@ -28,10 +28,19 @@ data class CryptoAsset(
      * `resolution` folds const and template into `folded`, this does not.
      */
     val form: String? = null,
+    /**
+     * How the argument that chooses the algorithm was written at this use:
+     * `literal`, `constant`, `configuration`, `parameter` or `conditional`.
+     * Null, and left out of the report, when that cannot be shown.
+     */
+    val algorithmArgumentKind: String? = null,
+    /** The environment variable or property read, for `configuration` only. */
+    val algorithmArgumentKey: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.str("algorithm", name)
+        w.algorithmArgument(algorithmArgumentKind, algorithmArgumentKey)
         if (algorithmFamily != null) w.str("algorithmFamily", algorithmFamily) else w.nul("algorithmFamily")
         if (curve != null) w.str("curve", curve) else w.nul("curve")
         w.str("form", form)
@@ -57,9 +66,13 @@ data class CryptoOperation(
     val keySizeBits: Int? = null,
     /** The curve a generator was given here. */
     val curve: String? = null,
+    /** As [CryptoAsset.algorithmArgumentKind]. */
+    val algorithmArgumentKind: String? = null,
+    val algorithmArgumentKey: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
+        w.algorithmArgument(algorithmArgumentKind, algorithmArgumentKey)
         w.str("asset", asset)
         if (curve != null) w.str("curve", curve)
         w.str("filePath", filePath)
@@ -95,9 +108,13 @@ data class CryptoFinding(
     val asset: String?,
     val filePath: String,
     val position: Position,
+    /** As [CryptoAsset.algorithmArgumentKind], for a finding about an algorithm. */
+    val algorithmArgumentKind: String? = null,
+    val algorithmArgumentKey: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
+        w.algorithmArgument(algorithmArgumentKind, algorithmArgumentKey)
         w.str("asset", asset)
         w.str("code", code)
         w.str("filePath", filePath)
@@ -106,6 +123,11 @@ data class CryptoFinding(
         w.str("severity", severity)
         w.endObject()
     }
+}
+
+private fun JsonWriter.algorithmArgument(kind: String?, key: String?) {
+    if (key != null) str("algorithmArgumentKey", key)
+    if (kind != null) str("algorithmArgumentKind", kind)
 }
 
 data class CryptoEvidence(
