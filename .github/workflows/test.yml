@@ -228,7 +228,7 @@ jobs:
         persist-credentials: false
     - uses: actions/setup-java@v6.3.0
       with:
-        distribution: temurin
+        distribution: corretto
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
@@ -325,7 +325,7 @@ jobs:
         persist-credentials: false
     - uses: actions/setup-java@v6.3.0
       with:
-        distribution: temurin
+        distribution: corretto
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'
@@ -379,7 +379,7 @@ jobs:
         persist-credentials: false
     - uses: actions/setup-java@v6.3.0
       with:
-        distribution: temurin
+        distribution: corretto
         java-version: 21
     - name: Use Node.js
       if: runner.environment == 'github-hosted'

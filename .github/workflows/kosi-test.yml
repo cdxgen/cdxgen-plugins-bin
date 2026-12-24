@@ -77,7 +77,7 @@ jobs:
       - name: Set up JDK 21
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: 21
       - name: Use Node.js
         if: runner.environment == 'github-hosted'
@@ -125,7 +125,7 @@ jobs:
       - name: Set up JDK 21
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: 21
       # P14: the vuln-repo finding floors are measured against warmed
       # classpaths, and a declared classpath that is missing FAILS its bench
@@ -221,7 +221,7 @@ jobs:
       - name: Set up JDK 27
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: 'temurin'
+          distribution: corretto
           java-version: 27
       - name: Native/JVM agreement on the newest JDK
         # The image reads the class library of whatever JDK the machine has,
@@ -295,7 +295,7 @@ jobs:
       - name: Set up JDK 27
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: 'temurin'
+          distribution: corretto
           java-version: 27
       - name: Native/JVM agreement on the newest JDK
         # The image reads the class library of whatever JDK the machine has,
