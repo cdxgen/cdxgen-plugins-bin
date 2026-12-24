@@ -235,7 +235,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rusi-core"
-version = "4.7.1"
+version = "4.7.2"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "rusi-schema"
-version = "4.7.1"
+version = "4.7.2"
 dependencies = [
  "indexmap",
  "serde",
