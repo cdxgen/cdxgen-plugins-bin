@@ -19,7 +19,7 @@ permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
-  SAFER_EXEC_VERSION: "1.4.1"
+  SAFER_EXEC_VERSION: "1.4.5"
 
 jobs:
   # The workflow runs on every pull request and merge-queue group so that its
@@ -58,12 +58,18 @@ jobs:
   # network disabled (see scripts/egress-test.js). The builds use the network;
   # the runs that follow them must not.
   egress:
-    name: no network access
+    name: no network access (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.egress == 'true'
-    # Linux only: hosted macOS runners record no sandbox reports, so an attempt
-    # would go unseen there. The script also runs on a local Mac.
-    runs-on: ubuntu-latest
+    # strace records the attempts on Linux. Hosted macOS runners record no
+    # sandbox reports, so DTrace records them there, which needs the runner's
+    # passwordless sudo and a runner image that allows the syscall provider.
+    # The script's controls fail the job on a runner where the record is blind.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -92,6 +98,7 @@ jobs:
       # safer-exec needs unprivileged user namespaces to remove the network,
       # which Ubuntu restricts through AppArmor. strace records the attempts.
       - name: Prepare the Linux sandbox
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y strace

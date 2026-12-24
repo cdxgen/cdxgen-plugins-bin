@@ -3,25 +3,42 @@
 // disabled and fails if one of them tries to use it.
 //
 // A blocked request is easy to miss: the helper may ignore the failure and
-// carry on. So every attempt is recorded, not only refused. On macOS the
-// record is safer-exec's audit of the Seatbelt log. On Linux safer-exec only
-// removes the network (a new network namespace), so the whole process tree
-// runs under strace and the connect and send calls are read from its log.
+// carry on. So every attempt is recorded, not only refused. safer-exec removes
+// the network (a network namespace on Linux, a Seatbelt rule on macOS), and a
+// tracer records the connect and send calls of the whole process tree:
 //
-// The two records are not equally good. strace sees every call. The macOS
-// kernel drops some violation reports (about one in ten when this was
-// written), so each command runs three times there and the reports are
-// combined. That makes a miss unlikely, not impossible. safer-exec also
-// attributes reports by process ID only, so on a shared Mac a sandboxed
-// process that is not ours can be blamed on the helper running at the time.
-// Before any helper runs, a deliberate connection and DNS lookup must be
-// recorded, otherwise the run proves nothing and fails.
+//   strace        the default on Linux.
+//   dtrace        the default on macOS. It needs passwordless sudo and a
+//                 system whose integrity protection allows the syscall
+//                 provider. A run in which DTrace drops events or fails to
+//                 read an address fails.
+//   seatbelt-log  macOS without root: safer-exec's audit of the unified log.
+//                 Some Macs record no reports at all, and the kernel drops
+//                 some (about one in ten when this was written), so each
+//                 command runs three times and the reports are combined. A
+//                 miss is unlikely, not impossible, and on a shared Mac a
+//                 sandboxed process that is not ours can be blamed on the
+//                 helper running at the time.
+//
+// The tracers see programs that ignore proxy variables, name lookups (a UDP
+// packet to a DNS server, or a connection to the resolver's socket) and child
+// processes. They do not see work that a helper hands to a process it did not
+// start, such as a system service reached over XPC or D-Bus. On macOS they
+// also miss Network.framework connections that bypass the socket calls, and
+// all but the first destination of one sendmsg_x call.
+//
+// Before any helper runs, small programs make deliberate attempts: one through
+// the proxy variables, one direct, one name lookup, and Go, Rust and Java
+// programs started as child processes. Each attempt must be recorded,
+// otherwise the run proves nothing and fails.
 //
 // Usage: node scripts/egress-test.js --safer-exec <path to safer-exec cli.js>
+//            [--record strace|dtrace|seatbelt-log]
 //            [--helpers golem,rusi,cdxrs,kosi,trivy,trustinspector,cdxui]
 //
-// Each helper's binary is taken from <NAME>_BIN, for example GOLEM_BIN, or
-// from where its Makefile or cargo puts it. Nothing here needs the network.
+// The controls need go, rustc and a JDK. Each helper's binary is taken from
+// <NAME>_BIN, for example GOLEM_BIN, or from where its Makefile or cargo puts
+// it. Nothing here needs the network.
 
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -44,7 +61,6 @@ import { parseArgs } from "node:util";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const thirdparty = join(repo, "thirdparty");
 const TIMEOUT_MS = 10 * 60 * 1000;
-const RUNS = process.platform === "darwin" ? 3 : 1;
 const CANARY_HOST = "cdxcanary.corp.invalid";
 
 /**
@@ -96,6 +112,95 @@ export function straceAttempts(log) {
   return [...attempts];
 }
 
+/**
+ * The network attempts in the output of the DTrace program below: one line per
+ * call, `inet <address> <port>`, `inet6 <32 hex digits> <port>` or
+ * `unix <path>`.
+ */
+export function dtraceAttempts(log) {
+  const attempts = new Set();
+  for (const line of log.split("\n")) {
+    const [family, address, port] = line.split(" ");
+    if (family === "unix") {
+      if (address.endsWith("/mDNSResponder")) attempts.add(address);
+    } else if (family === "inet") {
+      attempts.add(`${address}:${port}`);
+    } else if (family === "inet6") {
+      const mapped = address.match(/^0{20}ffff(..)(..)(..)(..)$/);
+      const text = mapped
+        ? `::ffff:${mapped
+            .slice(1)
+            .map((byte) => Number.parseInt(byte, 16))
+            .join(".")}`
+        : address.match(/.{4}/g).join(":");
+      attempts.add(`${text}:${port}`);
+    }
+  }
+  return [...attempts];
+}
+
+/**
+ * A DTrace program that prints the destinations of the process `root` and of
+ * everything it starts, and ends when `root` does. The offsets are those of
+ * the macOS sockaddr, msghdr and sa_endpoints_t structures.
+ */
+function dtraceProgram(root) {
+  const bytes = (from, count) =>
+    Array.from({ length: count }, (_, i) => `this->a[${from + i}]`).join(", ");
+  // Each clause copies the address again: memory from copyin lasts for one
+  // clause only.
+  const print = (probes, family, shortest, format) => `
+${probes}
+/tracked[pid] && this->family == ${family} && this->n >= ${shortest}/
+{
+  this->a = (uint8_t *)copyin(this->p, this->n);
+  ${format};
+}`;
+  const port = "this->a[2] * 256 + this->a[3]";
+  // Prints the destination that `pointer` and `length` give. A call without
+  // one, such as send on a connected socket, has a null pointer.
+  const call = (probes, pointer, length) => `
+${probes}
+{
+  this->p = (user_addr_t)0;
+  this->n = (size_t)0;
+  this->family = 0;
+}
+${probes}
+/tracked[pid]/
+{
+  this->p = ${pointer};
+  this->n = ${length};
+}
+${probes}
+/tracked[pid] && this->p && this->n >= 2 && this->n <= 128/
+{
+  this->family = *(uint8_t *)copyin(this->p + 1, 1);
+}
+${print(probes, 2, 16, `printf("inet %d.%d.%d.%d %d\\n", ${bytes(4, 4)}, ${port})`)}
+${print(probes, 30, 28, `printf("inet6 ${"%02x".repeat(16)} %d\\n", ${bytes(8, 16)}, ${port})`)}
+${print(probes, 1, 3, `printf("unix %s\\n", stringof((char *)this->a + 2))`)}`;
+  const probes = (...names) =>
+    names.map((name) => `syscall::${name}:entry`).join(",\n");
+  return [
+    `dtrace:::BEGIN { tracked[${root}] = 1; printf("ready\\n"); }`,
+    "proc:::create /tracked[pid]/ { tracked[args[0]->pr_pid] = 1; }",
+    call(probes("connect", "connect_nocancel"), "arg1", "arg2"),
+    call(probes("sendto", "sendto_nocancel"), "arg4", "arg5"),
+    call(
+      probes("sendmsg", "sendmsg_nocancel", "sendmsg_x"),
+      "arg1 ? *(user_addr_t *)copyin(arg1, 8) : 0",
+      "arg1 ? *(uint32_t *)copyin(arg1 + 8, 4) : 0",
+    ),
+    call(
+      probes("connectx"),
+      "arg1 ? *(user_addr_t *)copyin(arg1 + 24, 8) : 0",
+      "arg1 ? *(uint32_t *)copyin(arg1 + 32, 4) : 0",
+    ),
+    `proc:::exit /pid == ${root}/ { exit(0); }`,
+  ].join("\n");
+}
+
 function which(program) {
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     const candidate = join(dir, program);
@@ -109,12 +214,9 @@ function output(program, args, env = process.env) {
   return run.status === 0 ? run.stdout.trim() : "";
 }
 
-function execute(program, args, options) {
+/** The exit code and output of a started process, killed after a while. */
+function finished(child) {
   return new Promise((done) => {
-    const child = spawn(program, args, {
-      ...options,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
@@ -135,7 +237,66 @@ function execute(program, args, options) {
   });
 }
 
+function execute(program, args, options) {
+  return finished(
+    spawn(program, args, { ...options, stdio: ["ignore", "pipe", "pipe"] }),
+  );
+}
+
+/**
+ * Runs a command under DTrace. A shell waits until the tracer is ready and
+ * then becomes the command, so no early call is missed. The tracer ends with
+ * the command, so it never needs a signal.
+ */
+async function underDtrace(program, args, options) {
+  const gate = spawn(
+    "/bin/sh",
+    ["-c", 'read _ && exec "$0" "$@" </dev/null', program, ...args],
+    { ...options, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  const command = finished(gate);
+  const tracer = spawn(
+    "sudo",
+    [
+      "-n",
+      "/usr/sbin/dtrace",
+      "-q",
+      "-Z",
+      "-x",
+      "switchrate=10hz",
+      "-x",
+      "bufsize=16m",
+      "-x",
+      "dynvarsize=16m",
+      "-n",
+      dtraceProgram(gate.pid),
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const trace = finished(tracer);
+  let head = "";
+  const ready = await new Promise((done) => {
+    tracer.stdout.on("data", (chunk) => {
+      head += chunk;
+      if (head.includes("ready")) done(true);
+    });
+    trace.then(() => done(false));
+  });
+  // Without "go" the shell reads end of file and exits.
+  gate.stdin.end(ready ? "go\n" : "");
+  const result = await command;
+  const { code, stdout, stderr } = await trace;
+  check(
+    ready && code === 0 && !/\bdrops\b|error on enabled probe/.test(stderr),
+    "DTrace did not give a complete record (it needs passwordless sudo and " +
+      "the syscall provider)",
+    { code, stderr },
+  );
+  return { ...result, record: stdout };
+}
+
 let saferExec;
+let recordWith;
 let runNumber = 0;
 
 /**
@@ -157,36 +318,47 @@ async function sandboxed(work, command, args, { env, read = [] }) {
     realpathSync(work),
     `--allow-envs=${Object.keys(env).join(",")}`,
   ];
-  if (process.platform === "darwin") {
+  if (recordWith === "seatbelt-log") {
     // The audit lines go to stderr; --audit-output-file records nothing for
     // a command run this way.
     sandbox.push("--audit");
   }
   sandbox.push("--", realpathSync(command), ...args);
-  let program = process.execPath;
-  let programArgs = sandbox;
-  if (process.platform === "linux") {
-    programArgs = [
-      "-f",
-      "-qq",
-      "-e",
-      "trace=connect,sendto,sendmsg,sendmmsg",
-      "-o",
-      record,
-      program,
-      ...sandbox,
-    ];
-    program = "strace";
-  }
+  const options = { cwd: work, env };
+  const runners = {
+    strace: async () => {
+      const result = await execute(
+        "strace",
+        [
+          "-f",
+          "-qq",
+          "-e",
+          "trace=connect,sendto,sendmsg,sendmmsg",
+          "-o",
+          record,
+          process.execPath,
+          ...sandbox,
+        ],
+        options,
+      );
+      const found = straceAttempts(readFileSync(record, "utf8"));
+      return { result, found };
+    },
+    dtrace: async () => {
+      const result = await underDtrace(process.execPath, sandbox, options);
+      return { result, found: dtraceAttempts(result.record) };
+    },
+    "seatbelt-log": async () => {
+      const result = await execute(process.execPath, sandbox, options);
+      return { result, found: seatbeltAttempts(result.stderr) };
+    },
+  };
   const attempts = new Set();
   let first;
-  for (let run = 0; run < RUNS; run++) {
-    const result = await execute(program, programArgs, { cwd: work, env });
+  const runs = recordWith === "seatbelt-log" ? 3 : 1;
+  for (let run = 0; run < runs; run++) {
+    const { result, found } = await runners[recordWith]();
     first ??= result;
-    const found =
-      process.platform === "darwin"
-        ? seatbeltAttempts(result.stderr)
-        : straceAttempts(readFileSync(record, "utf8"));
     for (const target of found) attempts.add(target);
   }
   return { ...first, attempts: [...attempts] };
@@ -234,64 +406,200 @@ async function recorder() {
   };
 }
 
+const GO_PROBE = `package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+)
+
+func main() {
+	mode, target := os.Args[1], os.Args[2]
+	var err error
+	switch mode {
+	case "proxy":
+		var response *http.Response
+		if response, err = http.Get(target); err == nil && response.StatusCode != 200 {
+			err = fmt.Errorf("status %d", response.StatusCode)
+		}
+	case "direct":
+		_, err = (&net.Dialer{}).Dial("tcp", target)
+	case "dns":
+		_, err = net.LookupHost(target)
+	}
+	if err != nil {
+		fmt.Println("refused")
+		return
+	}
+	fmt.Println("reached")
+}
+`;
+
+const RUST_PROBE = `fn main() {
+    let target = std::env::args().nth(1).unwrap();
+    match std::net::TcpStream::connect(target) {
+        Ok(_) => println!("reached"),
+        Err(_) => println!("refused"),
+    }
+}
+`;
+
+const JAVA_PROBE = `public class Probe {
+    public static void main(String[] args) {
+        try {
+            if (args[0].equals("dns")) {
+                java.net.InetAddress.getByName(args[1]);
+            } else {
+                new java.net.Socket(args[1], Integer.parseInt(args[2])).close();
+            }
+            System.out.println("reached");
+        } catch (Exception error) {
+            System.out.println("refused");
+        }
+    }
+}
+`;
+
+/** The control programs, built outside the sandbox from the sources above. */
+function probes(work) {
+  const go = which("go");
+  const rustc = output("rustup", ["which", "rustc"]) || which("rustc");
+  const javaHome =
+    process.env.JAVA_HOME ||
+    (which("javac") && dirname(dirname(realpathSync(which("javac")))));
+  check(go && rustc && javaHome, "the controls need go, rustc and a JDK");
+  const build = (program, args) => {
+    const run = spawnSync(program, args, {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, GOTOOLCHAIN: "local" },
+    });
+    check(run.status === 0, `building a control failed: ${run.stderr}`);
+  };
+  write(join(work, "probe.go"), GO_PROBE);
+  build(go, ["build", "-o", "goprobe", "probe.go"]);
+  write(join(work, "probe.rs"), RUST_PROBE);
+  build(rustc, ["--edition", "2021", "-o", "rustprobe", "probe.rs"]);
+  write(join(work, "Probe.java"), JAVA_PROBE);
+  build(join(javaHome, "bin/javac"), ["Probe.java"]);
+  return {
+    go: join(work, "goprobe"),
+    rust: join(work, "rustprobe"),
+    java: realpathSync(join(javaHome, "bin/java")),
+  };
+}
+
+/** The records of a name lookup: DNS itself or a local resolver's socket. */
+const isLookup = (target) =>
+  target.endsWith(":53") || /resolve|mdns|avahi/i.test(target);
+
 /**
- * The negative control. Without it an empty record could mean that nothing
+ * The positive controls. Without them an empty record could mean that nothing
  * was recorded at all.
  */
 async function control(work) {
+  const program = probes(work);
   const server = await recorder();
+  const local = `127.0.0.1:${server.port}`;
+  const env = baseEnv(work);
+  const javaRead = [dirname(dirname(program.java))];
+  const javaArgs = (...args) => [
+    `-Djava.io.tmpdir=${work}`,
+    "-cp",
+    work,
+    "Probe",
+    ...args,
+  ];
+  // Runs a probe from a parent that ignores how it ends.
+  const child = (command, args) => [
+    "-e",
+    `const run = require("child_process").spawnSync(` +
+      `${JSON.stringify(command)}, ${JSON.stringify(args)}, { encoding: "utf8" });` +
+      `process.stdout.write(run.stdout || "")`,
+  ];
+  const node = [dirname(dirname(realpathSync(process.execPath))), ...javaRead];
+  // The Seatbelt log gives a port and no address, so ports tell the targets
+  // apart.
+  const to = (target) => (found) =>
+    found.endsWith(target.slice(target.lastIndexOf(":")));
+  const controls = [
+    {
+      name: "a request through the proxy variables",
+      command: program.go,
+      args: ["proxy", `http://${CANARY_HOST}/proxied`],
+      env: { ...env, HTTP_PROXY: `http://${local}` },
+      expected: [to(local)],
+    },
+    {
+      name: "a direct connection that ignores them",
+      command: program.go,
+      args: ["direct", local],
+      env: { ...env, HTTP_PROXY: "http://192.0.2.9:9" },
+      expected: [to(local)],
+    },
+    {
+      name: "a name lookup",
+      command: program.go,
+      args: ["dns", CANARY_HOST],
+      expected: [isLookup],
+    },
+    {
+      name: "a Go child process",
+      command: process.execPath,
+      args: child(program.go, ["direct", "192.0.2.1:9001"]),
+      expected: [to("192.0.2.1:9001")],
+    },
+    {
+      name: "a Rust child process",
+      command: process.execPath,
+      args: child(program.rust, ["192.0.2.2:9002"]),
+      expected: [to("192.0.2.2:9002")],
+    },
+    {
+      name: "a Java child process",
+      command: process.execPath,
+      args: child(program.java, javaArgs("direct", "192.0.2.3", "9003")),
+      expected: [to("192.0.2.3:9003")],
+    },
+    {
+      name: "a name lookup by a Java child process",
+      command: process.execPath,
+      args: child(program.java, javaArgs("dns", CANARY_HOST)),
+      expected: [isLookup],
+    },
+  ];
+  const blind = [];
   try {
-    await new Promise((done, fail) => {
-      const socket = connect(server.port, "127.0.0.1", () => {
-        socket.end("GET /reachable HTTP/1.0\r\n\r\n");
+    // The server must answer outside the sandbox, or its silence means nothing.
+    const reached = await execute(program.go, ["direct", local], { env });
+    check(
+      reached.stdout.includes("reached"),
+      "the control server does not answer",
+      reached,
+    );
+    for (const { name, command, args, expected, ...options } of controls) {
+      const result = await sandboxed(work, command, args, {
+        env: options.env ?? env,
+        read: node,
       });
-      socket.on("error", fail).on("data", () => {}).on("close", done);
-    });
-    check(server.requests.length === 1, "the control server does not answer");
-
-    const env = baseEnv(work);
-    const read = [dirname(dirname(realpathSync(process.execPath)))];
-    const tcp = await sandboxed(
-      work,
-      process.execPath,
-      [
-        "-e",
-        `require("net").connect(${server.port}, "127.0.0.1")` +
-          `.on("connect", function () { this.end("GET /blocked HTTP/1.0\\r\\n\\r\\n") })` +
-          `.on("error", () => console.log("refused"))`,
-      ],
-      { env, read },
-    );
+      check(
+        result.stdout.includes("refused"),
+        `the control for ${name} was not refused in the sandbox`,
+        result,
+      );
+      const seen = expected.every((match) => result.attempts.some(match));
+      console.log(
+        `${seen ? "ok   " : "BLIND"} control: ${name}: ` +
+          (result.attempts.join(", ") || "nothing recorded"),
+      );
+      if (!seen) blind.push(name);
+    }
+    check(server.requests.length === 0, "the sandbox let a request through");
     check(
-      server.requests.length === 1,
-      "the sandbox let a connection through",
-      tcp,
-    );
-    check(
-      tcp.stdout.includes("refused"),
-      "the control connection did not run in the sandbox",
-      tcp,
-    );
-    check(
-      tcp.attempts.some((target) => target.endsWith(`:${server.port}`)),
-      "a deliberate connection attempt was not detected",
-      tcp,
-    );
-
-    const dns = await sandboxed(
-      work,
-      process.execPath,
-      [
-        "-e",
-        `require("dns").lookup("${CANARY_HOST}", (error) => console.log(error ? "refused" : "resolved"))`,
-      ],
-      { env, read },
-    );
-    check(dns.stdout.includes("refused"), "the sandbox resolved a name", dns);
-    check(
-      dns.attempts.length > 0,
-      "a deliberate name lookup was not detected",
-      dns,
+      blind.length === 0,
+      `${recordWith} is blind to ${blind.join(", ")}, so the helpers were not tested`,
     );
   } finally {
     server.close();
@@ -637,6 +945,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       "safer-exec": { type: "string" },
+      record: { type: "string" },
       helpers: { type: "string" },
     },
   });
@@ -644,6 +953,12 @@ async function main() {
     throw new Error("--safer-exec <path to safer-exec's cli.js> is required");
   }
   saferExec = realpathSync(values["safer-exec"]);
+  const methods =
+    process.platform === "darwin" ? ["dtrace", "seatbelt-log"] : ["strace"];
+  recordWith = values.record ?? methods[0];
+  if (!methods.includes(recordWith)) {
+    throw new Error(`--record must be one of: ${methods.join(", ")}`);
+  }
   const names = values.helpers?.split(",") ?? Object.keys(helpers);
   const unknown = names.filter((name) => !helpers[name]);
   if (unknown.length) throw new Error(`unknown helper: ${unknown.join(", ")}`);
@@ -657,7 +972,6 @@ async function main() {
   const failed = [];
   try {
     await control(directory("control"));
-    console.log("ok    control: a connection and a name lookup were detected");
     for (const name of names) {
       const binary = resolve(
         process.env[`${name.toUpperCase()}_BIN`] ??
