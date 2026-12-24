@@ -173,3 +173,27 @@ fn no_built_in_passthrough_is_also_a_built_in_sanitizer() {
         );
     }
 }
+
+#[test]
+fn the_built_in_pack_models_the_rust_1_101_apis() {
+    let names = built_in_passthrough_names();
+    for name in [
+        "into_chars",
+        "try_remove",
+        "display",
+        "split_once",
+        "rsplit_once",
+        "SyncView::new",
+        "SyncView::from",
+        "SyncView::from_mut",
+        "as_mut",
+        "NonZero::new",
+    ] {
+        assert!(names.contains(name), "missing passthrough: {name}");
+    }
+    // Constructors are matched with their type, so that a user's own `new`
+    // or `from` stays unaffected.
+    for name in ["new", "from", "from_mut"] {
+        assert!(!names.contains(name), "{name} is too broad a passthrough");
+    }
+}

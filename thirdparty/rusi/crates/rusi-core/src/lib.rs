@@ -285,6 +285,8 @@ mod passthrough_catalog_tests;
 #[cfg(test)]
 mod receiver_type_tests;
 #[cfg(test)]
+mod rust_1_101_tests;
+#[cfg(test)]
 mod taint_bound_tests;
 #[cfg(test)]
 mod tests;
