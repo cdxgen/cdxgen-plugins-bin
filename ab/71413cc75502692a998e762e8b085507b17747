@@ -1,0 +1,29 @@
+docs/RUSI.md
+  s_5fa97db11e8ab0::t_d5e42600216b43 52
+thirdparty/rusi/README.md
+  s_5fa97db11e8ab0::t_d5e42600216b43 41,152,173,181,184
+  s_5fa97db11e8ab0::t_2103ce11c6e215 185
+docs/BUILD.md
+  s_5fa97db11e8ab0::t_d5e42600216b43 114
+.github/workflows/rusi-test.yml
+  s_5fa97db11e8ab0::t_d5e42600216b43 131-133,167-169
+  s_5fa97db11e8ab0::t_43236be3a1c85e 170
+thirdparty/rusi/THREAT_MODEL.md
+  s_5fa97db11e8ab0::t_d5e42600216b43 63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ab71413cc75502692a998e762e8b085507b17747",
+  "prompts": {},
+  "sessions": {
+    "s_5fa97db11e8ab0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "862c30a8-6628-400b-8c09-ebcb9fa6d5fb",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
