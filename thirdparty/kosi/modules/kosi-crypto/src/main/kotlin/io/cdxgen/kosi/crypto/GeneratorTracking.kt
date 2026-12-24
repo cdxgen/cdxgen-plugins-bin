@@ -55,10 +55,17 @@ private sealed interface Value {
  */
 internal class GeneratorTracking private constructor(
     private val sizings: IdentityHashMap<KirCall, LinkedHashSet<Pair<Sizing, KirCall?>>>,
+    private val configureLines: IdentityHashMap<KirCall, MutableMap<String, MutableSet<Int>>>,
 ) {
 
     /** The distinct sizings given to the generator [site] made, each with its spec's constructor. */
     fun sizingsOf(site: KirCall): List<Pair<Sizing, KirCall?>> = sizings[site]?.toList().orEmpty()
+
+    /**
+     * The lines of the `initialize`/`init` calls that gave [site] the parameter
+     * set [specName] from a spec no constructor call made.
+     */
+    fun configuredAt(site: KirCall, specName: String): Set<Int> = configureLines[site]?.get(specName).orEmpty()
 
     companion object {
         fun of(
@@ -87,9 +94,11 @@ internal class GeneratorTracking private constructor(
             }
         }
 
+        private val configureLines = IdentityHashMap<KirCall, MutableMap<String, MutableSet<Int>>>()
+
         fun build(): GeneratorTracking {
             if (relevant.none { fn -> fn.body!!.blocks.any { b -> b.instructions.any { it is KirCall && isGenerator(it) } } }) {
-                return GeneratorTracking(sizings)
+                return GeneratorTracking(sizings, configureLines)
             }
             // Fields first, to a fixpoint: a field filled in one function is
             // configured in another. Only the functions that make a value can
@@ -103,7 +112,7 @@ internal class GeneratorTracking private constructor(
                 scope = functions
             }
             for (fn in functions) walk(fn, record = true)
-            return GeneratorTracking(sizings)
+            return GeneratorTracking(sizings, configureLines)
         }
 
         private fun isGenerator(call: KirCall): Boolean = JcaService.ofGetInstance(call.callee.fqn)?.configure != null
@@ -310,6 +319,14 @@ internal class GeneratorTracking private constructor(
                 else -> listOf(Sizing() to null)
             }
             for (site in generators) sizings.getOrPut(site) { LinkedHashSet() }.addAll(found)
+            val line = (ins as? KirCall)?.line ?: (ins as? KirDynamicCall)?.line ?: return
+            for ((sizing, constructor) in found) {
+                val specName = sizing.specName ?: continue
+                if (constructor != null) continue
+                for (site in generators) {
+                    configureLines.getOrPut(site) { HashMap() }.getOrPut(specName) { HashSet() }.add(line)
+                }
+            }
         }
 
         private fun algorithmFor(site: KirCall): String? {

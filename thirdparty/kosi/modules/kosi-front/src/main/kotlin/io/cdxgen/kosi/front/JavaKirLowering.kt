@@ -225,8 +225,11 @@ object JavaKirLowering {
         val failures = LinkedHashMap<String, Int>()
         val counters = Counters()
         val skippedFiles = mutableListOf<KirLowering.SkippedFile>()
+        // Read from the PSI alone, so it needs no answers from the compiler.
+        val algorithmArguments = AlgorithmArguments(null)
         analyze(module) {
             for (file in files) {
+                algorithmArguments.read(file)
                 val ctx = FileContext(file, file.packageName, importPaths(file), failures, Lambdas(), counters)
                 val classes = mutableListOf<PsiClass>()
                 collectClasses(file, classes)
@@ -252,6 +255,7 @@ object JavaKirLowering {
             functionCount = counters.attempted,
             skippedFiles = skippedFiles,
             callablesLoweredClean = counters.cleanCallables,
+            algorithmArguments = algorithmArguments.result(),
         )
     }
 
