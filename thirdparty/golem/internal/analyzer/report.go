@@ -241,6 +241,14 @@ func Analyze(options Options) (*model.Report, error) {
 	if proveValues {
 		a.values = newValueResolver(a, ssaCtx)
 	}
+	// A hash that hmac.New takes from a variable or parameter needs the SSA
+	// form too. It is kept apart so that the rest of the report is built as
+	// it would be without it.
+	var hashCtx *ssaContext
+	if ssaCtx == nil && followsHashArgument(pkgs) {
+		hashCtx = a.buildSSA(pkgs, progress)
+		a.values = newValueResolver(a, hashCtx)
+	}
 	if proveOrder {
 		a.deadTLSWrites = overwrittenTLSWrites(ssaCtx, pkgs)
 	}
@@ -309,7 +317,9 @@ func Analyze(options Options) (*model.Report, error) {
 	report.SupplyChain = a.supplyChainEvidence(report.Modules)
 	report.Diagnostics = append(report.Diagnostics, languageVersionDiagnostics(report.Modules)...)
 	if ssaCtx == nil && (options.CallGraphMode != "none" || options.DataFlowMode != "none") {
-		ssaCtx = a.buildSSA(pkgs, progress)
+		if ssaCtx = hashCtx; ssaCtx == nil {
+			ssaCtx = a.buildSSA(pkgs, progress)
+		}
 	}
 	// Native boundary records and build-shape diagnostics. Both are derived
 	// from source and from what the loader reported; no compiler is invoked.

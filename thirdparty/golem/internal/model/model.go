@@ -283,6 +283,16 @@ type SecuritySignal struct {
 	Range          Range             `json:"range"`
 	Properties     map[string]string `json:"properties,omitempty"`
 }
+
+// AlgorithmArgument states how the algorithm of one use in code was chosen:
+// literal, constant, configuration, parameter or conditional. The key is the
+// name of the setting a configuration value is read from. Both are absent
+// when neither can be shown.
+type AlgorithmArgument struct {
+	AlgorithmArgumentKind string `json:"algorithmArgumentKind,omitempty"`
+	AlgorithmArgumentKey  string `json:"algorithmArgumentKey,omitempty"`
+}
+
 type CryptoLibrary struct {
 	ID          string            `json:"id"`
 	Path        string            `json:"path"`
@@ -307,6 +317,7 @@ type CryptoAsset struct {
 	UsageScope  string            `json:"usageScope,omitempty"`
 	Range       Range             `json:"range"`
 	Properties  map[string]string `json:"properties,omitempty"`
+	AlgorithmArgument
 }
 type CryptoOperation struct {
 	ID            string            `json:"id"`
@@ -319,6 +330,7 @@ type CryptoOperation struct {
 	UsageScope    string            `json:"usageScope,omitempty"`
 	Range         Range             `json:"range"`
 	Properties    map[string]string `json:"properties,omitempty"`
+	AlgorithmArgument
 }
 type CryptoMaterial struct {
 	ID          string            `json:"id"`
@@ -329,6 +341,7 @@ type CryptoMaterial struct {
 	UsageScope  string            `json:"usageScope,omitempty"`
 	Range       Range             `json:"range"`
 	Properties  map[string]string `json:"properties,omitempty"`
+	AlgorithmArgument
 }
 type CryptoProtocol struct {
 	ID          string            `json:"id"`
@@ -340,6 +353,7 @@ type CryptoProtocol struct {
 	UsageScope  string            `json:"usageScope,omitempty"`
 	Range       Range             `json:"range"`
 	Properties  map[string]string `json:"properties,omitempty"`
+	AlgorithmArgument
 }
 type CryptoFinding struct {
 	ID             string            `json:"id"`
@@ -355,6 +369,7 @@ type CryptoFinding struct {
 	MaterialID     string            `json:"materialId,omitempty"`
 	Range          Range             `json:"range"`
 	Properties     map[string]string `json:"properties,omitempty"`
+	AlgorithmArgument
 }
 type CryptoEvidence struct {
 	Libraries  []CryptoLibrary   `json:"libraries,omitempty"`
