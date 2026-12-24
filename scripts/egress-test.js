@@ -546,8 +546,6 @@ const helpers = {
       command = realpathSync(java);
       args = [
         `-Djava.io.tmpdir=${work}`,
-        "--add-opens",
-        "java.base/jdk.internal.jimage=ALL-UNNAMED",
         "-jar",
         binary,
       ];

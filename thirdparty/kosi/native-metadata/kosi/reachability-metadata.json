@@ -1968,31 +1968,6 @@
     {
       "methods": [
         {
-          "name": "open",
-          "parameterTypes": [
-            "java.nio.file.Path"
-          ]
-        },
-        {
-          "name": "getEntryNames",
-          "parameterTypes": []
-        },
-        {
-          "name": "getResource",
-          "parameterTypes": [
-            "java.lang.String"
-          ]
-        },
-        {
-          "name": "close",
-          "parameterTypes": []
-        }
-      ],
-      "type": "jdk.internal.jimage.BasicImageReader"
-    },
-    {
-      "methods": [
-        {
           "name": "setStubTree",
           "parameterTypes": [
             "com.intellij.psi.stubs.PsiFileStub"

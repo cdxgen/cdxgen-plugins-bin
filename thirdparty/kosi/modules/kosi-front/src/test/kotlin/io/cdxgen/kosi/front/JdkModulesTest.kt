@@ -208,4 +208,29 @@ class JdkModulesTest {
         val again = JdkModules.extractedModuleJars(home)
         assertEquals(jars, again, "extraction must be cached per (path, size, mtime) stamp")
     }
+
+    @Test
+    fun aHomeThatCannotBeReadIsPassedOverForTheNextOne() {
+        val root = Files.createTempDirectory("kosi-jdk-unreadable")
+        val (newer, older) = listOf("jdk-99", "jdk-21").map { name ->
+            Files.createDirectories(root.resolve(name).resolve("lib"))
+            root.resolve(name).also { it.resolve("lib/modules").writeText("marker") }
+        }
+        fun resolve(explicit: Path?, homes: List<Path>) = JdkModules.resolve(
+            explicit,
+            property = { null },
+            env = { key -> if (key == "JAVA_HOME") newer.toString() else null },
+            installed = { homes },
+            unreadable = { if (it.home == newer) "jdk-99 has version 9.0" else null },
+        )
+        assertEquals(older, (resolve(null, listOf(newer, older)) as JdkModules.Resolution.Found).home)
+
+        // With no other JDK the run goes on without one and says why.
+        val none = resolve(null, listOf(newer)) as JdkModules.Resolution.NotFound
+        assertEquals(1, Regex("jdk-99 has version 9.0").findAll(none.tried).count(), none.tried)
+
+        // A home the user named is never swapped for another.
+        val invalid = resolve(newer, listOf(older)) as JdkModules.Resolution.Invalid
+        assertTrue("jdk-99 has version 9.0" in invalid.message, invalid.message)
+    }
 }

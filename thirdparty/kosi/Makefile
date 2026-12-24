@@ -142,7 +142,6 @@ define build_native
 	  -H:+UnlockExperimentalVMOptions \
 	  -H:+AddAllCharsets \
 	  $(KOSI_AWT_FLAG) \
-	  --add-opens java.base/jdk.internal.jimage=ALL-UNNAMED \
 	  --enable-monitoring=jfr \
 	  -J-Xmx$(KOSI_NATIVE_HEAP) -J-Xms1g \
 	  -H:DeadlockWatchdogInterval=300 -H:-DeadlockWatchdogExitOnTimeout \
