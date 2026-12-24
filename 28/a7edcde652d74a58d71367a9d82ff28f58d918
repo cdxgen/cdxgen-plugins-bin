@@ -1,0 +1,143 @@
+thirdparty/kosi/JSON_ATTRIBUTE_REFERENCE.md
+  s_0006fa0aacffc5::t_fbc8d8336a858f 856-884
+thirdparty/kosi/docs/KOSI.md
+  s_0006fa0aacffc5::t_d2d666b9cd0f63 278-281
+thirdparty/kosi/goldens/async-flow-collect-deps.json
+  s_99149a04ea4a5d::t_acc7ec817849c0 1
+thirdparty/kosi/goldens/async-flow-collect-endpoint.json
+  s_99149a04ea4a5d::t_8dfd3ad2668e6e 1
+thirdparty/kosi/goldens/async-flow-collect-exported.json
+  s_99149a04ea4a5d::t_3740991375f448 1
+thirdparty/kosi/goldens/async-flow-collect-resolved.json
+  s_99149a04ea4a5d::t_5997ca399b6324 1
+thirdparty/kosi/goldens/catch-handler-flow-deps.json
+  s_99149a04ea4a5d::t_59d30af6d32c6f 1
+thirdparty/kosi/goldens/catch-handler-flow-endpoint.json
+  s_99149a04ea4a5d::t_acc0fa47df2c53 1
+thirdparty/kosi/goldens/catch-handler-flow-exported.json
+  s_99149a04ea4a5d::t_2a8860adec9821 1
+thirdparty/kosi/goldens/catch-handler-flow-resolved.json
+  s_99149a04ea4a5d::t_8b5c24272e0217 1
+thirdparty/kosi/goldens/crypto-algorithms-deps.json
+  s_9788a004718a02::t_74a82e8fcc9317 1
+thirdparty/kosi/goldens/crypto-algorithms-endpoint.json
+  s_9788a004718a02::t_b6ca8ecae4f4a5 1
+thirdparty/kosi/goldens/crypto-algorithms-exported.json
+  s_9788a004718a02::t_9da304e0d66d62 1
+thirdparty/kosi/goldens/crypto-algorithms-resolved.json
+  s_9788a004718a02::t_6e77c7cf06bad2 1
+thirdparty/kosi/goldens/crypto-key-generation-deps.json
+  s_99149a04ea4a5d::t_335d3f47eb5f58 1
+thirdparty/kosi/goldens/crypto-key-generation-endpoint.json
+  s_9788a004718a02::t_c36b22cf637575 1
+thirdparty/kosi/goldens/crypto-key-generation-exported.json
+  s_9788a004718a02::t_e9b538d40c2f1c 1
+thirdparty/kosi/goldens/crypto-key-generation-resolved.json
+  s_9788a004718a02::t_bd4ff9ef8d3b89 1
+thirdparty/kosi/goldens/crypto-material-flow-deps.json
+  s_99149a04ea4a5d::t_2e8c691ec97823 1
+thirdparty/kosi/goldens/crypto-material-flow-endpoint.json
+  s_99149a04ea4a5d::t_91131668575591 1
+thirdparty/kosi/goldens/crypto-material-flow-exported.json
+  s_99149a04ea4a5d::t_acb1e9f3b269aa 1
+thirdparty/kosi/goldens/crypto-material-flow-resolved.json
+  s_99149a04ea4a5d::t_0d697f2567939a 1
+thirdparty/kosi/goldens/crypto-tls-jwt-deps.json
+  s_99149a04ea4a5d::t_16fc7c339f4df6 1
+thirdparty/kosi/goldens/crypto-tls-jwt-endpoint.json
+  s_99149a04ea4a5d::t_df39b82eedc7c2 1
+thirdparty/kosi/goldens/crypto-tls-jwt-exported.json
+  s_99149a04ea4a5d::t_037669f0846038 1
+thirdparty/kosi/goldens/crypto-tls-jwt-resolved.json
+  s_99149a04ea4a5d::t_bc7706f33ecdd7 1
+thirdparty/kosi/goldens/crypto-transform-forms-deps.json
+  s_9788a004718a02::t_ef93e064d30e87 1
+thirdparty/kosi/goldens/crypto-transform-forms-endpoint.json
+  s_9788a004718a02::t_ec0e0f88bef013 1
+thirdparty/kosi/goldens/crypto-transform-forms-exported.json
+  s_9788a004718a02::t_2d7668ed19a256 1
+thirdparty/kosi/goldens/crypto-transform-forms-resolved.json
+  s_9788a004718a02::t_a47a73a1c783a9 1
+thirdparty/kosi/goldens/summary-sanitized-callee-deps.json
+  s_9788a004718a02::t_deba9ba3b20ffc 1
+thirdparty/kosi/goldens/summary-sanitized-callee-endpoint.json
+  s_9788a004718a02::t_02e68707fbbcd1 1
+thirdparty/kosi/goldens/summary-sanitized-callee-exported.json
+  s_9788a004718a02::t_9a8606f67a319e 1
+thirdparty/kosi/goldens/summary-sanitized-callee-resolved.json
+  s_9788a004718a02::t_aa44125dcd85db 1
+thirdparty/kosi/goldens/taint-sanitizer-deps.json
+  s_9788a004718a02::t_0cf6546f8e5750 1
+thirdparty/kosi/goldens/taint-sanitizer-endpoint.json
+  s_9788a004718a02::t_6934d5d184207b 1
+thirdparty/kosi/goldens/taint-sanitizer-exported.json
+  s_9788a004718a02::t_6c4eccf44a501c 1
+thirdparty/kosi/goldens/taint-sanitizer-resolved.json
+  s_9788a004718a02::t_c38ba3e1190fb6 1
+thirdparty/kosi/goldens/weak-crypto-deps.json
+  s_9788a004718a02::t_15200f8ef39457 1
+thirdparty/kosi/goldens/weak-crypto-endpoint.json
+  s_9788a004718a02::t_63cc029cd500d5 1
+thirdparty/kosi/goldens/weak-crypto-exported.json
+  s_9788a004718a02::t_6a0588542bde46 1
+thirdparty/kosi/goldens/weak-crypto-resolved.json
+  s_9788a004718a02::t_5fafb96fdc9982 1
+thirdparty/kosi/modules/kosi-crypto/src/main/kotlin/io/cdxgen/kosi/crypto/AlgorithmArgument.kt
+  s_0006fa0aacffc5::t_3cd3393d9cf8ba 1-14
+thirdparty/kosi/modules/kosi-crypto/src/main/kotlin/io/cdxgen/kosi/crypto/CryptoCollector.kt
+  s_3e1709ebd3e8c3::t_b3bf2e73707494 42-43,169-171,176-177,184-186,191,194-196,205-206,223,249-254,273-274,282-286,297-298,313-314,329,334-346,386,412,419-421
+thirdparty/kosi/modules/kosi-crypto/src/main/kotlin/io/cdxgen/kosi/crypto/GeneratorTracking.kt
+  s_0006fa0aacffc5::t_8947b2d5b15ad3 58,64-69,97-98,101,115,322-329
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/AlgorithmArguments.kt
+  s_0006fa0aacffc5::t_2d5b36ae0b7679 1-582
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_0006fa0aacffc5::t_6c18f0e52aa851 616,869
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaKirLowering.kt
+  s_0006fa0aacffc5::t_3ffd16e6154bb7 228-229,232,258
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirLowering.kt
+  s_0006fa0aacffc5::t_eceb6b614d524e 147-148,330,782-817,840,870,872
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/AlgorithmArgumentTest.kt
+  s_0006fa0aacffc5::t_a61c17f9466b5e 1-408
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Crypto.kt
+  s_0006fa0aacffc5::t_c103f0388268b9 31-38,43,69-71,75,111-113,117,128-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "28a7edcde652d74a58d71367a9d82ff28f58d918",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_3e1709ebd3e8c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cadd2321-f22e-4a81-9937-549bc027ffca",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_9788a004718a02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a783e512-a94e-4f41-96ab-da973cd5eb79",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_99149a04ea4a5d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bfd92bf7-6870-4f5d-9af3-4a95fa8b58c7",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
