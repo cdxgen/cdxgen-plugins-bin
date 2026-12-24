@@ -1,0 +1,45 @@
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_5fa97db11e8ab0::t_21ac887de768c3 288-289
+thirdparty/rusi/crates/rusi-core/src/passthrough_catalog_tests.rs
+  s_5fa97db11e8ab0::t_d599872853741d 176-199
+thirdparty/rusi/crates/rusi-core/src/patterns.rs
+  s_5fa97db11e8ab0::t_bb69c759a139b3 2365-2420
+thirdparty/rusi/crates/rusi-core/src/rust_1_101_tests.rs
+  s_5fa97db11e8ab0::t_cb720d83030751 1-284
+thirdparty/rusi/fixtures/rust-1-101-app/Cargo.lock
+  s_5fa97db11e8ab0::t_b9528bd53d78bb 1-7
+thirdparty/rusi/fixtures/rust-1-101-app/Cargo.toml
+  s_5fa97db11e8ab0::t_b490238ade11d6 1-6
+thirdparty/rusi/fixtures/rust-1-101-app/src/abi.rs
+  s_5fa97db11e8ab0::t_b0a3b543fedd33 1-209
+thirdparty/rusi/fixtures/rust-1-101-app/src/attributes.rs
+  s_5fa97db11e8ab0::t_75880c4fecc5cc 1-94
+thirdparty/rusi/fixtures/rust-1-101-app/src/collections.rs
+  s_5fa97db11e8ab0::t_8a5e0cb352ca01 1-119
+thirdparty/rusi/fixtures/rust-1-101-app/src/const_ctx.rs
+  s_5fa97db11e8ab0::t_a64a823f2f358a 1-34
+thirdparty/rusi/fixtures/rust-1-101-app/src/debug.rs
+  s_5fa97db11e8ab0::t_51c019ff91f69c 1-63
+thirdparty/rusi/fixtures/rust-1-101-app/src/guard.rs
+  s_5fa97db11e8ab0::t_eac51d51237cd7 1-23
+thirdparty/rusi/fixtures/rust-1-101-app/src/main.rs
+  s_5fa97db11e8ab0::t_cb5022371131c6 1-37
+thirdparty/rusi/fixtures/rust-1-101-app/src/sync_view.rs
+  s_5fa97db11e8ab0::t_ae9aeea6df116a 1-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1f011ab3fee6f04e599e648c669c989759b7ba42",
+  "prompts": {},
+  "sessions": {
+    "s_5fa97db11e8ab0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "862c30a8-6628-400b-8c09-ebcb9fa6d5fb",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
