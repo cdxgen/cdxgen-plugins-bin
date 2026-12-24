@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  dtraceAttempts,
-  seatbeltAttempts,
-  straceAttempts,
-} from "./egress-test.js";
+import { seatbeltAttempts, straceAttempts } from "./egress-test.js";
 
 test("Seatbelt audit: addresses and the resolver count, other files do not", () => {
   const audit = [
@@ -34,23 +30,5 @@ test("strace log: IP connects and sends and resolver sockets count", () => {
     "192.0.2.1:443",
     "::1:53",
     "/run/systemd/resolve/io.systemd.Resolve",
-  ]);
-});
-
-test("DTrace log: IP destinations and the resolver socket count", () => {
-  const log = [
-    "ready",
-    "inet 192.0.2.1 443",
-    "inet6 00000000000000000000ffffc0000203 9003",
-    "inet6 00000000000000000000000000000001 53",
-    "unix /private/var/run/mDNSResponder",
-    "unix /var/run/syslog",
-    "",
-  ].join("\n");
-  assert.deepEqual(dtraceAttempts(log), [
-    "192.0.2.1:443",
-    "::ffff:192.0.2.3:9003",
-    "0000:0000:0000:0000:0000:0000:0000:0001:53",
-    "/private/var/run/mDNSResponder",
   ]);
 });

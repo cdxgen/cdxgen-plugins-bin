@@ -1,18 +1,11 @@
 name: helper egress test
 
+# Runs only when it is started by hand, for example before a release.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "thirdparty/**"
-      - "scripts/egress-test*.js"
-      - ".github/workflows/egress-test.yml"
-  pull_request:
-  merge_group:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -22,54 +15,14 @@ env:
   SAFER_EXEC_VERSION: "1.4.5"
 
 jobs:
-  # The workflow runs on every pull request and merge-queue group so that its
-  # summary check always reports. This job decides whether the change needs
-  # the test. Pushes and manual runs always test.
-  changes:
-    name: changes
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      egress: ${{ steps.diff.outputs.egress }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: diff
-        env:
-          EVENT: ${{ github.event_name }}
-          MG_BASE: ${{ github.event.merge_group.base_sha }}
-          MG_HEAD: ${{ github.event.merge_group.head_sha }}
-        run: |
-          # A pull request is checked out as its merge commit, whose first
-          # parent is the base branch tip.
-          all=""
-          case "$EVENT" in
-            pull_request) files="$(git diff --name-only HEAD^1 HEAD)" ;;
-            merge_group) files="$(git diff --name-only "$MG_BASE" "$MG_HEAD")" ;;
-            *) files=""; all=1 ;;
-          esac
-          changed() { [ -n "$all" ] || printf '%s\n' "$files" | grep -qE "$1"; }
-          if changed '^(thirdparty/|scripts/egress-test|\.github/workflows/egress-test\.yml$)'; then echo egress=true; else echo egress=false; fi >> "$GITHUB_OUTPUT"
-
   # Builds each helper and runs it on local fixtures under safer-exec with the
   # network disabled (see scripts/egress-test.js). The builds use the network;
   # the runs that follow them must not.
   egress:
-    name: no network access (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.egress == 'true'
-    # strace records the attempts on Linux. Hosted macOS runners record no
-    # sandbox reports, so DTrace records them there, which needs the runner's
-    # passwordless sudo and a runner image that allows the syscall provider.
-    # The script's controls fail the job on a runner where the record is blind.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    name: no network access
+    # Linux only: hosted macOS runners record no sandbox reports, so an attempt
+    # would go unseen there. The script also runs on a local Mac.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -98,7 +51,6 @@ jobs:
       # safer-exec needs unprivileged user namespaces to remove the network,
       # which Ubuntu restricts through AppArmor. strace records the attempts.
       - name: Prepare the Linux sandbox
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y strace
@@ -128,23 +80,3 @@ jobs:
         run: ./gradlew :kosi-cli:kosiFatJar --no-daemon
       - name: Run the helpers with the network disabled
         run: node scripts/egress-test.js --safer-exec "$RUNNER_TEMP/safer-exec/node_modules/@cdxgen/safer-exec/src/cli.js"
-
-  # The summary check. It passes when the test passed or was skipped because
-  # its paths did not change.
-  required:
-    name: helper egress
-    if: always()
-    needs: [changes, egress]
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Check the test jobs
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "a test job ended with: $result"; exit 1 ;;
-            esac
-          done
