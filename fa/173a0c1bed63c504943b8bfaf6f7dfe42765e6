@@ -1,0 +1,23 @@
+.github/workflows/egress-test.yml
+  s_0006fa0aacffc5::t_97b4bee4e571a6 22,61,64-72,101
+scripts/egress-test.js
+  s_0006fa0aacffc5::t_4af7df6f4dc0fd 6-8,10-33,36,39-41,115-203,217-218,240-297,299,321,327-355,358-360,409-497,499,503,505-573,575-576,578-580,582-599,601-602,948,956-961
+scripts/egress-test.test.js
+  s_0006fa0aacffc5::t_9fec335616a5c9 4-8,39-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fa173a0c1bed63c504943b8bfaf6f7dfe42765e6",
+  "prompts": {},
+  "sessions": {
+    "s_0006fa0aacffc5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d3c4075b-78ba-4fe0-9c8d-5a3ae8ca2085",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
