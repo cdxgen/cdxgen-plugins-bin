@@ -97,6 +97,10 @@ impl Parser for Cbfs {
                 at += ALIGNMENT;
                 continue;
             };
+            // More than the padding up to the next file belongs to no file.
+            if at - end >= ALIGNMENT {
+                cx.gap(end..at)?;
+            }
             let start = at + file.data_offset as usize;
             let next_end = start + file.length as usize;
             count += 1;

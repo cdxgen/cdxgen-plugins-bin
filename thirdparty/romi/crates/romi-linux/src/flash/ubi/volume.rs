@@ -159,7 +159,8 @@ impl Volume<'_> {
         } else {
             count.saturating_mul(block_size as u64)
         };
-        let mut out = cx.assemble(size)?;
+        let stored = (self.mapped.len() as u64).saturating_mul(self.usable as u64);
+        let mut out = cx.assemble(size, stored)?;
         if !is_static {
             out.fill(0xff);
         }

@@ -3,26 +3,43 @@
 use crate::{Reader, Result};
 use std::fmt;
 
-/// Text up to the first NUL. Bytes that are not UTF-8 become U+FFFD.
+/// Longest text in a report.
+pub(crate) const MAX_TEXT: usize = 4096;
+
+/// Shortens text that is longer than a report should repeat.
+pub(crate) fn clip(mut text: String) -> String {
+    if text.len() > MAX_TEXT {
+        text.truncate(text.floor_char_boundary(MAX_TEXT));
+        text.push('…');
+        text.shrink_to_fit();
+    }
+    text
+}
+
+/// Text up to the first NUL. Bytes that are not UTF-8 become U+FFFD. Very long
+/// text is cut.
 pub fn lossy(bytes: &[u8]) -> String {
     let end = bytes
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    let end = end.min(MAX_TEXT + 1);
+    clip(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
 
-/// UTF-16LE text up to the first NUL.
+/// UTF-16LE text up to the first NUL. Very long text is cut.
 pub fn utf16le(bytes: &[u8]) -> String {
     let units = bytes
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
-        .take_while(|unit| *unit != 0);
-    char::decode_utf16(units)
+        .take_while(|unit| *unit != 0)
+        .take(MAX_TEXT + 1);
+    let text = char::decode_utf16(units)
         .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
+        .collect();
+    clip(text)
 }
 
 /// Lower case hexadecimal digits.

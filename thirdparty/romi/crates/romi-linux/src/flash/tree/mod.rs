@@ -99,7 +99,7 @@ fn xattr_attributes(cx: &mut Cx<'_>, inode: &Inode, attributes: &mut Vec<(&'stat
     for (name, value) in &inode.xattrs {
         if sorted.len() == MAX_XATTRS {
             cx.diag(Error::new(
-                Code::NodeLimit,
+                Code::ItemLimit,
                 "a path has more extended attributes than are reported",
             ));
             break;

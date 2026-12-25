@@ -182,7 +182,7 @@ fn a_huge_sparse_image_is_refused() {
         ..Limits::default()
     };
     let report = scan_with(crate::boot::register, image, &limits);
-    assert_eq!(report.codes(), ["section-budget"]);
+    assert_eq!(report.codes(), ["ratio-limit"]);
 }
 
 #[test]

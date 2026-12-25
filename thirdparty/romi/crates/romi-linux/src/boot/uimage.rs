@@ -243,7 +243,7 @@ fn sizes(data: &[u8]) -> Result<(Vec<usize>, usize)> {
             return Ok((sizes, reader.pos()));
         }
         if sizes.len() == MAX_PARTS {
-            return Err(Error::new(Code::NodeLimit, "too many images in the list"));
+            return Err(Error::new(Code::ItemLimit, "too many images in the list"));
         }
         sizes.push(usize::try_from(size).map_err(|_| Error::truncated("an image is too long"))?);
     }

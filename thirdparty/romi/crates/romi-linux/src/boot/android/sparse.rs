@@ -173,7 +173,7 @@ impl Parser for Sparse {
         cx.attr("totalBlocks", header.blocks);
         cx.attr("totalChunks", header.chunks);
         cx.attr("rawSize", size);
-        let mut out = cx.assemble(size)?;
+        let mut out = cx.assemble(size, data.len() as u64)?;
         let result = expand(cx, &data, header, &mut out);
         cx.keep(result)?;
         let child = Child::new(Kind::Blob, "unknown").name("raw image");

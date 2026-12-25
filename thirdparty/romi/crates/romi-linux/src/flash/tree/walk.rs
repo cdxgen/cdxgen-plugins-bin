@@ -110,7 +110,7 @@ impl Walk<'_> {
                 }
                 self.bytes += path.len();
                 if self.bytes > MAX_PATH_BYTES {
-                    return Err(Error::new(Code::NodeLimit, "the paths take too much space"));
+                    return Err(Error::new(Code::ItemLimit, "the paths take too much space"));
                 }
                 if *kind == EntryKind::Directory {
                     if self.visited.insert(*ino) {

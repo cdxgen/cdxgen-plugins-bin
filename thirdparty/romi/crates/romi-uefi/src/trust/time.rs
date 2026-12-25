@@ -50,7 +50,8 @@ pub(crate) fn efi(data: &[u8; 16]) -> Result<Option<String>> {
         0x07ff => Some(time),
         0 => Some(format!("{time}Z")),
         -1440..=1440 => {
-            let sign = if zone < 0 { '-' } else { '+' };
+            // The specification defines local time as UTC minus the zone.
+            let sign = if zone > 0 { '-' } else { '+' };
             let minutes = zone.unsigned_abs();
             Some(format!(
                 "{time}{sign}{:02}:{:02}",

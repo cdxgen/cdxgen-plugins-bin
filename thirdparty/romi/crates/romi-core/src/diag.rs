@@ -37,6 +37,9 @@ codes! {
     RatioLimit = "ratio-limit", "limit-reached";
     /// The report holds as many nodes as allowed. Ends the walk.
     NodeLimit = "node-limit", "limit-reached";
+    /// A structure lists more items than romi reads. Only the rest of that
+    /// structure is left out.
+    ItemLimit = "item-limit", "limit-reached";
     /// The walk took as long as allowed. Ends the walk.
     TimeLimit = "time-limit", "limit-reached";
     /// Extraction wrote as many bytes as allowed.

@@ -101,9 +101,15 @@ fn evidence(
 fn from_debug_path(identity: &mut Identity, path: &str, module: &Module) {
     identity.version.clone_from(&module.release);
     identity.group.clone_from(&module.package);
+    // A path without the layout of an EDK II build is only a file name.
+    let confidence = if module.directory.is_some() {
+        0.9
+    } else {
+        0.55
+    };
     identity
         .evidence
-        .push(evidence("debug-path", "binary-analysis", 0.9, path));
+        .push(evidence("debug-path", "binary-analysis", confidence, path));
 }
 
 /// Records the identity of the file that `cx` describes, and names its node.
@@ -119,10 +125,11 @@ pub fn record(cx: &mut Cx<'_>, facts: &Facts) {
         return;
     }
     let module = facts.debug_path.as_deref().and_then(debug_path::parse);
-    let name = module
-        .as_ref()
+    let built = module.as_ref().filter(|m| m.directory.is_some());
+    let name = built
         .map(|m| m.name.as_str())
         .or(facts.ui_name.as_deref())
+        .or(module.as_ref().map(|m| m.name.as_str()))
         .or(guid_name);
     let Some(name) = name.filter(|name| !name.is_empty()) else {
         return;

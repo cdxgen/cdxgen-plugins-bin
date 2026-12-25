@@ -60,9 +60,13 @@ pub fn authenticode_signatures(pe: &[u8], offset: u32, size: u32) -> Result<Auth
         let revision = table.u16_le()?;
         let kind = table.u16_le()?;
         let Some(body) = length.checked_sub(8) else {
-            return Err(malformed("a certificate entry is shorter than its header"));
+            let message = "a certificate entry is shorter than its header";
+            walk.out.problems.push(malformed(message));
+            return Ok(walk.out);
         };
-        let body = table.take(body)?;
+        let Some(body) = walk.keep(table.take(body)) else {
+            return Ok(walk.out);
+        };
         walk.entry(revision, kind, body);
         // Entries start at multiples of eight bytes.
         let next = start.saturating_add(usize::try_from(length).unwrap_or(usize::MAX));
@@ -73,7 +77,7 @@ pub fn authenticode_signatures(pe: &[u8], offset: u32, size: u32) -> Result<Auth
     }
     if table.remaining() >= 8 {
         let message = "the certificate table has more entries than are read";
-        walk.out.problems.push(Error::new(Code::NodeLimit, message));
+        walk.out.problems.push(Error::new(Code::ItemLimit, message));
     }
     Ok(walk.out)
 }
@@ -105,7 +109,7 @@ impl Walk<'_> {
     fn signature(&mut self, mut json: Map<String, Value>, der: &[u8], nested: bool) {
         if self.out.signatures.len() >= MAX_SIGNATURES {
             let message = "there are more signatures than are described";
-            self.out.problems.push(Error::new(Code::NodeLimit, message));
+            self.out.problems.push(Error::new(Code::ItemLimit, message));
             return;
         }
         if nested {
@@ -121,8 +125,11 @@ impl Walk<'_> {
             }
         };
         json.extend(signed.json());
-        let valid = self.compare(&signed, &mut json);
-        let valid = self.keep(valid).is_some();
+        let compared = self.compare(&signed, &mut json);
+        // A digest algorithm that is not supported says nothing about the
+        // structure.
+        let valid = !matches!(&compared, Err(error) if error.code.category() == "parse-failed");
+        self.keep(compared);
         json.insert("structureValid".into(), valid.into());
         self.out.signatures.push(json.into());
         if !nested {

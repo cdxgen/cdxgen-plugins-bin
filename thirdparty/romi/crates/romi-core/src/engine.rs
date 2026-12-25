@@ -7,7 +7,7 @@ use crate::limits::Limits;
 use crate::parser::{Confidence, Match, Origin, Registry};
 use crate::reader::slice;
 use crate::report::{Diagnostic, Identity, Input, Kind, Node, Report, SCHEMA, Sbom, Stats, Tool};
-use crate::text::{hex, lossy};
+use crate::text::{clip, hex, lossy};
 use aho_corasick::AhoCorasick;
 use bytes::Bytes;
 use serde_json::Value;
@@ -16,8 +16,6 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Longest string kept in an attribute.
-const MAX_TEXT: usize = 4096;
 /// Most places in one payload that are tried when searching for formats.
 const MAX_HITS: usize = 1 << 20;
 /// Stack for the walk. Nesting is bounded by `Limits::max_depth`.
@@ -106,6 +104,19 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// About how much memory the text of a value takes.
+fn text_size(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(|item| 32 + text_size(item)).sum(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| 32 + key.len() + text_size(item))
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// A range found by searching, with the parser that recognized it.
 type Part = (Range<usize>, Option<(usize, Confidence)>);
 
@@ -140,18 +151,6 @@ impl State {
             message: clip(error.message.to_string()),
         });
     }
-}
-
-fn clip(mut text: String) -> String {
-    if text.len() > MAX_TEXT {
-        let end = (0..=MAX_TEXT)
-            .rev()
-            .find(|end| text.is_char_boundary(*end))
-            .unwrap_or(0);
-        text.truncate(end);
-        text.push('…');
-    }
-    text
 }
 
 pub(crate) fn sha256(data: &[u8]) -> String {
@@ -358,6 +357,7 @@ impl Cx<'_> {
 
     pub fn set_name(&mut self, name: impl Into<String>) {
         let name = clip(name.into());
+        self.state.budget.text(name.len());
         self.state.nodes[self.node].name = Some(name).filter(|name| !name.is_empty());
     }
 
@@ -371,6 +371,7 @@ impl Cx<'_> {
             Value::String(text) => Value::String(clip(text)),
             value => value,
         };
+        self.state.budget.text(text_size(&value));
         self.state.nodes[self.node].attributes.insert(name, value);
     }
 
@@ -402,6 +403,14 @@ impl Cx<'_> {
     /// Records what this node is or contains.
     pub fn identity(&mut self, mut identity: Identity) {
         identity.node = self.id().to_owned();
+        identity.name = clip(identity.name);
+        identity.version = identity.version.map(clip);
+        let mut size = identity.name.len();
+        for evidence in &mut identity.evidence {
+            evidence.value = clip(std::mem::take(&mut evidence.value));
+            size += evidence.value.len();
+        }
+        self.state.budget.text(size);
         self.state.identities.push(identity);
     }
 
@@ -413,6 +422,9 @@ impl Cx<'_> {
         raw: &[u8],
         document: Option<Value>,
     ) {
+        self.state
+            .budget
+            .text(document.as_ref().map_or(0, text_size));
         self.state.sboms.push(Sbom {
             node: self.id().to_owned(),
             format,
@@ -440,9 +452,10 @@ impl Cx<'_> {
     }
 
     /// Allocates `size` zero bytes for data that is put together from parts,
-    /// and charges them like a decompression.
-    pub fn assemble(&mut self, size: u64) -> Result<Vec<u8>> {
-        self.state.budget.assemble(size)
+    /// and charges them like a decompression. `stored` is the number of bytes
+    /// that the parts have in the image.
+    pub fn assemble(&mut self, size: u64, stored: u64) -> Result<Vec<u8>> {
+        self.state.budget.assemble(size, stored)
     }
 
     /// Replaces the data of this node with its decompressed form. Children
@@ -523,6 +536,7 @@ impl Cx<'_> {
     }
 
     fn push(&mut self, mut node: Node) -> Result<usize> {
+        self.state.budget.check_text()?;
         self.state.budget.tick()?;
         if self.depth >= self.state.budget.limits.max_depth {
             return Err(Error::new(
@@ -536,6 +550,9 @@ impl Cx<'_> {
                 "the report holds too many nodes",
             ));
         }
+        let name = node.name.as_ref().map_or(0, String::len);
+        let attributes = node.attributes.values().map(text_size).sum::<usize>();
+        self.state.budget.text(name + attributes);
         let ordinal = self.state.children[self.node];
         self.state.children[self.node] += 1;
         let parent = self.id().to_owned();
@@ -628,7 +645,7 @@ impl Cx<'_> {
                 && start.is_multiple_of(align)
             {
                 if starts.len() == MAX_HITS {
-                    self.diag(Error::new(Code::NodeLimit, "too many possible parts"));
+                    self.diag(Error::new(Code::ItemLimit, "too many possible parts"));
                     break;
                 }
                 starts.push(start);

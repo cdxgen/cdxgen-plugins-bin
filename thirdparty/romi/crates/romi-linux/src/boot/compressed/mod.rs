@@ -97,7 +97,7 @@ fn decompress(cx: &mut Cx<'_>, codec: &Codec, input: &[u8]) -> Result<Stream> {
             break;
         }
         if members == MAX_MEMBERS {
-            cx.diag(Error::new(Code::NodeLimit, "too many compressed members"));
+            cx.diag(Error::new(Code::ItemLimit, "too many compressed members"));
             break;
         }
     }

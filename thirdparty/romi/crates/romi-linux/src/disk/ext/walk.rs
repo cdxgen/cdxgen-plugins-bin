@@ -106,7 +106,7 @@ fn directory(
         tree.path_bytes += full.len();
         if tree.found.len() >= MAX_ENTRIES || tree.path_bytes > MAX_PATHS {
             cx.diag(Error::new(
-                Code::NodeLimit,
+                Code::ItemLimit,
                 "the filesystem has too many paths",
             ));
             pending.clear();

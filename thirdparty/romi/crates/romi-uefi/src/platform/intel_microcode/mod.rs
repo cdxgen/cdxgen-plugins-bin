@@ -135,7 +135,9 @@ impl Parser for IntelMicrocode {
         if u64::from(first.total_size) > data.len() as u64 {
             return None;
         }
+        // An update that is cut short does not hide the ones before it.
         let (_, end) = chain(data);
+        let end = end.min(data.len() as u64);
         Some(Match::new(Confidence::Medium, Some(end)))
     }
 

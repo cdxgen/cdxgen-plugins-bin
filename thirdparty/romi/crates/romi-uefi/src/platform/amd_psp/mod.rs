@@ -234,7 +234,7 @@ impl Walk {
                 continue;
             }
             if self.visited.len() > MAX_TABLES {
-                cx.diag(Error::new(Code::NodeLimit, "too many directories"));
+                cx.diag(Error::new(Code::ItemLimit, "too many directories"));
                 break;
             }
             let Some(table) = data.get(at..) else {
@@ -296,7 +296,7 @@ impl Walk {
                 continue;
             };
             if self.parts.len() >= MAX_PARTS {
-                cx.diag(Error::new(Code::NodeLimit, "too many directory entries"));
+                cx.diag(Error::new(Code::ItemLimit, "too many directory entries"));
                 break;
             }
             let listed = entry::Listed::new(table, *listed, data, start, at);

@@ -13,6 +13,8 @@ const SEGMENT_SIZE: usize = 28;
 const MAX_SEGMENTS: usize = 64;
 const SEGMENT_CODE: u32 = 0x434f_4445;
 const SEGMENT_DATA: u32 = 0x4441_5441;
+/// Notes that older versions of cbfstool added.
+const SEGMENT_PARAMS: u32 = 0x5041_5241;
 const SEGMENT_BSS: u32 = 0x4253_5320;
 const SEGMENT_ENTRY: u32 = 0x454e_5452;
 /// The hash algorithms of vboot's `vb2_hash_algorithm`.
@@ -232,6 +234,7 @@ fn payload(cx: &mut Cx<'_>, data: &Bytes) -> Result<()> {
             SEGMENT_CODE => "code",
             SEGMENT_DATA => "data",
             SEGMENT_BSS => "bss",
+            SEGMENT_PARAMS => "parameters",
             SEGMENT_ENTRY => {
                 cx.attr("entryAddress", format!("0x{load:x}"));
                 ended = true;

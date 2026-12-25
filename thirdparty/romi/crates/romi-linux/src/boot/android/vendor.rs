@@ -124,7 +124,7 @@ struct Ramdisk {
 fn ramdisks(data: &[u8], header: &Header, table: usize) -> Result<Vec<Ramdisk>> {
     let (_, count, entry_size) = header.table;
     if count > MAX_RAMDISKS {
-        return Err(Error::new(Code::NodeLimit, "too many vendor ramdisks"));
+        return Err(Error::new(Code::ItemLimit, "too many vendor ramdisks"));
     }
     if usize::try_from(entry_size) != Ok(TABLE_ENTRY) {
         return Err(Error::new(

@@ -225,7 +225,7 @@ fn describe_root(cx: &mut Cx<'_>, tree: &Tree<'_>, root: &Node<'_>) {
         .collect();
     if list.len() > MAX_CONFIGURATIONS {
         list.truncate(MAX_CONFIGURATIONS);
-        cx.diag(Error::new(Code::NodeLimit, "too many FIT configurations"));
+        cx.diag(Error::new(Code::ItemLimit, "too many FIT configurations"));
     }
     cx.attr("configurations", list);
 }
@@ -267,7 +267,7 @@ impl Parser for Fit {
         for image in tree.children(images) {
             cx.tick()?;
             if parts.len() == MAX_IMAGES {
-                cx.diag(Error::new(Code::NodeLimit, "too many FIT images"));
+                cx.diag(Error::new(Code::ItemLimit, "too many FIT images"));
                 break;
             }
             match location(image, total) {

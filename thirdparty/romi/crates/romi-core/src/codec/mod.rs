@@ -92,12 +92,17 @@ pub struct Decoded {
     pub consumed: usize,
 }
 
+/// Most bytes of names, attributes and evidence in a report.
+const MAX_REPORT_TEXT: usize = 256 << 20;
+
 /// What a walk has used so far.
 #[derive(Debug)]
 pub struct Budget {
     pub(crate) limits: Limits,
     pub(crate) decoded: u64,
     pub(crate) entries: u64,
+    /// Bytes of names, attributes and evidence in the report.
+    text: usize,
     started: Instant,
     ticks: u32,
 }
@@ -108,6 +113,7 @@ impl Budget {
             limits,
             decoded: 0,
             entries: 0,
+            text: 0,
             started: Instant::now(),
             ticks: 0,
         }
@@ -121,6 +127,22 @@ impl Budget {
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn text(&mut self, size: usize) {
+        self.text = self.text.saturating_add(size);
+    }
+
+    /// Fails when the report holds as much text as allowed. A small image can
+    /// repeat a long name for every node.
+    pub(crate) fn check_text(&self) -> Result<()> {
+        if self.text > MAX_REPORT_TEXT {
+            return Err(Error::new(
+                Code::NodeLimit,
+                "the report holds too much text",
+            ));
+        }
+        Ok(())
     }
 
     pub fn check_time(&self) -> Result<()> {
@@ -212,8 +234,17 @@ impl Budget {
         })
     }
 
-    /// Allocates zeroed space for data that is put together from parts.
-    pub(crate) fn assemble(&mut self, size: u64) -> Result<Vec<u8>> {
+    /// Allocates zeroed space for data that is put together from `stored`
+    /// bytes of the image.
+    pub(crate) fn assemble(&mut self, size: u64, stored: u64) -> Result<Vec<u8>> {
+        // No decompressor limits this ratio, so little is allowed on top.
+        let allowed = stored.saturating_mul(self.limits.max_ratio);
+        if size > allowed.max(1 << 20) {
+            return Err(Error::new(
+                Code::RatioLimit,
+                "the assembled data is far larger than its parts",
+            ));
+        }
         if size > self.limits.max_section {
             return Err(Error::new(
                 Code::SectionBudget,

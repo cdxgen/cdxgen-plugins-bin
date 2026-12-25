@@ -179,7 +179,7 @@ fn read<'a>(data: &'a [u8], mut tick: impl FnMut() -> Result<()>) -> Result<Tree
                 reader.align(4)?;
                 if nodes.is_empty() == open.is_empty() {
                     if open.len() >= MAX_DEPTH || nodes.len() >= MAX_NODES {
-                        return Err(Error::new(Code::NodeLimit, "the device tree is too large"));
+                        return Err(Error::new(Code::ItemLimit, "the device tree is too large"));
                     }
                     let index = nodes.len();
                     if let Some(parent) = open.last().and_then(|i| nodes.get_mut(*i)) {
@@ -212,7 +212,7 @@ fn read<'a>(data: &'a [u8], mut tick: impl FnMut() -> Result<()>) -> Result<Tree
                 properties += 1;
                 if properties > MAX_PROPERTIES {
                     return Err(Error::new(
-                        Code::NodeLimit,
+                        Code::ItemLimit,
                         "too many device tree properties",
                     ));
                 }

@@ -71,6 +71,9 @@ pub(super) fn parse(cx: &mut Cx<'_>) -> Result<()> {
 
     let vendor_start = start + size;
     let vendor = usize::try_from(vendor_size).unwrap_or(usize::MAX);
+    if vendor > data.len() - vendor_start {
+        cx.diag(Error::truncated("the vendor code extends past the capsule"));
+    }
     let vendor = vendor.min(data.len() - vendor_start);
     if vendor > 0 {
         let child = Child::new(Kind::Blob, "unknown").name("vendorCode");

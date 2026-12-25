@@ -66,7 +66,7 @@ fn toc(data: &[u8]) -> Result<Toc> {
             });
         }
         if entries.len() == MAX_ENTRIES {
-            return Err(Error::new(Code::NodeLimit, "too many package entries"));
+            return Err(Error::new(Code::ItemLimit, "too many package entries"));
         }
         entries.push(Entry {
             uuid,

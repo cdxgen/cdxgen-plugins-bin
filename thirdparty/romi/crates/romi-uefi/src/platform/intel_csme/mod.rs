@@ -103,7 +103,12 @@ impl Parser for Csme {
                 directory.describe(cx);
                 if let Some(manifest) = &directory.manifest {
                     describe_manifest(cx, manifest);
-                    identify(cx, manifest);
+                    // The manifests of other partitions have the versions of
+                    // their own firmware.
+                    let name = directory.short_name.as_deref();
+                    if name.is_some_and(|name| VERSION_PARTITIONS.contains(&name)) {
+                        identify(cx, manifest);
+                    }
                 }
                 Ok(())
             }

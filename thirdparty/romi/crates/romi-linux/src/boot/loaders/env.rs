@@ -122,7 +122,7 @@ impl Parser for Environment {
             };
             if names.len() == MAX_VARIABLES {
                 cx.diag(Error::new(
-                    romi_core::Code::NodeLimit,
+                    romi_core::Code::ItemLimit,
                     "too many environment variables",
                 ));
                 break;

@@ -62,8 +62,10 @@ fn volume() -> Vec<u8> {
     out.extend((SIZE as u32).to_le_bytes());
     out.extend([0; 8]);
     let words = out
-        .chunks_exact(2)
-        .map(|word| u16::from_le_bytes([word[0], word[1]]));
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|word| u16::from_le_bytes(*word));
     let sum = words.fold(0, u16::wrapping_add).wrapping_neg();
     out[0x32..0x34].copy_from_slice(&sum.to_le_bytes());
     out.extend(file());
