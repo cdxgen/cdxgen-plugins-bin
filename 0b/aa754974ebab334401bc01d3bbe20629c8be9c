@@ -1,0 +1,46 @@
+docs/LESSON12.md
+  s_292d24df4505a8::t_76b92e4ddfa9d8 1-88,90-117
+  s_292d24df4505a8::t_b034b1c80e0274 89
+docs/ROMI.md
+  s_292d24df4505a8::t_76b92e4ddfa9d8 1-16,18-104
+  s_292d24df4505a8::t_c5a4b41e131f6d 17
+thirdparty/romi/README.md
+  s_292d24df4505a8::t_41b4bcc6a1dc06 1-43,45-57
+  s_292d24df4505a8::t_76b92e4ddfa9d8 44,58
+thirdparty/romi/NOTICE
+  s_292d24df4505a8::t_76b92e4ddfa9d8 1-55
+docs/README.md
+  s_292d24df4505a8::t_cfe42c445c4b22 3,16,21,45,61,73
+thirdparty/romi/src/main.rs
+  s_292d24df4505a8::t_76b92e4ddfa9d8 46-47,129
+docs/_sidebar.md
+  s_292d24df4505a8::t_cfe42c445c4b22 13,31
+.github/workflows/romi-test.yml
+  s_292d24df4505a8::t_d8c31fad61a676 63-65
+README.md
+  s_292d24df4505a8::t_54da9b430d648a 5,244-259,348
+docs/ARCHITECTURE.md
+  s_292d24df4505a8::t_7c407f20ae7a21 3,20,55,76,91
+docs/BUILD.md
+  s_292d24df4505a8::t_d13daf8bcca86c 10,44,110
+docs/HELPERS.md
+  s_292d24df4505a8::t_110213cdd3bd63 3
+thirdparty/README.md
+  s_292d24df4505a8::t_6debd94c6f6640 16,52-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0baa754974ebab334401bc01d3bbe20629c8be9c",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
