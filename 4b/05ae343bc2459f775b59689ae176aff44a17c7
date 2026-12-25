@@ -1,0 +1,39 @@
+thirdparty/romi/crates/romi-sbom/src/cbor.rs
+  s_292d24df4505a8::t_ff0de032be5420 1-199
+thirdparty/romi/crates/romi-sbom/src/coswid/mod.rs
+  s_292d24df4505a8::t_75db07a3a49772 1-204
+thirdparty/romi/crates/romi-sbom/src/coswid/model.rs
+  s_292d24df4505a8::t_74db65add26b46 1-317
+thirdparty/romi/crates/romi-sbom/src/json_documents.rs
+  s_292d24df4505a8::t_103425f376fb5d 1-194
+thirdparty/romi/crates/romi-sbom/src/lib.rs
+  s_292d24df4505a8::t_8e12de2d355996 3-8,13-16,18-20
+thirdparty/romi/crates/romi-sbom/src/tests/coswid.rs
+  s_292d24df4505a8::t_5bf54403c1713a 1-195
+thirdparty/romi/crates/romi-sbom/src/tests/documents.rs
+  s_292d24df4505a8::t_800aadd6dcb39a 1-77
+thirdparty/romi/crates/romi-sbom/src/tests/mod.rs
+  s_292d24df4505a8::t_f64b55231956ba 1-55
+thirdparty/romi/crates/romi-sbom/src/tests/uswid.rs
+  s_292d24df4505a8::t_2727030a57944d 1-127
+thirdparty/romi/crates/romi-sbom/src/time.rs
+  s_292d24df4505a8::t_a37a3de34cbfc3 1-26
+thirdparty/romi/crates/romi-sbom/src/uswid.rs
+  s_292d24df4505a8::t_9afc248e0bcd15 1-198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4b05ae343bc2459f775b59689ae176aff44a17c7",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
