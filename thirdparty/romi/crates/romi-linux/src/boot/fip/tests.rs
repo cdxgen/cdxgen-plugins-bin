@@ -13,7 +13,7 @@ fn entries_have_the_names_that_fiptool_gives_them() {
     assert_eq!((&boot["offset"], &boot["size"]), (&0x88.into(), &9.into()));
     assert_eq!(attribute(boot, "description"), "Trusted Boot Firmware BL2");
     assert_eq!(
-        attribute(boot, "uuid"),
+        attribute(boot, "typeUuid"),
         "5ff9ec0b-4d22-3e4d-a544-c39d81c73f0a"
     );
     let runtime = report.named("soc-fw");

@@ -84,7 +84,7 @@ fn an_arm64_image_reports_its_banner_and_configuration() {
     let root = report.root();
     assert_eq!(root["format"], "linux-kernel");
     assert_eq!(attribute(root, "arch"), "arm64");
-    assert_eq!(attribute(root, "pageSize"), "4K");
+    assert_eq!(attribute(root, "pageSize"), 4096);
     let identity = &report.identities()[0];
     assert_eq!(identity["name"], "linux");
     assert_eq!(identity["subject"], "program");

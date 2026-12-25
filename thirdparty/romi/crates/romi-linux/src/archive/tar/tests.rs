@@ -74,7 +74,7 @@ fn names_links_and_extensions() {
         report.paths(),
         ["dir", "dir/hard", "dir/hello", "from/pax", &long, "soft"]
     );
-    assert_eq!(report.root()["attributes"]["format"], "ustar");
+    assert_eq!(report.root()["attributes"]["variant"], "ustar");
     assert_eq!(report.path("dir/hard")["sha256"], HELLO);
     assert_eq!(
         report.path("dir/hard")["attributes"]["hardLinkTo"],

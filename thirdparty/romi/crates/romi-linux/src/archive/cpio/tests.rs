@@ -15,7 +15,7 @@ fn archives_of_gnu_cpio() {
                 ..Stored::all(SMALL)
             },
         );
-        assert_eq!(report.root()["attributes"]["format"], format);
+        assert_eq!(report.root()["attributes"]["variant"], format);
         assert_eq!(report.root()["attributes"]["archiveCount"], 1);
     }
 }

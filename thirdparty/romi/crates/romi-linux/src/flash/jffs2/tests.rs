@@ -219,7 +219,7 @@ fn sha(report: &Scanned, path: &str) -> String {
 fn check(report: &Scanned, endian: &str) {
     assert!(report.codes().is_empty(), "{}", report.0["diagnostics"]);
     assert_eq!(report.root()["format"], "jffs2");
-    assert_eq!(report.root()["attributes"]["endian"], endian);
+    assert_eq!(report.root()["attributes"]["byteOrder"], endian);
     assert_eq!(report.root()["attributes"]["unlinkedInodes"], 1);
     assert_eq!(
         report.paths(),

@@ -249,7 +249,7 @@ fn partitions(cx: &mut Cx<'_>, data: &Bytes, table: &Table) -> Result<()> {
 
 fn describe_partition(cx: &mut Cx<'_>, partition: &Partition) -> Result<()> {
     cx.attr_opt("owner", partition.owner.clone());
-    cx.attr("partitionType", partition.flags[0] & 0x7f);
+    cx.attr("csmePartitionType", partition.flags[0] & 0x7f);
     let data = cx.data().clone();
     if erased(&data).is_some() {
         cx.attr("empty", true);

@@ -215,7 +215,7 @@ impl Variable {
         cx.attr("attributeNames", attribute_names(self.attributes));
         if let Some(authentication) = &self.authentication {
             cx.attr("monotonicCount", authentication.monotonic_count);
-            cx.attr_opt("timestamp", authentication.time.clone());
+            cx.attr_opt("authenticationTime", authentication.time.clone());
             cx.attr("publicKeyIndex", authentication.public_key_index);
         }
         if !self.name_size.is_multiple_of(2) {
@@ -235,9 +235,9 @@ fn state_name(state: u8) -> &'static str {
     let in_transition = state & 0x01 == 0;
     match (added, deleted, in_transition) {
         _ if deleted => "deleted",
-        (true, _, true) => "inDeletedTransition",
+        (true, _, true) => "in-deleted-transition",
         (true, _, false) => "added",
-        _ if state & 0x80 == 0 => "headerValidOnly",
+        _ if state & 0x80 == 0 => "header-valid-only",
         _ => "unwritten",
     }
 }

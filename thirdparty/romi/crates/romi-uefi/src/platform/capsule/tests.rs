@@ -92,7 +92,7 @@ fn reads_an_fmp_capsule() {
     );
     assert_eq!(payload["imageIndex"], 2);
     assert_eq!(payload["hardwareInstance"], "0x1234");
-    assert_eq!(payload["monotonicCount"], "9");
+    assert_eq!(payload["monotonicCount"], 9);
     assert_eq!(
         payload["certificateTypeGuid"],
         "4AAFD29D-68DF-49EE-8AA9-347D375665A7"

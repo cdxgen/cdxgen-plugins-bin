@@ -62,7 +62,7 @@ impl Parser for Tar {
         let data = cx.data().clone();
         let mut walk = walk::Walk::default();
         let walked = walk.run(cx, &data);
-        cx.attr_opt("format", walk.format);
+        cx.attr_opt("variant", walk.format);
         let tail = walk.tail;
         let mut holes = Holes::new(data.len());
         walk.listing.emit(cx, |content, out| {

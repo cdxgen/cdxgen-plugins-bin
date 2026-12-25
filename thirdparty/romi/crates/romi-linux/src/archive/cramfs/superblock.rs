@@ -85,13 +85,11 @@ impl Superblock {
     }
 
     pub fn describe(&self, cx: &mut Cx<'_>) {
-        if self.big {
-            cx.attr("byteOrder", "big");
-        }
+        cx.attr("byteOrder", if self.big { "big" } else { "little" });
         cx.attr("blockSize", super::inode::BLOCK);
-        cx.attr("compression", "zlib");
+        cx.attr("compressors", vec!["zlib"]);
         if self.flags & FSID_VERSION_2 != 0 {
-            cx.attr("version", 2);
+            cx.attr("formatVersion", 2);
             cx.attr("edition", self.edition);
             cx.attr("inodes", self.files);
         }

@@ -1,7 +1,7 @@
 //! U-Boot proper, SPL and TPL, recognized by the banner that holds the release
 //! and the build date: `U-Boot 2024.01 (Jan 08 2024 - 12:00:00 +0000)`.
 
-use super::text::{Version, after_each, may_search};
+use super::text::{Version, after_each, may_search, version_attributes};
 use crate::boot::fdt::tree;
 use crate::boot::util::{find, string_identity};
 use romi_core::{
@@ -100,6 +100,10 @@ impl Parser for UBoot {
         let data = cx.data().clone();
         let found = banners(&data);
         let mut stages = Vec::new();
+        version_attributes(
+            cx,
+            found.iter().map(|(_, version)| version.version.as_str()),
+        );
         for (stage, version) in found {
             let stage = match stage {
                 Stage::Proper => "u-boot",
@@ -109,7 +113,6 @@ impl Parser for UBoot {
             if !stages.contains(&stage) {
                 stages.push(stage);
             }
-            cx.attr("version", version.version.clone());
             string_identity(
                 cx,
                 Subject::Program,

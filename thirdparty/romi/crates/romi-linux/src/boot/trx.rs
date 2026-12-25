@@ -91,7 +91,7 @@ impl Parser for Trx {
     fn parse(&self, cx: &mut Cx<'_>) -> Result<()> {
         let data = cx.data().clone();
         let header = header(&data).ok_or_else(|| Error::malformed("not a TRX header"))?;
-        cx.attr("version", header.version);
+        cx.attr("formatVersion", header.version);
         cx.attr("flags", format!("0x{:04x}", header.flags));
         cx.attr("imageSize", header.length);
         cx.attr("headerSize", header.size);

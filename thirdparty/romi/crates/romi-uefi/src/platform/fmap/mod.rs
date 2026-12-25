@@ -173,7 +173,7 @@ fn open(cx: &mut Cx<'_>, areas: Vec<Area>, start: u64) -> Result<()> {
 
 fn describe(cx: &mut Cx<'_>, area: Area) -> Result<()> {
     cx.attr("flashOffset", format!("0x{:x}", area.offset));
-    cx.attr("flags", area.flags);
+    cx.attr("flags", format!("0x{:04x}", area.flags));
     let names: Vec<_> = FLAG_NAMES
         .iter()
         .filter(|(bit, _)| area.flags & bit != 0)

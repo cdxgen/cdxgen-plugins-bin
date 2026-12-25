@@ -37,8 +37,8 @@ fn reads_a_legacy_and_a_uefi_image() {
     assert_eq!(report.named("image 0")["attributes"]["codeTypeName"], "x86");
     let efi = &report.named("image 1")["attributes"];
     assert_eq!(efi["classCode"], "0x020000");
-    assert_eq!(efi["machineName"], "X64");
-    assert_eq!(efi["subsystemName"], "efi-boot-service-driver");
+    assert_eq!(efi["machine"], "x86-64");
+    assert_eq!(efi["subsystem"], "efi-boot-service-driver");
     assert_eq!(report.named("driver")["size"], 512 - 0x40);
     assert!(report.codes().is_empty(), "{:?}", report.codes());
     torture(&rom);

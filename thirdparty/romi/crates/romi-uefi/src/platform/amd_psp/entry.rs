@@ -48,7 +48,7 @@ pub(super) fn describe_table(cx: &mut Cx<'_>, table: &Directory) {
             .iter()
             .filter(|entry| entry.size == u32::MAX || entry.size == 0)
             .map(|entry| {
-                json!({"type": format!("0x{:02x}", entry.kind), "value": format!("0x{:x}", entry.address)})
+                json!({"entryType": format!("0x{:02x}", entry.kind), "value": format!("0x{:x}", entry.address)})
             })
             .collect();
         if !values.is_empty() {
@@ -120,7 +120,7 @@ impl Listed {
 
     fn describe(&self, cx: &mut Cx<'_>) -> Result<()> {
         let entry = self.entry;
-        cx.attr("type", format!("0x{:02x}", entry.kind));
+        cx.attr("entryType", format!("0x{:02x}", entry.kind));
         cx.attr_opt("typeName", name(self.table, entry.kind));
         cx.attr(
             "directory",

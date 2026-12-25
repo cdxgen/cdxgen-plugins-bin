@@ -225,10 +225,8 @@ impl Superblock {
     }
 
     pub fn describe(&self, cx: &mut Cx<'_>) {
-        cx.attr("version", format!("{}.{}", self.major, self.minor));
-        if self.big {
-            cx.attr("byteOrder", "big");
-        }
+        cx.attr("formatVersion", format!("{}.{}", self.major, self.minor));
+        cx.attr("byteOrder", if self.big { "big" } else { "little" });
         if self.is_vendor() {
             cx.attr("magic", String::from_utf8_lossy(&self.magic).into_owned());
         }
@@ -245,10 +243,9 @@ impl Superblock {
             (_, 6) => Some("zstd"),
             _ => None,
         };
-        match compression {
-            Some(name) => cx.attr("compression", name),
-            None => cx.attr("compression", self.compressor),
-        }
+        let compressor =
+            compression.map_or_else(|| format!("type {}", self.compressor), str::to_owned);
+        cx.attr("compressors", vec![compressor]);
         cx.attr_opt("createdTime", Some(self.created).filter(|time| *time != 0));
         cx.attr("inodes", self.inode_count);
     }

@@ -86,7 +86,7 @@ impl Parser for Cpio {
         let walked = walk.run(cx, &data);
         let tail = walk.tail;
         walk.resolve_links(cx, &data);
-        cx.attr("format", walk.variant.map_or("newc", Variant::name));
+        cx.attr("variant", walk.variant.map_or("newc", Variant::name));
         cx.attr("archiveCount", walk.archives.max(1));
         let listed = walk.listing.emit(cx, |span, out| {
             out.write(&slice(&data, span.offset, span.size)?)

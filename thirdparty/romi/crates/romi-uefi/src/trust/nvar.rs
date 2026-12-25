@@ -171,7 +171,7 @@ impl Store {
             self.links.insert(target, identity.clone());
         }
         let state = match (&identity, superseded) {
-            (None, _) => "invalidLink",
+            (None, _) => "invalid-link",
             (_, true) => "superseded",
             _ => "added",
         };

@@ -38,7 +38,7 @@ fn is_recognized_and_reported_as_not_listed() {
         assert_eq!(report.root()["format"], "yaffs2");
         assert_eq!(report.codes(), ["filesystem-unsupported"]);
         let attributes = &report.root()["attributes"];
-        assert_eq!(attributes["endian"], endian);
+        assert_eq!(attributes["byteOrder"], endian);
         assert_eq!(attributes["chunkSize"], 2048);
         assert_eq!(attributes["spareSize"], 64);
         assert_eq!(attributes["firstObject"], "etc");

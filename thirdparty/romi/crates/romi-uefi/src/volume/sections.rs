@@ -170,7 +170,7 @@ fn describe(cx: &mut Cx<'_>, found: &Section, facts: &mut Facts) -> Result<()> {
         }
         USER_INTERFACE => {
             let name = utf16le(body);
-            cx.attr("name", name.as_str());
+            cx.attr("userInterfaceName", name.as_str());
             facts.ui_name.get_or_insert(name);
             Ok(())
         }

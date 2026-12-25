@@ -9,7 +9,7 @@ mod ffs;
 mod fv;
 mod guid;
 mod identity;
-mod image;
+pub(crate) mod image;
 mod pe;
 mod sections;
 #[cfg(test)]

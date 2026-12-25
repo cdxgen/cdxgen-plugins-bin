@@ -77,7 +77,7 @@ impl Parser for Jffs2 {
         let data = cx.data().clone();
         let endian = Endian::of(&data)
             .ok_or_else(|| Error::malformed("the data does not start with a node"))?;
-        cx.attr("endian", endian.as_str());
+        cx.attr("byteOrder", endian.as_str());
         let nodes = collect::collect(cx, &data, endian)?;
         let counts = &nodes.counts;
         cx.attr("nodes", counts.nodes);

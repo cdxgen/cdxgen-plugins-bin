@@ -148,7 +148,7 @@ impl Superblock {
                 .map(|(_, name)| (*name).into())
                 .collect();
             if !names.is_empty() {
-                cx.attr("compression", names);
+                cx.attr("compressors", names);
             }
         }
     }

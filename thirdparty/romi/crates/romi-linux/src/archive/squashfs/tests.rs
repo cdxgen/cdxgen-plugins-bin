@@ -22,8 +22,8 @@ fn every_compressor_lists_the_tree() {
         let report = scan(image);
         check_tree(&report, Stored::all(BIG));
         let attributes = &report.root()["attributes"];
-        assert_eq!(attributes["compression"], name);
-        assert_eq!(attributes["version"], "4.0");
+        assert_eq!(attributes["compressors"][0], name);
+        assert_eq!(attributes["formatVersion"], "4.0");
         assert_eq!(attributes["blockSize"], 4096);
         assert_eq!(attributes["inodes"], 7);
         assert_eq!(attributes["createdTime"], 1_700_000_000);
@@ -35,7 +35,7 @@ fn every_compressor_lists_the_tree() {
 
 #[test]
 fn version_3_in_both_byte_orders() {
-    for (image, order) in [(V3_LITTLE, None), (V3_BIG, Some("big"))] {
+    for (image, order) in [(V3_LITTLE, "little"), (V3_BIG, "big")] {
         let report = scan(image);
         check_tree(
             &report,
@@ -45,9 +45,9 @@ fn version_3_in_both_byte_orders() {
             },
         );
         let attributes = &report.root()["attributes"];
-        assert_eq!(attributes["version"], "3.1");
-        assert_eq!(attributes["compression"], "gzip");
-        assert_eq!(attributes["byteOrder"].as_str(), order);
+        assert_eq!(attributes["formatVersion"], "3.1");
+        assert_eq!(attributes["compressors"][0], "gzip");
+        assert_eq!(attributes["byteOrder"], order);
     }
 }
 

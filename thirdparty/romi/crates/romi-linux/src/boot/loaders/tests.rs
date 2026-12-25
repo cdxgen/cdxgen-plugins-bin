@@ -67,6 +67,11 @@ fn every_u_boot_banner_is_reported_with_its_tree() {
         .filter_map(|identity| identity["version"].as_str())
         .collect();
     assert_eq!(versions, ["2024.01-rc1", "2024.01"]);
+    assert_eq!(attribute(report.root(), "version"), "2024.01-rc1");
+    assert_eq!(
+        attribute(report.root(), "versions"),
+        &serde_json::json!(versions)
+    );
     assert_eq!(report.named("Fixture Board")["offset"], at);
 }
 

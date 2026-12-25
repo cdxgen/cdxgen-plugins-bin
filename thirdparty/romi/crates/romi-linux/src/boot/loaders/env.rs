@@ -124,7 +124,12 @@ impl Parser for Environment {
             .ok_or_else(|| Error::malformed("the environment checksum does not match"))?;
         cx.attr("environmentSize", block.size);
         cx.attr("redundant", block.start == REDUNDANT);
-        cx.attr("bigEndianChecksum", block.crc_big_endian);
+        let order = if block.crc_big_endian {
+            "big"
+        } else {
+            "little"
+        };
+        cx.attr("checksumByteOrder", order);
         let area = data.get(block.start..block.size).unwrap_or_default();
         let end = find(area, &[0, 0], 0).unwrap_or(area.len());
         let mut names = Vec::new();

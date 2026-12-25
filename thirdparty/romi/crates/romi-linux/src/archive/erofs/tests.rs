@@ -29,7 +29,7 @@ fn compressed_files() {
     for image in [LZ4, LEGACY, LZMA, DEFLATE, ZSTD, ZTAIL, FRAGMENTS] {
         check_tree(&scan(image), Stored::all(BIG));
     }
-    assert_eq!(scan(LZMA).root()["attributes"]["compression"][0], "lzma");
+    assert_eq!(scan(LZMA).root()["attributes"]["compressors"][0], "lzma");
 }
 
 #[test]

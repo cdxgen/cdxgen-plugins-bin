@@ -173,10 +173,10 @@ fn an_authenticated_store_is_read() {
         states,
         [
             "added",
-            "inDeletedTransition",
+            "in-deleted-transition",
             "added",
             "deleted",
-            "headerValidOnly"
+            "header-valid-only"
         ]
     );
 
@@ -185,7 +185,7 @@ fn an_authenticated_store_is_read() {
     assert_eq!(pk["attributes"], "0x27");
     assert_eq!(pk["monotonicCount"], 7);
     assert_eq!(pk["publicKeyIndex"], 2);
-    assert_eq!(pk["timestamp"], "2024-03-05T06:07:08Z");
+    assert_eq!(pk["authenticationTime"], "2024-03-05T06:07:08Z");
     assert_eq!(pk["signatureCount"], 1);
     let certificate = report.named("DO NOT TRUST - AMI Test PK");
     assert_eq!(certificate["format"], "x509");

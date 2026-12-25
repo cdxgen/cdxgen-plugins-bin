@@ -84,9 +84,9 @@ expression: report
     },
     {
       "attributes": {
-        "name": "UefiPxeBcDxe",
         "type": "user-interface",
-        "typeCode": "0x15"
+        "typeCode": "0x15",
+        "userInterfaceName": "UefiPxeBcDxe"
       },
       "format": "ffs-section",
       "id": "0.0.1.0.0",

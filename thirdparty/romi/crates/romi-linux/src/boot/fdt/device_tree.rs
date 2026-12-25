@@ -67,7 +67,7 @@ impl Parser for DeviceTree {
             return Ok(());
         };
         if let Some(header) = tree::header(&data) {
-            cx.attr("version", header.version);
+            cx.attr("formatVersion", header.version);
             cx.attr("totalSize", header.total);
         }
         let model = root.string("model");

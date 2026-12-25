@@ -29,7 +29,17 @@ romi notices                         print the licences of included data
 
 ## What it reads
 
-@@TABLE@@
+| Family | Formats | What romi reads, and the limits |
+| --- | --- | --- |
+| UEFI firmware | firmware volumes (`uefi-volume`), executables (`pe`, `te`), update capsules (`uefi-capsule`) | Files and sections, including compressed ones, module names and versions, Authenticode signers and digests. Unknown section types, compression methods and volume file systems are reported and not read. |
+| coreboot and vendor flash | `cbfs`, `fmap`, `intel-flash`, `intel-csme`, `intel-fsp`, `amd-psp`, `option-rom`, `intel-microcode`, `amd-microcode` | Files, regions, directories, versions and checksums. Huffman-compressed CSME modules are listed only. An ME region without a known partition table is not read. CBFS hashes made with SHA-1 are not checked. |
+| Trust | UEFI and AMI variable stores (`uefi-variables`), certificates (`x509`) | Variable names, sizes and hashes, and the content of signature databases. Certificates and signers are described. No signature is verified. |
+| Boot and kernels | `linux-kernel`, `u-boot`, `u-boot-env`, `fit`, `uimage`, `device-tree`, `fip`, `op-tee`, `trx`, `android-boot`, `android-sparse`, `openwrt-metadata`, `barebox`, `grub`, `opensbi`, `skiboot` | Versions, headers, hashes and the parts inside. barebox, GRUB, OpenSBI and skiboot are only recognized by their version strings. FIT signatures and the OpenWrt image checksum are not checked. Unknown boot header versions and compression methods are not read. |
+| Compressed data | `gzip`, `xz`, `lzma`, `zstd`, `bzip2`, `lz4`, `lzop` | The content and any data after it. Inside a filesystem only files that look like boot material are opened. |
+| Flash filesystems | `jffs2`, `ubi`, `ubifs`, `yaffs2` | Files of JFFS2 and UBIFS, and UBI volumes. YAFFS2 is only recognized. Encrypted UBIFS files are not read, and JFFS2 Rubin compression is not supported. |
+| Disks and disk filesystems | partition tables (`gpt`, `mbr`), `ext`, `fat` | Partitions, gaps and files of ext2 to ext4 and FAT12 to FAT32. exFAT is only recognized. The ext journal is not replayed, encrypted files are not read, and some ext features stop the listing. |
+| Archives and read-only filesystems | `squashfs`, `cpio`, `tar`, `erofs`, `cramfs`, `romfs` | Files with their metadata. Vendor and big-endian 4.0 SquashFS, SquashFS before version 3 and some EROFS features are recognized and not listed. |
+| SBOMs | `uswid`, `coswid`, `cyclonedx`, `spdx` | The document and its main facts. CycloneDX and SPDX are read as JSON only. Signed tags are not verified. |
 
 `romi formats` prints the exact list for a build, and the [attribute reference](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/romi/JSON_ATTRIBUTE_REFERENCE.md) says what is reported for each. Data that romi does not know is searched for the start of known formats. A part found that way has a `carved` field with the confidence of the match, and the bytes between parts are reported as `padding` or `unknown`, so every byte of an image is accounted for.
 

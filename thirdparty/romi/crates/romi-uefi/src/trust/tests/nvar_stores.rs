@@ -152,7 +152,7 @@ fn damage_is_named() {
     let image = store(&[orphan], 512);
     let report = scan(register, image);
     let variable = report.format("uefi-variable")[0];
-    assert_eq!(variable["attributes"]["state"], "invalidLink");
+    assert_eq!(variable["attributes"]["state"], "invalid-link");
 
     let unterminated = entry(0x86, ERASED, &[0; 3]);
     let image = store(&[unterminated], 512);

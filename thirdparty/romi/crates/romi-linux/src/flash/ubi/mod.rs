@@ -49,7 +49,7 @@ impl Parser for Ubi {
         cx.attr("vidHeaderOffset", geometry.first.vid_offset);
         cx.attr("dataOffset", geometry.first.data_offset);
         cx.attr("imageSequence", geometry.first.image_seq);
-        cx.attr("version", geometry.first.version);
+        cx.attr("formatVersion", geometry.first.version);
         cx.attr("eraseBlocks", blocks.total);
         cx.attr("maxEraseCount", blocks.erase_count_max);
         for (name, count) in [

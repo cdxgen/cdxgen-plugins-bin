@@ -143,7 +143,7 @@ fn authentication(cx: &mut Cx<'_>, reader: &mut Reader<'_>) -> Result<()> {
     let revision = reader.u16_le()?;
     let kind = reader.u16_le()?;
     let kind_guid = Guid(reader.array()?).to_string();
-    cx.attr("monotonicCount", count.to_string());
+    cx.attr("monotonicCount", count);
     cx.attr("certificateRevision", format!("0x{revision:04x}"));
     cx.attr("certificateType", format!("0x{kind:04x}"));
     cx.attr("certificateTypeGuid", kind_guid.clone());

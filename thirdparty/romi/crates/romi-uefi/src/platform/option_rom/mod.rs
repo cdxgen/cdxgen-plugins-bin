@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::volume::image::{machine_name, subsystem_name};
 use romi_core::*;
 
 const SIGNATURE: &[u8] = &[0x55, 0xaa];
@@ -159,28 +160,6 @@ fn code_type_name(code: u8) -> Option<&'static str> {
     }
 }
 
-fn machine_name(machine: u16) -> Option<&'static str> {
-    match machine {
-        0x014c => Some("IA32"),
-        0x8664 => Some("X64"),
-        0xaa64 => Some("AARCH64"),
-        0x01c2 => Some("ARMTHUMB_MIXED"),
-        0x0ebc => Some("EBC"),
-        0x5064 => Some("RISCV64"),
-        0x6264 => Some("LOONGARCH64"),
-        _ => None,
-    }
-}
-
-fn subsystem_name(subsystem: u16) -> Option<&'static str> {
-    match subsystem {
-        10 => Some("efi-application"),
-        11 => Some("efi-boot-service-driver"),
-        12 => Some("efi-runtime-driver"),
-        _ => None,
-    }
-}
-
 fn describe(cx: &mut Cx<'_>, image: &Image) -> Result<()> {
     cx.attr("vendorId", format!("0x{:04x}", image.vendor));
     cx.attr("deviceId", format!("0x{:04x}", image.device));
@@ -214,10 +193,10 @@ fn efi(cx: &mut Cx<'_>) -> Result<()> {
     let compression = reader.u16_le()?;
     reader.seek(0x16)?;
     let header = u64::from(reader.u16_le()?);
-    cx.attr("subsystem", subsystem);
-    cx.attr_opt("subsystemName", subsystem_name(subsystem));
-    cx.attr("machine", format!("0x{machine:04x}"));
-    cx.attr_opt("machineName", machine_name(machine));
+    cx.attr("subsystem", subsystem_name(subsystem));
+    cx.attr("subsystemCode", subsystem);
+    cx.attr("machine", machine_name(machine));
+    cx.attr("machineCode", format!("0x{machine:04x}"));
     cx.attr("compressionType", compression);
     cx.attr("efiImageHeaderOffset", header);
     let end = initialization.min(data.len() as u64);

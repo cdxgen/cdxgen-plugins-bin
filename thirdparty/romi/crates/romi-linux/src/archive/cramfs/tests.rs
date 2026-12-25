@@ -14,13 +14,13 @@ fn stored() -> Stored {
 
 #[test]
 fn both_byte_orders() {
-    for (image, order) in [(LITTLE, None), (BIG_ENDIAN, Some("big"))] {
+    for (image, order) in [(LITTLE, "little"), (BIG_ENDIAN, "big")] {
         let report = scan(image);
         check_tree(&report, stored());
         let attributes = &report.root()["attributes"];
-        assert_eq!(attributes["byteOrder"].as_str(), order);
+        assert_eq!(attributes["byteOrder"], order);
         assert_eq!(attributes["label"], "tiny");
-        assert_eq!(attributes["version"], 2);
+        assert_eq!(attributes["formatVersion"], 2);
     }
 }
 

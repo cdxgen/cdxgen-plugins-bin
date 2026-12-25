@@ -32,7 +32,7 @@ fn partitions_follow_the_offsets() {
         let image = trx(version, &[&loader, b"root filesystem"]);
         let report = scan(image);
         assert_eq!(report.root()["format"], "trx");
-        assert_eq!(attribute(report.root(), "version"), version);
+        assert_eq!(attribute(report.root(), "formatVersion"), version);
         assert_eq!(report.named("partition-0")["format"], "gzip");
         assert_eq!(report.named("partition-1")["size"], 15);
         assert!(report.codes().is_empty(), "{:?}", report.codes());

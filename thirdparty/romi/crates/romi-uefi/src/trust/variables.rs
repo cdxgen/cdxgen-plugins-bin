@@ -73,7 +73,7 @@ impl Parser for Variables {
             nvar::parse(cx)
         } else {
             let start = data.get(..16).unwrap_or(&data);
-            cx.attr("signature", hex(start));
+            cx.attr("storeSignature", hex(start));
             Err(Error::new(
                 Code::FormatUnsupported,
                 "no variable store of a known format starts the data",

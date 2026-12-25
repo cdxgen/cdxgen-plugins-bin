@@ -47,6 +47,21 @@ pub(super) struct Text {
     confidence: f64,
 }
 
+/// Reports the first version as `version`, and all of them as `versions` when
+/// they are not the same.
+pub(super) fn version_attributes<'a>(cx: &mut Cx<'_>, found: impl Iterator<Item = &'a str>) {
+    let mut versions: Vec<&str> = Vec::new();
+    for version in found {
+        if !versions.contains(&version) {
+            versions.push(version);
+        }
+    }
+    cx.attr_opt("version", versions.first().copied());
+    if versions.len() > 1 {
+        cx.attr("versions", versions);
+    }
+}
+
 /// Collects the versions that `parse` finds after each occurrence of `prefix`.
 pub(super) fn after_each(
     data: &[u8],
@@ -236,8 +251,9 @@ impl Parser for Text {
 
     fn parse(&self, cx: &mut Cx<'_>) -> Result<()> {
         let data = cx.data().clone();
-        for found in (self.versions)(&data).unwrap_or_default() {
-            cx.attr("version", found.version.clone());
+        let versions = (self.versions)(&data).unwrap_or_default();
+        version_attributes(cx, versions.iter().map(|found| found.version.as_str()));
+        for found in versions {
             string_identity(
                 cx,
                 Subject::Program,

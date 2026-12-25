@@ -142,7 +142,7 @@ impl Parser for Yaffs2 {
         let data = cx.data().clone();
         let found =
             layout(&data).ok_or_else(|| Error::malformed("there is no pair of object headers"))?;
-        cx.attr("endian", if found.big { "big" } else { "little" });
+        cx.attr("byteOrder", if found.big { "big" } else { "little" });
         cx.attr("chunkSize", found.chunk);
         cx.attr("spareSize", found.spare);
         if let Some(first) = object(&data, found.big) {

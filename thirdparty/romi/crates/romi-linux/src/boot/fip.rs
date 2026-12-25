@@ -410,7 +410,7 @@ impl Parser for Fip {
             let name = known.map_or_else(|| uuid(&entry.uuid), |known| known.1.to_owned());
             let child = Child::new(Kind::Blob, "unknown").name(name);
             let result = cx.child(child, entry.offset, entry.size, |cx| {
-                cx.attr("uuid", uuid(&entry.uuid));
+                cx.attr("typeUuid", uuid(&entry.uuid));
                 cx.attr_opt("description", known.map(|known| known.2));
                 if entry.flags != 0 {
                     cx.attr("tocFlags", format!("0x{:016x}", entry.flags));

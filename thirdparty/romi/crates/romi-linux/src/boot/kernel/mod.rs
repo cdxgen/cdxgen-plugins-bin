@@ -182,15 +182,17 @@ fn image64(cx: &mut Cx<'_>, image: header::Image64) -> Result<()> {
     cx.attr("arch", if image.riscv { "riscv" } else { "arm64" });
     cx.attr("textOffset", format!("0x{:x}", image.text_offset));
     cx.attr("imageSize", image.image_size);
-    cx.attr("bigEndian", image.flags & 1 != 0);
+    let big = image.flags & 1 != 0;
+    cx.attr("byteOrder", if big { "big" } else { "little" });
     if image.riscv {
         cx.attr(
-            "headerVersion",
+            "formatVersion",
             format!("{}.{}", image.version >> 16, image.version & 0xffff),
         );
     } else {
-        let page = ["unspecified", "4K", "16K", "64K"][(image.flags >> 1 & 3) as usize];
-        cx.attr("pageSize", page);
+        // Zero means that the header does not state the page size.
+        let page = [None, Some(4096), Some(16384), Some(65536)][(image.flags >> 1 & 3) as usize];
+        cx.attr_opt("pageSize", page);
     }
     describe_raw(cx)
 }
