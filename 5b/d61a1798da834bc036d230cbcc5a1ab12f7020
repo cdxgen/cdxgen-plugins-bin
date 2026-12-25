@@ -1,0 +1,32 @@
+thirdparty/romi/crates/romi-core/src/engine/entry.rs
+  s_292d24df4505a8::t_77d658cb47754c 1-2,4-140,146,148-218,259-372
+  s_292d24df4505a8::t_b69f3464029e26 141-145,147,219-258
+  s_292d24df4505a8::t_771ec5befd92a4 3
+thirdparty/romi/crates/romi-core/src/engine/search.rs
+  s_292d24df4505a8::t_77d658cb47754c 1-235
+thirdparty/romi/crates/romi-core/src/engine.rs
+  s_292d24df4505a8::t_77d658cb47754c 3-7
+  s_292d24df4505a8::t_e6439bdea2e477 10,12,15
+docs/LESSON12.md
+  s_292d24df4505a8::t_dc4389b6697b4f 59
+docs/ROMI.md
+  s_292d24df4505a8::t_dc4389b6697b4f 80
+thirdparty/romi/README.md
+  s_292d24df4505a8::t_dc4389b6697b4f 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5bd61a1798da834bc036d230cbcc5a1ab12f7020",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
