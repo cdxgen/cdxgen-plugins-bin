@@ -1,0 +1,61 @@
+thirdparty/romi/Cargo.lock
+  s_292d24df4505a8::t_a2e42976717281 879,882-883,963-973
+thirdparty/romi/Cargo.toml
+  s_292d24df4505a8::t_30d0e63397d572 33
+thirdparty/romi/crates/romi-uefi/Cargo.toml
+  s_292d24df4505a8::t_a7847a34ab168f 17-18,21
+thirdparty/romi/crates/romi-uefi/src/trust/authenticode.rs
+  s_292d24df4505a8::t_bf47dcecb80c37 1-225
+thirdparty/romi/crates/romi-uefi/src/trust/certificate.rs
+  s_292d24df4505a8::t_ab573efff0a277 1-321
+thirdparty/romi/crates/romi-uefi/src/trust/der.rs
+  s_292d24df4505a8::t_3a30cb897972c0 1-136
+thirdparty/romi/crates/romi-uefi/src/trust/ftw.rs
+  s_292d24df4505a8::t_ce99da27e4f203 1-120
+thirdparty/romi/crates/romi-uefi/src/trust/guid.rs
+  s_292d24df4505a8::t_2d3b4b30ac8e47 1-35
+thirdparty/romi/crates/romi-uefi/src/trust/mod.rs
+  s_292d24df4505a8::t_3ebe22eba1016e 4-21,25-28,31-32,35-38,41-42
+thirdparty/romi/crates/romi-uefi/src/trust/nvar.rs
+  s_292d24df4505a8::t_0eb08548285b45 1-285
+thirdparty/romi/crates/romi-uefi/src/trust/oid.rs
+  s_292d24df4505a8::t_5b68d3b046861a 1-111
+thirdparty/romi/crates/romi-uefi/src/trust/pe_digest.rs
+  s_292d24df4505a8::t_0f5a493aa1784b 1-134
+thirdparty/romi/crates/romi-uefi/src/trust/signature_list.rs
+  s_292d24df4505a8::t_9486a5723c7cec 1-286
+thirdparty/romi/crates/romi-uefi/src/trust/signed_data.rs
+  s_292d24df4505a8::t_cf288fdbaa6a1d 1-223
+thirdparty/romi/crates/romi-uefi/src/trust/tests/certificates.rs
+  s_292d24df4505a8::t_259680170a3e85 1-98
+thirdparty/romi/crates/romi-uefi/src/trust/tests/mod.rs
+  s_292d24df4505a8::t_323ee8879793e6 1-61
+thirdparty/romi/crates/romi-uefi/src/trust/tests/nvar_stores.rs
+  s_292d24df4505a8::t_ced22dfeff364b 1-177
+thirdparty/romi/crates/romi-uefi/src/trust/tests/signatures.rs
+  s_292d24df4505a8::t_a2d0e6c962d169 1-160
+thirdparty/romi/crates/romi-uefi/src/trust/tests/stores.rs
+  s_292d24df4505a8::t_75f006082f3785 1-290
+thirdparty/romi/crates/romi-uefi/src/trust/time.rs
+  s_292d24df4505a8::t_a5dcdcec8cc312 1-84
+thirdparty/romi/crates/romi-uefi/src/trust/variable_store.rs
+  s_292d24df4505a8::t_14a08d78a8d2e0 1-264
+thirdparty/romi/crates/romi-uefi/src/trust/variables.rs
+  s_292d24df4505a8::t_3628c275b39005 1-120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fca30131220de20b578b5d591085f6b1dd7c4a21",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
