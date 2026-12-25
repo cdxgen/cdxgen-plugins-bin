@@ -112,9 +112,9 @@ fn check_hash(cx: &mut Cx<'_>, file: &File<'_>, data: &[u8]) {
         _ => return,
     };
     // Attributes are padded to four bytes, so compare only the digest.
-    let verified = hash.digest.get(..computed.len()) == Some(computed.as_slice());
-    cx.attr("hashVerified", verified);
-    if !verified {
+    let matches = hash.digest.get(..computed.len()) == Some(computed.as_slice());
+    cx.attr("hashMatches", matches);
+    if !matches {
         cx.diag(Error::new(
             Code::ChecksumMismatch,
             "the file hash does not match its data",

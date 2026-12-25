@@ -158,3 +158,39 @@ fn damaged_images_do_not_panic() {
     torture(crate::volume::register, &driver(Some(PATH), "UefiPxeBcDxe"));
     torture(crate::volume::register, &te(PATH));
 }
+
+/// A file GUID that the database does not know.
+const ONLY: Guid = Guid::new(1, 2, 3, [4, 5, 6, 7, 8, 9, 10, 11]);
+
+#[test]
+fn a_path_without_the_layout_of_a_build_yields_to_the_ui_name() {
+    let path = Some("C:\\out\\other.pdb");
+    let named = report(driver(path, "UefiPxeBcDxe"));
+    let identity = &named.identities()[0];
+    assert_eq!(identity["name"], "UefiPxeBcDxe");
+    assert_eq!(identity["confidence"], 0.7);
+
+    let unnamed = Volume::new(vec![File::new(
+        ONLY,
+        0x07,
+        section(0x10, &pe(11, path, &[])),
+    )]);
+    let identity = &report(unnamed.bytes()).identities()[0].clone();
+    assert_eq!(identity["name"], "other");
+    assert_eq!(identity["confidence"], 0.55);
+}
+
+#[test]
+fn a_long_ui_name_is_cut_wherever_it_is_repeated() {
+    let mut parts = vec![large_section(0x15, &utf16(&"A".repeat(100_000)))];
+    parts.extend((0..3).map(|_| section(0x10, &pe(11, None, &[]))));
+    let report = report(Volume::new(vec![File::new(ONLY, 0x07, sections(&parts))]).bytes());
+    // 4096 bytes and the three of the ellipsis.
+    for node in report.format("pe") {
+        assert_eq!(node["name"].as_str().map(str::len), Some(4099));
+    }
+    assert_eq!(
+        report.identities()[0]["name"].as_str().map(str::len),
+        Some(4099)
+    );
+}

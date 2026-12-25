@@ -37,11 +37,12 @@ impl Cx<'_> {
                 .size
                 .map_or(self.data.len(), |size| clamp(size, self.data.len()));
             let tail = &self.data[size..];
-            if mode == Mode::Exact || fill(tail).is_some() || tail.is_empty() {
+            if fill(tail).is_some() || tail.is_empty() {
                 return self.run(&registry, parser);
             }
         }
-        if mode == Mode::Search {
+        // More parts can follow one that ends before the data does.
+        if mode == Mode::Search || best.is_some() {
             self.search(&registry)
         } else {
             Ok(())
@@ -158,7 +159,7 @@ impl Cx<'_> {
         }
 
         let node = &mut self.state.nodes[self.node];
-        if node.format == "unknown" {
+        if matches!(&*node.format, "unknown" | "entry") {
             node.format = "composite".into();
             if node.kind == Kind::Blob {
                 node.kind = Kind::Region;

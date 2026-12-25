@@ -177,3 +177,12 @@ fn reports_damage() {
     let report = scan(capsule(FMP_GUID, 0, &fmp(&[], &[unknown])));
     assert_eq!(report.codes(), ["format-unsupported"]);
 }
+
+#[test]
+fn reports_vendor_code_that_is_cut_short() {
+    let mut cut = item(0, b"x");
+    le32(&mut cut, 28, 100);
+    let report = scan(capsule(FMP_GUID, 0, &fmp(&[], &[cut])));
+    assert_eq!(report.codes(), ["truncated"]);
+    assert_eq!(report.named("vendorCode")["size"], 3);
+}

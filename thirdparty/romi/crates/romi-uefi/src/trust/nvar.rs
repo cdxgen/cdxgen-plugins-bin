@@ -284,3 +284,22 @@ fn attribute_names(attributes: u8) -> Vec<&'static str> {
     .map(|(_, name)| *name)
     .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every entry that inherits a name holds a copy of it, so the name is
+    // bounded where it is read.
+    #[test]
+    fn a_long_name_is_bounded_when_it_is_read() {
+        let ascii = [vec![b'N'; 60_000], vec![0]].concat();
+        let wide = [b"N\0".repeat(30_000), vec![0, 0]].concat();
+        for (attributes, stored) in [(ASCII_NAME, ascii), (0, wide)] {
+            let name = read_name(&mut Reader::new(&stored), attributes).unwrap();
+            // 4096 bytes and the three of the ellipsis.
+            assert_eq!(name.len(), 4099);
+            assert!(name.capacity() < 8192);
+        }
+    }
+}

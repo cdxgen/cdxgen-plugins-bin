@@ -175,3 +175,20 @@ fn damage_is_named() {
 fn damaged_stores_do_not_panic() {
     torture(register, &example());
 }
+
+#[test]
+fn an_inherited_name_is_cut_in_every_entry() {
+    let name = "N".repeat(60_000);
+    let length = named(0, &name, b"", ERASED).len() as u32;
+    let mut entries = vec![named(0, &name, b"", length)];
+    entries.extend((0..3).map(|_| entry(0x88, 10, b"")));
+    entries.push(entry(0x88, ERASED, b""));
+    let report = scan(register, store(&entries, 0x1_0000));
+    let names: Vec<_> = report
+        .format("uefi-variable")
+        .iter()
+        .map(|node| node["name"].as_str().unwrap().len())
+        .collect();
+    // 4096 bytes and the three of the ellipsis.
+    assert_eq!(names, [4099; 5]);
+}

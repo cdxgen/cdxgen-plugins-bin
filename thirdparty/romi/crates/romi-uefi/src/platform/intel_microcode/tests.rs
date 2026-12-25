@@ -96,3 +96,25 @@ fn reports_an_update_that_is_cut_short() {
     image.truncate(1500);
     assert_eq!(scan(image).codes(), ["truncated"]);
 }
+
+#[test]
+fn a_header_that_claims_too_much_hides_nothing() {
+    // Other data, an update, a header of 16 MB without its data, an update.
+    let mut image = vec![0x5a; 64];
+    image.extend(update(0x0008_06e9, 0xf6, None));
+    let mut header = update(0x0000_0f07, 0x12, None)[..48].to_vec();
+    le32(&mut header, 32, 0x100_0000);
+    image.extend(header);
+    image.extend(update(0x0008_06f8, 0x2b, None));
+    let report = scan(image);
+    assert_eq!(report.codes(), ["truncated"]);
+    let names: Vec<_> = report
+        .identities()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["Intel microcode 06-8e-09", "Intel microcode 06-8f-08"]
+    );
+}

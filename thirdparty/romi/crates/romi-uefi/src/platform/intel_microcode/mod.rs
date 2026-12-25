@@ -68,9 +68,11 @@ fn header(data: &[u8]) -> Option<Header> {
     })
 }
 
-/// The bytes of the updates that follow each other from the start.
-fn chain(data: &[u8]) -> (usize, u64) {
+/// The updates that follow each other from the start: their number, where the
+/// last one starts and where it ends.
+fn chain(data: &[u8]) -> (usize, u64, u64) {
     let mut count = 0;
+    let mut last = 0u64;
     let mut end = 0u64;
     while count < MAX_UPDATES {
         let Some(found) = usize::try_from(end)
@@ -80,10 +82,11 @@ fn chain(data: &[u8]) -> (usize, u64) {
         else {
             break;
         };
+        last = end;
         end += u64::from(found.total_size);
         count += 1;
     }
-    (count, end)
+    (count, last, end)
 }
 
 /// The family, model and stepping in the form of the microcode file names.
@@ -135,15 +138,18 @@ impl Parser for IntelMicrocode {
         if u64::from(first.total_size) > data.len() as u64 {
             return None;
         }
-        // An update that is cut short does not hide the ones before it.
-        let (_, end) = chain(data);
-        let end = end.min(data.len() as u64);
+        // Of an update that reaches past the data only the header is claimed,
+        // so that it is reported and what follows it is still searched.
+        let (_, last, mut end) = chain(data);
+        if end > data.len() as u64 {
+            end = last + HEADER_SIZE;
+        }
         Some(Match::new(Confidence::Medium, Some(end)))
     }
 
     fn parse(&self, cx: &mut Cx<'_>) -> Result<()> {
         let data = cx.data().clone();
-        let (count, end) = chain(&data);
+        let (count, _, end) = chain(&data);
         if count == 0 {
             return Err(Error::malformed("no microcode update header"));
         }

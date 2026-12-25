@@ -334,3 +334,25 @@ fn a_long_name_cannot_fill_the_memory() {
     assert_eq!(report.codes(), ["node-limit"]);
     assert!(report.nodes().len() < 70_000);
 }
+
+#[test]
+fn a_file_with_several_parts_is_read_to_its_end() {
+    let part = boxed(b'f', b"");
+    let mut file = b"f|a|".to_vec();
+    file.extend([&part[..], b"between", &part].concat());
+    file.extend(b"\nf|b|text");
+    file.extend(&part);
+    let report = scan(boxes, boxed(b'f', &file));
+    assert_eq!(report.path("a")["format"], "composite");
+    // A file that starts with nothing known is not searched.
+    assert_eq!(report.path("b")["format"], "entry");
+    let formats: Vec<_> = report
+        .nodes()
+        .iter()
+        .map(|node| node["format"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        formats,
+        ["box", "composite", "box", "unknown", "box", "entry"]
+    );
+}

@@ -288,3 +288,17 @@ fn damaged_stores_do_not_panic() {
     torture(register, &example());
     torture(super::wrapped("uefi-variables"), &example());
 }
+
+#[test]
+fn local_time_is_utc_minus_the_time_zone() {
+    let time = |zone: i16| {
+        let mut data = [0; 16];
+        data[..7].copy_from_slice(&[0xe8, 0x07, 3, 5, 6, 7, 8]);
+        data[12..14].copy_from_slice(&zone.to_le_bytes());
+        crate::trust::time::efi(&data).unwrap().unwrap()
+    };
+    assert_eq!(time(480), "2024-03-05T06:07:08-08:00");
+    assert_eq!(time(-330), "2024-03-05T06:07:08+05:30");
+    assert_eq!(time(0), "2024-03-05T06:07:08Z");
+    assert_eq!(time(0x07ff), "2024-03-05T06:07:08");
+}

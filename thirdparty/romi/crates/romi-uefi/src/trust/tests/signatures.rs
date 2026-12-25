@@ -158,3 +158,43 @@ fn damaged_images_do_not_panic() {
     let report = scan(wrapped("x509"), SIGNED);
     assert_eq!(report.codes(), ["signature-malformed"]);
 }
+
+#[test]
+fn a_damaged_entry_keeps_the_signatures_before_it() {
+    let (_, size) = table(SIGNED);
+    // A second entry without a length, and one that is longer than the table.
+    for (second, code) in [(0_u32, "signature-malformed"), (64, "truncated")] {
+        let mut image = SIGNED.to_vec();
+        image.extend(second.to_le_bytes());
+        image.extend([0; 4]);
+        image[0x58 + 148..0x58 + 152].copy_from_slice(&(size + 8).to_le_bytes());
+        let report = scan(self::image, image);
+        let attributes = &report.root()["attributes"];
+        assert_eq!(attributes["signatures"].as_array().map(Vec::len), Some(1));
+        assert_eq!(attributes["digestMatches"], true);
+        assert_eq!(report.codes(), [code]);
+    }
+}
+
+#[test]
+fn an_unsupported_digest_algorithm_is_not_a_damaged_structure() {
+    // The object identifiers of the signed content and of SHA-256.
+    const CONTENT: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 1, 4];
+    const SHA256_OID: &[u8] = &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1];
+    let find = |from: usize, what: &[u8]| {
+        from + SIGNED[from..]
+            .windows(what.len())
+            .position(|window| window == what)
+            .unwrap()
+    };
+    // The algorithm of the digest is the first after the content type.
+    let at = find(find(0, CONTENT), SHA256_OID);
+    let mut changed = SIGNED.to_vec();
+    changed[at + SHA256_OID.len() - 1] = 8;
+    let report = scan(image, changed);
+    let signature = &report.root()["attributes"]["signatures"][0];
+    assert_eq!(signature["structureValid"], true);
+    assert_eq!(signature["digestAlgorithm"], "2.16.840.1.101.3.4.2.8");
+    assert!(signature.get("digestMatches").is_none());
+    assert_eq!(report.codes(), ["format-unsupported"]);
+}

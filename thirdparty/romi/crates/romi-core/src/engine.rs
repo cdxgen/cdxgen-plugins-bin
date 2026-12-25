@@ -28,7 +28,8 @@ const STACK: usize = 64 << 20;
 pub enum Mode {
     /// Recognize a format at the start, or else search the whole payload.
     Search,
-    /// Recognize a format at the start only.
+    /// Recognize a format at the start only. When it ends before the payload
+    /// does, the rest is searched.
     Exact,
     /// Use this format, because the parent says what the payload is.
     As(&'static str),

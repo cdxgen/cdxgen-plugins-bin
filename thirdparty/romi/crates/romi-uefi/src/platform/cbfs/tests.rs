@@ -114,7 +114,7 @@ fn lists_files_and_identifies_coreboot() {
     assert_eq!(report.identities()[0]["version"], "24.12");
     let hashed = &report.named("hashed")["attributes"];
     assert_eq!(hashed["hashAlgorithm"], "sha256");
-    assert_eq!(hashed["hashVerified"], true);
+    assert_eq!(hashed["hashMatches"], true);
     assert_eq!(hashed["type"], "raw");
     let stage = &report.named("fallback/romstage")["attributes"];
     assert_eq!(stage["loadAddress"], "0x2000000");
@@ -198,5 +198,60 @@ fn reads_the_master_header_and_its_pointer() {
     let a = &report.named("cbfs master header")["attributes"];
     assert_eq!(a["flashSize"], 0x80_0000);
     assert_eq!(a["architecture"], "x86");
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+}
+
+#[test]
+fn bytes_between_files_are_listed() {
+    let mut image = Vec::new();
+    file(&mut image, "first", 0x50, &[], b"one");
+    let end = image.len();
+    image.resize(end.next_multiple_of(64), 0xff);
+    image.extend(b"hidden".repeat(32));
+    file(&mut image, "second", 0x50, &[], b"two");
+    // An area of an FMAP hands all of its data to the filesystem.
+    let area = image.len().next_multiple_of(64);
+    image.resize(area, 0xff);
+    let mut map = b"__FMAP__\x01\x01".to_vec();
+    le32(&mut map, 18, area as u32 + 256);
+    put(&mut map, 22, b"FLASH");
+    le16(&mut map, 54, 1);
+    le32(&mut map, 60, area as u32);
+    put(&mut map, 64, b"COREBOOT");
+    le16(&mut map, 96, 0);
+    map.resize(256, 0xff);
+    image.extend(map);
+    let report = scan(image);
+    let gap = report
+        .nodes()
+        .iter()
+        .find(|node| node["offset"] == end && node["format"] == "unknown");
+    assert!(gap.is_some(), "{:?}", report.nodes());
+}
+
+#[test]
+fn skips_over_the_notes_of_older_payloads() {
+    let mut data = Vec::new();
+    // Notes, a code segment and the entry point.
+    for (index, (kind, offset, length)) in [
+        (0x5041_5241, 84, 4),
+        (0x434f_4445, 88, 4),
+        (0x454e_5452, 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = index * 28;
+        be32(&mut data, at, kind);
+        be32(&mut data, at + 8, offset);
+        be32(&mut data, at + 20, length);
+        be32(&mut data, at + 24, length);
+    }
+    put(&mut data, 84, b"notecode");
+    let mut image = Vec::new();
+    file(&mut image, "fallback/payload", 0x20, &[], &data);
+    let report = scan(image);
+    assert_eq!(report.named("parameters")["size"], 4);
+    assert_eq!(report.named("code")["size"], 4);
     assert!(report.codes().is_empty(), "{:?}", report.codes());
 }

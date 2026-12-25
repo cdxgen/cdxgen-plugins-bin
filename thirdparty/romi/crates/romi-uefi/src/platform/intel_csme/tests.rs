@@ -86,3 +86,13 @@ fn reads_a_partition_alone_and_reports_damage() {
     le32(&mut image, 0x3c, 0x4000);
     assert_eq!(scan(image).codes(), ["truncated"]);
 }
+
+#[test]
+fn other_partitions_do_not_state_the_engine_version() {
+    let mut partition = directory();
+    put(&mut partition, 12, b"PMCP");
+    let report = scan(partition);
+    assert_eq!(report.root()["attributes"]["version"], "11.8.50.3425");
+    assert!(report.identities().is_empty());
+    assert_eq!(scan(directory()).identities()[0]["name"], "Intel CSME");
+}
