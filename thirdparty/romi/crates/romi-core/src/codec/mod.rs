@@ -155,6 +155,7 @@ impl Budget {
     /// Decompresses `input` to at most `cap` bytes. A larger result is an
     /// error, never a silently shortened one.
     pub fn decode(&mut self, algo: Algo, input: &[u8], cap: u64) -> Result<Decoded> {
+        let asked = cap;
         let cap = cap.min(self.limits.max_section);
         let mut src = input;
         // Bytes that a decoder took from `src` but did not use.
@@ -207,7 +208,13 @@ impl Budget {
             }
             Algo::Lz4Block => {
                 let mut out = vec![0; self.block_size(cap)?];
-                let size = lz4_flex::block::decompress_into(input, &mut out).map_err(failed)?;
+                let size = match lz4_flex::block::decompress_into(input, &mut out) {
+                    Ok(size) => size,
+                    Err(lz4_flex::block::DecompressError::OutputTooSmall { .. }) => {
+                        return Err(self.too_long(asked, out.len()));
+                    }
+                    Err(error) => return Err(failed(error)),
+                };
                 out.truncate(size);
                 src = &[];
                 self.charge(input.len(), 0, size as u64)?;
@@ -216,10 +223,14 @@ impl Budget {
             Algo::Lzo | Algo::Efi | Algo::Tiano | Algo::Rtime => {
                 let cap = self.block_size(cap)?;
                 let out = match algo {
-                    Algo::Lzo => lzo::decompress(input, cap)?,
-                    Algo::Rtime => rtime::decompress(input, cap)?,
-                    _ => efi::decompress(input, cap, algo == Algo::Tiano)?,
+                    Algo::Lzo => lzo::decompress(input, cap),
+                    Algo::Rtime => rtime::decompress(input, cap),
+                    _ => efi::decompress(input, cap, algo == Algo::Tiano),
                 };
+                let out = out.map_err(|error| match error.code {
+                    Code::SectionBudget => self.too_long(asked, cap),
+                    _ => error,
+                })?;
                 src = &[];
                 self.charge(input.len(), 0, out.len() as u64)?;
                 out
@@ -262,6 +273,18 @@ impl Budget {
         usize::try_from(size)
             .map(|size| vec![0; size])
             .map_err(|_| Error::new(Code::SectionBudget, "the assembled data is too large"))
+    }
+
+    /// The error for a block that does not fit in `had` bytes, when the caller
+    /// allowed `asked`.
+    fn too_long(&self, asked: u64, had: usize) -> Error {
+        if had as u64 == asked {
+            failed("the data is longer than its stated size")
+        } else if had as u64 == self.limits.max_section {
+            Error::new(Code::SectionBudget, "the payload is too large")
+        } else {
+            Error::new(Code::InputBudget, "too much data was decompressed")
+        }
     }
 
     /// Largest buffer that a method without streaming may fill.
@@ -336,7 +359,7 @@ impl Budget {
             let size = u32::from_le_bytes(size) as usize;
             // Linux appends the size of the kernel, so a value that is not a
             // block ends the stream.
-            if size == 0 || size > reader.remaining() {
+            if size == 0 || reader.remaining() == 0 {
                 reader.seek(before)?;
                 break;
             }

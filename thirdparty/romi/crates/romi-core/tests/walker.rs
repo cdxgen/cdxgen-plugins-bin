@@ -70,6 +70,15 @@ impl Parser for Boxes {
                 }
                 Ok(())
             }
+            // The same long name for many nodes.
+            b'r' => {
+                let name = "x".repeat(1 << 20);
+                for _ in 0..Reader::new(&payload).u32_le()? {
+                    let child = Child::new(Kind::Blob, "unknown").name(&name[..]);
+                    cx.child(child, 0u32, 0u32, |_| Ok(()))?;
+                }
+                Ok(())
+            }
             b'f' => {
                 for line in payload
                     .split(|byte| *byte == b'\n')
@@ -93,7 +102,13 @@ impl Parser for Boxes {
                         target: (kind == EntryKind::Symlink).then_some(value),
                         ..Entry::new(path, kind)
                     };
-                    cx.entry(entry, |out| out.write(value))?;
+                    cx.entry(entry, |out| {
+                        out.write(value)?;
+                        match value {
+                            b"damaged" => Err(Error::malformed("unreadable")),
+                            _ => Ok(()),
+                        }
+                    })?;
                 }
                 Ok(())
             }
@@ -300,4 +315,22 @@ fn damaged_input_never_panics() {
         &[boxed(b'z', &deflate(b"hello")), boxed(b'f', b"f|a|b\n")].concat(),
     );
     testing::torture(boxes, &image);
+}
+
+#[test]
+fn a_readable_copy_replaces_a_damaged_one() {
+    let temp = Temp::new("copies");
+    let image = boxed(b'f', b"f|a|damaged\nf|a|good\nf|a|late\n");
+    let report = extract(boxes, image, &Limits::default(), &temp.0.join("out"));
+    assert_eq!(report.codes(), ["malformed", "duplicate-entry"]);
+    let file = std::fs::read(temp.0.join("out/filesystems/0/a")).unwrap();
+    assert_eq!(file, b"good");
+}
+
+#[test]
+fn a_long_name_cannot_fill_the_memory() {
+    let image = boxed(b'r', &(1_u32 << 20).to_le_bytes());
+    let report = scan(boxes, image);
+    assert_eq!(report.codes(), ["node-limit"]);
+    assert!(report.nodes().len() < 70_000);
 }

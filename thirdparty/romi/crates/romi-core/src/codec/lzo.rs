@@ -36,7 +36,7 @@ impl Input<'_> {
             .get(self.pos..self.pos + count)
             .ok_or_else(corrupt)?;
         if out.len() + count > cap {
-            return Err(corrupt());
+            return Err(full());
         }
         out.extend_from_slice(bytes);
         self.pos += count;
@@ -46,6 +46,10 @@ impl Input<'_> {
 
 fn corrupt() -> Error {
     Error::new(Code::DecompressionFailed, "corrupt LZO data")
+}
+
+fn full() -> Error {
+    Error::new(Code::SectionBudget, "the output is full")
 }
 
 pub(super) fn decompress(data: &[u8], cap: usize) -> Result<Vec<u8>> {
@@ -109,7 +113,7 @@ pub(super) fn decompress(data: &[u8], cap: usize) -> Result<Vec<u8>> {
         };
         let start = out.len().checked_sub(distance).ok_or_else(corrupt)?;
         if out.len() + length > cap {
-            return Err(corrupt());
+            return Err(full());
         }
         // The source may overlap the bytes being written.
         for index in start..start + length {

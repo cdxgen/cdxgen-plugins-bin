@@ -104,15 +104,17 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// About how much memory the text of a value takes.
+/// About how much memory a value takes besides its own size.
 fn text_size(value: &Value) -> usize {
     match value {
         Value::String(text) => text.len(),
         Value::Array(items) => items.iter().map(|item| 32 + text_size(item)).sum(),
+        // The smallest node of a map has room for eleven entries.
+        Value::Object(map) if map.is_empty() => 0,
         Value::Object(map) => map
             .iter()
             .map(|(key, item)| 32 + key.len() + text_size(item))
-            .sum(),
+            .fold(640, usize::saturating_add),
         _ => 0,
     }
 }

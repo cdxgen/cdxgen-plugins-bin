@@ -19,7 +19,8 @@ The romi binary, its command line, and the system it runs on are trusted. The by
 | One decompressed payload | 256 MiB | `--max-section` | `section-budget` |
 | All decompressed payloads, and separately all file contents | 4 GiB | `--max-total` | `input-budget` |
 | Expansion factor of payloads above 16 MiB | 1000 | `--max-ratio` | `ratio-limit` |
-| Nodes in the report | 1,000,000 | `--max-nodes` | `node-limit` |
+| Nodes in the report, and about 256 MiB of text and decoded SBOMs | 1,000,000 | `--max-nodes` | `node-limit` |
+| Items in one structure, such as tags or directory entries | per format | none | `item-limit` |
 | Run time | 300 s | `--max-time` | `time-limit` |
 | Bytes written by `extract` | 8 GiB | `--max-extract` | `extract-budget` |
 
@@ -37,7 +38,7 @@ The input is read into memory, and one payload of each nesting level is held dec
 - Symbolic links are created last, after all files, so nothing can be written through one. Their targets are rewritten so that following a link cannot leave the extracted filesystem. The report keeps the original target, and `unsafe-link` marks targets that pointed outside.
 - Devices, FIFOs and sockets are not created (`special-file`).
 - Set-user-id, set-group-id and sticky bits are dropped, and owners are not applied.
-- A file never replaces another one. The first of two entries with the same path is kept (`duplicate-entry`), which also covers names that differ only in case on some systems.
+- A file never replaces another one. The first readable one of two entries with the same path is kept (`duplicate-entry`). On systems that ignore case this also covers names that differ only in case, except that a file wins over a link, because links are created last.
 
 These rules assume that nobody else can write to the destination during the run. Extracted files are still hostile: romi does not make an executable from an image safe to run.
 

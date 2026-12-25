@@ -214,7 +214,7 @@ fn formats() -> io::Result<()> {
 }
 
 fn print(out: &mut dyn Write, value: &impl serde::Serialize, pretty: bool) -> io::Result<()> {
-    let mut out = BufWriter::new(out);
+    let mut out = Escaped(BufWriter::new(out));
     if pretty {
         serde_json::to_writer_pretty(&mut out, value)?;
     } else {
@@ -222,4 +222,31 @@ fn print(out: &mut dyn Write, value: &impl serde::Serialize, pretty: bool) -> io
     }
     out.write_all(b"\n")?;
     out.flush()
+}
+
+/// Writes JSON with those characters as escapes that JSON allows in strings but
+/// that can control a terminal or reorder the text around them.
+struct Escaped<W>(W);
+
+impl<W: Write> Write for Escaped<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        // The serializer passes strings in pieces that are whole characters.
+        let text = std::str::from_utf8(data).map_err(io::Error::other)?;
+        let mut done = 0;
+        for (at, c) in text.char_indices() {
+            if matches!(c, '\u{7f}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                self.0.write_all(&data[done..at])?;
+                write!(self.0, "\\u{:04x}", u32::from(c))?;
+                done = at + c.len_utf8();
+            }
+        }
+        self.0.write_all(&data[done..])?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }

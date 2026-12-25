@@ -886,6 +886,7 @@ name = "romi-sbom"
 version = "4.8.0"
 dependencies = [
  "romi-core",
+ "serde",
  "serde_json",
 ]
 

@@ -243,7 +243,8 @@ impl Extractor {
     pub(crate) fn discard(&mut self, out: OutFile) {
         let OutFile { file, path } = out;
         drop(file);
-        let _ = fs::remove_file(self.root.join(path));
+        let _ = fs::remove_file(self.root.join(&path));
+        self.made.remove(&path);
     }
 
     /// Remembers a link for [`Extractor::finish`]. Returns the path and true

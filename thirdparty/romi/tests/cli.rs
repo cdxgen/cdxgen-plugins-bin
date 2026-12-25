@@ -85,6 +85,23 @@ fn extract_refuses_a_directory_with_files() {
 }
 
 #[test]
+fn control_characters_do_not_reach_the_terminal() {
+    let dir = Dir::new("control");
+    let path = dir.0.join("control.cdx.json");
+    let name = "a\u{9b}31m\u{202e}b";
+    let text = format!(
+        r#"{{"bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {{"component": {{"name": "{name}"}}}}}}"#
+    );
+    std::fs::write(&path, text).expect("the file can be written");
+    let out = romi(&[&"scan", &path]);
+    let text = String::from_utf8(out.stdout).expect("the output is UTF-8");
+    assert!(!text.contains(['\u{9b}', '\u{202e}']));
+    assert!(text.contains(r"a\u009b31m\u202eb"));
+    let report = json(text.as_bytes());
+    assert_eq!(report["nodes"][0]["attributes"]["documentName"], name);
+}
+
+#[test]
 fn formats_are_sorted() {
     let out = romi(&[&"formats"]);
     let value = json(&out.stdout);

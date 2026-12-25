@@ -42,62 +42,38 @@ impl Parser for Coswid {
 
     fn parse(&self, cx: &mut Cx<'_>) -> Result<()> {
         let data = cx.data().clone();
-        let mut tags = Vec::new();
         let mut offset = 0;
-        let mut failure = None;
-        while offset < data.len() {
-            cx.tick()?;
-            let rest = data.get(offset..).unwrap_or_default();
+        let mut count = 0;
+        // Each tag is reported before the next one is read, because a decoded
+        // tag can take far more memory than its bytes.
+        while let Some(rest) = data.get(offset..).filter(|rest| !rest.is_empty()) {
             if is_padding(rest) {
                 break;
             }
-            match Tag::read(rest) {
-                Ok(tag) => {
-                    let length = tag.length;
-                    tags.push((offset, tag));
-                    offset = offset.saturating_add(length);
-                }
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
+            if count == MAX_TAGS {
+                return Err(Error::new(Code::ItemLimit, "there are too many tags"));
             }
-            if tags.len() == MAX_TAGS {
-                failure = Some(Error::new(Code::SbomMalformed, "there are too many tags"));
-                break;
+            let tag = Tag::read(rest)?;
+            let length = tag.length;
+            if length == data.len() {
+                return tag.describe(cx);
             }
+            let child = Child::new(Kind::Blob, "coswid").name(tag.name());
+            cx.child(child, offset as u64, length as u64, |cx| tag.describe(cx))?;
+            count += 1;
+            cx.attr("tagCount", count);
+            offset += length;
         }
-        report(cx, &tags)?;
-        match failure {
-            Some(error) => Err(error),
-            None if tags.is_empty() => Err(Error::new(Code::SbomMalformed, "there is no tag")),
-            None => cx.gap(offset..data.len()),
+        if count == 0 {
+            return Err(Error::new(Code::SbomMalformed, "there is no tag"));
         }
+        cx.gap(offset..data.len())
     }
 }
 
 fn is_padding(rest: &[u8]) -> bool {
     rest.first()
         .is_some_and(|first| matches!(first, 0 | 0xff) && rest.iter().all(|byte| byte == first))
-}
-
-/// One tag, which a child describes when it does not fill the payload.
-fn report(cx: &mut Cx<'_>, tags: &[(usize, Tag)]) -> Result<()> {
-    if let [(0, tag)] = tags
-        && tag.length == cx.data().len()
-    {
-        return tag.describe(cx);
-    }
-    if tags.len() > 1 {
-        cx.attr("tagCount", tags.len());
-    }
-    for (offset, tag) in tags {
-        let child = Child::new(Kind::Blob, "coswid").name(tag.name());
-        cx.child(child, *offset as u64, tag.length as u64, |cx| {
-            tag.describe(cx)
-        })?;
-    }
-    Ok(())
 }
 
 struct Tag {
@@ -145,7 +121,7 @@ impl Tag {
         self.text("softwareName").unwrap_or_default().to_owned()
     }
 
-    fn describe(&self, cx: &mut Cx<'_>) -> Result<()> {
+    fn describe(self, cx: &mut Cx<'_>) -> Result<()> {
         let data = cx.data().clone();
         let raw = data
             .get(..self.length)
@@ -163,7 +139,7 @@ impl Tag {
         for problem in &self.problems {
             cx.diag(Error::new(Code::SbomMalformed, *problem));
         }
-        cx.sbom("coswid", None, raw, Some(self.document.clone()));
+        cx.sbom("coswid", None, raw, Some(self.document));
         cx.artifact(Select::Sboms, "coswid", raw);
         Ok(())
     }

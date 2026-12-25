@@ -14,7 +14,7 @@ pub(super) fn decompress(input: &[u8], cap: usize) -> Result<Vec<u8>> {
     }
     for &[value, repeat] in pairs {
         if out.len() + 1 + usize::from(repeat) > cap {
-            return Err(failed("an rtime stream is longer than its size"));
+            return Err(Error::new(Code::SectionBudget, "the output is full"));
         }
         out.push(value);
         let slot = &mut after[usize::from(value)];

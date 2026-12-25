@@ -125,7 +125,6 @@ fn damage_is_named() {
         b"\x9b\xff\xff\xff\xff\xff\xff\xff\xff",
         b"\xbb\xff\xff\xff\xff\xff\xff\xff\xff",
         b"\x5a\xff\xff\xff\xff",
-        &[0x81; 100],
     ] {
         let report = section(bad.to_vec());
         assert_eq!(report.codes(), ["sbom-malformed"], "{bad:02x?}");
@@ -192,4 +191,30 @@ fn a_file_is_a_tag_when_its_name_says_so() {
         let report = romi_core::testing::scan(register, ONE);
         assert_eq!(report.sboms().len(), found, "{path}");
     }
+}
+
+#[test]
+fn limits_are_not_called_damage() {
+    assert_eq!(section(vec![0x81; 100]).codes(), ["depth-limit"]);
+    let tags = |count| SMALL.repeat(count);
+    assert!(section(tags(4096)).codes().is_empty());
+    let report = section(tags(4097));
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.sboms().len(), 4096);
+    assert_eq!(report.0["stats"]["complete"], false);
+}
+
+#[test]
+fn tags_that_expand_in_memory_are_stopped() {
+    // Each three byte map takes hundreds of bytes once it is decoded.
+    let mut tag = b"\xa3\x00\x62id\x01\x61n\x18\x63\x9a".to_vec();
+    tag.extend(80_000_u32.to_be_bytes());
+    tag.extend(b"\xa1\x00\x00".repeat(80_000));
+    let report = section(tag.repeat(12));
+    assert!(
+        report.codes().contains(&"node-limit"),
+        "{:?}",
+        report.codes()
+    );
+    assert!(report.sboms().len() < 12);
 }

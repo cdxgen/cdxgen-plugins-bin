@@ -113,11 +113,17 @@ impl Decoder<'_> {
 
     fn item(&mut self, depth: u32) -> Result<Item> {
         if depth > MAX_DEPTH {
-            return Err(malformed("the items are nested too deeply"));
+            return Err(Error::new(
+                Code::DepthLimit,
+                "the items are nested too deeply",
+            ));
         }
         self.items += 1;
         if self.items > MAX_ITEMS {
-            return Err(malformed("the value holds too many items"));
+            return Err(Error::new(
+                Code::ItemLimit,
+                "the value holds too many items",
+            ));
         }
         let (major, info, argument) = self.head()?;
         Ok(match (major, argument) {
