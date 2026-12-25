@@ -2,7 +2,7 @@
 
 Binary plugins that extend the capabilities of [cdxgen](https://github.com/cdxgen/cdxgen), the open-source BOM (Bill of Materials) generator. This repository builds, packages, and distributes native helper binaries that cdxgen invokes to perform deep analysis tasks that require language-specific tooling, operating system instrumentation, or cryptographic inspection.
 
-> **Documentation**: the guides and tutorials in this README are expanded in the [documentation site](https://cdxgen.github.io/cdxgen-plugins-bin/), with a dedicated guide for each helper: golem, rusi, kosi, cdxrs, cdxui, trustinspector, trivy-cdxgen, sourcekitten, dosai, and osquery, plus an architecture overview, a build reference, and eleven hands-on lessons. The site source lives in [docs/](./docs/).
+> **Documentation**: the guides and tutorials in this README are expanded in the [documentation site](https://cdxgen.github.io/cdxgen-plugins-bin/), with a dedicated guide for each helper: golem, rusi, kosi, cdxrs, cdxui, trustinspector, romi, trivy-cdxgen, sourcekitten, dosai, and osquery, plus an architecture overview, a build reference, and twelve hands-on lessons. The site source lives in [docs/](./docs/).
 
 ## Purpose
 
@@ -241,6 +241,22 @@ surface, the protocol and exit codes.
 
 **Supported platforms:** linux-amd64, linux-arm64, linux-arm, linux-riscv64, linuxmusl-amd64, linuxmusl-arm64, darwin-amd64, darwin-arm64, windows-amd64, windows-arm64
 
+### romi
+
+The ROM inspector lists what is inside a firmware image. It opens UEFI volumes, coreboot, Intel and AMD platform images, update capsules, bootloaders, Linux kernels, disk images and the filesystems of embedded Linux, through every layer of compression.
+
+**What it does:**
+
+- Names UEFI modules, bootloaders and kernels, with a version when the image states one, a confidence, and the evidence
+- Decodes SBOMs that vendors embed in firmware (uSWID and CoSWID, SPDX, CycloneDX)
+- Reports Secure Boot databases, certificates and Authenticode digests
+- Names everything that it could not read, so a partial result never looks complete
+- Extracts modules, filesystems and SBOMs with `romi extract`, for example for a scan of the filesystem with cdxgen
+
+See [docs/ROMI.md](docs/ROMI.md) for a guide and [thirdparty/romi/THREAT_MODEL.md](thirdparty/romi/THREAT_MODEL.md) for its treatment of hostile images.
+
+**Supported platforms:** linux-amd64, linux-arm64, linux-arm, linux-riscv64, linuxmusl-amd64, linuxmusl-arm64, darwin-amd64, darwin-arm64, windows-amd64, windows-arm64
+
 ## The shared memory-safety contract
 
 Go, Rust and Kotlin are memory-safe languages, and each one has a small, enumerable set of places where code opts out of that safety. The three source analyzers report whether that opt-out code follows the rules, and they do it in one voice: golem with `--memory-safety`, rusi through its `memory-safety` subcommand, and kosi on the resolved tier, all writing findings in one JSON shape with one rule registry, one golden SARIF layout, and fingerprints that survive unrelated edits. `scripts/memsafe/` owns the shared half of that contract: the JSON Schemas, the rule registry (`GOLEM-MS-*`, `RUSI-MS-*`, `KOSI-MS-*`), the golden files, the fixture marker grammar, the scorer, and the advisory corpus that checks the rules against real published fixes.
@@ -329,7 +345,7 @@ Binaries are compressed using UPX (Ultimate Packer for eXecutables) with LZMA co
 
 ### Untrusted Input Handling
 
-All helper binaries treat the analyzed repository as untrusted input. Golem and Rusi do not execute `go:generate` or `cargo:generate` commands. They record these directives as evidence only.
+All helper binaries treat the analyzed repository as untrusted input. Golem and Rusi do not execute `go:generate` or `cargo:generate` commands. They record these directives as evidence only. romi never runs anything from an image, and applies limits to its size, depth, expansion and run time.
 
 Golem loads Go packages with cgo disabled unless `CGO_ENABLED` is set in the environment, because compiling a cgo preamble runs the host C compiler with flags the analysed packages choose; the fixes are go1.26.11 and go1.27.4, and `CGO_CFLAGS_ALLOW`-style variables widen the checks again for every package in a build. cgo evidence (variables, flag names, risk categories) is still collected, by reading the source rather than compiling it.
 

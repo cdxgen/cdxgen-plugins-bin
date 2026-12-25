@@ -7,7 +7,7 @@ This page is the reference for the build system. For a guided walkthrough with e
 | Tool                  | Needed for                            |
 | --------------------- | ------------------------------------- |
 | Go 1.27+              | golem, trustinspector, trivy-cdxgen   |
-| Rust stable toolchain | rusi, cdxui, cdxrs                    |
+| Rust stable toolchain | rusi, cdxui, cdxrs, romi              |
 | JDK 21+ and GraalVM   | kosi (Gradle build and native images) |
 | Swift 5.9+ (macOS)    | sourcekitten (macOS packages only)    |
 | Node.js 20+           | metadata generation and check scripts |
@@ -41,6 +41,7 @@ cd thirdparty/kosi && make all           # Gradle build, GraalVM native images
 cd thirdparty/cdxrs && make all
 cd thirdparty/cdxui && make all
 cd thirdparty/trustinspector && make all
+cd thirdparty/romi && make all
 ```
 
 kosi is the Gradle outlier: `make all` drives the Gradle build and stages the GraalVM native images, `make native` builds the image for the host platform alone, and the architecture-independent `kosi-portable.jar` is published as a release asset rather than packed into the platform packages. The shared memory-safety contract has its own test suite that needs nothing but Node.js:
@@ -106,6 +107,7 @@ bash scripts/publish-helper-oras.sh <helper> <platform-tuple>
 | `kosi-eap.yml`              | kosi against the Kotlin EAP compiler, tracked but not releasing    |
 | `cdxrs-test.yml`            | cdxrs unit and integration tests                                   |
 | `cdxui-test.yml`            | cdxui checks                                                       |
+| `romi-test.yml`             | romi tests on Linux, macOS and Windows, and its fuzz targets       |
 | `rusi-test.yml`             | rusi test suite, with the rolling nightly job for the wrapper      |
 | `trivy-cdxgen-sbom-e2e.yml` | trivy-cdxgen SBOM assertions against sample images and rootfs      |
 | `docs.yml`                  | deploys the documentation site                                     |

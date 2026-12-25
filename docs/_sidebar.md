@@ -10,6 +10,7 @@
 - [cdxrs, BOM validation and fetch](CDXRS.md)
 - [cdxui, terminal BOM explorer](CDXUI.md)
 - [trustinspector, trust posture](TRUSTINSPECTOR.md)
+- [romi, firmware contents](ROMI.md)
 - [trivy-cdxgen, container inventory](TRIVY.md)
 - [sourcekitten, Swift semantics](SOURCEKITTEN.md)
 - [dosai, .NET inspection](DOSAI.md)
@@ -27,3 +28,4 @@
 - [9. Flows that only a fixpoint finds, in rusi](LESSON9.md)
 - [10. Where each helper's own SBOM comes from](LESSON10.md)
 - [11. Measuring memory-safety rules with the shared contract](LESSON11.md)
+- [12. A vulnerable driver in a firmware image](LESSON12.md)

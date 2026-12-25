@@ -13,6 +13,7 @@ This folder contains source code and build scripts for the third-party tools use
 | rusi                  | Custom                                                | Rust source semantic analysis and data-flow | cdxgen team   |
 | cdxrs                 | Custom                                                | Rust BOM validation and registry fetch      | cdxgen team   |
 | cdxui                 | Custom                                                | Interactive terminal BOM explorer           | cdxgen team   |
+| romi                  | Custom                                                | Firmware image inspection                   | cdxgen team   |
 | kosi                  | Custom                                                | Kotlin source semantic analysis             | cdxgen team   |
 
 ## trivy
@@ -48,3 +49,7 @@ Rusi (Rust Source Inspector) is a cdxgen-maintained Rust source analysis helper 
 ## kosi
 
 Kosi (Kotlin Source Inspector) is a cdxgen-maintained Kotlin source analysis helper: inventory, call graph and reachability, taint slices, endpoints and services, and crypto evidence, from one deterministic JSON report. It is the Kotlin sibling of golem and rusi. See [./kosi/README.md](./kosi/README.md) and the operator's guide at [./kosi/docs/KOSI.md](./kosi/docs/KOSI.md).
+
+## romi
+
+romi (ROM inspector) is a cdxgen-maintained Rust tool that lists what is inside a firmware image: UEFI modules, coreboot stages, microcode, bootloaders, kernels, embedded Linux filesystems and SBOMs, in one deterministic JSON report. See [./romi/README.md](./romi/README.md).

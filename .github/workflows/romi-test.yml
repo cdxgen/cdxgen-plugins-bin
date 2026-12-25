@@ -60,6 +60,9 @@ jobs:
       - name: cargo test
         shell: bash
         run: cargo test --locked --workspace --all-features
+      - name: Test the generator of the GUID list
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -I -B tools/test_edk2_guid_db.py
       - name: Smoke test the release build
         shell: bash
         run: |

@@ -43,6 +43,8 @@ enum Command {
     },
     /// List the formats that this build understands, as JSON.
     Formats,
+    /// Print the licences of the data from other projects in this program.
+    Notices,
 }
 
 #[derive(Debug, Args)]
@@ -124,6 +126,7 @@ fn main() -> ExitCode {
             limits,
         } => run(&path, &output, &limits.limits(), Some((&dest, &select))),
         Command::Formats => formats(),
+        Command::Notices => io::stdout().write_all(include_bytes!("../NOTICE")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
