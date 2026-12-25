@@ -876,6 +876,7 @@ dependencies = [
 name = "romi-uefi"
 version = "4.8.0"
 dependencies = [
+ "lzma-rust2",
  "romi-core",
  "serde_json",
 ]
