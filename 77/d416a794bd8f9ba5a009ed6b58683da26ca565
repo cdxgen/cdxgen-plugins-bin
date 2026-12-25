@@ -1,0 +1,127 @@
+thirdparty/romi/Cargo.lock
+  s_292d24df4505a8::t_f561cdc95427a5 569-578,873-874,877-878,974-984
+thirdparty/romi/Cargo.toml
+  s_292d24df4505a8::t_fea38f4b17c800 26,34
+thirdparty/romi/crates/romi-linux/Cargo.toml
+  s_292d24df4505a8::t_a0a715c6550bc9 15-16,19-20
+thirdparty/romi/crates/romi-linux/src/boot/android/boot.rs
+  s_292d24df4505a8::t_3031cffe4d2122 1-130
+thirdparty/romi/crates/romi-linux/src/boot/android/mod.rs
+  s_292d24df4505a8::t_0728e77c77cf39 1-139
+thirdparty/romi/crates/romi-linux/src/boot/android/sparse.rs
+  s_292d24df4505a8::t_96de81d9e77b4b 1-182
+thirdparty/romi/crates/romi-linux/src/boot/android/tests.rs
+  s_292d24df4505a8::t_f32132fa550230 1-193
+thirdparty/romi/crates/romi-linux/src/boot/android/vendor.rs
+  s_292d24df4505a8::t_9e920fa6f6dae0 1-245
+thirdparty/romi/crates/romi-linux/src/boot/compressed/bzip2.rs
+  s_292d24df4505a8::t_104bfaddc2b9d7 1-42
+thirdparty/romi/crates/romi-linux/src/boot/compressed/gzip.rs
+  s_292d24df4505a8::t_457871f929e224 1-113
+thirdparty/romi/crates/romi-linux/src/boot/compressed/lz4.rs
+  s_292d24df4505a8::t_450a0228c449d2 1-69
+thirdparty/romi/crates/romi-linux/src/boot/compressed/lzma.rs
+  s_292d24df4505a8::t_e2c54cef8b997f 1-79
+thirdparty/romi/crates/romi-linux/src/boot/compressed/lzop.rs
+  s_292d24df4505a8::t_973333872a16b0 1-241
+thirdparty/romi/crates/romi-linux/src/boot/compressed/mod.rs
+  s_292d24df4505a8::t_0891e504101875 1-219
+thirdparty/romi/crates/romi-linux/src/boot/compressed/tests.rs
+  s_292d24df4505a8::t_f950867b515e4e 1-131
+thirdparty/romi/crates/romi-linux/src/boot/compressed/xz.rs
+  s_292d24df4505a8::t_ee938441fdeced 1-52
+thirdparty/romi/crates/romi-linux/src/boot/compressed/zstd.rs
+  s_292d24df4505a8::t_26864254824a78 1-61
+thirdparty/romi/crates/romi-linux/src/boot/fdt/device_tree.rs
+  s_292d24df4505a8::t_492fa7fe8b710f 1-92
+thirdparty/romi/crates/romi-linux/src/boot/fdt/fit.rs
+  s_292d24df4505a8::t_eeea0433333649 1-326
+thirdparty/romi/crates/romi-linux/src/boot/fdt/hash.rs
+  s_a473f3fa4e8177::t_105dd61b7b42be 1-20
+thirdparty/romi/crates/romi-linux/src/boot/fdt/mod.rs
+  s_292d24df4505a8::t_616cf65ea5a5b5 1-17
+thirdparty/romi/crates/romi-linux/src/boot/fdt/tests.rs
+  s_292d24df4505a8::t_b0dd0df9c36b19 1-155
+thirdparty/romi/crates/romi-linux/src/boot/fdt/tree.rs
+  s_292d24df4505a8::t_de5baa12b68be9 1-288
+thirdparty/romi/crates/romi-linux/src/boot/fip.rs
+  s_292d24df4505a8::t_b4fd3ba2d31730 1-425
+thirdparty/romi/crates/romi-linux/src/boot/fip/tests.rs
+  s_292d24df4505a8::t_766efd72a1fc22 1-48
+thirdparty/romi/crates/romi-linux/src/boot/kernel/banner.rs
+  s_292d24df4505a8::t_d46a8b22c9404a 1-106
+thirdparty/romi/crates/romi-linux/src/boot/kernel/config.rs
+  s_292d24df4505a8::t_fcc19c83353563 1-46
+thirdparty/romi/crates/romi-linux/src/boot/kernel/elf.rs
+  s_292d24df4505a8::t_47d6aa55a1e441 1-104
+thirdparty/romi/crates/romi-linux/src/boot/kernel/header.rs
+  s_292d24df4505a8::t_57856d7d96f146 1-167
+thirdparty/romi/crates/romi-linux/src/boot/kernel/mod.rs
+  s_292d24df4505a8::t_5c145157930ac6 1-320
+thirdparty/romi/crates/romi-linux/src/boot/kernel/payload.rs
+  s_292d24df4505a8::t_9641b612e1a553 1-60
+thirdparty/romi/crates/romi-linux/src/boot/kernel/tests.rs
+  s_292d24df4505a8::t_b8dda31b9628d5 1-174
+thirdparty/romi/crates/romi-linux/src/boot/loaders/env.rs
+  s_292d24df4505a8::t_31bfb9a2ac3fd4 1-139
+thirdparty/romi/crates/romi-linux/src/boot/loaders/mod.rs
+  s_292d24df4505a8::t_9054bc55e5b045 1-23
+thirdparty/romi/crates/romi-linux/src/boot/loaders/optee.rs
+  s_292d24df4505a8::t_38d0bdcdb018bc 1-121
+thirdparty/romi/crates/romi-linux/src/boot/loaders/tests.rs
+  s_292d24df4505a8::t_8e4c2a61c48693 1-141
+thirdparty/romi/crates/romi-linux/src/boot/loaders/text.rs
+  s_292d24df4505a8::t_457ee950a9365a 1-253
+thirdparty/romi/crates/romi-linux/src/boot/loaders/u_boot.rs
+  s_292d24df4505a8::t_aa641b135b4600 1-126
+thirdparty/romi/crates/romi-linux/src/boot/mod.rs
+  s_292d24df4505a8::t_24f4575af42d47 3-16,20-34
+thirdparty/romi/crates/romi-linux/src/boot/openwrt.rs
+  s_292d24df4505a8::t_761654356a1755 1-132
+thirdparty/romi/crates/romi-linux/src/boot/openwrt/tests.rs
+  s_292d24df4505a8::t_2fd148cbb02fbc 1-48
+thirdparty/romi/crates/romi-linux/src/boot/testdata/external.fit.txt
+  s_292d24df4505a8::t_c0ea954ca81aa3 1-50
+thirdparty/romi/crates/romi-linux/src/boot/testdata/inline.fit.txt
+  s_292d24df4505a8::t_6c2dec52fec25e 1-50
+thirdparty/romi/crates/romi-linux/src/boot/testdata/package.fip.txt
+  s_292d24df4505a8::t_b38bac433000d9 1-2
+thirdparty/romi/crates/romi-linux/src/boot/testdata/payload.txt
+  s_292d24df4505a8::t_54f9015d4d0020 1-20
+thirdparty/romi/crates/romi-linux/src/boot/testutil.rs
+  s_292d24df4505a8::t_bf212280b74471 1-82
+thirdparty/romi/crates/romi-linux/src/boot/trx.rs
+  s_292d24df4505a8::t_eea521372e2732 1-122
+thirdparty/romi/crates/romi-linux/src/boot/trx/tests.rs
+  s_292d24df4505a8::t_3a9b920174e595 1-67
+thirdparty/romi/crates/romi-linux/src/boot/uimage.rs
+  s_292d24df4505a8::t_02618f81f4e838 1-336
+thirdparty/romi/crates/romi-linux/src/boot/uimage/tests.rs
+  s_292d24df4505a8::t_1d616d30838cca 1-92
+thirdparty/romi/crates/romi-linux/src/boot/util.rs
+  s_292d24df4505a8::t_fb99a252a75a04 1-109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "77d416a794bd8f9ba5a009ed6b58683da26ca565",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_a473f3fa4e8177": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a855ae9b-7763-4e23-b52c-85544dd8dd8e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
