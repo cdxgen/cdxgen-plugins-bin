@@ -860,6 +860,8 @@ dependencies = [
 name = "romi-linux"
 version = "4.8.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "romi-core",
  "serde_json",
 ]
