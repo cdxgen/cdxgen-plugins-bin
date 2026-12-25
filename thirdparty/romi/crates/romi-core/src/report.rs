@@ -161,6 +161,7 @@ pub struct Evidence {
 
 /// One SBOM document or tag found in the image.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sbom {
     /// Filled in by the walker.
     pub node: String,
