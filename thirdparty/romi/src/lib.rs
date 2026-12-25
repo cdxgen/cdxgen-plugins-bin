@@ -20,7 +20,10 @@ pub fn registry() -> Registry {
 
 /// Versions of the embedded data that influences reports.
 pub fn databases() -> BTreeMap<String, String> {
-    BTreeMap::new()
+    BTreeMap::from([(
+        "edk2Guids".to_owned(),
+        uefi::volume::database_version().to_owned(),
+    )])
 }
 
 /// Describes an image with every format. The report names the databases.

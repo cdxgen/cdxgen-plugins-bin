@@ -19,4 +19,5 @@ sha2.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 romi-core = { workspace = true, features = ["testing"] }
