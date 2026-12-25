@@ -33,6 +33,7 @@ const golemVersion = pluginsPackageJson.version;
 const rusiVersion = pluginsPackageJson.version;
 const kosiVersion = pluginsPackageJson.version;
 const cdxrsVersion = pluginsPackageJson.version;
+const romiVersion = pluginsPackageJson.version;
 const cdxuiVersion = pluginsPackageJson.version;
 
 function pluginComponentMetadata() {
@@ -169,6 +170,23 @@ function pluginComponentMetadata() {
         },
       ],
     },
+    romi: {
+      version: romiVersion,
+      description:
+        "ROM inspector that lists the contents of firmware images for cdxgen.",
+      purl: `pkg:generic/github.com/cdxgen/cdxgen-plugins-bin/romi@${romiVersion}`,
+      licenses: [{ license: { id: "MIT" } }],
+      externalReferences: [
+        {
+          url: "https://github.com/cdxgen/cdxgen-plugins-bin/tree/main/thirdparty/romi",
+          type: "vcs",
+        },
+        {
+          url: "https://github.com/cdxgen/cdxgen/issues",
+          type: "issue-tracker",
+        },
+      ],
+    },
     cdxui: {
       version: cdxuiVersion,
       description:
@@ -265,7 +283,7 @@ export function sbomComponents(sbomContent) {
   return components;
 }
 
-// Helpers built from the same ecosystem share packages (rusi, cdxrs and cdxui
+// Helpers built from the same ecosystem share packages (rusi, cdxrs, romi and cdxui
 // link many of the same crates), and a BOM may list each bom-ref only once.
 // The first component wins; dependency entries for one ref are united, and
 // edges to a component that was left out (an `unspecified` version) go.
@@ -365,6 +383,7 @@ async function main() {
     "rusi",
     "kosi",
     "cdxrs",
+    "romi",
     "cdxui",
   ];
   for (const tool of tools) {

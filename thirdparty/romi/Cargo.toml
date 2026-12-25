@@ -1,0 +1,79 @@
+[workspace]
+members = ["crates/romi-core", "crates/romi-uefi", "crates/romi-linux", "crates/romi-sbom"]
+exclude = ["fuzz"]
+resolver = "2"
+
+[workspace.package]
+version = "4.8.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+repository = "https://github.com/cdxgen/cdxgen-plugins-bin"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+aho-corasick = "1"
+brotli-decompressor = "6"
+bytes = "1"
+bzip2 = "0.6"
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+flate2 = "1"
+lz4_flex = "1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
+md-5 = "0.11"
+romi-core = { path = "crates/romi-core" }
+romi-linux = { path = "crates/romi-linux" }
+romi-sbom = { path = "crates/romi-sbom" }
+romi-uefi = { path = "crates/romi-uefi" }
+ruzstd = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+
+[package]
+name = "romi"
+description = "ROM inspector: lists what is inside a firmware image, for cdxgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+romi-core.workspace = true
+romi-linux.workspace = true
+romi-sbom.workspace = true
+romi-uefi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+insta = { version = "1", features = ["json"] }
+jsonschema = { version = "0.56", default-features = false }
+
+# Shared release profile across the Rust tools (cdxrs, cdxui, rusi, romi): thin
+# LTO, abort on panic, size-optimized, stripped. Kept in lockstep so the
+# shipped binaries behave and compress the same way.
+[profile.release]
+codegen-units = 1
+debug = false
+lto = "thin"
+opt-level = "z"
+panic = "abort"
+strip = "symbols"
+
+# Decompression and hashing are the whole run time of a scan, so the crates
+# that do them are optimized even in test builds.
+[profile.dev.package."*"]
+opt-level = 2

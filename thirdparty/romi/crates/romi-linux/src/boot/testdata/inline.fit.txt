@@ -1,0 +1,50 @@
+FIT description: Fixture FIT
+Created:         Tue Nov 14 22:13:20 2023
+ Image 0 (kernel-1)
+  Description:  Kernel
+  Created:      Tue Nov 14 22:13:20 2023
+  Type:         Kernel Image
+  Compression:  gzip compressed
+  Data Size:    102 Bytes = 0.10 KiB = 0.00 MiB
+  Architecture: AArch64
+  OS:           Linux
+  Load Address: 0x40080000
+  Entry Point:  0x40080040
+  Hash algo:    crc32
+  Hash value:   7c8df25a
+  Hash algo:    sha1
+  Hash value:   dce7ed3edfd17114df76b665c0592f52c79061a9
+ Image 1 (fdt-1)
+  Description:  DTB
+  Created:      Tue Nov 14 22:13:20 2023
+  Type:         Flat Device Tree
+  Compression:  uncompressed
+  Data Size:    244 Bytes = 0.24 KiB = 0.00 MiB
+  Architecture: AArch64
+  Hash algo:    sha256
+  Hash value:   6c68c0c02790bc5afed39e68fabd919ea7a93459d28a8d7d5726300581246782
+ Image 2 (ramdisk-1)
+  Description:  Ramdisk
+  Created:      Tue Nov 14 22:13:20 2023
+  Type:         RAMDisk Image
+  Compression:  uncompressed
+  Data Size:    13 Bytes = 0.01 KiB = 0.00 MiB
+  Architecture: AArch64
+  OS:           Linux
+  Load Address: unavailable
+  Entry Point:  unavailable
+  Hash algo:    md5
+  Hash value:   0d77cd729085e962c6b4fceac92c8c53
+  Hash algo:    sha384
+  Hash value:   b4fd0ff7005bce9d45e4f60c828700c350d18c775bdd48888e7b340c488da735dd64df97fe7747a158d96982ae3b7029
+  Hash algo:    sha512
+  Hash value:   5031dfa865834813ecb7e9adeb9c9e8e1b0097e388083ac618c94b39049bff25690ec820c87f49935d543e6af8ccb750cf66987e146a506c1bc6a031b33e9067
+ Default Configuration: 'conf-1'
+ Configuration 0 (conf-1)
+  Description:  Boot
+  Kernel:       kernel-1
+  Init Ramdisk: ramdisk-1
+  FDT:          fdt-1
+  Sign algo:    sha256,rsa2048:dev
+  Sign value:   62f5e3177f1a3ffe63f68df1f628a407cca9eb86ff8527d3d73b2359de9dd578c8661e5f04862e9f3ff649526adec250399ec820b261cb0fb8907b76a332accc62fc84f53f5aab22810124211a37ebe5eb9f35ec1098a704e5c85a6531049b3b76972f7447dc13860d61958226c36c4bb5b1189923bbb3f77e7d4df7974cffb2dcacfb9281bc3925c81e3d0aae893b352bb4b1c5260cfe108c0070fe0ad28daa95563daa80a2e7d459eb1760eb7bacb611aade6dfd0d8197ada57c0ed7835a545c6a949ffdf450c5dbbd363c7686c6f9375a0592be4e3c94538e5cb92f5db83674d777236c5aa90284e48be2027f6e230f702d229397575ff0d1a9d06a204cd0
+  Timestamp:    Tue Nov 14 22:13:20 2023

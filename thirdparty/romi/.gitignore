@@ -1,0 +1,6 @@
+/target
+/build
+/.corpus
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

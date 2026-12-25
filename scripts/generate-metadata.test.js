@@ -195,7 +195,7 @@ test("mergeByRef keeps one component per bom-ref and drops edges to missing ones
   ]);
 });
 
-test("generate-metadata records cdxrs and cdxui and merges their SBOMs", () => {
+test("generate-metadata records cdxrs, cdxui and romi and merges their SBOMs", () => {
   const tempDir = fs.mkdtempSync(
     path.join(os.tmpdir(), "generate-metadata-rust-"),
   );
@@ -207,7 +207,7 @@ test("generate-metadata records cdxrs and cdxui and merges their SBOMs", () => {
       purl: "pkg:cargo/serde@1.0.228",
       "bom-ref": "pkg:cargo/serde@1.0.228",
     };
-    for (const tool of ["cdxrs", "cdxui"]) {
+    for (const tool of ["cdxrs", "cdxui", "romi"]) {
       const toolDir = path.join(tempDir, tool);
       fs.mkdirSync(toolDir, { recursive: true });
       fs.writeFileSync(
@@ -239,7 +239,7 @@ test("generate-metadata records cdxrs and cdxui and merges their SBOMs", () => {
       fs.readFileSync(path.join(tempDir, "sbom-postbuild.cdx.json"), "utf-8"),
     );
     const refs = aggregate.components.map((component) => component["bom-ref"]);
-    for (const tool of ["cdxrs", "cdxui"]) {
+    for (const tool of ["cdxrs", "cdxui", "romi"]) {
       const entry = manifest.plugins.find((plugin) => plugin.name === tool);
       assert.ok(entry, `expected ${tool} manifest entry`);
       assert.equal(

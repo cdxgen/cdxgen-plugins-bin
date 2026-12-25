@@ -1,6 +1,6 @@
 # Architecture
 
-This repository sits one layer below cdxgen. cdxgen is a Node.js application that generates CycloneDX BOMs for a very large set of project types. Some of those project types need tools that a JavaScript runtime cannot reasonably embed: the Go type checker, Rust's `syn` parser and rustc, Apple SourceKit, .NET reflection, APK/DPKG/RPM databases, macOS `codesign`, Windows Authenticode and WDAC. This repository builds those capabilities as standalone native binaries, packages them per platform, and ships them so cdxgen can find and execute them at scan time.
+This repository sits one layer below cdxgen. cdxgen is a Node.js application that generates CycloneDX BOMs for a very large set of project types. Some of those project types need tools that a JavaScript runtime cannot reasonably embed: the Go type checker, Rust's `syn` parser and rustc, Apple SourceKit, .NET reflection, APK/DPKG/RPM databases, macOS `codesign`, Windows Authenticode and WDAC, firmware images. This repository builds those capabilities as standalone native binaries, packages them per platform, and ships them so cdxgen can find and execute them at scan time.
 
 ## The contract
 
@@ -17,7 +17,7 @@ A second contract sits across the three source analyzers. golem, rusi and kosi e
 
 cdxgen normalizes the runtime platform and architecture into a target tuple (with musl detection for Linux and a `.exe` extension for Windows), then resolves each helper in three steps:
 
-1. An environment variable override, if set: `GOLEM_CMD`, `RUSI_CMD`, `CDXRS_CMD`, `CDXUI_CMD`, `TRIVY_CMD`, `DOSAI_CMD`, `OSQUERY_CMD`, `SOURCEKITTEN_CMD`, `TRUSTINSPECTOR_CMD`, `CARGO_AUDITABLE_CMD`. This is the escape hatch for custom builds and air-gapped installs.
+1. An environment variable override, if set: `GOLEM_CMD`, `RUSI_CMD`, `CDXRS_CMD`, `CDXUI_CMD`, `TRIVY_CMD`, `DOSAI_CMD`, `OSQUERY_CMD`, `SOURCEKITTEN_CMD`, `TRUSTINSPECTOR_CMD`, `ROMI_CMD`, `CARGO_AUDITABLE_CMD`. This is the escape hatch for custom builds and air-gapped installs.
 2. A staged `plugins/` directory next to the cdxgen installation, verified by the presence of `plugins-manifest.json` or at least one known helper subdirectory.
 3. The platform-specific `@cdxgen/cdxgen-plugins-bin-*` npm package, installed as an optional dependency of cdxgen, which contains the same staged layout for the current tuple.
 
@@ -52,6 +52,7 @@ cdxgen-plugins-bin/
 │   ├── cdxrs/                # Rust BOM validation and fetch
 │   ├── cdxui/                # Rust terminal UI
 │   ├── trustinspector/       # Go trust inspector
+│   ├── romi/                 # Rust firmware image inspector
 │   ├── trivy/                # pinned trivy fork with a cdxgen-oriented main
 │   └── sourcekitten/         # build script over the upstream SourceKitten release
 ├── plugins/                  # staging area: build/<helper> output lands here
@@ -72,7 +73,7 @@ cdxgen-plugins-bin/
                               # and the advisory-corpus generator
 ```
 
-Helpers whose upstream lives elsewhere (trivy, sourcekitten, dosai, osquery) are either thin forks with a replaced `main` (trivy) or downloaded and repackaged release artifacts (sourcekitten, dosai, osquery). The custom helpers (golem, rusi, kosi, cdxui, cdxrs, trustinspector) live here in full and carry their own tests, docs, and threat models.
+Helpers whose upstream lives elsewhere (trivy, sourcekitten, dosai, osquery) are either thin forks with a replaced `main` (trivy) or downloaded and repackaged release artifacts (sourcekitten, dosai, osquery). The custom helpers (golem, rusi, kosi, cdxui, cdxrs, trustinspector, romi) live here in full and carry their own tests, docs, and threat models.
 
 ## Build and packaging pipeline
 
@@ -87,6 +88,7 @@ flowchart TB
     X[thirdparty/cdxrs make all] --> S1
     U[thirdparty/cdxui make all] --> S1
     TI[thirdparty/trustinspector make all] --> S1
+    RO[thirdparty/romi make all] --> S1
   end
   S1[stage-built-plugins.sh] --> P[plugins/&lt;helper&gt;/ staging]
   P --> PKG[packages/&lt;platform&gt;/build-&lt;platform&gt;.sh]

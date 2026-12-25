@@ -212,6 +212,74 @@ jobs:
           thirdparty/cdxrs/build/cdxrs-darwin-*.sha256
         if-no-files-found: error
         retention-days: 1
+
+  romi_linux_prebuild:
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: Use Node.js
+      uses: actions/setup-node@v7.2.0
+      with:
+        node-version: 26.13.0
+        package-manager-cache: false
+    - name: Install Zig
+      run: |
+        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
+        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
+        "$HOME/.local/zig/zig" version
+    - name: Build romi Linux, musl, and Windows helper artifacts
+      run: |
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          . "$HOME/.cargo/env"
+        fi
+        export PATH="$HOME/.cargo/bin:$PATH"
+        pushd thirdparty/romi
+        make bootstrap-linux
+        npm install -g @cdxgen/cdxgen
+        make linux linuxmusl windows sbom
+        popd
+    - name: Upload romi Linux helper artifacts
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: romi-build-linux
+        path: thirdparty/romi/build/
+        if-no-files-found: error
+        retention-days: 1
+  romi_darwin_prebuild:
+    if: github.event_name != 'merge_group'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: Build romi Darwin helper artifacts
+      run: |
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          . "$HOME/.cargo/env"
+        fi
+        export PATH="$HOME/.cargo/bin:$PATH"
+        pushd thirdparty/romi
+        make bootstrap-darwin
+        make darwin
+        popd
+    - name: Upload romi Darwin helper artifacts
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: romi-build-darwin
+        path: |
+          thirdparty/romi/build/romi-darwin-*
+          thirdparty/romi/build/romi-darwin-*.sha256
+        if-no-files-found: error
+        retention-days: 1
   # kosi builds its own natives here, like every other built plugin, instead
   # of waiting on native-builds.yml to push a ghcr cache tag: that run takes
   # 30-60 minutes and the flavour scripts waited six, so PR packaging raced a
@@ -552,6 +620,8 @@ jobs:
     - cdxui_darwin_prebuild
     - cdxrs_linux_prebuild
     - cdxrs_darwin_prebuild
+    - romi_linux_prebuild
+    - romi_darwin_prebuild
     - kosi_linux_prebuild
     - kosi_linux_arm64_prebuild
     - kosi_darwin_prebuild
@@ -623,6 +693,16 @@ jobs:
       with:
         name: cdxrs-build-darwin
         path: thirdparty/cdxrs/build
+    - name: Download romi Linux helper artifacts
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: romi-build-linux
+        path: thirdparty/romi/build
+    - name: Download romi Darwin helper artifacts
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: romi-build-darwin
+        path: thirdparty/romi/build
     - name: Download kosi Linux helper artifacts
       uses: actions/download-artifact@v8.0.2
       with:

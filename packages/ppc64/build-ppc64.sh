@@ -5,7 +5,7 @@ set -e
 rm -rf plugins/trivy
 rm -rf plugins/trustinspector plugins/golem plugins/kosi
 
-# rusi, cdxui and cdxrs have no ppc64le build (scripts/plugin-platform-support.sh).
+# rusi, cdxui, cdxrs and romi have no ppc64le build (scripts/plugin-platform-support.sh).
 for plug in trivy trustinspector golem kosi
 do
     mkdir -p plugins/$plug

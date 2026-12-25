@@ -37,7 +37,7 @@ source "$(dirname "$0")/plugin-platform-support.sh"
 set -euo pipefail
 
 # Plugins built from source in this repository.
-readonly BUILT_PLUGINS=(trivy trustinspector golem rusi kosi cdxui cdxrs)
+readonly BUILT_PLUGINS=(trivy trustinspector golem rusi kosi cdxui cdxrs romi)
 # Plugins downloaded from upstream releases by thirdparty-downloads.sh.
 readonly DOWNLOADED_PLUGINS=(dosai osquery)
 THIRDPARTY_DOWNLOADS="$(dirname "$0")/thirdparty-downloads.sh"

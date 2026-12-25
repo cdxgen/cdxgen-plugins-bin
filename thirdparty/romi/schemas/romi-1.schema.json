@@ -1,0 +1,437 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cdxgen/cdxgen-plugins-bin/raw/main/thirdparty/romi/schemas/romi-1.schema.json",
+  "title": "romi/1 report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "romi",
+    "input",
+    "nodes",
+    "identities",
+    "sboms",
+    "diagnostics",
+    "stats"
+  ],
+  "properties": {
+    "schema": {
+      "const": "romi/1"
+    },
+    "romi": {
+      "$ref": "#/$defs/tool"
+    },
+    "input": {
+      "$ref": "#/$defs/input"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      },
+      "minItems": 1
+    },
+    "identities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identity"
+      }
+    },
+    "sboms": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sbom"
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnostic"
+      }
+    },
+    "stats": {
+      "$ref": "#/$defs/stats"
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "databases"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "databases": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "format",
+        "size"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^0(\\.[0-9]+)*$"
+        },
+        "kind": {
+          "enum": [
+            "image",
+            "region",
+            "volume",
+            "file",
+            "section",
+            "filesystem",
+            "entry",
+            "variable",
+            "blob"
+          ]
+        },
+        "format": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent": {
+          "type": "string",
+          "pattern": "^0(\\.[0-9]+)*$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "compression": {
+          "enum": [
+            "gzip",
+            "zlib",
+            "deflate",
+            "lzma",
+            "lzma-x86",
+            "xz",
+            "lz4",
+            "zstd",
+            "bzip2",
+            "brotli",
+            "lzo",
+            "efi",
+            "tiano",
+            "rtime"
+          ]
+        },
+        "decodedSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "decodedSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "carved": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "extractedTo": {
+          "type": "string"
+        },
+        "attributes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-zA-Z0-9]*$"
+          }
+        }
+      },
+      "dependentRequired": {
+        "compression": [
+          "decodedSize",
+          "decodedSha256"
+        ]
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "subject",
+        "name",
+        "confidence",
+        "evidence"
+      ],
+      "properties": {
+        "node": {
+          "type": "string",
+          "pattern": "^0(\\.[0-9]+)*$"
+        },
+        "subject": {
+          "enum": [
+            "module",
+            "program",
+            "library",
+            "firmware"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          },
+          "minItems": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "purl": {
+          "type": "string"
+        },
+        "cpe": {
+          "type": "string"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "technique",
+        "confidence",
+        "value"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "technique": {
+          "enum": [
+            "source-code-analysis",
+            "binary-analysis",
+            "manifest-analysis",
+            "ast-fingerprint",
+            "hash-comparison",
+            "instrumentation",
+            "dynamic-analysis",
+            "filename",
+            "attestation",
+            "other"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "value": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "sbom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "format",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "node": {
+          "type": "string",
+          "pattern": "^0(\\.[0-9]+)*$"
+        },
+        "format": {
+          "enum": [
+            "coswid",
+            "cyclonedx",
+            "spdx"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "specVersion": {
+          "type": "string"
+        },
+        "document": {
+          "type": "object"
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "category",
+        "node",
+        "count",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "depth-limit",
+            "section-budget",
+            "input-budget",
+            "ratio-limit",
+            "node-limit",
+            "item-limit",
+            "time-limit",
+            "extract-budget",
+            "truncated",
+            "malformed",
+            "checksum-mismatch",
+            "decompression-failed",
+            "sbom-malformed",
+            "signature-malformed",
+            "cycle",
+            "compression-unsupported",
+            "section-unsupported",
+            "filesystem-unsupported",
+            "format-unsupported",
+            "encrypted",
+            "unsafe-path",
+            "unsafe-link",
+            "special-file",
+            "duplicate-entry",
+            "extract-failed",
+            "identity-conflict",
+            "digest-mismatch"
+          ]
+        },
+        "category": {
+          "enum": [
+            "limit-reached",
+            "parse-failed",
+            "unsupported",
+            "skipped-for-safety",
+            "finding"
+          ]
+        },
+        "node": {
+          "type": "string",
+          "pattern": "^0(\\.[0-9]+)*$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "nodes",
+        "decodedBytes",
+        "entryBytes",
+        "formats",
+        "diagnostics"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "nodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "decodedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "entryBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "formats": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "diagnostics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

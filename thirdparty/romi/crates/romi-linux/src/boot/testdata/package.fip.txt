@@ -1,0 +1,2 @@
+Trusted Boot Firmware BL2: offset=0x88, size=0x9, cmdline="--tb-fw"
+EL3 Runtime Firmware BL31: offset=0x91, size=0xA, cmdline="--soc-fw"

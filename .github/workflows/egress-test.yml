@@ -113,6 +113,9 @@ jobs:
       - name: Build cdxrs
         working-directory: thirdparty/cdxrs
         run: cargo build --locked
+      - name: Build romi
+        working-directory: thirdparty/romi
+        run: cargo build --locked
       - name: Build cdxui
         working-directory: thirdparty/cdxui
         run: cargo build --locked

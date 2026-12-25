@@ -1,0 +1,153 @@
+---
+source: tests/report.rs
+expression: report
+---
+{
+  "diagnostics": [],
+  "identities": [],
+  "input": {
+    "name": "firmware.bin",
+    "sha256": "6c2ef02e6e8bcfbd8118c3a1b46b724ae855c35d2f9ba9911637fad6113cac6f",
+    "size": 1303
+  },
+  "nodes": [
+    {
+      "compression": "gzip",
+      "decodedSha256": "6c8a567fc3e8d7746c50b6c768cfb7d029d20caaf3ffe6e200267e874eca2f6d",
+      "decodedSize": 1280,
+      "format": "gzip",
+      "id": "0",
+      "kind": "section",
+      "sha256": "6c2ef02e6e8bcfbd8118c3a1b46b724ae855c35d2f9ba9911637fad6113cac6f",
+      "size": 1303
+    },
+    {
+      "format": "composite",
+      "id": "0.0",
+      "kind": "region",
+      "offset": 0,
+      "parent": "0",
+      "sha256": "6c8a567fc3e8d7746c50b6c768cfb7d029d20caaf3ffe6e200267e874eca2f6d",
+      "size": 1280
+    },
+    {
+      "attributes": {
+        "fill": "0xff"
+      },
+      "format": "padding",
+      "id": "0.0.0",
+      "kind": "blob",
+      "offset": 0,
+      "parent": "0.0",
+      "sha256": "3d6876a0146de8576eb2395a858de1213d1b92c65b779df3a331cfd5a4584546",
+      "size": 256
+    },
+    {
+      "attributes": {
+        "attributes": "0x0004feff",
+        "blockMap": [
+          {
+            "count": 1,
+            "size": 1024
+          }
+        ],
+        "fileSystem": "8C8CE578-8A3D-4F1C-9935-896185C32DD3",
+        "fileSystemName": "ffs2",
+        "revision": 2,
+        "volumeLength": 1024
+      },
+      "carved": "high",
+      "format": "uefi-volume",
+      "id": "0.0.1",
+      "kind": "volume",
+      "offset": 256,
+      "parent": "0.0",
+      "sha256": "a8366ae6bcb4829541a19ec40b9455b67a68d278121c99b7f2bc59acf3c5eec7",
+      "size": 1024
+    },
+    {
+      "attributes": {
+        "attributes": "0x00",
+        "guid": "B95E9FDA-26DE-48D2-8807-1F9107AC5E3A",
+        "state": "data-valid",
+        "type": "driver",
+        "typeCode": "0x07"
+      },
+      "format": "ffs-file",
+      "id": "0.0.1.0",
+      "kind": "file",
+      "name": "UefiPxeBcDxe",
+      "offset": 72,
+      "parent": "0.0.1",
+      "sha256": "5e71f81306572c1c78da91a2af99eca2ba4e2a67fd08347e01b0f86d437718f3",
+      "size": 72
+    },
+    {
+      "attributes": {
+        "type": "user-interface",
+        "typeCode": "0x15",
+        "userInterfaceName": "UefiPxeBcDxe"
+      },
+      "format": "ffs-section",
+      "id": "0.0.1.0.0",
+      "kind": "section",
+      "offset": 24,
+      "parent": "0.0.1.0",
+      "sha256": "8dd0ba6f92156f558826f0e4a048cf2ac9f2dc51a722d9923aee179578b2b465",
+      "size": 30
+    },
+    {
+      "attributes": {
+        "type": "raw",
+        "typeCode": "0x19"
+      },
+      "format": "ffs-section",
+      "id": "0.0.1.0.1",
+      "kind": "section",
+      "offset": 56,
+      "parent": "0.0.1.0",
+      "sha256": "e3e3c28b3c9efd9fd1b034991c4bbf97f77f3dc1e305066dcfcbc4b1c0c30b04",
+      "size": 16
+    },
+    {
+      "format": "unknown",
+      "id": "0.0.1.0.1.0",
+      "kind": "blob",
+      "offset": 4,
+      "parent": "0.0.1.0.1",
+      "sha256": "08723d522996bbb94109c000e931ee55abe7e516bf74c3b035dca13d341c3a0a",
+      "size": 12
+    },
+    {
+      "attributes": {
+        "fill": "0xff"
+      },
+      "format": "padding",
+      "id": "0.0.1.1",
+      "kind": "blob",
+      "offset": 144,
+      "parent": "0.0.1",
+      "sha256": "596a4df961b58800192dca530898c53d9ded1689ef70efc7ecd53334f8c17197",
+      "size": 880
+    }
+  ],
+  "romi": "removed",
+  "sboms": [],
+  "schema": "romi/1",
+  "stats": {
+    "complete": true,
+    "decodedBytes": 1280,
+    "diagnostics": {},
+    "entryBytes": 0,
+    "formats": {
+      "composite": 1,
+      "ffs-file": 1,
+      "ffs-section": 2,
+      "gzip": 1,
+      "padding": 2,
+      "uefi-volume": 1,
+      "unknown": 1
+    },
+    "nodes": 9
+  }
+}

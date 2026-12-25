@@ -34,7 +34,7 @@
 plugin_platform_exemption() {
   local plugin="$1" platform="$2"
   case "$plugin" in
-    rusi|cdxui|cdxrs)
+    rusi|cdxui|cdxrs|romi)
       case "$platform" in
         ppc64|ppc64le)
           echo "no ppc64le Rust build: the prebuild jobs do not install the powerpc64le target"

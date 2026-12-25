@@ -1,0 +1,112 @@
+name: romi test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "thirdparty/romi/**"
+      - ".github/workflows/romi-test.yml"
+  pull_request:
+    paths:
+      - "thirdparty/romi/**"
+      - ".github/workflows/romi-test.yml"
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+defaults:
+  run:
+    working-directory: thirdparty/romi
+
+jobs:
+  # Snapshots and extraction depend on nothing but the input, so the suite runs
+  # on every kind of system that romi ships for.
+  test:
+    name: cargo test (stable, ${{ matrix.os }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
+          rustup default stable
+          rustc --version
+      - name: cargo fmt
+        shell: bash
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        shell: bash
+        run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - name: cargo test
+        shell: bash
+        run: cargo test --locked --workspace --all-features
+      - name: Test the generator of the GUID list
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -I -B tools/test_edk2_guid_db.py
+      - name: Smoke test the release build
+        shell: bash
+        run: |
+          cargo build --locked --release
+          bin=target/release/romi
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" formats
+          "$bin" scan README.md
+
+  # A short run on every change finds broken harnesses and shallow bugs. The
+  # nightly run goes deeper.
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [archive, boot, codecs, disk, flash, platform, sbom, scan, trust, volume]
+    permissions:
+      contents: read
+    env:
+      SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && 1800 || 60 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Write the seeds
+        run: ROMI_SEEDS="$PWD/fuzz/corpus" cargo test --workspace --all-features
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" -- \
+            -max_total_time="$SECONDS_PER_TARGET" -timeout=20 -rss_limit_mb=2048 -max_len=1048576
+      - name: Upload the input that caused a crash
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: romi-fuzz-${{ matrix.target }}
+          path: thirdparty/romi/fuzz/artifacts/
+          if-no-files-found: ignore
