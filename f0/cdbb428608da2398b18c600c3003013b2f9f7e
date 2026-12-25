@@ -1,0 +1,21 @@
+thirdparty/romi/crates/romi-core/src/codec/efi.rs
+  s_292d24df4505a8::t_7199fa0962f7ea 2-9,13-152,154-299
+thirdparty/romi/crates/romi-core/src/codec/efi/tests.rs
+  s_292d24df4505a8::t_8b141c1e8423ff 1-286
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f0cdbb428608da2398b18c600c3003013b2f9f7e",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
