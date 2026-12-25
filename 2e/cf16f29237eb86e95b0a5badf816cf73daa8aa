@@ -1,0 +1,91 @@
+thirdparty/romi/crates/romi-uefi/src/platform/fmap/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-200
+thirdparty/romi/crates/romi-uefi/src/platform/intel_flash/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-63
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/text.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-82
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/directory.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-179
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/header.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-236
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-369
+thirdparty/romi/crates/romi-uefi/src/platform/testkit.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-32
+thirdparty/romi/crates/romi-uefi/src/platform/intel_fsp/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-58
+thirdparty/romi/crates/romi-uefi/src/platform/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 3-17,21-34
+thirdparty/romi/crates/romi-uefi/src/platform/intel_fsp/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-223
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-201
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/contents.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-280
+thirdparty/romi/crates/romi-uefi/src/platform/amd_microcode/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-230
+thirdparty/romi/crates/romi-uefi/src/platform/util.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-84
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-135
+thirdparty/romi/crates/romi-uefi/src/platform/option_rom/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-241
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/cpd.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-96
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/dependency.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-52
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/fmp.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-58
+thirdparty/romi/crates/romi-uefi/src/platform/intel_flash/descriptor.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-160
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/names.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-176
+thirdparty/romi/crates/romi-uefi/src/platform/intel_flash/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-148
+thirdparty/romi/crates/romi-uefi/src/platform/amd_microcode/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-64
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-267
+thirdparty/romi/crates/romi-uefi/src/platform/intel_microcode/mod.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-281
+thirdparty/romi/crates/romi-uefi/src/platform/intel_microcode/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-98
+thirdparty/romi/crates/romi-uefi/src/platform/option_rom/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-61
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/agesa.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-80
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/payload.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-164
+thirdparty/romi/crates/romi-uefi/src/platform/layout.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-98
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-78
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-202
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-179
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-88
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/entry.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-175
+thirdparty/romi/crates/romi-uefi/src/platform/fmap/tests.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-58
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/manifest.rs
+  s_292d24df4505a8::t_aa67294edf377c 1-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ecf16f29237eb86e95b0a5badf816cf73daa8aa",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
