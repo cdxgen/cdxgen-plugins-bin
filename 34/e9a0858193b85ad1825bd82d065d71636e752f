@@ -1,0 +1,55 @@
+thirdparty/romi/crates/romi-linux/src/disk/ext/mod.rs
+  s_292d24df4505a8::t_0b632cef4f725e 34
+thirdparty/romi/crates/romi-uefi/src/trust/variables.rs
+  s_292d24df4505a8::t_0b632cef4f725e 56
+thirdparty/romi/tests/image/mod.rs
+  s_292d24df4505a8::t_66e7bfaa3ca171 11-39
+  s_292d24df4505a8::t_5d8fdab7ec7740 1-10,40-80
+thirdparty/romi/tests/cli.rs
+  s_292d24df4505a8::t_0b632cef4f725e 94
+  s_292d24df4505a8::t_710478f8833c2d 1-93,95
+thirdparty/romi/crates/romi-linux/src/disk/fat/mod.rs
+  s_292d24df4505a8::t_0b632cef4f725e 32
+thirdparty/romi/Cargo.lock
+  s_292d24df4505a8::t_e08b93baeea298 444,843
+thirdparty/romi/Cargo.toml
+  s_292d24df4505a8::t_39da64c6c98ee6 61-62
+thirdparty/romi/crates/romi-linux/src/disk/ext/walk.rs
+  s_292d24df4505a8::t_6699e52b284413 9,207-208,212,247
+thirdparty/romi/crates/romi-uefi/src/trust/nvar.rs
+  s_292d24df4505a8::t_4aa91881319f02 245
+thirdparty/romi/crates/romi-uefi/src/trust/tests/nvar_stores.rs
+  s_292d24df4505a8::t_25063e46b6c5c4 114
+thirdparty/romi/fuzz/Cargo.lock
+  s_292d24df4505a8::t_fef5c7c75a3a3a 338-347,415,437,440-441,458-459,514-524
+thirdparty/romi/tests/report.rs
+  s_292d24df4505a8::t_fd0a9788f30c0a 1-83
+thirdparty/romi/tests/snapshots/report__snapshot.snap
+  s_292d24df4505a8::t_16c5eb604be07c 1-153
+thirdparty/romi/crates/romi-linux/src/disk/ext/tests.rs
+  s_741739c4114342::t_2b5b604be88545 44,53-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "34e9a0858193b85ad1825bd82d065d71636e752f",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_741739c4114342": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a9249d121b90087d0",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
