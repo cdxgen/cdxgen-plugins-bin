@@ -2,7 +2,6 @@
 //! dependency headers, the `MSS1` payload header of EDK II's `FmpDevicePkg`,
 //! the image and the vendor code.
 
-use super::super::util::guid;
 use super::dependency;
 use crate::trust;
 use romi_core::*;
@@ -30,7 +29,7 @@ pub(super) fn parse(cx: &mut Cx<'_>) -> Result<()> {
             format!("FMP image header version {version} is not supported"),
         ));
     }
-    let image_type = guid(&reader.array()?);
+    let image_type = Guid(reader.array()?).to_string();
     let index = reader.u8()?;
     reader.skip(3)?;
     let image_size = reader.u32_le()?;
@@ -140,7 +139,7 @@ fn authentication(cx: &mut Cx<'_>, reader: &mut Reader<'_>) -> Result<()> {
     let length = reader.u32_le()?;
     let revision = reader.u16_le()?;
     let kind = reader.u16_le()?;
-    let kind_guid = guid(&reader.array()?);
+    let kind_guid = Guid(reader.array()?).to_string();
     cx.attr("monotonicCount", count.to_string());
     cx.attr("certificateRevision", format!("0x{revision:04x}"));
     cx.attr("certificateType", format!("0x{kind:04x}"));

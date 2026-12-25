@@ -16,6 +16,7 @@ aho-corasick.workspace = true
 brotli-decompressor.workspace = true
 bytes.workspace = true
 bzip2.workspace = true
+crc32fast.workspace = true
 flate2.workspace = true
 lz4_flex.workspace = true
 lzma-rust2.workspace = true

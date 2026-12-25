@@ -1,7 +1,7 @@
 //! The sparse image format of `libsparse` (`sparse_format.h`, Apache-2.0): a
 //! raw image as a list of chunks that are stored, repeated or left empty.
 
-use crate::boot::util::crc32;
+use romi_core::checksum::crc32;
 use romi_core::{
     Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Reader, Result,
 };

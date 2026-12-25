@@ -1,21 +1,5 @@
 //! Small decoders that several formats of this module share.
 
-/// Formats a GUID stored in the mixed-endian layout of the UEFI specification.
-pub(super) fn guid(bytes: &[u8; 16]) -> String {
-    let [a0, a1, a2, a3, b0, b1, c0, c1, d @ ..] = *bytes;
-    let data1 = u32::from_le_bytes([a0, a1, a2, a3]);
-    let data2 = u16::from_le_bytes([b0, b1]);
-    let data3 = u16::from_le_bytes([c0, c1]);
-    let [d0, d1, rest @ ..] = d;
-    let tail: String = rest.iter().map(|byte| format!("{byte:02X}")).collect();
-    format!("{data1:08X}-{data2:04X}-{data3:04X}-{d0:02X}{d1:02X}-{tail}")
-}
-
-/// Lower case hex digits of `bytes`.
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// The value of a binary coded decimal byte, or nothing when a digit is not one.
 pub(super) fn bcd(byte: u8) -> Option<u32> {
     let (high, low) = (byte >> 4, byte & 0x0f);
@@ -64,16 +48,6 @@ pub(super) fn erased(data: &[u8]) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn guids_follow_the_mixed_endian_layout() {
-        // gEfiFmpCapsuleGuid as written in MdePkg/Include/Guid/FmpCapsule.h.
-        let bytes = [
-            0xed, 0xd5, 0xcb, 0x6d, 0x2d, 0xe8, 0x44, 0x4c, 0xbd, 0xa1, 0x71, 0x94, 0x19, 0x9a,
-            0xd9, 0x2a,
-        ];
-        assert_eq!(guid(&bytes), "6DCBD5ED-E82D-4C44-BDA1-7194199AD92A");
-    }
 
     #[test]
     fn dates_reject_digits_above_nine() {

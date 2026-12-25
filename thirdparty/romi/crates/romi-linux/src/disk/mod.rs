@@ -1,7 +1,6 @@
 //! Partition tables and disk filesystems: GPT, MBR, ext2 to ext4 and FAT.
 
 mod bytes;
-mod crc;
 mod ext;
 mod fat;
 mod table;

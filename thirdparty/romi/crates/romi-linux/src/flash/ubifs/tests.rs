@@ -1,7 +1,7 @@
 use super::node::{self, Key};
 use super::superblock;
-use crate::flash::crc::crc32_from_ones;
 use crate::flash::register;
+use romi_core::checksum::crc32_raw;
 use romi_core::testing::{Scanned, scan, torture};
 use std::io::Write;
 
@@ -17,7 +17,7 @@ fn node(kind: u8, sequence: u64, group: u8, body: &[u8]) -> Vec<u8> {
     rest.extend([kind, group, 0, 0]);
     rest.extend(body);
     let mut out = node::MAGIC.to_vec();
-    out.extend(crc32_from_ones(&rest).to_le_bytes());
+    out.extend(crc32_raw(!0, &rest).to_le_bytes());
     out.extend(rest);
     out
 }
@@ -370,7 +370,7 @@ fn an_incomplete_group_and_a_damaged_tail_are_not_replayed() {
     let mut half = entry(2, 1, "lost", 64, 0, 100);
     // Mark the node as one of a group that never ends.
     half[21] = 1;
-    let crc = crc32_from_ones(&half[8..]);
+    let crc = crc32_raw(!0, &half[8..]);
     half[4..8].copy_from_slice(&crc.to_le_bytes());
     volume.journal = vec![half];
     let report = scan(register, volume.build());

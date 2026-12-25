@@ -1,6 +1,5 @@
 //! Raw flash filesystems: UBI, UBIFS, JFFS2 and YAFFS2.
 
-mod crc;
 mod jffs2;
 mod tree;
 mod ubi;

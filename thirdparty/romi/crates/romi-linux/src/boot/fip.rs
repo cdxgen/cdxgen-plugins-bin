@@ -6,7 +6,7 @@
 use crate::boot::compressed;
 use romi_core::{
     Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Reader,
-    Registry, Result,
+    Registry, Result, uuid,
 };
 
 const MAGIC: &[u8] = &0xaa64_0001_u32.to_le_bytes();
@@ -353,18 +353,6 @@ const KNOWN: &[([u8; 16], &str, &str)] = &[
     ),
 ];
 
-/// A UUID in the upper case form used in reports.
-fn guid(uuid: &[u8; 16]) -> String {
-    let mut out = String::with_capacity(36);
-    for (index, byte) in uuid.iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            out.push('-');
-        }
-        out.push_str(&format!("{byte:02X}"));
-    }
-    out
-}
-
 impl Parser for Fip {
     fn format(&self) -> Format {
         Format {
@@ -408,10 +396,10 @@ impl Parser for Fip {
             }
             used = entry.offset.saturating_add(entry.size);
             let known = KNOWN.iter().find(|known| known.0 == entry.uuid);
-            let name = known.map_or_else(|| guid(&entry.uuid), |known| known.1.to_owned());
+            let name = known.map_or_else(|| uuid(&entry.uuid), |known| known.1.to_owned());
             let child = Child::new(Kind::Blob, "unknown").name(name);
             let result = cx.child(child, entry.offset, entry.size, |cx| {
-                cx.attr("uuid", guid(&entry.uuid));
+                cx.attr("uuid", uuid(&entry.uuid));
                 cx.attr_opt("description", known.map(|known| known.2));
                 if entry.flags != 0 {
                     cx.attr("tocFlags", format!("0x{:016x}", entry.flags));

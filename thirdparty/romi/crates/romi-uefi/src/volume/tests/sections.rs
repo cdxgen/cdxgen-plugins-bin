@@ -1,7 +1,7 @@
 use super::super::guid::{self, Guid};
-use super::super::sections::crc32;
 use super::build::*;
 use super::{attributes, report};
+use romi_core::checksum::crc32;
 use romi_core::testing::{Scanned, torture};
 use std::io::Write;
 

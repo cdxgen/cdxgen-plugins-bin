@@ -7,10 +7,9 @@
 
 use crate::trust::certificate;
 use crate::trust::der::{OCTET_STRING, SEQUENCE, malformed};
-use crate::trust::guid::hex;
 use crate::trust::pe_digest::authenticode_digest;
 use crate::trust::signed_data::{self, SignedData};
-use romi_core::{Code, Cx, Error, Reader, Result};
+use romi_core::{Code, Cx, Error, Reader, Result, hex};
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};

@@ -1,9 +1,8 @@
 //! The variable store of EDK II (`MdeModulePkg/Include/Guid/VariableFormat.h`)
 //! and the variables in it.
 
-use crate::trust::guid::Guid;
 use crate::trust::{ftw, time, variables};
-use romi_core::{Child, Confidence, Cx, Error, Kind, Match, Reader, Result, utf16le};
+use romi_core::{Child, Confidence, Cx, Error, Guid, Kind, Match, Reader, Result, utf16le};
 
 /// `gEfiAuthenticatedVariableGuid`.
 pub(crate) const AUTHENTICATED: Guid = Guid::new(
@@ -208,7 +207,7 @@ impl Variable {
     }
 
     fn describe(&self, cx: &mut Cx<'_>) -> Result<()> {
-        cx.attr("vendorGuid", self.vendor.text());
+        cx.attr("vendorGuid", self.vendor.to_string());
         let state = state_name(self.state);
         cx.attr("state", state);
         cx.attr("stateValue", format!("0x{:02x}", self.state));

@@ -3,7 +3,7 @@
 //! CRC coverage were checked against images made by mkfs.jffs2 and written by
 //! Linux. A node is written in the byte order of the machine that wrote it.
 
-use crate::flash::crc::crc32_from_zero;
+use romi_core::checksum::crc32_raw;
 use romi_core::{Code, Error, Reader, Result};
 
 /// Size of the common header: magic, type, total length and header CRC.
@@ -99,7 +99,7 @@ pub(super) fn header(data: &[u8], endian: Endian) -> Option<Header> {
     };
     covered[2..4].copy_from_slice(&kind_bytes);
     let length = usize::try_from(length).ok()?;
-    (length >= HEADER && crc32_from_zero(&covered) == crc).then_some(Header {
+    (length >= HEADER && crc32_raw(0, &covered) == crc).then_some(Header {
         kind,
         obsolete: stored & ACCURATE == 0,
         length,
@@ -107,7 +107,7 @@ pub(super) fn header(data: &[u8], endian: Endian) -> Option<Header> {
 }
 
 fn checked(data: &[u8], crc: u32, what: &'static str) -> Result<()> {
-    if crc32_from_zero(data) == crc {
+    if crc32_raw(0, data) == crc {
         Ok(())
     } else {
         Err(Error::new(Code::ChecksumMismatch, what))

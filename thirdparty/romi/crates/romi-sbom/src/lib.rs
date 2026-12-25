@@ -3,7 +3,6 @@
 mod cbor;
 mod coswid;
 mod json_documents;
-mod time;
 mod uswid;
 
 use romi_core::Registry;

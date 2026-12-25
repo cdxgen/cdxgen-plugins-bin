@@ -1,6 +1,6 @@
 use super::layout::{self, Header, LAYOUT_VOLUME};
-use crate::flash::crc::crc32_from_ones;
 use crate::flash::register;
+use romi_core::checksum::crc32_raw;
 use romi_core::testing::{scan, torture};
 
 const BLOCK: usize = 2048;
@@ -10,7 +10,7 @@ const USABLE: usize = BLOCK - DATA;
 const SEQUENCE: u32 = 7;
 
 fn sealed(mut header: Vec<u8>) -> Vec<u8> {
-    let crc = crc32_from_ones(&header);
+    let crc = crc32_raw(!0, &header);
     header.extend(crc.to_be_bytes());
     header
 }
@@ -66,7 +66,7 @@ impl<'a> Leb<'a> {
         let crc = if covered.is_empty() {
             0
         } else {
-            crc32_from_ones(covered)
+            crc32_raw(!0, covered)
         };
         vid.extend(crc.to_be_bytes());
         vid.extend([0; 4]);

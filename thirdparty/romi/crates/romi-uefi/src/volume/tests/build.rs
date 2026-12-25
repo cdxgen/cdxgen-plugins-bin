@@ -1,7 +1,7 @@
 //! Builds small volumes and images for the tests.
 
 use super::super::guid::{self, Guid};
-use super::super::sections::crc32;
+use romi_core::checksum::crc32;
 
 pub fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16()

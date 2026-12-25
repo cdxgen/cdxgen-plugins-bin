@@ -2,7 +2,7 @@
 //! offsets of up to three (version 1) or four (version 2) partitions.
 
 use crate::boot::compressed;
-use crate::boot::util::crc32;
+use romi_core::checksum::crc32;
 use romi_core::{
     Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Reader,
     Registry, Result,

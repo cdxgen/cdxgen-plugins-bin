@@ -2,7 +2,7 @@
 //! the RFC does not define stay numbers.
 
 use crate::cbor::Item;
-use crate::time;
+use romi_core::{hex, rfc3339, uuid};
 use serde_json::{Map, Number, Value};
 
 /// How the value of an index is written.
@@ -268,7 +268,7 @@ fn date(item: &Item, problems: &mut Vec<&'static str>) -> Value {
         Item::Float(value) if value.is_finite() => Some(*value as i64),
         item => item.integer(),
     };
-    match seconds.and_then(time::rfc3339) {
+    match seconds.and_then(rfc3339) {
         Some(time) => time.into(),
         None => plain(item, problems),
     }
@@ -298,20 +298,5 @@ fn plain(item: &Item, problems: &mut Vec<&'static str>) -> Value {
 
 /// Sixteen bytes are a UUID (RFC 4122); other lengths are shown in hex.
 fn identifier(bytes: &[u8]) -> String {
-    let Ok(uuid) = <[u8; 16]>::try_from(bytes) else {
-        return hex(bytes);
-    };
-    let text = hex(&uuid);
-    [
-        &text[..8],
-        &text[8..12],
-        &text[12..16],
-        &text[16..20],
-        &text[20..],
-    ]
-    .join("-")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.try_into().map_or_else(|_| hex(bytes), uuid)
 }

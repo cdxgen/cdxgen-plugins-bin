@@ -9,7 +9,6 @@ mod payload;
 #[cfg(test)]
 mod tests;
 
-use super::util::guid;
 use romi_core::*;
 
 const HEADER_SIZE: u32 = 28;
@@ -64,7 +63,7 @@ struct Header {
 
 fn header(data: &[u8]) -> Result<Header> {
     let mut reader = Reader::new(data);
-    let guid = guid(&reader.array()?);
+    let guid = Guid(reader.array()?).to_string();
     let wrapper = KNOWN.iter().find(|(known, _)| *known == guid).map(|k| k.1);
     let header_size = reader.u32_le()?;
     let second = reader.u32_le()?;

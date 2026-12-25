@@ -5,7 +5,6 @@ mod authenticode;
 mod certificate;
 mod der;
 mod ftw;
-mod guid;
 mod nvar;
 mod oid;
 mod pe_digest;

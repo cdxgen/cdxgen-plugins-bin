@@ -15,7 +15,9 @@ mod tests;
 
 use crate::flash::tree::{self, Listing, Names};
 use files::{Files, InodeNode, entry_kind};
-use romi_core::{Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result};
+use romi_core::{
+    Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result, uuid,
+};
 use state::State;
 use std::collections::BTreeMap;
 use superblock::{AUTHENTICATED, ENCRYPTED, Superblock};
@@ -110,21 +112,6 @@ fn describe(cx: &mut Cx<'_>, superblock: &Superblock) {
             "the filesystem holds encrypted files and names",
         ));
     }
-}
-
-fn uuid(bytes: &[u8; 16]) -> String {
-    bytes
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| {
-            let hyphen = if matches!(index, 4 | 6 | 8 | 10) {
-                "-"
-            } else {
-                ""
-            };
-            format!("{hyphen}{byte:02X}")
-        })
-        .collect()
 }
 
 fn report(cx: &mut Cx<'_>, data: &[u8], state: &State) -> Result<()> {

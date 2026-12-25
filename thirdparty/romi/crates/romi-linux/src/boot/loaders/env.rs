@@ -4,6 +4,7 @@
 //! describe the boot are reported.
 
 use crate::boot::util::find;
+use romi_core::checksum::crc32_raw;
 use romi_core::{Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result};
 use serde_json::{Map, Value};
 
@@ -63,16 +64,16 @@ fn block(data: &[u8]) -> Option<Block> {
         if name == 0 || !first.iter().take(name).all(|b| b.is_ascii_graphic()) {
             continue;
         }
-        let mut crc = flate2::Crc::new();
+        let mut raw = !0;
         let mut fed = start;
         for size in sizes(data.len()) {
             if size <= fed {
                 continue;
             }
-            crc.update(data.get(fed..size)?);
+            raw = crc32_raw(raw, data.get(fed..size)?);
             fed = size;
-            let big = crc.sum() == u32::from_be_bytes(stored);
-            if big || crc.sum() == u32::from_le_bytes(stored) {
+            let big = !raw == u32::from_be_bytes(stored);
+            if big || !raw == u32::from_le_bytes(stored) {
                 return Some(Block {
                     size,
                     start,

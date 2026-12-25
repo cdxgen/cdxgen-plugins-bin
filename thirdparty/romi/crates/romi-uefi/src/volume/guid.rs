@@ -1,46 +1,6 @@
 //! The GUIDs of firmware volumes, files and sections.
 
-use romi_core::{Reader, Result};
-use std::fmt;
-
-/// A GUID as it is stored: the first three fields are little-endian.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Guid(pub [u8; 16]);
-
-impl Guid {
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self> {
-        reader.array().map(Guid)
-    }
-
-    /// From the fields of the usual notation.
-    pub const fn new(a: u32, b: u16, c: u16, d: [u8; 8]) -> Self {
-        let a = a.to_le_bytes();
-        let b = b.to_le_bytes();
-        let c = c.to_le_bytes();
-        Guid([
-            a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5],
-            d[6], d[7],
-        ])
-    }
-}
-
-impl fmt::Display for Guid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [a0, a1, a2, a3, b0, b1, c0, c1, d @ ..] = self.0;
-        write!(
-            f,
-            "{:08X}-{:04X}-{:04X}-{:02X}{:02X}-",
-            u32::from_le_bytes([a0, a1, a2, a3]),
-            u16::from_le_bytes([b0, b1]),
-            u16::from_le_bytes([c0, c1]),
-            d[0],
-            d[1],
-        )?;
-        d.iter()
-            .skip(2)
-            .try_for_each(|byte| write!(f, "{byte:02X}"))
-    }
-}
+pub use romi_core::Guid;
 
 macro_rules! guids {
     ($($name:ident = $a:literal $b:literal $c:literal [$($d:literal)*];)*) => {$(

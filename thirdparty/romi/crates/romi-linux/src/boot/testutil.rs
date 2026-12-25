@@ -16,7 +16,7 @@ pub(super) fn torture(image: &[u8]) {
 }
 
 pub(super) fn sha256(data: &[u8]) -> String {
-    super::util::hex(&Sha256::digest(data))
+    romi_core::hex(&Sha256::digest(data))
 }
 
 /// The `(format, name)` of every node, in report order.

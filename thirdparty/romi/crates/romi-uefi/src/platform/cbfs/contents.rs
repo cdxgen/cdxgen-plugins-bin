@@ -2,7 +2,6 @@
 //! compression, stage headers and payload segments.
 
 use super::super::amd_microcode;
-use super::super::util::hex;
 use super::header::{self, Compression, File};
 use romi_core::*;
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};

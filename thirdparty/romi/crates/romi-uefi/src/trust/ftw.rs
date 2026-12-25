@@ -2,9 +2,9 @@
 //! working block (`SystemNvDataGuid.h`) and the spare area where a block is
 //! kept while it is written again.
 
-use crate::trust::guid::Guid;
 use crate::trust::variable_store;
-use romi_core::{Child, Code, Cx, Error, Kind, Reader, Result};
+use romi_core::checksum::crc32;
+use romi_core::{Child, Code, Cx, Error, Guid, Kind, Reader, Result};
 
 /// `gEdkiiWorkingBlockSignatureGuid`.
 const WORKING_BLOCK: Guid = Guid::new(
@@ -72,17 +72,6 @@ fn checksum(block: &[u8]) -> Option<u32> {
         *byte = 0xff;
     }
     Some(crc32(&header))
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = crc >> 1 ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-        }
-    }
-    !crc
 }
 
 /// Finds the working block, which starts at a multiple of eight bytes.

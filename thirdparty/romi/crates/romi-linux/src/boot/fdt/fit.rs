@@ -5,10 +5,10 @@
 use super::hash::hash;
 use super::tree::{self, Node, Tree};
 use crate::boot::compressed;
-use crate::boot::util::hex;
+
 use romi_core::{
     Bytes, Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Mode, Origin, Parser,
-    Result, slice,
+    Result, hex, slice,
 };
 use serde_json::{Map, Value};
 

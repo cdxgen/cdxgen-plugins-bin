@@ -1,7 +1,6 @@
 //! The FMP dependency expression of the UEFI specification (section 23.1.2),
 //! a postfix list of operations that ends with `END`.
 
-use super::super::util::guid;
 use romi_core::*;
 
 /// Most operations listed.
@@ -15,7 +14,7 @@ pub(super) fn read(reader: &mut Reader<'_>) -> Result<Vec<String>> {
             return Err(Error::malformed("the dependency expression is too long"));
         }
         let operation = match reader.u8()? {
-            0x00 => format!("PUSH_GUID {}", guid(&reader.array()?)),
+            0x00 => format!("PUSH_GUID {}", Guid(reader.array()?)),
             0x01 => format!("PUSH_VERSION 0x{:08x}", reader.u32_le()?),
             0x02 => format!("VERSION_STR {}", text(reader)?),
             0x03 => "AND".to_owned(),

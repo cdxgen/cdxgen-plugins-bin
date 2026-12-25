@@ -2,8 +2,7 @@
 //! specification section 32.4.1, and `ImageAuthentication.h` of EDK II).
 
 use crate::trust::certificate;
-use crate::trust::guid::{Guid, hex};
-use romi_core::{Child, Cx, Error, Kind, Reader, Result};
+use romi_core::{Child, Cx, Error, Guid, Kind, Reader, Result, hex};
 use serde_json::{Map, Value, json};
 
 /// Most hashes of one type that are listed. All are counted.
@@ -214,7 +213,7 @@ fn walk(
             TYPES
                 .iter()
                 .find(|(guid, _)| *guid == kind)
-                .map_or_else(|| kind.text(), |(_, name)| (*name).to_owned())
+                .map_or_else(|| kind.to_string(), |(_, name)| (*name).to_owned())
         };
         for _ in 0..entries / entry_size {
             cx.tick()?;
@@ -253,7 +252,7 @@ fn sample(kind: &str, data: &[u8], owner: Guid) -> Value {
         data.len()
     };
     let (digest, rest) = data.split_at_checked(hashed).unwrap_or((data, &[]));
-    let mut entry = json!({ "owner": owner.text() });
+    let mut entry = json!({ "owner": owner.to_string() });
     // A key or a signature is described by its digest, not repeated.
     if digest.len() <= 64 {
         entry["value"] = hex(digest).into();
@@ -277,7 +276,7 @@ fn add_certificate(
 ) -> Result<()> {
     let child = Child::new(Kind::Blob, "x509");
     cx.child(child, offset as u64, size as u64, |cx| {
-        cx.attr("signatureOwner", owner.text());
+        cx.attr("signatureOwner", owner.to_string());
         if deleted {
             cx.attr("deleted", true);
         }

@@ -14,7 +14,7 @@ fn entries_have_the_names_that_fiptool_gives_them() {
     assert_eq!(attribute(boot, "description"), "Trusted Boot Firmware BL2");
     assert_eq!(
         attribute(boot, "uuid"),
-        "5FF9EC0B-4D22-3E4D-A544-C39D81C73F0A"
+        "5ff9ec0b-4d22-3e4d-a544-c39d81c73f0a"
     );
     let runtime = report.named("soc-fw");
     assert_eq!(
@@ -30,7 +30,7 @@ fn unknown_entries_are_named_by_their_uuid() {
     package[16] ^= 1;
     let report = scan(package);
     assert_eq!(
-        report.named("5EF9EC0B-4D22-3E4D-A544-C39D81C73F0A")["size"],
+        report.named("5ef9ec0b-4d22-3e4d-a544-c39d81c73f0a")["size"],
         9
     );
 }

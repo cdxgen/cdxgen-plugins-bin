@@ -1,8 +1,8 @@
 //! The superblock ("Super Block" in the kernel documentation).
 
 use crate::disk::bytes::{split32, u16_at, u32_at};
-use crate::disk::crc::crc32c;
-use romi_core::{Error, Result};
+use romi_core::checksum::crc32c_raw;
+use romi_core::{Error, Result, uuid};
 
 /// Where the superblock starts.
 pub(super) const OFFSET: usize = 1024;
@@ -158,12 +158,12 @@ impl Superblock {
         let seed = if incompat & incompat::CSUM_SEED != 0 {
             u32_at(raw, 0x270)?
         } else {
-            crc32c(!0, &uuid)
+            crc32c_raw(!0, &uuid)
         };
         let checksum = if ro_compat & ro_compat::METADATA_CSUM != 0 {
             let stored = u32_at(raw, CHECKSUM)?;
             let covered = raw.get(..CHECKSUM).ok_or_else(implausible)?;
-            Some(crc32c(!0, covered) == stored)
+            Some(crc32c_raw(!0, covered) == stored)
         } else {
             None
         };
@@ -273,14 +273,7 @@ impl Superblock {
     }
 
     pub fn uuid_text(&self) -> String {
-        let mut text = String::with_capacity(36);
-        for (index, byte) in self.uuid.iter().enumerate() {
-            if matches!(index, 4 | 6 | 8 | 10) {
-                text.push('-');
-            }
-            text.push_str(&format!("{byte:02X}"));
-        }
-        text
+        uuid(&self.uuid)
     }
 
     /// Whether uid and gid have their high halves in the Linux position.

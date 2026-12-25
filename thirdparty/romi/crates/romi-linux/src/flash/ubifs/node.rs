@@ -3,7 +3,7 @@
 //! against images made by mkfs.ubifs and written by Linux. All integers are
 //! little endian.
 
-use crate::flash::crc::crc32_from_ones;
+use romi_core::checksum::crc32_raw;
 use romi_core::{Code, Error, Reader, Result};
 
 pub(super) const MAGIC: [u8; 4] = 0x0610_1831_u32.to_le_bytes();
@@ -61,7 +61,7 @@ pub(super) fn read(data: &[u8], offset: usize) -> Result<Node<'_>> {
         .checked_add(length)
         .and_then(|end| data.get(offset..end))
         .ok_or_else(|| Error::truncated("a node extends past the end of the volume"))?;
-    if bytes.get(8..).map(crc32_from_ones) != Some(crc) {
+    if bytes.get(8..).map(|bytes| crc32_raw(!0, bytes)) != Some(crc) {
         return Err(Error::new(
             Code::ChecksumMismatch,
             "the CRC of a node does not match",

@@ -9,7 +9,7 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use romi_core::{Code, Cx, Entry, EntryKind, EntryWriter, Error, Result};
+use romi_core::{Code, Cx, Entry, EntryKind, EntryWriter, Error, Result, hex};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -131,14 +131,6 @@ fn text_or_hex(bytes: &[u8]) -> Value {
         Ok(text) if !text.chars().any(|c| c.is_control()) => text.into(),
         _ => serde_json::json!({ "hex": hex(bytes) }),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
 }
 
 /// Splits a device number as stored by Linux: two bytes hold the old 8-bit

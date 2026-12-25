@@ -3,7 +3,8 @@
 //! and the files that lzop writes.
 
 use super::Stream;
-use crate::boot::util::{crc32, is_boot_material};
+use crate::boot::util::is_boot_material;
+use romi_core::checksum::crc32;
 use romi_core::{
     Algo, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Reader, Result,
     lossy,

@@ -1,7 +1,8 @@
 //! The hash algorithms that FIT images name in their hash nodes.
 
-use crate::boot::util::{crc32, hex};
 use md5::Md5;
+use romi_core::checksum::crc32;
+use romi_core::hex;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 

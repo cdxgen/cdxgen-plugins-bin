@@ -7,9 +7,10 @@
 //! sets the older one's `next` to the distance to it. Such a data-only entry
 //! takes its name and GUID from the older one.
 
-use crate::trust::guid::Guid;
 use crate::trust::variables;
-use romi_core::{Child, Confidence, Cx, Error, Kind, Match, Mode, Reader, Result, lossy, utf16le};
+use romi_core::{
+    Child, Confidence, Cx, Error, Guid, Kind, Match, Mode, Reader, Result, lossy, utf16le,
+};
 use std::collections::BTreeMap;
 
 pub(crate) const SIGNATURE: &[u8] = b"NVAR";
@@ -250,7 +251,7 @@ fn describe(cx: &mut Cx<'_>, parsed: Parsed) -> Result<()> {
         }
     }
     let database = parsed.identity.as_ref().is_some_and(|identity| {
-        cx.attr("vendorGuid", identity.vendor.text());
+        cx.attr("vendorGuid", identity.vendor.to_string());
         variables::is_signature_database(&identity.name, identity.vendor)
     });
     let content = parsed.content;

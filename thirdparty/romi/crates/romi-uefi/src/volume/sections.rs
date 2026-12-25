@@ -5,6 +5,7 @@ use super::guid::{self, Guid};
 use super::identity::Facts;
 use super::image::Image;
 use super::pe;
+use romi_core::checksum::crc32;
 use romi_core::{Algo, Child, Code, Cx, Error, Kind, Mode, Reader, Result, utf16le};
 
 const HEADER: usize = 4;
@@ -293,13 +294,4 @@ fn guid_defined(cx: &mut Cx<'_>, data: &[u8], header: usize, facts: &mut Facts) 
             format!("the section needs the unknown processing {definition}"),
         )),
     }
-}
-
-/// CRC-32 as in ISO 3309, which UEFI uses.
-pub fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |crc, byte| {
-        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
-        })
-    })
 }

@@ -3,8 +3,8 @@
 
 use super::superblock::Superblock;
 use super::volume::Volume;
-use crate::disk::crc::crc32c;
 use crate::disk::testdata::unpack;
+use romi_core::checksum::crc32c_raw;
 use romi_core::testing::{Scanned, scan, torture};
 use serde_json::json;
 
@@ -68,7 +68,7 @@ fn extents_and_metadata_checksums() {
     let attributes = &report.root()["attributes"];
     assert_eq!(attributes["variant"], "ext4");
     assert_eq!(attributes["label"], "fixture");
-    assert_eq!(attributes["uuid"], "01234567-89AB-CDEF-0123-456789ABCDEF");
+    assert_eq!(attributes["uuid"], "01234567-89ab-cdef-0123-456789abcdef");
     assert_eq!(attributes["blockSize"], 1024);
     assert_eq!(report.path("etc/sparse")["size"], 400_000);
     assert_eq!(report.path("etc/sparse")["sha256"], SPARSE);
@@ -105,7 +105,7 @@ fn inode_of(report: &Scanned, path: &str) -> u32 {
 
 /// Rewrites the superblock checksum after a change.
 fn seal(image: &mut [u8]) {
-    let crc = crc32c(!0, &image[1024..1024 + 0x3fc]);
+    let crc = crc32c_raw(!0, &image[1024..1024 + 0x3fc]);
     image[1024 + 0x3fc..2048].copy_from_slice(&crc.to_le_bytes());
 }
 

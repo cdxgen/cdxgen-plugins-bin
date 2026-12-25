@@ -1,5 +1,5 @@
-use crate::flash::crc::crc32_from_zero;
 use crate::flash::register;
+use romi_core::checksum::crc32_raw;
 use romi_core::testing::{Scanned, scan, torture};
 
 #[derive(Clone, Copy)]
@@ -28,7 +28,7 @@ impl Builder {
         let mut out = self.u16(0x1985).to_vec();
         out.extend(self.u16(kind));
         out.extend(self.u32(length));
-        let crc = crc32_from_zero(&out);
+        let crc = crc32_raw(0, &out);
         out.extend(self.u32(crc));
         out
     }
@@ -46,9 +46,9 @@ impl Builder {
             out.extend(self.u32(value));
         }
         out.extend([name.len() as u8, kind, 0, 0]);
-        let crc = crc32_from_zero(&out);
+        let crc = crc32_raw(0, &out);
         out.extend(self.u32(crc));
-        out.extend(self.u32(crc32_from_zero(name.as_bytes())));
+        out.extend(self.u32(crc32_raw(0, name.as_bytes())));
         out.extend(name.as_bytes());
         Self::padded(out)
     }
@@ -72,8 +72,8 @@ impl Builder {
             out.extend(self.u32(value));
         }
         out.extend([node.compression, node.compression, 0, 0]);
-        out.extend(self.u32(crc32_from_zero(node.data)));
-        let crc = crc32_from_zero(&out[..60]);
+        out.extend(self.u32(crc32_raw(0, node.data)));
+        let crc = crc32_raw(0, &out[..60]);
         out.extend(self.u32(crc));
         out.extend(node.data);
         Self::padded(out)
@@ -88,8 +88,8 @@ impl Builder {
         out.extend(self.u32(version));
         out.extend([prefix, name.len() as u8]);
         out.extend(self.u16(value.len() as u16));
-        out.extend(self.u32(crc32_from_zero(&data)));
-        let crc = crc32_from_zero(&out);
+        out.extend(self.u32(crc32_raw(0, &data)));
+        let crc = crc32_raw(0, &out);
         out.extend(self.u32(crc));
         out.extend(data);
         Self::padded(out)
@@ -100,7 +100,7 @@ impl Builder {
         for value in [inode, id, sequence] {
             out.extend(self.u32(value));
         }
-        let crc = crc32_from_zero(&out);
+        let crc = crc32_raw(0, &out);
         out.extend(self.u32(crc));
         out
     }

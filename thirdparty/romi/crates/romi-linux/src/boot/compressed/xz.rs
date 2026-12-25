@@ -1,7 +1,7 @@
 //! XZ, as the .xz file format specification (xz.tukaani.org) defines it.
 
 use super::Codec;
-use crate::boot::util::crc32;
+use romi_core::checksum::crc32;
 use romi_core::{Algo, Confidence, Cx, Format, Kind, Magic};
 
 const MAGIC: &[u8] = &[0xfd, b'7', b'z', b'X', b'Z', 0];

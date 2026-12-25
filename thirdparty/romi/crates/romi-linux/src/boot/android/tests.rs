@@ -158,7 +158,7 @@ fn raw() -> Vec<u8> {
 
 #[test]
 fn a_sparse_image_is_expanded() {
-    let report = scan(sparse(crate::boot::util::crc32(&raw())));
+    let report = scan(sparse(romi_core::checksum::crc32(&raw())));
     assert_eq!(report.root()["format"], "android-sparse");
     let image = report.named("raw image");
     assert_eq!(image["sha256"], crate::boot::testutil::sha256(&raw()));

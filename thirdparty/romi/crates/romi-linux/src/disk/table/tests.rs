@@ -1,8 +1,8 @@
 //! Partition tables, against images of `sgdisk` and `sfdisk` and against small
 //! tables built here.
 
-use crate::disk::crc::crc32;
 use crate::disk::testdata::unpack;
+use romi_core::checksum::crc32;
 use romi_core::testing::{Scanned, scan, torture};
 use serde_json::{Value, json};
 

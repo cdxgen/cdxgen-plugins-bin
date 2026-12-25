@@ -5,8 +5,9 @@ use crate::diag::{Code, Error, Result};
 use crate::extract::{Extractor, OutFile, Select, components};
 use crate::limits::Limits;
 use crate::parser::{Confidence, Match, Origin, Registry};
-use crate::reader::{lossy, slice};
+use crate::reader::slice;
 use crate::report::{Diagnostic, Identity, Input, Kind, Node, Report, SCHEMA, Sbom, Stats, Tool};
+use crate::text::{hex, lossy};
 use aho_corasick::AhoCorasick;
 use bytes::Bytes;
 use serde_json::Value;
@@ -155,10 +156,6 @@ fn clip(mut text: String) -> String {
 
 pub(crate) fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// How to walk an image.

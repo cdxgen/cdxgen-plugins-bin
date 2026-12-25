@@ -3,7 +3,7 @@
 //! made by ubinize and written by Linux. All integers are big endian and every
 //! header ends with a CRC-32 that starts from all ones.
 
-use crate::flash::crc::crc32_from_ones;
+use romi_core::checksum::crc32_raw;
 use romi_core::{Reader, Result, lossy};
 
 pub(super) const EC_MAGIC: &[u8; 4] = b"UBI#";
@@ -64,7 +64,7 @@ fn checked<'a>(data: &'a [u8], magic: &[u8; 4]) -> Header<Reader<'a>> {
         return Header::Erased;
     }
     let (body, crc) = header.split_at(HEADER - 4);
-    if !body.starts_with(magic) || crc32_from_ones(body).to_be_bytes() != crc {
+    if !body.starts_with(magic) || crc32_raw(!0, body).to_be_bytes() != crc {
         return Header::Damaged;
     }
     let mut reader = Reader::new(header);
@@ -139,7 +139,7 @@ pub(super) struct Record {
 pub(super) fn record(data: &[u8]) -> Option<Record> {
     let record = data.get(..RECORD)?;
     let (body, crc) = record.split_at(RECORD - 4);
-    if crc32_from_ones(body).to_be_bytes() != crc {
+    if crc32_raw(!0, body).to_be_bytes() != crc {
         return None;
     }
     let mut reader = Reader::new(body);

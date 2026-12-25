@@ -3,7 +3,7 @@
 //! and compression methods were read from the output of `mkimage`.
 
 use crate::boot::compressed;
-use crate::boot::util::crc32;
+use romi_core::checksum::crc32;
 use romi_core::{
     Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Mode, Origin, Parser, Reader,
     Registry, Result, lossy,

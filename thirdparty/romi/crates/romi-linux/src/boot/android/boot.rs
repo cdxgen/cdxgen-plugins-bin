@@ -1,8 +1,8 @@
 //! `boot.img`, header versions 0 to 4 (`bootimg.h`).
 
 use super::{Layout, open_sections, os_version};
-use crate::boot::util::hex;
-use romi_core::{Confidence, Cx, Error, Match, Reader, Result, lossy};
+
+use romi_core::{Confidence, Cx, Error, Match, Reader, Result, hex, lossy};
 
 pub(super) const MAGIC: &[u8] = b"ANDROID!";
 /// The page size of versions 3 and 4.

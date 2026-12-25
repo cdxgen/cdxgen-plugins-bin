@@ -10,7 +10,7 @@ const PAYLOAD: &[u8] = include_bytes!("../testdata/payload.txt");
 /// Writes a header CRC into `image` after a test changed its fields.
 fn reseal(image: &mut [u8]) {
     image[4..8].fill(0);
-    let crc = crate::boot::util::crc32(&image[..64]);
+    let crc = romi_core::checksum::crc32(&image[..64]);
     image[4..8].copy_from_slice(&crc.to_be_bytes());
 }
 

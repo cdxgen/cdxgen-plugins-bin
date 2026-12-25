@@ -6,9 +6,8 @@
 //! SHA-256. Signature databases are the exception: their certificates and
 //! hashes are described, because they are public and decide what may boot.
 
-use crate::trust::guid::{Guid, hex};
 use crate::trust::{nvar, signature_list, variable_store};
-use romi_core::{Code, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result};
+use romi_core::{Code, Cx, Error, Format, Guid, Kind, Magic, Match, Origin, Parser, Result, hex};
 use sha2::{Digest, Sha256};
 
 /// `gEfiGlobalVariableGuid`.

@@ -6,9 +6,8 @@ use crate::trust::certificate;
 use crate::trust::der::{
     self, Der, INTEGER, OCTET_STRING, SEQUENCE, SET, Value, context, malformed,
 };
-use crate::trust::guid::hex;
 use crate::trust::time;
-use romi_core::Result;
+use romi_core::{Result, hex};
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 

@@ -4,9 +4,8 @@ use crate::trust::der::{
     self, BIT_STRING, BOOLEAN, Der, INTEGER, OCTET_STRING, SEQUENCE, SET, Value, context,
     magnitude, malformed,
 };
-use crate::trust::guid::hex;
 use crate::trust::{oid, time};
-use romi_core::{Cx, Format, Kind, Match, Origin, Parser, Result};
+use romi_core::{Cx, Format, Kind, Match, Origin, Parser, Result, hex};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 

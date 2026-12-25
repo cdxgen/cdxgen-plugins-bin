@@ -6,9 +6,10 @@ use super::mbr;
 use super::names;
 use super::parts::{self, MAX_PARTITIONS, Partition};
 use crate::disk::bytes::{u32_at, u64_at};
-use crate::disk::crc::crc32;
+use romi_core::checksum::crc32;
 use romi_core::{
-    Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result, utf16le,
+    Code, Confidence, Cx, Error, Format, Guid, Kind, Magic, Match, Origin, Parser, Reader, Result,
+    utf16le,
 };
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -124,19 +125,6 @@ fn structures(sector: usize, lba: u64, head: &Header) -> [Range<u64>; 2] {
     ]
 }
 
-/// GUIDs store their first three fields in little-endian order.
-fn guid(bytes: &[u8]) -> String {
-    const ORDER: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
-    let mut text = String::with_capacity(36);
-    for (position, index) in ORDER.iter().enumerate() {
-        if matches!(position, 4 | 6 | 8 | 10) {
-            text.push('-');
-        }
-        text.push_str(&format!("{:02X}", bytes.get(*index).copied().unwrap_or(0)));
-    }
-    text
-}
-
 impl Parser for Gpt {
     fn format(&self) -> Format {
         Format {
@@ -219,7 +207,7 @@ impl Parser for Gpt {
             )));
         }
 
-        cx.attr("diskGuid", guid(&head.disk_guid));
+        cx.attr("diskGuid", Guid(head.disk_guid).to_string());
         cx.attr("sectorSize", sector);
         cx.attr("revision", format!("0x{:08x}", head.revision));
         if mbr::is_hybrid(&data) {
@@ -256,10 +244,10 @@ fn partition(
     number: usize,
     sector: u64,
 ) -> Result<Option<Partition>> {
-    let Some((kind, unique)) = entry.get(..16).zip(entry.get(16..32)) else {
-        return Ok(None);
-    };
-    if kind.iter().all(|byte| *byte == 0) {
+    let mut reader = Reader::new(entry);
+    let kind = Guid::read(&mut reader)?;
+    let unique = Guid::read(&mut reader)?;
+    if kind.0.iter().all(|byte| *byte == 0) {
         return Ok(None);
     }
     let first = u64_at(entry, 32)?;
@@ -271,12 +259,12 @@ fn partition(
         )));
         return Ok(None);
     }
-    let type_guid = guid(kind);
+    let type_guid = kind.to_string();
     let label = utf16le(entry.get(56..128).unwrap_or_default());
     let mut attributes: Vec<(&'static str, Value)> = vec![
         ("partitionNumber", json!(number)),
         ("typeGuid", json!(type_guid)),
-        ("uniqueGuid", json!(guid(unique))),
+        ("uniqueGuid", json!(unique.to_string())),
         ("firstLba", json!(first)),
         ("lastLba", json!(last)),
     ];

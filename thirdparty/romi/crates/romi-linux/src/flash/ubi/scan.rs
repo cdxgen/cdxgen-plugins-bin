@@ -3,7 +3,7 @@
 
 use super::geometry::{Geometry, same_image};
 use super::layout::{Header, VolumeId, erase_counter, volume_id};
-use crate::flash::crc::crc32_from_ones;
+use romi_core::checksum::crc32_raw;
 use romi_core::{Code, Cx, Error, Result};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -42,7 +42,7 @@ pub(super) fn covered<'a>(data: &'a [u8], block: &Mapped) -> Option<&'a [u8]> {
 }
 
 pub(super) fn crc_matches(data: &[u8], block: &Mapped) -> bool {
-    covered(data, block).is_some_and(|data| crc32_from_ones(data) == block.header.data_crc)
+    covered(data, block).is_some_and(|data| crc32_raw(!0, data) == block.header.data_crc)
 }
 
 pub(super) fn scan(cx: &mut Cx<'_>, data: &[u8], geometry: Geometry) -> Result<Blocks> {

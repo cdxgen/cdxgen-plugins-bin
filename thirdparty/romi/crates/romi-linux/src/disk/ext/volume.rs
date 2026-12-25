@@ -2,7 +2,7 @@
 
 use super::superblock::{Superblock, compat, incompat, ro_compat};
 use crate::disk::bytes::{u16_at, u32_at};
-use crate::disk::crc::crc32c;
+use romi_core::checksum::crc32c_raw;
 use romi_core::{Code, Error, Result};
 use std::collections::BTreeMap;
 
@@ -144,10 +144,10 @@ impl<'a> Volume<'a> {
         }
         let number = u32::try_from(group)
             .map_err(|_| Error::new(Code::Malformed, "a group number is too large"))?;
-        let mut crc = crc32c(self.sb.seed, &number.to_le_bytes());
-        crc = crc32c(crc, raw.get(..0x1e).unwrap_or_default());
-        crc = crc32c(crc, &[0, 0]);
-        crc = crc32c(crc, raw.get(0x20..).unwrap_or_default());
+        let mut crc = crc32c_raw(self.sb.seed, &number.to_le_bytes());
+        crc = crc32c_raw(crc, raw.get(..0x1e).unwrap_or_default());
+        crc = crc32c_raw(crc, &[0, 0]);
+        crc = crc32c_raw(crc, raw.get(0x20..).unwrap_or_default());
         Ok(crc as u16 == u16_at(raw, 0x1e)?)
     }
 }

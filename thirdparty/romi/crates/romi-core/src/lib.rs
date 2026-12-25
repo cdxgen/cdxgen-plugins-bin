@@ -6,6 +6,7 @@
 //! The walker owns everything that must hold for all formats: it hashes nodes,
 //! assigns their ids, charges budgets, and turns errors into diagnostics.
 
+pub mod checksum;
 pub mod codec;
 pub mod diag;
 pub mod engine;
@@ -16,6 +17,7 @@ pub mod reader;
 pub mod report;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod text;
 
 pub use bytes::Bytes;
 pub use codec::{Algo, Decoded};
@@ -24,5 +26,6 @@ pub use engine::{Child, Cx, Entry, EntryKind, EntryWriter, Mode, Options, scan};
 pub use extract::{Extractor, Select};
 pub use limits::Limits;
 pub use parser::{Confidence, Format, Magic, Match, Origin, Parser, Registry};
-pub use reader::{Reader, lossy, slice, utf16le};
+pub use reader::{Reader, slice};
 pub use report::{Evidence, Identity, Kind, Report, Sbom, Subject};
+pub use text::{Guid, hex, lossy, rfc3339, utf16le, uuid};

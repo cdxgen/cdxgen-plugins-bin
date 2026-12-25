@@ -4,8 +4,8 @@
 //! the README of python-uswid describes them.
 
 use romi_core::{
-    Algo, Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Mode, Origin, Parser,
-    Reader, Result,
+    Algo, Child, Code, Confidence, Cx, Error, Format, Guid, Kind, Magic, Match, Mode, Origin,
+    Parser, Reader, Result,
 };
 
 const MAGIC: &[u8] = &[
@@ -49,9 +49,10 @@ impl Header {
         let compression = (version >= 3).then(|| reader.u8()).transpose()?;
         let payload_format = if version >= 4 { reader.u8()? } else { 0 };
         let source_guid = (version >= 5)
-            .then(|| reader.array().map(guid))
+            .then(|| Guid::read(&mut reader))
             .transpose()?
-            .flatten();
+            .filter(|guid| guid.0 != [0; 16])
+            .map(|guid| guid.to_string());
         Ok(Self {
             version,
             header_size,
@@ -86,22 +87,6 @@ impl Header {
             }
         })
     }
-}
-
-/// An EFI GUID, or nothing when it is all zero.
-fn guid(bytes: [u8; 16]) -> Option<String> {
-    if bytes == [0; 16] {
-        return None;
-    }
-    let [a, b, c, d, e, f, g, h, rest @ ..] = bytes;
-    let tail: String = rest.iter().map(|byte| format!("{byte:02X}")).collect();
-    let (clock, node) = tail.split_at_checked(4)?;
-    Some(format!(
-        "{:08X}-{:04X}-{:04X}-{clock}-{node}",
-        u32::from_le_bytes([a, b, c, d]),
-        u16::from_le_bytes([e, f]),
-        u16::from_le_bytes([g, h]),
-    ))
 }
 
 pub(crate) struct Uswid;

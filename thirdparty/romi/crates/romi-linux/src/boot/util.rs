@@ -16,17 +16,6 @@ pub(super) fn find(data: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     }
 }
 
-/// CRC-32 as used by zlib.
-pub(super) fn crc32(data: &[u8]) -> u32 {
-    let mut crc = flate2::Crc::new();
-    crc.update(data);
-    crc.sum()
-}
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// True for a path inside a filesystem whose file may be part of the boot
 /// process. Filesystems hold thousands of compressed manual pages, fonts and
 /// kernel modules, which are not worth opening.
