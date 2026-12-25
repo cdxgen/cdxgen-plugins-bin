@@ -184,7 +184,7 @@ fn impossible_structures_are_diagnosed() {
     // A size far beyond the filesystem.
     let mut damaged = image.clone();
     damaged[sparse + 0x6c] = 1;
-    assert_eq!(scan(ext, damaged).codes(), ["section-budget"]);
+    assert_eq!(scan(ext, damaged).codes(), ["ratio-limit"]);
 
     // A directory entry of length zero.
     let mut damaged = image.clone();

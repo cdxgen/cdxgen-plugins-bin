@@ -65,6 +65,66 @@ fn a_directory_loop() {
     assert_eq!(report.codes(), ["cycle"]);
 }
 
+/// The 12 bytes of an inode, little-endian, with the name length in words and
+/// the offset in bytes.
+fn inode(mode: u32, size: u32, name: u32, offset: u32) -> [u8; 12] {
+    let mut out = [0; 12];
+    out[..4].copy_from_slice(&mode.to_le_bytes());
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    out[8..].copy_from_slice(&(name | (offset / 4) << 6).to_le_bytes());
+    out
+}
+
+#[test]
+fn directories_that_share_entries_are_bounded() {
+    // 200 directories whose listings are the same 12,000 nameless entries,
+    // each starting 12 bytes after the one before.
+    const DIRECTORIES: u32 = 200;
+    const ENTRIES: u32 = 12_000;
+    let mut image = looping();
+    image.truncate(76);
+    let shared = 76 + DIRECTORIES * 16;
+    image[64..76].copy_from_slice(&inode(0o040_755, DIRECTORIES * 16, 0, 76));
+    for index in 0..DIRECTORIES {
+        let size = ENTRIES * 12;
+        image.extend(inode(0o040_755, size, 1, shared + index * 12));
+        image.extend(format!("{index:04}").bytes());
+    }
+    for _ in 0..ENTRIES + DIRECTORIES {
+        image.extend(inode(0o100_644, 0, 0, 0));
+    }
+    let length = image.len() as u32;
+    image[4..8].copy_from_slice(&length.to_le_bytes());
+    let report = scan(image);
+    assert!(
+        report.codes().contains(&"item-limit"),
+        "{:?}",
+        report.codes()
+    );
+    assert_eq!(report.paths().len(), 1 + DIRECTORIES as usize);
+}
+
+#[test]
+fn a_link_target_longer_than_a_path_is_not_read() {
+    // Two blocks that are stored as they are, so the feature that allows it
+    // is set.
+    let mut image = looping();
+    image.truncate(76);
+    image[8..12].copy_from_slice(&0x800u32.to_le_bytes());
+    image[64..76].copy_from_slice(&inode(0o040_755, 16, 0, 76));
+    image.extend(inode(0o120_777, 5000, 1, 92));
+    image.extend(b"link");
+    for end in [100u32 + 4096, 100 + 5000] {
+        image.extend((end | 1 << 31).to_le_bytes());
+    }
+    image.resize(100 + 5000, b't');
+    let length = image.len() as u32;
+    image[4..8].copy_from_slice(&length.to_le_bytes());
+    let report = scan(image);
+    assert_eq!(report.codes(), ["malformed"]);
+    assert!(report.path("link")["attributes"]["target"].is_null());
+}
+
 #[test]
 fn torture_images() {
     torment(LITTLE);

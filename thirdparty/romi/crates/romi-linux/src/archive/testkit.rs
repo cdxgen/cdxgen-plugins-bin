@@ -21,7 +21,7 @@ pub(super) const SMALL: (u64, &str) = (
     "e8cc9c986ac2698fb8e9bf2eecac2a27a71771117940ee9340e4ef6ccde0013e",
 );
 /// `cap_net_raw+ep`, as `getfattr` shows it.
-const CAPABILITY: &str = "0x0100000200200000000000000000000000000000";
+const CAPABILITY: &str = "0100000200200000000000000000000000000000";
 
 /// What a format can store of the tree.
 pub(super) struct Stored {

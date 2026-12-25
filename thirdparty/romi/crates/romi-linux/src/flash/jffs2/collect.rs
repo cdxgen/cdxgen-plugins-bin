@@ -112,7 +112,8 @@ impl Nodes {
 
 pub(super) fn collect(cx: &mut Cx<'_>, data: &[u8], endian: Endian) -> Result<Nodes> {
     let mut nodes = Nodes::default();
-    for step in Scanner::new(data, endian) {
+    let mut scanner = Scanner::new(data, endian);
+    for step in scanner.by_ref() {
         cx.tick()?;
         match step {
             Step::Node { offset, header } => {
@@ -129,6 +130,11 @@ pub(super) fn collect(cx: &mut Cx<'_>, data: &[u8], endian: Endian) -> Result<No
             )),
             Step::Truncated => cx.diag(Error::truncated("a node extends past the end")),
         }
+    }
+    if scanner.skipped {
+        cx.diag(Error::malformed(
+            "a long run of bytes that are neither erased nor nodes was skipped",
+        ));
     }
     for versions in nodes.inodes.values_mut() {
         versions.sort_by_key(|node| node.version);

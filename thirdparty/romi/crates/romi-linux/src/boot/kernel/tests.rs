@@ -124,7 +124,7 @@ fn a_zimage_file_keeps_its_appended_tree() {
     let end = image.len();
     image.extend(include_bytes!("../testdata/board.dtb"));
     let report = scan_file("boot/zImage", &image);
-    assert_eq!(report.path("boot/zImage")["format"], "linux-kernel");
+    assert_eq!(report.path("boot/zImage")["format"], "composite");
     assert_eq!(report.named("Fixture Board")["offset"], end);
 }
 
@@ -171,4 +171,15 @@ fn kernels_survive_damage() {
     torture(&arm64());
     torture(&zimage(&gzip(&text())));
     torture(&bzimage());
+}
+
+#[test]
+fn a_payload_that_a_limit_stops_is_reported_as_that() {
+    let image = zimage(&gzip(&vec![0; 3 << 20]));
+    let limits = romi_core::Limits {
+        max_section: 1 << 20,
+        ..romi_core::Limits::default()
+    };
+    let report = romi_core::testing::scan_with(crate::boot::register, image, &limits);
+    assert_eq!(report.codes(), ["section-budget"]);
 }

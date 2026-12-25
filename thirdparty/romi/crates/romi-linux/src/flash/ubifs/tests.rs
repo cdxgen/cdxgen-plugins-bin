@@ -460,3 +460,16 @@ fn damaged_input_never_panics() {
     volume.journal = vec![entry(2, 1, "new", 64, 0, 100)];
     torture(register, &volume.build());
 }
+
+#[test]
+fn an_uncompressed_node_must_have_its_stated_size() {
+    let mut volume = sample();
+    volume.leaves[7] = data(64, 2, 0, 10, &[b'x'; 5000], 17);
+    let report = scan(register, volume.build());
+    assert!(
+        report.codes().contains(&"malformed"),
+        "{:?}",
+        report.codes()
+    );
+    assert!(report.path("file")["sha256"].is_null());
+}

@@ -2,8 +2,9 @@
 
 use super::superblock::Superblock;
 use super::tables::Fragment;
+use crate::archive::output::Output;
 use romi_core::Bytes;
-use romi_core::{Algo, EntryWriter, Error, Result, slice};
+use romi_core::{Algo, Error, Result, slice};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -24,7 +25,8 @@ pub(super) struct Reader {
     data: Bytes,
     algo: Result<Algo>,
     block_size: u64,
-    fragments: HashMap<u64, Rc<Vec<u8>>>,
+    /// Decoded fragment blocks by position, or why one cannot be decoded.
+    fragments: HashMap<u64, Result<Rc<Vec<u8>>>>,
     order: VecDeque<u64>,
     cached: usize,
 }
@@ -41,7 +43,7 @@ impl Reader {
         }
     }
 
-    pub fn write(&mut self, file: &File, out: &mut EntryWriter<'_>) -> Result<()> {
+    pub fn write(&mut self, file: &File, out: &mut dyn Output) -> Result<()> {
         let mut position = file.start;
         let mut left = file.size;
         for &word in &file.blocks {
@@ -73,7 +75,7 @@ impl Reader {
         }
     }
 
-    fn block(&self, position: u64, word: u32, out: &mut EntryWriter<'_>) -> Result<Vec<u8>> {
+    fn block(&self, position: u64, word: u32, out: &mut dyn Output) -> Result<Vec<u8>> {
         let stored = u64::from(word & !UNCOMPRESSED);
         if stored > self.block_size {
             return Err(Error::malformed("a data block is too large"));
@@ -86,22 +88,23 @@ impl Reader {
         }
     }
 
-    fn fragment(&mut self, fragment: Fragment, out: &mut EntryWriter<'_>) -> Result<Rc<Vec<u8>>> {
+    fn fragment(&mut self, fragment: Fragment, out: &mut dyn Output) -> Result<Rc<Vec<u8>>> {
         if let Some(block) = self.fragments.get(&fragment.start) {
-            return Ok(Rc::clone(block));
+            return block.clone();
         }
-        let block = Rc::new(self.block(fragment.start, fragment.size, out)?);
-        self.cached = self.cached.saturating_add(block.len());
+        let block = self.block(fragment.start, fragment.size, out).map(Rc::new);
+        let size = block.as_ref().map_or(0, |block| block.len());
+        self.cached = self.cached.saturating_add(size);
         while self.cached > CACHED {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some(removed) = self.fragments.remove(&oldest) {
+            if let Some(Ok(removed)) = self.fragments.remove(&oldest) {
                 self.cached = self.cached.saturating_sub(removed.len());
             }
         }
         self.order.push_back(fragment.start);
-        self.fragments.insert(fragment.start, Rc::clone(&block));
-        Ok(block)
+        self.fragments.insert(fragment.start, block.clone());
+        block
     }
 }

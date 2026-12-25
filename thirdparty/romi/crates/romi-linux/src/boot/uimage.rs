@@ -232,18 +232,20 @@ fn content(cx: &mut Cx<'_>, kind: u8, code: u8) -> Result<()> {
     }
 }
 
-/// The sizes at the start of a multi-file or script image, and where the
-/// images themselves begin.
-fn sizes(data: &[u8]) -> Result<(Vec<usize>, usize)> {
+/// The first sizes at the start of a multi-file or script image, where the
+/// images themselves begin, and whether the list holds more sizes.
+fn sizes(data: &[u8]) -> Result<(Vec<usize>, usize, bool)> {
     let mut reader = Reader::new(data);
     let mut sizes = Vec::new();
+    let mut more = false;
     loop {
         let size = reader.u32_be()?;
         if size == 0 {
-            return Ok((sizes, reader.pos()));
+            return Ok((sizes, reader.pos(), more));
         }
         if sizes.len() == MAX_PARTS {
-            return Err(Error::new(Code::ItemLimit, "too many images in the list"));
+            more = true;
+            continue;
         }
         sizes.push(usize::try_from(size).map_err(|_| Error::truncated("an image is too long"))?);
     }
@@ -252,7 +254,10 @@ fn sizes(data: &[u8]) -> Result<(Vec<usize>, usize)> {
 /// Opens one child for each image of a multi-file image. Each image is padded
 /// to four bytes.
 fn parts(cx: &mut Cx<'_>, base: usize, body: &[u8], kind: u8, code: u8) -> Result<()> {
-    let (sizes, start) = sizes(body)?;
+    let (sizes, start, more) = sizes(body)?;
+    if more {
+        cx.diag(Error::new(Code::ItemLimit, "too many images in the list"));
+    }
     let mut at = base.saturating_add(start);
     for (index, size) in sizes.into_iter().enumerate() {
         cx.tick()?;

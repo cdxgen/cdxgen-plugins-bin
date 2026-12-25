@@ -2,6 +2,7 @@
 //! of their versions, and their decompression.
 
 use super::node::{self, Endian, Inode};
+use crate::holes::Holes;
 use romi_core::{Algo, Code, EntryWriter, Error, Result};
 use std::collections::BTreeMap;
 
@@ -123,6 +124,7 @@ pub(super) fn write(
     endian: Endian,
     fragments: &Fragments,
     size: u64,
+    holes: &mut Holes,
     out: &mut EntryWriter<'_>,
 ) -> Result<()> {
     // The node last decompressed, with its offset in the file. A node of
@@ -132,7 +134,7 @@ pub(super) fn write(
         if start >= size {
             break;
         }
-        out.zeros(start.saturating_sub(out.size()))?;
+        holes.zeros(out, start.saturating_sub(out.size()))?;
         if cached.as_ref().is_none_or(|(at, ..)| *at != fragment.node) {
             let bytes = image
                 .get(fragment.node..)
@@ -149,7 +151,7 @@ pub(super) fn write(
             continue;
         };
         let Some(content) = content else {
-            out.zeros(fragment.end.min(size).saturating_sub(start))?;
+            holes.zeros(out, fragment.end.min(size).saturating_sub(start))?;
             continue;
         };
         let from = start.saturating_sub(*offset);
@@ -161,5 +163,5 @@ pub(super) fn write(
             .ok_or_else(|| Error::malformed("a range is larger than its node"))?;
         out.write(part)?;
     }
-    out.zeros(size.saturating_sub(out.size()))
+    holes.zeros(out, size.saturating_sub(out.size()))
 }

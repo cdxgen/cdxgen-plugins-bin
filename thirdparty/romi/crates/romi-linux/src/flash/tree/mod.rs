@@ -150,17 +150,3 @@ pub(super) fn new_device(value: u32) -> (u32, u32) {
     let minor = (value & 0xff) | ((value >> 12) & 0x000f_ff00);
     (major, minor)
 }
-
-/// Refuses a file that claims to be far larger than the image could hold, so
-/// that one inode cannot use up the budget for all other files. Holes make
-/// files larger than their storage, but not without bound.
-pub(super) fn check_size(size: u64, image: usize) -> Result<()> {
-    let allowed = (image as u64).saturating_mul(1024).max(1 << 30);
-    if size > allowed {
-        return Err(Error::new(
-            Code::RatioLimit,
-            "the file is far larger than the image that holds it",
-        ));
-    }
-    Ok(())
-}

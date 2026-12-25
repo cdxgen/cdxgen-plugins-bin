@@ -230,3 +230,85 @@ fn damaged_tables_never_panic() {
     torture(disk, &gpt_image());
     torture(disk, &mbr_image()[..700 * 512]);
 }
+
+#[test]
+fn a_backup_header_cannot_hide_the_disk() {
+    let mut image = build_gpt(512, 2048, &[(40, 47)]);
+    image[1024 * 512..1024 * 512 + 6].copy_from_slice(b"hidden");
+    let mut backup = image[512..512 + 92].to_vec();
+    backup[16..20].fill(0);
+    backup[24..32].copy_from_slice(&2047_u64.to_le_bytes());
+    backup[32..40].copy_from_slice(&1_u64.to_le_bytes());
+    backup[72..80].copy_from_slice(&0_u64.to_le_bytes());
+    backup[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+    let crc = crc32(&backup);
+    backup[16..20].copy_from_slice(&crc.to_le_bytes());
+    image[2047 * 512..2047 * 512 + 92].copy_from_slice(&backup);
+    let report = scan(disk, image);
+    let gap = report
+        .nodes()
+        .iter()
+        .find(|node| node["attributes"]["unallocated"] == true);
+    let gap = gap.expect("the space after the partition");
+    let start = gap["offset"].as_u64().unwrap();
+    let end = start + gap["size"].as_u64().unwrap();
+    assert!(start <= 1024 * 512 && end > 1024 * 512);
+}
+
+#[test]
+fn a_table_with_too_many_entries_is_a_limit() {
+    let mut image = build_gpt(512, 2048, &[(1000, 1001)]);
+    let array = image[1024..1024 + 512].to_vec();
+    image[1024..1024 + 2048 * 128].fill(0);
+    image[1024..1024 + 512].copy_from_slice(&array);
+    image[512 + 80..512 + 84].copy_from_slice(&2048_u32.to_le_bytes());
+    let crc = crc32(&image[1024..1024 + 2048 * 128]);
+    image[512 + 88..512 + 92].copy_from_slice(&crc.to_le_bytes());
+    image[512 + 16..512 + 20].fill(0);
+    let crc = crc32(&image[512..512 + 92]);
+    image[512 + 16..512 + 20].copy_from_slice(&crc.to_le_bytes());
+    let report = scan(disk, image);
+    assert!(
+        report.codes().contains(&"item-limit"),
+        "{:?}",
+        report.codes()
+    );
+}
+
+/// Writes entry `slot` of the boot record in `sector`.
+fn record_entry(image: &mut [u8], sector: usize, slot: usize, kind: u8, start: u32, count: u32) {
+    image[sector * 512 + 510..sector * 512 + 512].copy_from_slice(&[0x55, 0xaa]);
+    let at = sector * 512 + 446 + slot * 16;
+    image[at + 4] = kind;
+    image[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
+    image[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
+}
+
+#[test]
+fn logical_partitions_and_links_may_be_in_any_entry() {
+    let mut image = vec![0; 64 * 512];
+    record_entry(&mut image, 0, 0, 0x05, 8, 40);
+    record_entry(&mut image, 8, 0, 0x05, 8, 8);
+    record_entry(&mut image, 8, 2, 0x83, 1, 2);
+    // Outside its record, so not a partition.
+    record_entry(&mut image, 8, 3, 0x83, 30, 20);
+    record_entry(&mut image, 16, 1, 0x83, 1, 2);
+    let report = scan(disk, image);
+    let starts: Vec<_> = partitions(&report)
+        .iter()
+        .map(|node| node["attributes"]["firstLba"].as_u64().unwrap())
+        .collect();
+    assert_eq!(starts, [9, 17]);
+}
+
+#[test]
+fn too_many_logical_partitions_are_a_limit() {
+    const RECORDS: u32 = 1025;
+    let mut image = vec![0; (RECORDS as usize + 2) * 512];
+    record_entry(&mut image, 0, 0, 0x05, 1, RECORDS);
+    for index in 0..RECORDS {
+        record_entry(&mut image, 1 + index as usize, 1, 0x05, index + 1, 1);
+    }
+    let report = scan(disk, image);
+    assert_eq!(report.codes(), ["item-limit"]);
+}

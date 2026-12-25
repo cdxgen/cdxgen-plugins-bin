@@ -37,6 +37,8 @@ struct Walk<'a> {
     visited: BTreeSet<u64>,
     paths: Vec<Found>,
     bytes: usize,
+    /// Set when the paths take all the space there is for them.
+    full: bool,
 }
 
 impl Listing {
@@ -58,11 +60,15 @@ impl Listing {
             visited: BTreeSet::new(),
             paths: Vec::new(),
             bytes: 0,
+            full: false,
         };
         walk.directory(cx, root, Vec::new(), false)?;
         walk.orphans(cx)?;
         let mut paths = walk.paths;
         for (ino, kind) in unnamed {
+            if walk.full {
+                break;
+            }
             cx.tick()?;
             cx.diag(Error::malformed("an inode has no directory entry"));
             paths.push(Found {
@@ -86,7 +92,7 @@ impl Walk<'_> {
         prefix: Vec<u8>,
         orphan: bool,
     ) -> Result<()> {
-        if !self.visited.insert(root) {
+        if self.full || !self.visited.insert(root) {
             return Ok(());
         }
         let mut pending = vec![(root, prefix)];
@@ -110,7 +116,9 @@ impl Walk<'_> {
                 }
                 self.bytes += path.len();
                 if self.bytes > MAX_PATH_BYTES {
-                    return Err(Error::new(Code::ItemLimit, "the paths take too much space"));
+                    cx.diag(Error::new(Code::ItemLimit, "the paths take too much space"));
+                    self.full = true;
+                    return Ok(());
                 }
                 if *kind == EntryKind::Directory {
                     if self.visited.insert(*ino) {

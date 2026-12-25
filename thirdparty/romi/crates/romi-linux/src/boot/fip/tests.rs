@@ -46,3 +46,28 @@ fn entries_outside_the_package_are_not_accepted() {
 fn packages_survive_damage() {
     torture(PACKAGE);
 }
+
+#[test]
+fn a_long_table_keeps_its_first_entries() {
+    let count = 257_u64;
+    let data = 16 + (count + 1) * 40;
+    let mut package = 0xaa64_0001_u32.to_le_bytes().to_vec();
+    package.extend(1_u32.to_le_bytes());
+    package.extend(0_u64.to_le_bytes());
+    for index in 0..count {
+        let mut uuid = [1; 16];
+        uuid[..2].copy_from_slice(&(index as u16).to_le_bytes());
+        package.extend(uuid);
+        for value in [data + index, 1, 0] {
+            package.extend(value.to_le_bytes());
+        }
+    }
+    package.extend([0; 16]);
+    for value in [data + count, 0, 0] {
+        package.extend(value.to_le_bytes());
+    }
+    package.resize((data + count) as usize, 7);
+    let report = scan(package);
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.nodes().len(), 1 + 256);
+}

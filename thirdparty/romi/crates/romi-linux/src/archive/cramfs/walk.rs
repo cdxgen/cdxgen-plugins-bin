@@ -4,7 +4,7 @@
 use super::inode::Inode;
 use super::superblock::Superblock;
 use crate::archive::output::Buffer;
-use crate::archive::tree::{Item, Listing, child_path, device};
+use crate::archive::tree::{Item, Listing, Members, child_path, device, target_fits};
 use romi_core::{Code, Cx, EntryKind, Error, Reader, Result};
 use std::collections::HashSet;
 
@@ -21,8 +21,9 @@ pub(super) fn walk(
     add(cx, data, superblock, listing, Vec::new(), root)?;
     let mut pending = vec![(Vec::new(), root)];
     let mut seen = HashSet::from([root.offset]);
+    let mut counted = Members::default();
     while let Some((path, directory)) = pending.pop() {
-        let members = members(cx, data, superblock, &directory);
+        let members = members(cx, data, superblock, &directory, &mut counted);
         let Some(members) = cx.keep(members)? else {
             continue;
         };
@@ -51,6 +52,7 @@ fn members(
     data: &[u8],
     superblock: &Superblock,
     directory: &Inode,
+    counted: &mut Members,
 ) -> Result<Vec<(Vec<u8>, Inode)>> {
     let start = usize::try_from(directory.offset).unwrap_or(usize::MAX);
     let end = start.saturating_add(directory.size as usize);
@@ -60,7 +62,7 @@ fn members(
     let mut r = Reader::new(listing);
     let mut members = Vec::new();
     while !r.is_empty() {
-        cx.tick()?;
+        counted.count(cx)?;
         let inode = Inode::read(&mut r, superblock.big)?.with_flags(superblock);
         let name = r.take(inode.name_length)?;
         let length = name.iter().position(|b| *b == 0).unwrap_or(name.len());
@@ -95,10 +97,12 @@ fn add(
         }
         EntryKind::Symlink => {
             item.size = u64::from(inode.size);
-            let mut buffer = Buffer::new(cx);
-            let written = inode.write(data, superblock.big, &mut buffer);
-            let target = buffer.bytes;
-            item.target = cx.keep(written.map(|()| target))?;
+            if target_fits(cx, item.size) {
+                let mut buffer = Buffer::new(cx);
+                let written = inode.write(data, superblock.big, &mut buffer);
+                let target = buffer.bytes;
+                item.target = cx.keep(written.map(|()| target))?;
+            }
         }
         EntryKind::CharDevice | EntryKind::BlockDevice => {
             // The old encoding of a device number, in the size field.

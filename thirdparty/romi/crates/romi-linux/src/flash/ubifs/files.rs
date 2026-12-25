@@ -4,6 +4,7 @@ use super::node;
 use super::replay::BLOCK;
 use super::state::State;
 use crate::flash::tree::{self, Inode, Source};
+use crate::holes::Holes;
 use romi_core::{Algo, Code, Cx, EntryKind, EntryWriter, Error, Result};
 
 /// Inode flag of files and directories that are encrypted.
@@ -77,10 +78,11 @@ pub(super) fn entry_kind(kind: u8) -> EntryKind {
 pub(super) struct Files<'a> {
     pub data: &'a [u8],
     pub state: &'a State,
+    pub holes: Holes,
 }
 
-impl Files<'_> {
-    fn node(&self, ino: u64) -> Option<Result<InodeNode<'_>>> {
+impl<'a> Files<'a> {
+    fn node(&self, ino: u64) -> Option<Result<InodeNode<'a>>> {
         let ino = u32::try_from(ino).ok()?;
         let at = self.state.inodes.get(&ino)?;
         Some(InodeNode::read(self.data, at.offset))
@@ -150,19 +152,20 @@ impl Source for Files<'_> {
         let Ok(inode) = u32::try_from(ino) else {
             return Ok(());
         };
-        tree::check_size(node.size, self.data.len())?;
-        let blocks = self.state.blocks.range((inode, 0)..=(inode, u32::MAX));
+        self.holes.check_size(node.size)?;
+        let state = self.state;
+        let blocks = state.blocks.range((inode, 0)..=(inode, u32::MAX));
         for ((_, block), at) in blocks {
             let start = u64::from(*block) * BLOCK;
             if start >= node.size {
                 break;
             }
-            out.zeros(start.saturating_sub(out.size()))?;
+            self.holes.zeros(out, start.saturating_sub(out.size()))?;
             let content = data_node(self.data, at.offset, out)?;
             let room = usize::try_from(node.size - start).unwrap_or(usize::MAX);
             out.write(&content[..content.len().min(room)])?;
         }
-        out.zeros(node.size.saturating_sub(out.size()))
+        self.holes.zeros(out, node.size.saturating_sub(out.size()))
     }
 }
 
@@ -178,7 +181,13 @@ fn data_node(data: &[u8], offset: usize, out: &mut EntryWriter<'_>) -> Result<Ve
         return Err(Error::malformed("a data node holds more than one block"));
     }
     let algo = match compression {
-        0 => return Ok(payload.to_vec()),
+        // Linux accepts an uncompressed node only when its sizes agree.
+        0 if payload.len() == size as usize => return Ok(payload.to_vec()),
+        0 => {
+            return Err(Error::malformed(
+                "a data node does not have its stated size",
+            ));
+        }
         1 => Algo::Lzo,
         2 => Algo::Deflate,
         3 => Algo::Zstd,

@@ -68,6 +68,51 @@ fn loops_are_found() {
 }
 
 #[test]
+fn links_are_followed_as_linux_does() {
+    // The low bits of the field that names the target are not part of it.
+    let image = volume(&[header(64 | 2, 0, b"a"), header(0, 32 | 5, b"b")]);
+    let report = scan(image);
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+    assert_eq!(report.paths(), ["/", "a", "b"]);
+}
+
+#[test]
+fn a_long_chain_of_links_is_cut() {
+    // Each link names the one before it, and the first names a file.
+    let mut headers = vec![header(64 | 2, 0, b"f")];
+    for index in 1..100u32 {
+        let next = if index < 99 { 32 * (index + 2) } else { 0 };
+        headers.push(header(next, 32 * index, format!("l{index}").as_bytes()));
+    }
+    let report = scan(volume(&headers));
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.paths().len(), 2 + 64);
+}
+
+#[test]
+fn headers_out_of_reach_are_named() {
+    // A next header past the size that the volume states.
+    let past = volume(&[header(0x1000 | 2, 0, b"a")]);
+    assert_eq!(scan(past).codes(), ["malformed"]);
+    // A file that only a name Linux never looks up leads to.
+    let hidden = volume(&[header(64 | 2, 0, b"."), header(2, 0, b"a")]);
+    let report = scan(hidden);
+    assert_eq!(report.codes(), ["malformed"]);
+    assert_eq!(report.paths(), ["/", "a"]);
+}
+
+#[test]
+fn a_link_target_longer_than_a_path_is_not_read() {
+    let mut link = header(3, 0, b"l");
+    link[8..12].copy_from_slice(&5000u32.to_be_bytes());
+    seal(&mut link[..32], 12);
+    link.resize(32 + 5008, b't');
+    let report = scan(volume(&[link]));
+    assert_eq!(report.codes(), ["malformed"]);
+    assert!(report.path("l")["attributes"]["target"].is_null());
+}
+
+#[test]
 fn damage_is_named() {
     let changed = scan(patched(IMAGE, 20, b"x"));
     assert_eq!(changed.root()["format"], "unknown");

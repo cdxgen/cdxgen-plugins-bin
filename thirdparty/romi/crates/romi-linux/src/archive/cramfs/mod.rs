@@ -11,7 +11,9 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
+use crate::archive::output::File;
 use crate::archive::tree::Listing;
+use crate::holes::Holes;
 use romi_core::{Confidence, Cx, Format, Kind, Magic, Match, Origin, Parser, Result};
 use superblock::Superblock;
 
@@ -60,7 +62,15 @@ impl Parser for Cramfs {
         superblock.check(cx, &data);
         let mut listing = Listing::default();
         let walked = walk::walk(cx, &data, &superblock, &mut listing);
-        listing.emit(cx, |inode, out| inode.write(&data, superblock.big, out))?;
+        let mut holes = Holes::new(data.len());
+        listing.emit(cx, |inode, out| {
+            holes.check_size(u64::from(inode.size))?;
+            let mut out = File {
+                out,
+                holes: &mut holes,
+            };
+            inode.write(&data, superblock.big, &mut out)
+        })?;
         walked
     }
 }

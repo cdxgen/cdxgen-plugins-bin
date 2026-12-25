@@ -20,6 +20,8 @@ const SECTOR_SIZES: [usize; 2] = [512, 4096];
 const HEADER: usize = 92;
 /// Smallest and usual size of a partition entry.
 const ENTRY: u64 = 128;
+/// The largest entry array that is taken to be part of the table.
+const MAX_ARRAY: u64 = MAX_PARTITIONS as u64 * ENTRY;
 
 const MAGICS: &[Magic] = &[
     Magic {
@@ -111,18 +113,32 @@ fn entries<'a>(data: &'a [u8], sector: usize, head: &Header) -> Option<(&'a [u8]
     Some((array.get(..listed).unwrap_or(array), valid))
 }
 
-/// The disk ranges of a header and its entry array.
-fn structures(sector: usize, lba: u64, head: &Header) -> [Range<u64>; 2] {
-    let sector = sector as u64;
-    let header = lba.saturating_mul(sector);
-    let array = head.entries.saturating_mul(sector);
-    let size = u64::from(head.count)
-        .saturating_mul(head.entry_size.into())
-        .next_multiple_of(sector);
-    [
-        header..header.saturating_add(sector),
-        array..array.saturating_add(size),
-    ]
+/// The disk ranges of the header at `lba` and of its entry array. The array
+/// counts only when its checksum matches, it is of a plausible size and it lies
+/// where that header keeps it: after the primary header, or just before the
+/// backup. The values of a header are otherwise free to cover any part of the
+/// disk, which would then not be described.
+fn structures(data: &[u8], sector: usize, lba: u64, head: &Header) -> Vec<Range<u64>> {
+    let width = sector as u64;
+    let header = lba.saturating_mul(width);
+    let own = header..header.saturating_add(width);
+    let size = u64::from(head.count).saturating_mul(head.entry_size.into());
+    if size > MAX_ARRAY || !matches!(entries(data, sector, head), Some((_, true))) {
+        return vec![own];
+    }
+    let size = size.next_multiple_of(width);
+    let start = head.entries.saturating_mul(width);
+    let end = start.saturating_add(size);
+    let placed = if lba == 1 {
+        head.entries > 1
+    } else {
+        end <= header && header - start <= MAX_ARRAY
+    };
+    if placed {
+        vec![own, start..end]
+    } else {
+        vec![own]
+    }
 }
 
 impl Parser for Gpt {
@@ -201,10 +217,13 @@ impl Parser for Gpt {
             ));
         }
         if head.count as usize > MAX_PARTITIONS {
-            cx.diag(Error::malformed(format!(
-                "the table states {} entries, and the first {MAX_PARTITIONS} are read",
-                head.count
-            )));
+            cx.diag(Error::new(
+                Code::ItemLimit,
+                format!(
+                    "the table states {} entries, and the first {MAX_PARTITIONS} are read",
+                    head.count
+                ),
+            ));
         }
 
         cx.attr("diskGuid", Guid(head.disk_guid).to_string());
@@ -226,9 +245,9 @@ impl Parser for Gpt {
         // The protective record keeps its boot code area open to the search.
         let boot_record = 440..sector as u64;
         let mut covered = vec![boot_record];
-        covered.extend(structures(sector, lba, &head));
+        covered.extend(structures(&data, sector, lba, &head));
         if let Some(backup) = header(&data, sector, other) {
-            covered.extend(structures(sector, other, &backup));
+            covered.extend(structures(&data, sector, other, &backup));
         }
         if from_backup {
             covered.push(sector as u64..2 * sector as u64);

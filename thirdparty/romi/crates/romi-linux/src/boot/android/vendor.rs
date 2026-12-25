@@ -1,6 +1,7 @@
 //! `vendor_boot.img`, header versions 3 and 4 (`bootimg.h`).
 
 use super::{Layout, Section, open_sections};
+use crate::boot::util::{is_secret_name, mask_secrets};
 use romi_core::{Child, Code, Confidence, Cx, Error, Kind, Match, Reader, Result, lossy};
 
 pub(super) const MAGIC: &[u8] = b"VNDRBOOT";
@@ -123,9 +124,6 @@ struct Ramdisk {
 /// The entries of the version 4 ramdisk table, in the order of their data.
 fn ramdisks(data: &[u8], header: &Header, table: usize) -> Result<Vec<Ramdisk>> {
     let (_, count, entry_size) = header.table;
-    if count > MAX_RAMDISKS {
-        return Err(Error::new(Code::ItemLimit, "too many vendor ramdisks"));
-    }
     if usize::try_from(entry_size) != Ok(TABLE_ENTRY) {
         return Err(Error::new(
             Code::FormatUnsupported,
@@ -134,7 +132,7 @@ fn ramdisks(data: &[u8], header: &Header, table: usize) -> Result<Vec<Ramdisk>> 
     }
     let mut reader = Reader::at(data, table)?;
     let mut entries = Vec::new();
-    for _ in 0..count {
+    for _ in 0..count.min(MAX_RAMDISKS) {
         let size = reader.u32_le()?;
         let offset = reader.u32_le()?;
         let kind = reader.u32_le()?;
@@ -165,6 +163,9 @@ fn ramdisk_type(kind: u32) -> Option<&'static str> {
 fn open_ramdisks(cx: &mut Cx<'_>, header: &Header, places: &Places) -> Result<()> {
     let data = cx.data().clone();
     let entries = ramdisks(&data, header, places.table)?;
+    if header.table.1 > MAX_RAMDISKS {
+        cx.diag(Error::new(Code::ItemLimit, "too many vendor ramdisks"));
+    }
     for entry in entries {
         cx.tick()?;
         let inside = u64::from(entry.offset) + u64::from(entry.size);
@@ -193,6 +194,14 @@ fn open_ramdisks(cx: &mut Cx<'_>, header: &Header, places: &Places) -> Result<()
     Ok(())
 }
 
+/// A bootconfig line, which may have spaces around its `=`, without secrets.
+fn parameter(line: &str) -> String {
+    match line.split_once('=') {
+        Some((name, _)) if is_secret_name(name.trim()) => format!("{name}= ***"),
+        _ => mask_secrets(line),
+    }
+}
+
 /// The bootconfig section holds `key=value` lines for the kernel.
 fn open_bootconfig(cx: &mut Cx<'_>, offset: usize, size: u32) -> Result<()> {
     let child = Child::new(Kind::Blob, "bootconfig").name("bootconfig");
@@ -204,6 +213,7 @@ fn open_bootconfig(cx: &mut Cx<'_>, offset: usize, size: u32) -> Result<()> {
             .filter(|line| !line.is_empty() && !line.starts_with('\0'))
             .take(MAX_PARAMETERS)
             .collect();
+        let lines: Vec<String> = lines.into_iter().map(parameter).collect();
         cx.attr("parameters", lines);
         Ok(())
     })
@@ -221,7 +231,7 @@ pub(super) fn parse(cx: &mut Cx<'_>) -> Result<()> {
         cx.attr(name, format!("0x{address:x}"));
     }
     cx.attr("boardName", header.name.clone());
-    cx.attr("commandLine", header.command_line.clone());
+    cx.attr("commandLine", mask_secrets(&header.command_line));
     if header.version == 4 && header.table.1 > 0 {
         let result = open_ramdisks(cx, &header, &places);
         cx.keep(result)?;

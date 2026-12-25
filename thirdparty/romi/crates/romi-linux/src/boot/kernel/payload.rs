@@ -27,9 +27,11 @@ pub(super) fn open(
 }
 
 /// Finds the first compressed stream after `from` that decompresses, as the
-/// self-extracting code of a zImage does not state where its payload is.
+/// self-extracting code of a zImage does not state where its payload is. When
+/// none does and a limit stopped one of them, that limit is the error.
 pub(super) fn search(cx: &mut Cx<'_>, data: &Bytes, from: usize) -> Result<bool> {
     let mut attempts = 0;
+    let mut limit = None;
     for offset in from..data.len() {
         let rest = &data[offset..];
         if !matches!(
@@ -50,11 +52,14 @@ pub(super) fn search(cx: &mut Cx<'_>, data: &Bytes, from: usize) -> Result<bool>
                 return Ok(true);
             }
             Err(error) if error.code.ends_walk() => return Err(error),
+            Err(error) if error.code.category() == "limit-reached" => {
+                limit.get_or_insert(error);
+            }
             _ => {}
         }
         if attempts == MAX_ATTEMPTS {
             break;
         }
     }
-    Ok(false)
+    limit.map_or(Ok(false), Err)
 }

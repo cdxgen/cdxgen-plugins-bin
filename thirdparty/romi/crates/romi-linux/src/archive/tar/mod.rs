@@ -16,7 +16,9 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
+use crate::archive::output::File;
 use crate::archive::tree::describe_tail;
+use crate::holes::Holes;
 use header::{BLOCK, Header};
 use romi_core::{Confidence, Cx, Format, Kind, Magic, Match, Origin, Parser, Result};
 
@@ -62,8 +64,16 @@ impl Parser for Tar {
         let walked = walk.run(cx, &data);
         cx.attr_opt("format", walk.format);
         let tail = walk.tail;
-        walk.listing
-            .emit(cx, |content, out| content.write(&data, out))?;
+        let mut holes = Holes::new(data.len());
+        walk.listing.emit(cx, |content, out| {
+            // Only a sparse file can be larger than the archive.
+            holes.check_size(content.size)?;
+            let mut out = File {
+                out,
+                holes: &mut holes,
+            };
+            content.write(&data, &mut out)
+        })?;
         walked?;
         match tail {
             Some(offset) => describe_tail(cx, offset),

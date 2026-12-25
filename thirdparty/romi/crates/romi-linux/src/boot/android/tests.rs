@@ -191,3 +191,70 @@ fn images_survive_damage() {
     torture(&vendor_v4());
     torture(&sparse(0));
 }
+
+#[test]
+fn many_ramdisks_keep_their_first_ones() {
+    let mut image = vendor_v4();
+    // One entry too many, and no bootconfig behind the longer table.
+    let table = 4 * 2048;
+    let entries: Vec<u8> = image[table..table + 108].repeat(65);
+    image[2112..2116].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    image[2116..2120].copy_from_slice(&65_u32.to_le_bytes());
+    image[2124..2128].fill(0);
+    image.truncate(table);
+    image.extend(entries);
+    pad(&mut image, 2048);
+    let report = scan(image);
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.format("unknown").len(), 64 + 1);
+}
+
+#[test]
+fn a_tiny_header_cannot_claim_a_large_image() {
+    let mut image = sparse(0);
+    image.truncate(28);
+    image[16..20].copy_from_slice(&(1_u32 << 19).to_le_bytes());
+    image[20..24].fill(0);
+    let report = scan(image);
+    assert_eq!(report.codes(), ["ratio-limit"]);
+}
+
+#[test]
+fn every_crc_chunk_covers_the_image_before_it() {
+    const COUNT: u32 = 1000;
+    let mut image = 0xed26_ff3a_u32.to_le_bytes().to_vec();
+    image.extend([1, 0, 0, 0, 28, 0, 12, 0]);
+    words(&mut image, &[BLOCK as u32, COUNT, 2 * COUNT, 0]);
+    let mut raw = Vec::new();
+    for index in 0..COUNT {
+        image.extend([0xc2, 0xca, 0, 0]);
+        words(&mut image, &[1, 16, index]);
+        raw.extend(index.to_le_bytes().repeat(BLOCK / 4));
+        image.extend([0xc4, 0xca, 0, 0]);
+        words(&mut image, &[0, 16, romi_core::checksum::crc32(&raw)]);
+    }
+    let report = scan(image);
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+    let expanded = report.named("raw image");
+    assert_eq!(expanded["sha256"], crate::boot::testutil::sha256(&raw));
+}
+
+#[test]
+fn secrets_on_command_lines_are_masked() {
+    let mut image = boot_v2();
+    let line = b"console=ttyS0 password=hunter2";
+    image[64..64 + line.len()].copy_from_slice(line);
+    let report = scan(image);
+    assert_eq!(
+        attribute(report.root(), "commandLine"),
+        "console=ttyS0 password=***"
+    );
+    let mut vendor = vendor_v4();
+    let config = b"a.psk = \"x y\"\n";
+    let at = 5 * 2048;
+    vendor[2124..2128].copy_from_slice(&(config.len() as u32).to_le_bytes());
+    vendor[at..at + config.len()].copy_from_slice(config);
+    let report = scan(vendor);
+    let parameters = attribute(report.named("bootconfig"), "parameters");
+    assert_eq!(parameters, &serde_json::json!(["a.psk = ***"]));
+}

@@ -168,8 +168,10 @@ fn partition(entry: &Entry, start: u64, number: usize) -> Partition {
     }
 }
 
-/// Follows the chain of extended boot records. Each holds one logical partition
-/// and a link to the next record, relative to the start of the extended one.
+/// Follows the chain of extended boot records. Each holds logical partitions,
+/// relative to itself, and a link to the next record, relative to the start of
+/// the extended partition. Any of the four entries can be either, as Linux
+/// reads them.
 fn logical(
     cx: &mut Cx<'_>,
     data: &[u8],
@@ -179,7 +181,10 @@ fn logical(
     covered: &mut Vec<Range<u64>>,
 ) -> Result<()> {
     let base = u64::from(extended.start);
+    let limit = base + u64::from(extended.sectors);
     let mut record = base;
+    // Sectors of the extended partition that the link to this record gives it.
+    let mut length = u64::from(extended.sectors);
     let mut seen = BTreeSet::new();
     loop {
         cx.tick()?;
@@ -191,7 +196,10 @@ fn logical(
             return Ok(());
         }
         if seen.len() > MAX_PARTITIONS {
-            cx.diag(Error::malformed("there are too many logical partitions"));
+            cx.diag(Error::new(
+                Code::ItemLimit,
+                "there are too many logical partitions",
+            ));
             return Ok(());
         }
         let start = record * SECTOR;
@@ -204,15 +212,25 @@ fn logical(
             return Ok(());
         };
         covered.push(start..start + SECTOR);
-        let [first, next, ..] = table;
-        if first.used() {
-            let at = record + u64::from(first.start);
-            partitions.push(partition(&first, at, *number));
+        for (slot, entry) in table.iter().enumerate() {
+            if !entry.used() || entry.extended() {
+                continue;
+            }
+            let at = record + u64::from(entry.start);
+            let end = at + u64::from(entry.sectors);
+            // The last two entries are often left over from other layouts, so
+            // they count only inside their record and the extended partition.
+            let inside = u64::from(entry.start) + u64::from(entry.sectors) <= length;
+            if slot >= 2 && !(inside && end <= limit) {
+                continue;
+            }
+            partitions.push(partition(entry, at, *number));
             *number += 1;
         }
-        if !next.used() || !next.extended() {
+        let Some(next) = table.iter().find(|e| e.used() && e.extended()) else {
             return Ok(());
-        }
+        };
         record = base + u64::from(next.start);
+        length = u64::from(next.sectors);
     }
 }

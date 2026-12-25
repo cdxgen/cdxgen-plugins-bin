@@ -6,7 +6,7 @@ use super::inode::{Body, FileBlocks, Inode, read_v3, read_v4};
 use super::superblock::Superblock;
 use super::tables::Tables;
 use crate::archive::bits::split;
-use crate::archive::tree::{Item, Listing, capability, child_path, device};
+use crate::archive::tree::{Item, Listing, Members, capability, child_path, device};
 use romi_core::Bytes;
 use romi_core::{Code, Cx, EntryKind, Error, Result};
 use std::collections::{HashMap, HashSet};
@@ -14,9 +14,7 @@ use std::rc::Rc;
 
 /// Most block sizes of all files together, which a small image could
 /// otherwise repeat without end by pointing many inodes at the same data.
-const MAX_ALL_BLOCKS: usize = 1 << 24;
-/// Most entries of one directory.
-const MAX_MEMBERS: usize = 1 << 20;
+const MAX_ALL_BLOCKS: u64 = 1 << 24;
 
 /// A name of a directory and the reference of its inode.
 type Member = (Vec<u8>, u64);
@@ -25,9 +23,12 @@ struct Walker<'a> {
     superblock: &'a Superblock,
     metadata: Metadata,
     tables: Tables,
-    /// Inodes by reference, so that hard links share one.
-    inodes: HashMap<u64, Rc<Parsed>>,
-    block_count: usize,
+    /// Inodes by reference, so that hard links share one and a damaged one is
+    /// read once.
+    inodes: HashMap<u64, Result<Rc<Parsed>>>,
+    /// Block sizes that the files may still have.
+    blocks_left: u64,
+    members: Members,
 }
 
 struct Parsed {
@@ -46,7 +47,8 @@ pub(super) fn walk(
         metadata: Metadata::new(data, superblock),
         tables: Tables::new(data, superblock),
         inodes: HashMap::new(),
-        block_count: 0,
+        blocks_left: MAX_ALL_BLOCKS,
+        members: Members::default(),
     };
     walker
         .tables
@@ -57,25 +59,22 @@ pub(super) fn walk(
 impl Walker<'_> {
     fn inode(&mut self, cx: &mut Cx<'_>, reference: u64) -> Result<Rc<Parsed>> {
         if let Some(found) = self.inodes.get(&reference) {
-            return Ok(Rc::clone(found));
+            return found.clone();
         }
+        let parsed = self.read_inode(cx, reference);
+        self.inodes.insert(reference, parsed.clone());
+        parsed
+    }
+
+    fn read_inode(&mut self, cx: &mut Cx<'_>, reference: u64) -> Result<Rc<Parsed>> {
         let position = self.superblock.inode_table.saturating_add(reference >> 16);
         let mut cursor = self.metadata.at(cx, position, reference as u16)?;
         let block_size = self.superblock.block_size;
         let mut inode = if self.superblock.major == 3 {
-            read_v3(&mut cursor, block_size)?
+            read_v3(&mut cursor, block_size, &mut self.blocks_left)?
         } else {
-            read_v4(&mut cursor, block_size)?
+            read_v4(&mut cursor, block_size, &mut self.blocks_left)?
         };
-        if let Body::File(file) = &inode.body {
-            self.block_count = self.block_count.saturating_add(file.blocks.len());
-            if self.block_count > MAX_ALL_BLOCKS {
-                return Err(Error::new(
-                    Code::SectionBudget,
-                    "the files have too many blocks",
-                ));
-            }
-        }
         let file = match &mut inode.body {
             Body::File(data) => {
                 let blocks = std::mem::replace(
@@ -101,9 +100,7 @@ impl Walker<'_> {
             }
             _ => None,
         };
-        let parsed = Rc::new(Parsed { inode, file });
-        self.inodes.insert(reference, Rc::clone(&parsed));
-        Ok(parsed)
+        Ok(Rc::new(Parsed { inode, file }))
     }
 
     fn walk(&mut self, cx: &mut Cx<'_>, listing: &mut Listing<Rc<File>>) -> Result<()> {
@@ -187,8 +184,9 @@ impl Walker<'_> {
         if let Some(Some(value)) = cx.keep(value)? {
             item.attributes.push(capability(&value));
         }
+        item.attributes.push(("inode", inode.number.into()));
         if inode.links > 1 && !matches!(inode.body, Body::Directory { .. }) {
-            item.attributes.push(("linkCount", inode.links.into()));
+            item.attributes.push(("links", inode.links.into()));
         }
         listing.push(cx, item)
     }
@@ -229,6 +227,7 @@ impl Walker<'_> {
                 return Err(Error::malformed("a directory header has too many entries"));
             }
             for _ in 0..=count {
+                self.members.count(cursor.cx)?;
                 let (offset, name_size, fixed) = if major == 3 {
                     let (offset, _) = split(u64::from(cursor.u16()?), 16, 13, big);
                     let name_size = u32::from(cursor.u8()?);
@@ -247,9 +246,6 @@ impl Walker<'_> {
                 let name = cursor.take(name_size as usize + 1)?;
                 read = read.saturating_add(fixed + name_size + 1);
                 members.push((name, (start << 16) | u64::from(offset)));
-                if members.len() > MAX_MEMBERS {
-                    return Err(Error::malformed("a directory has too many entries"));
-                }
             }
         }
         Ok(members)

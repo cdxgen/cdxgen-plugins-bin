@@ -1,8 +1,7 @@
 //! The superblock at byte 1024.
 
-use crate::archive::bits::{CRC32C, crc32};
-use crate::archive::time::rfc3339;
-use romi_core::{Code, Cx, Error, Reader, Result, lossy};
+use romi_core::checksum::crc32c_raw;
+use romi_core::{Code, Cx, Error, Reader, Result, lossy, uuid};
 use serde_json::Value;
 
 pub(super) const SUPER_OFFSET: usize = 1024;
@@ -109,7 +108,8 @@ impl Superblock {
         let end = (SUPER_OFFSET / block + 1).checked_mul(block)?;
         let covered = data.get(SUPER_OFFSET..end)?;
         let (before, after) = (covered.get(..4)?, covered.get(8..)?);
-        Some(crc32(CRC32C, &[before, &[0; 4], after]) == self.checksum)
+        let sum = crc32c_raw(crc32c_raw(!0, before), &[0; 4]);
+        Some(crc32c_raw(sum, after) == self.checksum)
     }
 
     /// Reports a wrong checksum and fails for features that cannot be read.
@@ -132,8 +132,8 @@ impl Superblock {
 
     pub fn describe(&self, cx: &mut Cx<'_>) {
         cx.attr("blockSize", self.block_size());
-        cx.attr("inodeCount", self.inodes);
-        cx.attr_opt("created", rfc3339(self.created));
+        cx.attr("inodes", self.inodes);
+        cx.attr_opt("createdTime", Some(self.created).filter(|time| *time != 0));
         let label = lossy(&self.label);
         cx.attr_opt("label", Some(label).filter(|label| !label.is_empty()));
         if self.uuid != [0; 16] {
@@ -152,16 +152,4 @@ impl Superblock {
             }
         }
     }
-}
-
-/// The text form of a UUID, in upper case.
-fn uuid(bytes: &[u8; 16]) -> String {
-    let mut text = String::new();
-    for (index, byte) in bytes.iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            text.push('-');
-        }
-        text.push_str(&format!("{byte:02X}"));
-    }
-    text
 }

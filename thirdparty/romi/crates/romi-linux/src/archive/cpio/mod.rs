@@ -5,9 +5,10 @@
 //! uncompressed one with microcode followed by a compressed one.
 //!
 //! Archives that follow each other are listed as one filesystem. Hard links
-//! share one file, whose data `newc` stores with the last link only: every
-//! link is listed with that data, and the ones that had none name the entry
-//! that held it in `contentFrom`. Data after the archives, other than zero
+//! share one file, whose data `newc` stores with the last link only. As in
+//! Linux, the last link with data gives the content of all of them, and a
+//! link whose own data was missing or different names that entry in
+//! `contentFrom`. Data after the archives, other than zero
 //! padding, becomes a child node that is searched.
 
 mod header;
@@ -15,14 +16,14 @@ mod header;
 #[cfg(test)]
 mod tests;
 
-use crate::archive::tree::{Item, Listing, describe_tail, device};
+use crate::archive::tree::{Item, Listing, describe_tail, device, target_fits};
 use header::{Header, Variant};
 use romi_core::Bytes;
 use romi_core::{
     Code, Confidence, Cx, EntryKind, Error, Format, Kind, Magic, Match, Origin, Parser, Result,
-    slice,
+    lossy, slice,
 };
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// The name of the entry that ends an archive.
 const TRAILER: &[u8] = b"TRAILER!!!";
@@ -51,10 +52,10 @@ type Inode = (u64, u64, u64);
 
 #[derive(Default)]
 struct Links {
-    /// The item and the name of the entry that has the data.
-    holder: Option<(Span, Vec<u8>)>,
-    /// Items that had no data.
-    waiting: Vec<usize>,
+    /// The last entry that has data: its item, its data and its name.
+    holder: Option<(usize, Span, Vec<u8>)>,
+    /// Every item of the file, with its own data.
+    items: Vec<(usize, Span)>,
 }
 
 impl Parser for Cpio {
@@ -84,9 +85,9 @@ impl Parser for Cpio {
         let mut walk = Walk::default();
         let walked = walk.run(cx, &data);
         let tail = walk.tail;
+        walk.resolve_links(cx, &data);
         cx.attr("format", walk.variant.map_or("newc", Variant::name));
         cx.attr("archiveCount", walk.archives.max(1));
-        walk.resolve_links();
         let listed = walk.listing.emit(cx, |span, out| {
             out.write(&slice(&data, span.offset, span.size)?)
         });
@@ -104,9 +105,8 @@ struct Walk {
     listing: Listing<Span>,
     variant: Option<Variant>,
     archives: u32,
-    links: HashMap<Inode, Links>,
-    /// Items that take the data of another one: item, data and its name.
-    borrowed: Vec<(usize, Span, Vec<u8>)>,
+    /// The hard links of the archive that is being read.
+    links: BTreeMap<Inode, Links>,
     items: usize,
     /// Where data that is not an archive begins.
     tail: Option<usize>,
@@ -119,7 +119,15 @@ impl Walk {
             cx.tick()?;
             let header = Header::read(data, position)?;
             self.variant.get_or_insert(header.variant);
-            let name = header.name(data)?;
+            let mut name = header.name(data)?;
+            // Linux reads a name up to its first NUL.
+            if let Some(end) = name.iter().position(|byte| *byte == 0) {
+                let (start, rest) = name.split_at(end);
+                if rest.iter().any(|byte| *byte != 0) {
+                    cx.diag(Error::malformed("a file name holds data after its end"));
+                }
+                name = start;
+            }
             let span = header.data_span();
             if span.0 > data.len() as u64 {
                 return Err(Error::truncated("a file name extends past the archive"));
@@ -127,7 +135,10 @@ impl Walk {
             let next = header.next(data.len() as u64);
             if name == TRAILER {
                 self.archives += 1;
-                self.links.clear();
+                self.resolve_links(cx, data);
+                if header.data_span().1 > 0 {
+                    cx.diag(Error::malformed("the end of an archive holds data"));
+                }
                 position = next;
                 // Zero padding, then perhaps another archive.
                 let rest = data.get(position..).unwrap_or_default();
@@ -135,7 +146,12 @@ impl Walk {
                     return Ok(());
                 };
                 position += zeros;
-                if Header::read(data, position).is_err() {
+                // Linux reads another archive only at a multiple of 4, which
+                // `odc` does not ask for. Elsewhere it starts a payload of its
+                // own.
+                let follows = Header::read(data, position)
+                    .is_ok_and(|next| next.variant == Variant::Odc || position.is_multiple_of(4));
+                if !follows {
                     self.tail = Some(position);
                     return Ok(());
                 }
@@ -171,17 +187,19 @@ impl Walk {
                 }
             }
             EntryKind::Symlink => {
-                let target = slice(data, offset, size)?;
                 item.size = size;
-                item.target = Some(target.to_vec());
+                if target_fits(cx, size) {
+                    item.target = Some(slice(data, offset, size)?.to_vec());
+                }
             }
             EntryKind::CharDevice | EntryKind::BlockDevice => {
                 item.attributes = device(header.device.0, header.device.1);
             }
             _ => {}
         }
+        item.attributes.push(("inode", header.inode.2.into()));
         if header.links > 1 && kind != EntryKind::Directory {
-            item.attributes.push(("linkCount", header.links.into()));
+            item.attributes.push(("links", header.links.into()));
         }
         let index = self.items;
         let linked = kind == EntryKind::File && header.links > 1;
@@ -189,28 +207,44 @@ impl Walk {
         self.items += 1;
         if linked {
             let links = self.links.entry(header.inode).or_default();
+            let span = Span { offset, size };
+            links.items.push((index, span));
             if size > 0 {
-                links.holder = Some((Span { offset, size }, name.to_vec()));
-                for waiting in links.waiting.drain(..) {
-                    self.borrowed
-                        .push((waiting, Span { offset, size }, name.to_vec()));
-                }
-            } else if let Some((span, holder)) = &links.holder {
-                self.borrowed.push((index, *span, holder.clone()));
-            } else {
-                links.waiting.push(index);
+                links.holder = Some((index, span, name.to_vec()));
             }
         }
         Ok(())
     }
 
-    fn resolve_links(&mut self) {
-        for (index, span, holder) in std::mem::take(&mut self.borrowed) {
-            if let Some(item) = self.listing.item_mut(index) {
-                item.size = span.size;
-                item.content = Some(span);
-                let holder = String::from_utf8_lossy(&holder).into_owned();
-                item.attributes.push(("contentFrom", holder.into()));
+    /// Gives every hard link of one archive the content of its file.
+    fn resolve_links(&mut self, cx: &mut Cx<'_>, data: &Bytes) {
+        let bytes = |span: Span| slice(data, span.offset, span.size).ok();
+        for links in std::mem::take(&mut self.links).into_values() {
+            let Some((holder, span, name)) = links.holder else {
+                continue;
+            };
+            let name = lossy(&name);
+            for (index, own) in links.items {
+                // Each entry's own data is compared once, and only with data
+                // of the same size.
+                let same = own.size == span.size && bytes(own) == bytes(span);
+                if index == holder || same {
+                    continue;
+                }
+                let fits = self.listing.charge(name.len());
+                if let Some(item) = self.listing.item_mut(index) {
+                    item.size = span.size;
+                    item.content = Some(span);
+                    if fits {
+                        item.attributes.push(("contentFrom", name.as_str().into()));
+                    }
+                }
+                if !fits {
+                    cx.diag(Error::new(
+                        Code::ItemLimit,
+                        "the hard links repeat too much text",
+                    ));
+                }
             }
         }
     }

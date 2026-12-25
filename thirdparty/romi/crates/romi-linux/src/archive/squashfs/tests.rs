@@ -25,9 +25,11 @@ fn every_compressor_lists_the_tree() {
         assert_eq!(attributes["compression"], name);
         assert_eq!(attributes["version"], "4.0");
         assert_eq!(attributes["blockSize"], 4096);
-        assert_eq!(attributes["inodeCount"], 7);
-        assert_eq!(attributes["created"], "2023-11-14T22:13:20Z");
-        assert_eq!(report.path("hard")["attributes"]["linkCount"], 2);
+        assert_eq!(attributes["inodes"], 7);
+        assert_eq!(attributes["createdTime"], 1_700_000_000);
+        let hard = &report.path("hard")["attributes"];
+        assert_eq!(hard["links"], 2);
+        assert_eq!(hard["inode"], report.path("d/hello")["attributes"]["inode"]);
     }
 }
 

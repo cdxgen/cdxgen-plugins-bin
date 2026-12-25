@@ -139,3 +139,19 @@ fn loaders_survive_damage() {
     torture(ENV);
     torture(&optee(2));
 }
+
+#[test]
+fn an_environment_at_the_start_needs_no_usual_variable() {
+    let mut body = b"addip=1\0bootcmd=setenv serverpass hunter2; boot\0\0".to_vec();
+    body.resize(1020, 0);
+    let mut image = romi_core::checksum::crc32(&body).to_le_bytes().to_vec();
+    image.extend(body);
+    let report = scan(image);
+    let root = report.root();
+    assert_eq!(root["format"], "u-boot-env");
+    assert_eq!(
+        attribute(root, "variables")["bootcmd"],
+        "setenv serverpass ***; boot"
+    );
+    assert!(!report.0.to_string().contains("hunter2"));
+}

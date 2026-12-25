@@ -101,13 +101,16 @@ pub(super) struct Contents {
 /// Reads the entries of a part of a directory. `state` carries a long name
 /// over to the next part.
 pub(super) struct Decoder {
+    /// Whether cluster numbers have a high word, which only FAT32 gives them.
+    wide: bool,
     long: LongName,
     pub contents: Contents,
 }
 
 impl Decoder {
-    pub fn new() -> Self {
+    pub fn new(wide: bool) -> Self {
         Self {
+            wide,
             long: LongName::default(),
             contents: Contents::default(),
         }
@@ -153,7 +156,8 @@ impl Decoder {
         if name == "." || name == ".." {
             return Ok(());
         }
-        let cluster = u32::from(u16_at(raw, 20)?) << 16 | u32::from(u16_at(raw, 26)?);
+        let high = if self.wide { u16_at(raw, 20)? } else { 0 };
+        let cluster = u32::from(high) << 16 | u32::from(u16_at(raw, 26)?);
         self.contents.records.push(Record {
             name,
             attributes,

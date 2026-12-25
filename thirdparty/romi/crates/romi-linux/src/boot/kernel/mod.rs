@@ -199,8 +199,8 @@ fn zimage(cx: &mut Cx<'_>, data: &Bytes, image: header::ZImage) -> Result<()> {
     cx.attr("arch", "arm");
     cx.attr("imageSize", image.size);
     let end = image.size.min(data.len());
-    let found = payload::search(cx, &data.slice(..end), 0x30)?;
-    if !found {
+    let found = payload::search(cx, &data.slice(..end), 0x30);
+    if cx.keep(found)? == Some(false) {
         cx.diag(Error::new(
             Code::CompressionUnsupported,
             "no compressed kernel was found in the zImage",

@@ -4,6 +4,7 @@ pub mod archive;
 pub mod boot;
 pub mod disk;
 pub mod flash;
+mod holes;
 
 use romi_core::Registry;
 

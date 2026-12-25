@@ -1,6 +1,7 @@
 //! Where the content of a file goes: into the entry that reports it, or into
 //! memory for directories and link targets, which are compressed like files.
 
+use crate::holes::Holes;
 use romi_core::{Algo, Code, Cx, EntryWriter, Error, Result};
 
 pub(super) trait Output {
@@ -9,17 +10,23 @@ pub(super) trait Output {
     fn decode(&mut self, algo: Algo, input: &[u8], cap: u64) -> Result<Vec<u8>>;
 }
 
-impl Output for EntryWriter<'_> {
+/// The content of a file, whose holes are bounded for the whole filesystem.
+pub(super) struct File<'a, 'w> {
+    pub out: &'a mut EntryWriter<'w>,
+    pub holes: &'a mut Holes,
+}
+
+impl Output for File<'_, '_> {
     fn write(&mut self, data: &[u8]) -> Result<()> {
-        EntryWriter::write(self, data)
+        self.out.write(data)
     }
 
     fn zeros(&mut self, count: u64) -> Result<()> {
-        EntryWriter::zeros(self, count)
+        self.holes.zeros(self.out, count)
     }
 
     fn decode(&mut self, algo: Algo, input: &[u8], cap: u64) -> Result<Vec<u8>> {
-        EntryWriter::decode(self, algo, input, cap)
+        self.out.decode(algo, input, cap)
     }
 }
 

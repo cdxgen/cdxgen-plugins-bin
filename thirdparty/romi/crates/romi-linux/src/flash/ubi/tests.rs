@@ -273,3 +273,12 @@ fn an_image_is_found_inside_other_data() {
 fn damaged_input_never_panics() {
     torture(register, &sample());
 }
+
+#[test]
+fn a_volume_without_a_record_is_no_longer_than_the_flash() {
+    let image = image(&[], &[Leb::new(3, 290_000, b"far away")]);
+    let report = scan(register, image);
+    assert_eq!(report.codes(), ["malformed"]);
+    let volume = report.format("ubi-volume")[0];
+    assert!(volume["size"].as_u64().unwrap() <= 3 * BLOCK as u64);
+}

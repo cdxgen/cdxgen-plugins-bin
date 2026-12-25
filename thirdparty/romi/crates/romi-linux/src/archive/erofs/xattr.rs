@@ -16,7 +16,9 @@ fn record(data: &[u8], at: u64) -> Result<(u64, Option<Vec<u8>>)> {
     let name = r.take(name_length)?;
     let value = r.take(value_length)?;
     let size = (4 + u64::from(name_length) + u64::from(value_length)).next_multiple_of(4);
-    let found = (index == SECURITY && name == b"capability").then(|| value.to_vec());
+    // Only the first 64 bytes of a capability are reported.
+    let found = (index == SECURITY && name == b"capability")
+        .then(|| value.iter().take(64).copied().collect());
     Ok((size, found))
 }
 

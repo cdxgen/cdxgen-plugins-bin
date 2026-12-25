@@ -174,3 +174,13 @@ fn damaged_volumes_never_panic() {
     torture(fat, &fat12()[..20 * 1024]);
     torture(fat, &fat12());
 }
+
+#[test]
+fn the_high_cluster_word_is_for_fat32_only() {
+    let mut image = fat12();
+    let at = entry(&image, b"KERNEL  IMG");
+    image[at + 20] = 1;
+    let report = scan(fat, image);
+    assert_eq!(report.path("KERNEL.IMG")["sha256"], KERNEL);
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+}

@@ -4,7 +4,9 @@ use super::collect::{Nodes, Version};
 use super::data::{self, Fragments};
 use super::node::{self, Endian};
 use crate::flash::tree::{self, Inode, Source};
+use crate::holes::Holes;
 use romi_core::{Code, Cx, EntryKind, EntryWriter, Error, Result};
+use std::rc::Rc;
 
 /// The name spaces of extended attributes, by their index.
 const PREFIXES: [&str; 6] = [
@@ -22,6 +24,10 @@ pub(super) struct Files<'a> {
     pub nodes: &'a Nodes,
     /// Attributes of each inode: name and offset of the value node.
     attributes: std::collections::BTreeMap<u32, Vec<usize>>,
+    /// Inodes that have been put together, so that a file with many names is
+    /// not read once for each. The data stays in the image.
+    files: std::collections::BTreeMap<u32, Rc<File<'a>>>,
+    holes: Holes,
 }
 
 /// A file as its newest node describes it, with the ranges its nodes wrote.
@@ -48,6 +54,8 @@ impl<'a> Files<'a> {
             endian,
             nodes,
             attributes,
+            files: Default::default(),
+            holes: Holes::new(data.len()),
         }
     }
 
@@ -64,10 +72,13 @@ impl<'a> Files<'a> {
         self.nodes.inodes.get(&ino).map(Vec::as_slice)
     }
 
-    fn file(&self, ino: u64) -> Result<Option<File<'a>>> {
-        let Some(versions) = self.versions(ino) else {
+    fn file(&mut self, ino: u64) -> Result<Option<Rc<File<'a>>>> {
+        let (Ok(number), Some(versions)) = (u32::try_from(ino), self.versions(ino)) else {
             return Ok(None);
         };
+        if let Some(file) = self.files.get(&number) {
+            return Ok(Some(Rc::clone(file)));
+        }
         let mut file: Option<File<'a>> = None;
         for version in versions {
             let node = self.inode_node(version.offset)?;
@@ -88,6 +99,10 @@ impl<'a> Files<'a> {
                 size,
                 fragments,
             });
+        }
+        let file = file.map(Rc::new);
+        if let Some(file) = &file {
+            self.files.insert(number, Rc::clone(file));
         }
         Ok(file)
     }
@@ -150,8 +165,15 @@ impl Source for Files<'_> {
         let Some(file) = self.file(ino)? else {
             return Err(Error::malformed("the inode has no node"));
         };
-        tree::check_size(file.size, self.data.len())?;
-        data::write(self.data, self.endian, &file.fragments, file.size, out)
+        self.holes.check_size(file.size)?;
+        data::write(
+            self.data,
+            self.endian,
+            &file.fragments,
+            file.size,
+            &mut self.holes,
+            out,
+        )
     }
 }
 

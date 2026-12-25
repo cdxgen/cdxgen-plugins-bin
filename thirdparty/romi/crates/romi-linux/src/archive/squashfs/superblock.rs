@@ -1,6 +1,5 @@
 //! The superblock, which also says which variant of the format follows.
 
-use crate::archive::time::rfc3339;
 use romi_core::{Algo, Code, Confidence, Cx, Error, Match, Reader, Result};
 
 /// Marks a pointer to a table that the image does not have.
@@ -250,8 +249,8 @@ impl Superblock {
             Some(name) => cx.attr("compression", name),
             None => cx.attr("compression", self.compressor),
         }
-        cx.attr_opt("created", rfc3339(u64::from(self.created)));
-        cx.attr("inodeCount", self.inode_count);
+        cx.attr_opt("createdTime", Some(self.created).filter(|time| *time != 0));
+        cx.attr("inodes", self.inode_count);
     }
 }
 

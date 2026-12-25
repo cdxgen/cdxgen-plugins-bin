@@ -1,7 +1,7 @@
 //! The superblock and the root inode after it.
 
 use super::inode::Inode;
-use crate::archive::bits::{CRC32, crc32};
+use romi_core::checksum::crc32_raw;
 use romi_core::{Code, Cx, Error, Reader, Result, lossy};
 
 const MAGIC: u32 = 0x28cd_3d45;
@@ -93,7 +93,7 @@ impl Superblock {
         if self.flags & FSID_VERSION_2 != 0 {
             cx.attr("version", 2);
             cx.attr("edition", self.edition);
-            cx.attr("inodeCount", self.files);
+            cx.attr("inodes", self.files);
         }
         let name = lossy(&self.name);
         cx.attr_opt("label", Some(name).filter(|name| !name.is_empty()));
@@ -113,7 +113,8 @@ impl Superblock {
         let (Some(before), Some(after)) = (image.get(..32), image.get(36..)) else {
             return;
         };
-        if !crc32(CRC32, &[before, &[0; 4], after]) != self.checksum {
+        let sum = crc32_raw(crc32_raw(!0, before), &[0; 4]);
+        if !crc32_raw(sum, after) != self.checksum {
             cx.diag(Error::new(
                 Code::ChecksumMismatch,
                 "the filesystem checksum does not match",

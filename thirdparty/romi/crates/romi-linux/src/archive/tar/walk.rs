@@ -4,7 +4,7 @@ use super::header::{BLOCK, Header, text};
 use super::pax::{MAX_EXTENSION, MAX_GLOBAL_TEXT, Records};
 use super::sparse::{self, Content};
 use crate::archive::tree::{Item, Listing, capability, device};
-use romi_core::{Code, Cx, EntryKind, Error, Result};
+use romi_core::{Code, Cx, EntryKind, Error, Result, lossy};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -81,7 +81,8 @@ impl Walk {
     ) -> Result<usize> {
         let kind = header.kind();
         let extension = matches!(kind, b'x' | b'g' | b'L' | b'K');
-        let declared = match pending.as_ref().and_then(|p| p.records.size) {
+        let records = pending.as_ref().map_or(&self.global, |p| &p.records);
+        let declared = match records.size {
             Some(size) if !extension => size,
             _ => header.number(124, 12)?,
         };
@@ -102,13 +103,19 @@ impl Walk {
         let after = position.saturating_add(length.next_multiple_of(BLOCK));
         if extension {
             if stored > MAX_EXTENSION {
-                return Err(Error::malformed("an extended header is too large"));
+                return Err(Error::new(
+                    Code::ItemLimit,
+                    "an extended header is too large",
+                ));
             }
             let payload = payload?;
             if kind == b'g' {
                 self.global.read(payload)?;
                 if self.global.text_length() > MAX_GLOBAL_TEXT {
-                    return Err(Error::malformed("the global records are too large"));
+                    return Err(Error::new(
+                        Code::ItemLimit,
+                        "the global records are too large",
+                    ));
                 }
                 return Ok(after);
             }
@@ -146,19 +153,15 @@ impl Walk {
             let after_header = data.get(position..).unwrap_or_default();
             let (map, blocks) = sparse::old_gnu(cx, header, after_header)?;
             position = position.saturating_add(blocks * BLOCK);
-            content = Content {
-                offset: position as u64,
-                size: header.number(483, 12)?,
-                map: Some(map.into()),
-            };
+            let size = header.number(483, 12)?;
+            content = sparse_content(cx, position as u64, size, stored, map);
             skip = position.saturating_add(length.next_multiple_of(BLOCK));
         } else if records.sparse_major == Some(1) && records.sparse_minor == Some(0) {
             let (map, used) = sparse::pax_1_0(cx, payload.clone()?)?;
-            content = Content {
-                offset: (position.saturating_add(used)) as u64,
-                size: records.sparse_size.unwrap_or(0),
-                map: Some(map.into()),
-            };
+            let offset = position.saturating_add(used) as u64;
+            let left = stored.saturating_sub(used as u64);
+            let size = records.sparse_size.unwrap_or(0);
+            content = sparse_content(cx, offset, size, left, map);
         } else if records.sparse_major.is_some() || records.sparse_old {
             unreadable = Some("this form of sparse file is not read");
         }
@@ -194,27 +197,24 @@ impl Walk {
         item.gid = u32::try_from(gid).ok();
         match entry_kind {
             EntryKind::File if kind == b'1' => {
-                item.attributes.push((
-                    "hardLinkTo",
-                    String::from_utf8_lossy(&link).into_owned().into(),
-                ));
+                item.attributes.push(("hardLinkTo", lossy(&link).into()));
                 match self.files.get(plain(&link)) {
                     Some(target) => {
                         item.size = target.size;
                         item.content = Some(target.clone());
                     }
-                    None => cx.diag(Error::malformed(format!(
-                        "{} links to a file that is not earlier in the archive",
-                        String::from_utf8_lossy(&name)
-                    ))),
+                    None => {
+                        item.missing = Some(Error::malformed(
+                            "the link names no file that is earlier in the archive",
+                        ));
+                    }
                 }
             }
             EntryKind::File => {
                 if let Some(message) = unreadable {
-                    cx.diag(Error::new(Code::SectionUnsupported, message));
+                    item.missing = Some(Error::new(Code::SectionUnsupported, message));
                 } else {
                     item.size = content.size;
-                    self.files.insert(plain(&name).to_vec(), content.clone());
                     item.content = Some(content);
                 }
             }
@@ -232,7 +232,37 @@ impl Walk {
         if let Some(value) = &records.capability {
             item.attributes.push(capability(value));
         }
+        // A hard link names what the last entry of that name holds.
+        match &item.content {
+            Some(content) => self.files.insert(plain(&name).to_vec(), content.clone()),
+            None => self.files.remove(plain(&name)),
+        };
         self.listing.push(cx, item)?;
         Ok(skip)
+    }
+}
+
+/// The content of a sparse file, whose `stored` bytes should all be named by
+/// the map.
+fn sparse_content(
+    cx: &mut Cx<'_>,
+    offset: u64,
+    size: u64,
+    stored: u64,
+    map: Vec<(u64, u64)>,
+) -> Content {
+    let named = map
+        .iter()
+        .fold(0u64, |sum, (_, length)| sum.saturating_add(*length));
+    if named < stored {
+        cx.diag(Error::malformed(
+            "a sparse file holds data that its map does not name",
+        ));
+    }
+    Content {
+        offset,
+        size,
+        stored,
+        map: Some(map.into()),
     }
 }

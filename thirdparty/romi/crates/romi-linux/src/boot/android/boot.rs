@@ -1,6 +1,7 @@
 //! `boot.img`, header versions 0 to 4 (`bootimg.h`).
 
 use super::{Layout, open_sections, os_version};
+use crate::boot::util::mask_secrets;
 
 use romi_core::{Confidence, Cx, Error, Match, Reader, Result, hex, lossy};
 
@@ -124,7 +125,7 @@ pub(super) fn parse(cx: &mut Cx<'_>) -> Result<()> {
     if !header.name.is_empty() {
         cx.attr("boardName", header.name);
     }
-    cx.attr("commandLine", header.command_line);
+    cx.attr("commandLine", mask_secrets(&header.command_line));
     cx.attr_opt("imageId", header.id);
     open_sections(cx, layout.sections)
 }

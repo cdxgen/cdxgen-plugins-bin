@@ -2,7 +2,7 @@
 //! header that is reached twice is a loop.
 
 use super::header::{FileHeader, FileType, Volume};
-use crate::archive::tree::{Item, Listing, child_path, device};
+use crate::archive::tree::{Item, Listing, child_path, device, target_fits};
 use romi_core::{Code, Cx, EntryKind, Error, Result};
 use std::collections::HashSet;
 
@@ -12,6 +12,10 @@ pub(super) struct Span {
     pub offset: u64,
     pub size: u64,
 }
+
+/// Most hard links that lead to one another. `genromfs` points each link at
+/// the file itself.
+const MAX_CHAIN: usize = 64;
 
 fn cycle(message: &'static str) -> Error {
     Error::new(Code::Cycle, message)
@@ -28,8 +32,14 @@ pub(super) fn walk(
     let mut pending = vec![(Vec::new(), volume.first)];
     while let Some((path, first)) = pending.pop() {
         let mut offset = first;
-        while offset != 0 && offset < volume.size {
+        while offset != 0 {
             cx.tick()?;
+            if offset >= volume.size {
+                cx.diag(Error::malformed(
+                    "a file header lies past the end of the filesystem",
+                ));
+                break;
+            }
             if !seen.insert(offset) {
                 cx.diag(cycle("a chain of file headers loops"));
                 break;
@@ -40,6 +50,12 @@ pub(super) fn walk(
             };
             offset = header.next;
             if header.name == b"." || header.name == b".." {
+                // Linux never looks these up, so anything but a link to a
+                // directory above would be out of reach.
+                let own = header.file_type == FileType::Directory && start_of(&header) == first;
+                if header.file_type != FileType::HardLink && !own {
+                    cx.diag(Error::malformed("a directory holds an impossible name"));
+                }
                 continue;
             }
             let Some(child) = child_path(cx, &path, &header.name) else {
@@ -65,9 +81,15 @@ pub(super) fn walk(
                     cx.diag(cycle("a hard link names a directory"));
                     continue;
                 }
-                pending.push((child.clone(), u64::from(header.special)));
+                pending.push((child.clone(), start_of(&header)));
             }
             let mut item = item(data, child, &header)?;
+            if header.file_type == FileType::Symlink
+                && target_fits(cx, item.size)
+                && item.target.is_none()
+            {
+                cx.diag(Error::truncated("a link target extends past the image"));
+            }
             if executable {
                 item.attributes.push(("executable", true.into()));
             }
@@ -77,14 +99,26 @@ pub(super) fn walk(
     Ok(())
 }
 
+/// The first header of a directory, or the header that a link names. Linux
+/// drops the low bits of the field.
+fn start_of(header: &FileHeader) -> u64 {
+    u64::from(header.special & !15)
+}
+
 /// The header that a chain of hard links leads to.
 fn resolve(cx: &mut Cx<'_>, data: &[u8], mut header: FileHeader) -> Result<FileHeader> {
     let mut seen = HashSet::new();
     while header.file_type == FileType::HardLink {
         cx.tick()?;
-        let target = u64::from(header.special);
+        let target = start_of(&header);
         if !seen.insert(target) {
             return Err(cycle("hard links refer to each other"));
+        }
+        if seen.len() > MAX_CHAIN {
+            return Err(Error::new(
+                Code::ItemLimit,
+                "too many hard links lead to one another",
+            ));
         }
         header = FileHeader::read(data, target)?;
     }
@@ -115,6 +149,7 @@ fn item(data: &[u8], path: Vec<u8>, header: &FileHeader) -> Result<Item<Span>> {
             item.size = size;
             item.target = usize::try_from(header.data)
                 .ok()
+                .filter(|_| size <= 4096)
                 .and_then(|start| data.get(start..start.checked_add(header.size as usize)?))
                 .map(<[u8]>::to_vec);
         }

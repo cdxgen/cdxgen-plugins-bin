@@ -71,7 +71,7 @@ fn read(
     tree: &mut Tree,
     start: Start,
 ) -> (Contents, Result<()>) {
-    let mut decoder = Decoder::new();
+    let mut decoder = Decoder::new(table.boot.variant == Variant::Fat32);
     let result = match start {
         Start::Root => {
             let size = u64::from(table.boot.root_entries) * 32;
@@ -81,7 +81,9 @@ fn read(
             tree.directory_bytes = tree
                 .directory_bytes
                 .checked_sub(cluster.len() as u64)
-                .ok_or_else(|| Error::malformed("the directories are too large to be read"))?;
+                .ok_or_else(|| {
+                    Error::new(Code::ItemLimit, "the directories are too large to be read")
+                })?;
             decoder.read(cluster)?;
             Ok(!decoder.contents.ended)
         }),

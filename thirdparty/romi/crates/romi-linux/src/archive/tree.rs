@@ -2,15 +2,20 @@
 //! reported sorted by path, so that the order does not depend on the layout.
 //! A parent directory sorts before its children.
 
-use romi_core::{Child, Code, Cx, Entry, EntryKind, EntryWriter, Error, Kind, Mode, Result};
+use romi_core::{Child, Code, Cx, Entry, EntryKind, EntryWriter, Error, Kind, Mode, Result, hex};
 use serde_json::Value;
 
 /// Most paths of one filesystem, which is also the most nodes of a report.
 const MAX_ITEMS: usize = 1 << 20;
 /// Longest path, the usual `PATH_MAX`.
 const MAX_PATH: usize = 4096;
-/// Most bytes of all paths and link targets of one filesystem.
+/// Most bytes of all paths, link targets and text attributes of one filesystem.
 const MAX_TEXT: usize = 64 << 20;
+/// Most directory entries read from one filesystem, counting those that are
+/// not listed. Many directories can share the same entries.
+const MAX_MEMBERS: usize = 2 << 20;
+/// Longest target of a symbolic link, which is what Linux follows.
+const MAX_TARGET: u64 = 4096;
 
 /// One path, with what is needed to read its content later.
 pub(super) struct Item<C> {
@@ -24,6 +29,8 @@ pub(super) struct Item<C> {
     pub attributes: Vec<(&'static str, Value)>,
     /// Set for files.
     pub content: Option<C>,
+    /// Why the content of a file cannot be given.
+    pub missing: Option<Error>,
 }
 
 impl<C> Item<C> {
@@ -38,6 +45,7 @@ impl<C> Item<C> {
             target: None,
             attributes: Vec::new(),
             content: None,
+            missing: None,
         }
     }
 }
@@ -59,16 +67,27 @@ impl<C> Default for Listing<C> {
 impl<C> Listing<C> {
     pub fn push(&mut self, cx: &mut Cx<'_>, item: Item<C>) -> Result<()> {
         cx.tick()?;
-        let text = item.path.len() + item.target.as_ref().map_or(0, Vec::len);
-        self.text = self.text.saturating_add(text);
-        if self.items.len() >= MAX_ITEMS || self.text > MAX_TEXT {
+        let attributes = item
+            .attributes
+            .iter()
+            .filter_map(|(_, value)| value.as_str());
+        let text = item.path.len()
+            + item.target.as_ref().map_or(0, Vec::len)
+            + attributes.map(str::len).sum::<usize>();
+        if self.items.len() >= MAX_ITEMS || !self.charge(text) {
             return Err(Error::new(
-                Code::InputBudget,
+                Code::ItemLimit,
                 "the filesystem has too many paths",
             ));
         }
         self.items.push(item);
         Ok(())
+    }
+
+    /// Counts `length` more bytes of text, and tells whether they still fit.
+    pub fn charge(&mut self, length: usize) -> bool {
+        self.text = self.text.saturating_add(length);
+        self.text <= MAX_TEXT
     }
 
     /// The item that was pushed as number `index`, before the listing is sorted.
@@ -96,13 +115,42 @@ impl<C> Listing<C> {
                 target: item.target.as_deref(),
                 attributes: item.attributes,
             };
-            cx.entry(entry, |out| match &item.content {
-                Some(data) => content(data, out),
-                None => Ok(()),
+            cx.entry(entry, |out| match (&item.content, item.missing) {
+                (_, Some(error)) => Err(error),
+                (Some(data), None) => content(data, out),
+                (None, None) => Ok(()),
             })?;
         }
         Ok(())
     }
+}
+
+/// Counts the directory entries of one filesystem.
+#[derive(Default)]
+pub(super) struct Members(usize);
+
+impl Members {
+    pub fn count(&mut self, cx: &mut Cx<'_>) -> Result<()> {
+        cx.tick()?;
+        self.0 += 1;
+        if self.0 > MAX_MEMBERS {
+            return Err(Error::new(
+                Code::ItemLimit,
+                "the directories have too many entries",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a symbolic link of `size` bytes can be followed. A longer one is
+/// reported and listed without its target.
+pub(super) fn target_fits(cx: &mut Cx<'_>, size: u64) -> bool {
+    let fits = size <= MAX_TARGET;
+    if !fits {
+        cx.diag(Error::malformed("a link target is longer than 4096 bytes"));
+    }
+    fits
 }
 
 /// A path without the leading `./` and `/` and the trailing `/` that
@@ -155,6 +203,6 @@ pub(super) fn device(major: u32, minor: u32) -> Vec<(&'static str, Value)> {
 
 /// The `security.capability` extended attribute as it is stored.
 pub(super) fn capability(value: &[u8]) -> (&'static str, Value) {
-    let hex: String = value.iter().take(64).map(|b| format!("{b:02x}")).collect();
-    ("securityCapability", format!("0x{hex}").into())
+    let shown = value.get(..64).unwrap_or(value);
+    ("securityCapability", hex(shown).into())
 }

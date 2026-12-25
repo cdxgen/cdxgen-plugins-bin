@@ -15,7 +15,9 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
+use crate::archive::output::File;
 use crate::archive::tree::Listing;
+use crate::holes::Holes;
 use romi_core::{Code, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result};
 use superblock::Superblock;
 
@@ -72,7 +74,15 @@ impl Parser for Squashfs {
         let mut listing = Listing::default();
         let walked = walk::walk(cx, &data, &superblock, &mut listing);
         let mut reader = content::Reader::new(&data, &superblock);
-        listing.emit(cx, |file, out| reader.write(file, out))?;
+        let mut holes = Holes::new(data.len());
+        listing.emit(cx, |file, out| {
+            holes.check_size(file.size)?;
+            let mut out = File {
+                out,
+                holes: &mut holes,
+            };
+            reader.write(file, &mut out)
+        })?;
         walked
     }
 }

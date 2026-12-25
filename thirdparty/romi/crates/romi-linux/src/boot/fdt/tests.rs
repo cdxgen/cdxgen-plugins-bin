@@ -153,3 +153,31 @@ fn trees_survive_damage() {
     torture(INLINE);
     torture(EXTERNAL);
 }
+
+#[test]
+fn a_tree_that_is_too_deep_does_not_end_the_walk() {
+    let words = |values: &[u32]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect()
+    };
+    let mut structure = Vec::new();
+    for _ in 0..65 {
+        structure.extend(words(&[1]));
+        structure.extend(b"a\0\0\0");
+    }
+    structure.extend(words(&[2; 65]));
+    structure.extend(words(&[9]));
+    let total = 56 + structure.len() as u32 + 4;
+    let strings = total - 4;
+    let size = structure.len() as u32;
+    let mut image = words(&[0xd00d_feed, total, 56, strings, 40, 17, 16, 0, 4, size]);
+    image.resize(56, 0);
+    image.extend(structure);
+    image.resize(4096, 0x11);
+    image.extend(crate::boot::testutil::gzip(PAYLOAD));
+    let report = scan(image);
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.format("gzip").len(), 1);
+}

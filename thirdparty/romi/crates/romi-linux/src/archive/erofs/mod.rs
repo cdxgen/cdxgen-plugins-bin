@@ -19,7 +19,9 @@ mod xattr;
 #[cfg(test)]
 mod tests;
 
+use crate::archive::output::File;
 use crate::archive::tree::Listing;
+use crate::holes::Holes;
 use romi_core::{Confidence, Cx, Format, Kind, Magic, Match, Origin, Parser, Result};
 use superblock::{MAGIC, SUPER_OFFSET, Superblock};
 
@@ -64,7 +66,15 @@ impl Parser for Erofs {
         let mut listing = Listing::default();
         let walked = walk::walk(cx, &data, &superblock, &mut listing);
         let mut reader = data::Reader::new(&data, superblock);
-        listing.emit(cx, |inode, out| reader.write(inode, out))?;
+        let mut holes = Holes::new(data.len());
+        listing.emit(cx, |inode, out| {
+            holes.check_size(inode.size)?;
+            let mut out = File {
+                out,
+                holes: &mut holes,
+            };
+            reader.write(inode, &mut out)
+        })?;
         walked
     }
 }

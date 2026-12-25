@@ -14,6 +14,7 @@ mod superblock;
 mod tests;
 
 use crate::flash::tree::{self, Listing, Names};
+use crate::holes::Holes;
 use files::{Files, InodeNode, entry_kind};
 use romi_core::{
     Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result, uuid,
@@ -157,5 +158,10 @@ fn report(cx: &mut Cx<'_>, data: &[u8], state: &State) -> Result<()> {
         }
     }
     let listing = Listing::new(cx, &names, ROOT, &unnamed)?;
-    tree::emit(cx, &listing, &mut Files { data, state })
+    let mut files = Files {
+        data,
+        state,
+        holes: Holes::new(data.len()),
+    };
+    tree::emit(cx, &listing, &mut files)
 }

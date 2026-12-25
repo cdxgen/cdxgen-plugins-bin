@@ -1,7 +1,7 @@
 //! The sparse image format of `libsparse` (`sparse_format.h`, Apache-2.0): a
 //! raw image as a list of chunks that are stored, repeated or left empty.
 
-use romi_core::checksum::crc32;
+use romi_core::checksum::crc32_raw;
 use romi_core::{
     Child, Code, Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Reader, Result,
 };
@@ -106,12 +106,17 @@ fn end(data: &[u8], header: Header) -> Option<usize> {
 fn expand(cx: &mut Cx<'_>, data: &[u8], header: Header, out: &mut [u8]) -> Result<()> {
     let mut reader = Reader::at(data, usize::from(header.header_size))?;
     let mut at = 0_usize;
+    // The CRC-32 of the first `hashed` bytes of the image.
+    let mut crc = !0;
+    let mut hashed = 0_usize;
     for _ in 0..header.chunks {
         cx.tick()?;
         let chunk = chunk(&mut reader, header)?;
         if chunk.kind == CRC32 {
             let stored = Reader::new(chunk.body).u32_le()?;
-            if crc32(out.get(..at).unwrap_or_default()) != stored {
+            crc = crc32_raw(crc, out.get(hashed..at).unwrap_or_default());
+            hashed = at;
+            if !crc != stored {
                 cx.diag(Error::new(
                     Code::ChecksumMismatch,
                     "a CRC chunk does not match the data before it",

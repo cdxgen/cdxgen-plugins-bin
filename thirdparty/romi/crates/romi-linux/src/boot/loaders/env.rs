@@ -1,9 +1,9 @@
 //! The U-Boot environment block: a CRC-32, an optional flag byte of redundant
 //! environments, then `name=value` strings ending with an empty one. An
 //! environment can hold passwords, so only the values of a few variables that
-//! describe the boot are reported.
+//! describe the boot are reported, and secrets in them are masked.
 
-use crate::boot::util::find;
+use crate::boot::util::{find, mask_secrets};
 use romi_core::checksum::crc32_raw;
 use romi_core::{Confidence, Cx, Error, Format, Kind, Magic, Match, Origin, Parser, Result};
 use serde_json::{Map, Value};
@@ -20,7 +20,11 @@ const REDUNDANT: usize = 5;
 
 macro_rules! magics {
     ($($text:literal),*) => {
-        &[$(
+        &[
+            // Any payload may start with an environment, whatever its first
+            // variable is called.
+            Magic { bytes: b"", offset: 0, align: 0 },
+            $(
             Magic { bytes: $text, offset: PLAIN, align: 4096 },
             Magic { bytes: $text, offset: REDUNDANT, align: 4096 },
         )*]
@@ -28,6 +32,7 @@ macro_rules! magics {
 }
 
 /// Environments are saved sorted by name, so these names tend to be first.
+/// Searching unknown data relies on them.
 const MAGICS: &[Magic] = magics!(
     b"arch=",
     b"baudrate=",
@@ -99,7 +104,17 @@ impl Parser for Environment {
         MAGICS
     }
 
-    fn probe(&self, data: &[u8], _origin: Origin<'_>) -> Option<Match> {
+    fn probe(&self, data: &[u8], origin: Origin<'_>) -> Option<Match> {
+        // Data found by searching needs one of the usual first variables.
+        let usual = || {
+            MAGICS.iter().filter(|magic| magic.align > 0).any(|magic| {
+                data.get(magic.offset..)
+                    .is_some_and(|rest| rest.starts_with(magic.bytes))
+            })
+        };
+        if origin.carved && !usual() {
+            return None;
+        }
         block(data).map(|block| Match::new(Confidence::High, Some(block.size as u64)))
     }
 
@@ -129,7 +144,7 @@ impl Parser for Environment {
             }
             names.push(Value::from(name));
             if REPORTED.contains(&name) {
-                let value: String = value.chars().take(2048).collect();
+                let value: String = mask_secrets(value).chars().take(2048).collect();
                 values.insert(name.to_owned(), value.into());
             }
         }

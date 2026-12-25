@@ -90,3 +90,28 @@ fn images_survive_damage() {
     torture(KERNEL);
     torture(MULTI);
 }
+
+#[test]
+fn a_long_list_keeps_its_first_images() {
+    let mut body: Vec<u8> = (0..258)
+        .flat_map(|index| u32::from(index < 257).to_be_bytes())
+        .collect();
+    body.extend(b"A\0\0\0".repeat(257));
+    let mut image = SCRIPT[..64].to_vec();
+    image[12..16].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    image[24..28].copy_from_slice(&romi_core::checksum::crc32(&body).to_be_bytes());
+    reseal(&mut image);
+    image.extend(body);
+    image.resize(4096, 0x11);
+    image.extend(KERNEL);
+    let report = scan(image);
+    assert_eq!(report.codes(), ["item-limit"]);
+    assert_eq!(report.named("image-255")["size"], 1);
+    assert!(
+        report
+            .nodes()
+            .iter()
+            .all(|node| node["name"] != "image-256")
+    );
+    assert_eq!(report.named("Test-6.1.0")["format"], "uimage");
+}

@@ -1,5 +1,5 @@
-use crate::archive::bits::{CRC32C, crc32};
 use crate::archive::testkit::*;
+use romi_core::checksum::crc32c_raw;
 
 const NONE: &[u8] = include_bytes!("testdata/er-none");
 const LZ4: &[u8] = include_bytes!("testdata/er-lz4");
@@ -19,8 +19,8 @@ fn plain_and_chunked_files() {
         let attributes = &report.root()["attributes"];
         assert_eq!(attributes["blockSize"], 512);
         assert_eq!(attributes["label"], "tiny");
-        assert_eq!(attributes["uuid"], "01234567-89AB-CDEF-0123-456789ABCDEF");
-        assert_eq!(attributes["created"], "2023-11-14T22:13:20Z");
+        assert_eq!(attributes["uuid"], "01234567-89ab-cdef-0123-456789abcdef");
+        assert_eq!(attributes["createdTime"], 1_700_000_000);
     }
 }
 
@@ -37,7 +37,8 @@ fn damage_is_named() {
     // `mkfs.erofs` leaves out the checksum for blocks of 512 bytes, so it is
     // added here: CRC32-C of the superblock block with the field zero.
     let mut sealed = patched(NONE, 1024 + 8, &[NONE[1024 + 8] | 1]);
-    let sum = crc32(CRC32C, &[&sealed[1024..1028], &[0; 4], &sealed[1032..1536]]);
+    let sum = crc32c_raw(crc32c_raw(!0, &sealed[1024..1028]), &[0; 4]);
+    let sum = crc32c_raw(sum, &sealed[1032..1536]);
     sealed[1028..1032].copy_from_slice(&sum.to_le_bytes());
     assert!(scan(sealed.clone()).codes().is_empty());
     sealed[1024 + 64] = b'T';
@@ -84,6 +85,49 @@ fn a_directory_loop() {
     let report = scan(looping());
     assert_eq!(report.paths(), ["/"]);
     assert_eq!(report.codes(), ["cycle"]);
+}
+
+/// An image of 512-byte blocks whose root holds one entry `f`, an inode with
+/// the given layout, mode, size and data after it.
+fn single(layout: u16, mode: u16, size: u32, word: u32, data: &[u8]) -> Vec<u8> {
+    let mut image = looping();
+    image.truncate(1536);
+    let mut listing = Vec::new();
+    listing.extend(2u64.to_le_bytes());
+    listing.extend(12u16.to_le_bytes());
+    listing.extend([1, 0]);
+    listing.push(b'f');
+    let mut root = vec![0; 32];
+    root[..2].copy_from_slice(&4u16.to_le_bytes());
+    root[4..6].copy_from_slice(&0o040_755_u16.to_le_bytes());
+    root[8..12].copy_from_slice(&(listing.len() as u32).to_le_bytes());
+    image.extend(root);
+    image.extend(listing);
+    // Inode 2 is 64 bytes into the metadata.
+    image.resize(1536 + 64, 0);
+    let mut inode = vec![0; 32];
+    inode[..2].copy_from_slice(&(layout << 1).to_le_bytes());
+    inode[4..6].copy_from_slice(&mode.to_le_bytes());
+    inode[8..12].copy_from_slice(&size.to_le_bytes());
+    inode[16..20].copy_from_slice(&word.to_le_bytes());
+    image.extend(inode);
+    image.extend(data);
+    image
+}
+
+#[test]
+fn a_hole_far_larger_than_the_image_is_refused() {
+    // One chunk of 2^31 blocks that holds no data.
+    let report = scan(single(4, 0o100_644, u32::MAX, 0x1f, &[0xff; 4]));
+    assert_eq!(report.codes(), ["ratio-limit"]);
+    assert!(report.path("f")["sha256"].is_null());
+}
+
+#[test]
+fn a_link_target_longer_than_a_path_is_not_read() {
+    let report = scan(single(2, 0o120_777, 5000, 0, &[b't'; 5000]));
+    assert_eq!(report.codes(), ["malformed"]);
+    assert!(report.path("f")["attributes"]["target"].is_null());
 }
 
 #[test]

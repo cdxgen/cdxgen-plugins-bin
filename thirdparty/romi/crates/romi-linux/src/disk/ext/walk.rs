@@ -6,6 +6,7 @@ use super::map::{self, Run};
 use super::superblock::incompat;
 use super::volume::Volume;
 use super::xattr;
+use crate::holes::Holes;
 use romi_core::{Code, Cx, Entry, EntryKind, EntryWriter, Error, Result, hex};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -17,8 +18,6 @@ const MAX_PATH: usize = 4096;
 const MAX_PATHS: usize = 64 << 20;
 /// Directory bytes that may be read beyond the size of the data.
 const DIRECTORY_SPARE: u64 = 64 << 20;
-/// A file may be this much larger than the data, which sparse files often are.
-const SPARSE_SPARE: u64 = 1 << 30;
 /// Content is passed on in pieces of this size.
 const PIECE: u64 = 1 << 20;
 
@@ -48,9 +47,10 @@ pub(super) fn list(cx: &mut Cx<'_>, volume: &mut Volume<'_>) -> Result<()> {
         cx.keep(result)?;
     }
     tree.found.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut holes = Holes::new(usize::try_from(volume.len()).unwrap_or(usize::MAX));
     for found in &tree.found {
         cx.tick()?;
-        let result = emit(cx, volume, found);
+        let result = emit(cx, volume, &mut holes, found);
         cx.keep(result)?;
     }
     for _ in 0..volume.bad_descriptors {
@@ -176,7 +176,7 @@ fn names_of(
                 tree.directory_bytes
                     .checked_sub(block_size)
                     .ok_or_else(|| {
-                        Error::new(Code::Malformed, "the directories are too large to be read")
+                        Error::new(Code::ItemLimit, "the directories are too large to be read")
                     })?;
             let data = volume.block(run.physical.saturating_add(block))?;
             if let Err(error) = dir::entries(data, typed, &mut add) {
@@ -188,7 +188,7 @@ fn names_of(
     failed.map_or(Ok(()), Err)
 }
 
-fn emit(cx: &mut Cx<'_>, volume: &mut Volume<'_>, found: &Found) -> Result<()> {
+fn emit(cx: &mut Cx<'_>, volume: &mut Volume<'_>, holes: &mut Holes, found: &Found) -> Result<()> {
     let raw = volume.inode(found.inode)?;
     let inode = Inode::read(raw, &volume.sb)?;
     let Some(kind) = EntryKind::from_mode(inode.mode.into()) else {
@@ -231,7 +231,7 @@ fn emit(cx: &mut Cx<'_>, volume: &mut Volume<'_>, found: &Found) -> Result<()> {
         ..Entry::new(&found.path, kind)
     };
     let volume = &*volume;
-    cx.entry(entry, |out| content(volume, &inode, out))
+    cx.entry(entry, |out| content(volume, &inode, holes, out))
 }
 
 /// The `security.capability` attribute as a hexadecimal string.
@@ -278,16 +278,16 @@ fn link_target(volume: &Volume<'_>, inode: &Inode<'_>) -> Result<Vec<u8>> {
 }
 
 /// Writes the content of a regular file.
-fn content(volume: &Volume<'_>, inode: &Inode<'_>, out: &mut EntryWriter<'_>) -> Result<()> {
+fn content(
+    volume: &Volume<'_>,
+    inode: &Inode<'_>,
+    holes: &mut Holes,
+    out: &mut EntryWriter<'_>,
+) -> Result<()> {
     if inode.is_encrypted() {
         return Err(Error::new(Code::Encrypted, "the file is encrypted"));
     }
-    if inode.size > volume.sb.size().saturating_add(SPARSE_SPARE) {
-        return Err(Error::new(
-            Code::SectionBudget,
-            "the file is far larger than the filesystem",
-        ));
-    }
+    holes.check_size(inode.size)?;
     if inode.is_inline() {
         let data = inode.inline_data()?;
         let data = usize::try_from(inode.size)
@@ -298,19 +298,25 @@ fn content(volume: &Volume<'_>, inode: &Inode<'_>, out: &mut EntryWriter<'_>) ->
     }
     let block_size = u64::from(volume.sb.block_size);
     map::runs(volume, inode, inode.size.div_ceil(block_size), &mut |run| {
-        write_run(volume, inode.size, run, out)
+        write_run(volume, inode.size, run, holes, out)
     })?;
-    out.zeros(inode.size.saturating_sub(out.size()))
+    holes.zeros(out, inode.size.saturating_sub(out.size()))
 }
 
-fn write_run(volume: &Volume<'_>, size: u64, run: Run, out: &mut EntryWriter<'_>) -> Result<()> {
+fn write_run(
+    volume: &Volume<'_>,
+    size: u64,
+    run: Run,
+    holes: &mut Holes,
+    out: &mut EntryWriter<'_>,
+) -> Result<()> {
     let block_size = u64::from(volume.sb.block_size);
     // The map keeps runs below the size, in order.
     let start = run.logical * block_size;
-    out.zeros(start.saturating_sub(out.size()))?;
+    holes.zeros(out, start.saturating_sub(out.size()))?;
     let length = (run.count * block_size).min(size - start);
     if run.unwritten {
-        return out.zeros(length);
+        return holes.zeros(out, length);
     }
     let step = PIECE / block_size;
     let mut block = 0;

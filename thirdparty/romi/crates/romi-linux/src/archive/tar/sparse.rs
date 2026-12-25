@@ -2,8 +2,9 @@
 //! they belong.
 
 use super::header::{BLOCK, Header, number};
+use crate::archive::output::Output;
 use romi_core::Bytes;
-use romi_core::{Cx, EntryWriter, Error, Result, slice};
+use romi_core::{Code, Cx, Error, Result, slice};
 use std::rc::Rc;
 
 /// Most parts of one file.
@@ -16,6 +17,8 @@ pub(super) struct Content {
     pub offset: u64,
     /// The size of the file.
     pub size: u64,
+    /// Bytes of the archive that hold the data of the file.
+    pub stored: u64,
     /// Offset and length of each part, for sparse files only.
     /// Shared, because every hard link to a sparse file has the same map.
     pub map: Option<Rc<[(u64, u64)]>>,
@@ -26,28 +29,40 @@ impl Content {
         Self {
             offset,
             size,
+            stored: size,
             map: None,
         }
     }
 
-    pub fn write(&self, data: &Bytes, out: &mut EntryWriter<'_>) -> Result<()> {
+    pub fn write(&self, data: &Bytes, out: &mut dyn Output) -> Result<()> {
         let Some(map) = &self.map else {
             return out.write(&slice(data, self.offset, self.size)?);
         };
         let mut position = self.offset;
+        let end = self.offset.saturating_add(self.stored);
         let mut written = 0;
         for &(start, length) in map.iter() {
-            let hole = start
+            let (hole, stop) = start
                 .checked_sub(written)
-                .filter(|_| start.saturating_add(length) <= self.size)
+                .zip(start.checked_add(length))
+                .filter(|(_, stop)| *stop <= self.size)
                 .ok_or_else(|| Error::malformed("the sparse map is not in order"))?;
+            if length > end.saturating_sub(position) {
+                return Err(Error::malformed(
+                    "the sparse map names more data than the entry holds",
+                ));
+            }
             out.zeros(hole)?;
             out.write(&slice(data, position, length)?)?;
             position = position.saturating_add(length);
-            written = start + length;
+            written = stop;
         }
         out.zeros(self.size.saturating_sub(written))
     }
+}
+
+fn too_many() -> Error {
+    Error::new(Code::ItemLimit, "a sparse file has too many parts")
 }
 
 fn pair(bytes: &[u8]) -> Result<(u64, u64)> {
@@ -65,7 +80,7 @@ fn pairs(map: &mut Vec<(u64, u64)>, bytes: &[u8], count: usize) -> Result<()> {
         map.push(pair(entry)?);
     }
     if map.len() > MAX_PARTS {
-        return Err(Error::malformed("a sparse file has too many parts"));
+        return Err(too_many());
     }
     Ok(())
 }
@@ -116,7 +131,7 @@ pub(super) fn pax_1_0(cx: &mut Cx<'_>, data: &[u8]) -> Result<(Vec<(u64, u64)>, 
     let mut position = 0;
     let count = line(data, &mut position)?;
     if count > MAX_PARTS as u64 {
-        return Err(Error::malformed("a sparse file has too many parts"));
+        return Err(too_many());
     }
     let mut map = Vec::new();
     for _ in 0..count {

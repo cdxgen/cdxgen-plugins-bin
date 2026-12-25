@@ -3,6 +3,7 @@
 //! boot requires.
 
 use super::tree::{self, Node, Tree};
+use crate::boot::util::mask_secrets;
 use romi_core::{Confidence, Cx, Format, Kind, Magic, Match, Origin, Parser, Result};
 use serde_json::{Map, Value};
 
@@ -82,7 +83,8 @@ impl Parser for DeviceTree {
         }
         cx.attr_opt("serialNumber", root.string("serial-number"));
         let chosen = tree.child(root, "chosen");
-        cx.attr_opt("bootargs", chosen.and_then(|node| node.string("bootargs")));
+        let bootargs = chosen.and_then(|node| node.string("bootargs"));
+        cx.attr_opt("bootargs", bootargs.map(|text| mask_secrets(&text)));
         let keys = keys(&tree, root);
         if !keys.is_empty() {
             cx.attr("verificationKeys", keys);

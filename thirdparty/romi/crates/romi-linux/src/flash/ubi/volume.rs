@@ -87,6 +87,7 @@ pub(super) fn report(
             record,
             mapped,
             usable,
+            blocks: blocks.total,
         };
         let result = volume.open(cx, data);
         cx.keep(result)?;
@@ -100,6 +101,8 @@ struct Volume<'a> {
     mapped: &'a BTreeMap<u32, Mapped>,
     /// Size of a block's data area before alignment padding.
     usable: usize,
+    /// Erase blocks of the whole image.
+    blocks: u64,
 }
 
 impl Volume<'_> {
@@ -143,13 +146,15 @@ impl Volume<'_> {
             .values()
             .next()
             .map_or(0, |block| u64::from(block.header.used_blocks));
-        let limit = self.record.map_or(u64::from(u32::MAX) + 1, |record| {
-            u64::from(record.reserved_blocks)
-        });
+        // Without a record nothing is reserved, and a volume is at most as
+        // long as the flash has blocks.
+        let limit = self
+            .record
+            .map_or(self.blocks, |record| u64::from(record.reserved_blocks));
         let count = if is_static { used } else { mapped_end }.min(limit);
         if mapped_end > limit {
             cx.diag(Error::malformed(format!(
-                "volume {} has blocks beyond the reserved size",
+                "volume {} has blocks beyond the size it can have",
                 self.id
             )));
         }

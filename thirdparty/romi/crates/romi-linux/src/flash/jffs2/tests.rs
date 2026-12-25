@@ -382,3 +382,91 @@ fn damaged_input_never_panics() {
     torture(register, &sample(Builder { big: false }));
     torture(register, &sample(Builder { big: true }));
 }
+
+/// Reads the whole payload as one area, as for a file or a named format.
+struct WholeArea;
+
+impl romi_core::Parser for WholeArea {
+    fn format(&self) -> romi_core::Format {
+        romi_core::Format {
+            id: "whole",
+            kind: romi_core::Kind::Blob,
+            version: 1,
+            description: "test",
+        }
+    }
+
+    fn probe(&self, data: &[u8], _: romi_core::Origin<'_>) -> Option<romi_core::Match> {
+        data.starts_with(b"ALL!")
+            .then(|| romi_core::Match::new(romi_core::Confidence::High, None))
+    }
+
+    fn parse(&self, cx: &mut romi_core::Cx<'_>) -> romi_core::Result<()> {
+        let size = cx.data().len() - 4;
+        let child = romi_core::Child::default();
+        cx.child(child, 4, size, |cx| {
+            cx.descend(romi_core::Mode::As("jffs2"))
+        })
+    }
+}
+
+/// A file, an erase block of `fill`, and the nodes `after` it.
+fn with_block(fill: u8, after: &[u8]) -> Vec<u8> {
+    let builder = Builder { big: false };
+    let mut image = builder.dirent(1, 1, 2, 8, "first");
+    image.extend(builder.inode(&Node::file(2, 1, 3, 0, b"old")));
+    image.resize(65536, 0xff);
+    image.resize(3 * 65536, fill);
+    image.extend(after);
+    image
+}
+
+#[test]
+fn a_zero_filled_block_does_not_end_the_filesystem() {
+    let builder = Builder { big: false };
+    let removed = builder.dirent(1, 2, 0, 8, "first");
+    let report = scan(register, with_block(0, &removed));
+    assert_eq!(report.root()["format"], "jffs2");
+    assert!(report.paths().is_empty(), "{:?}", report.paths());
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+}
+
+#[test]
+fn a_damaged_block_is_skipped_and_noted() {
+    let builder = Builder { big: false };
+    let second = builder.dirent(1, 2, 3, 8, "second");
+    let mut image = b"ALL!".to_vec();
+    image.extend(with_block(0x5a, &second));
+    let registry = |registry: &mut romi_core::Registry| {
+        registry.add(WholeArea);
+        register(registry);
+    };
+    let report = scan(registry, image);
+    assert_eq!(report.paths(), ["first", "second"]);
+    assert!(
+        report.codes().contains(&"malformed"),
+        "{:?}",
+        report.codes()
+    );
+}
+
+#[test]
+fn many_names_of_a_file_with_many_versions_are_read_once() {
+    const COUNT: u32 = 3000;
+    let builder = Builder { big: false };
+    let mut image = Vec::new();
+    for index in 0..COUNT {
+        let name = format!("n{index:05}");
+        image.extend(builder.dirent(1, index + 1, 2, 8, &name));
+    }
+    for version in 0..COUNT {
+        image.extend(builder.inode(&Node::file(2, version + 1, 1, 0, b"x")));
+    }
+    let limits = romi_core::Limits {
+        max_time: std::time::Duration::from_secs(60),
+        ..romi_core::Limits::default()
+    };
+    let report = romi_core::testing::scan_with(register, image, &limits);
+    assert!(report.codes().is_empty(), "{:?}", report.codes());
+    assert_eq!(report.paths().len(), COUNT as usize);
+}

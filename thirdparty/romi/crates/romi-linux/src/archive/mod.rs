@@ -10,7 +10,6 @@ mod squashfs;
 mod tar;
 #[cfg(test)]
 mod testkit;
-mod time;
 mod tree;
 
 use romi_core::Registry;

@@ -6,10 +6,14 @@ use super::inode::Inode;
 use super::superblock::Superblock;
 use super::xattr;
 use crate::archive::output::{Buffer, MAX_BUFFER};
-use crate::archive::tree::{Item, Listing, capability, child_path, device};
+use crate::archive::tree::{Item, Listing, Members, capability, child_path, device, target_fits};
 use romi_core::Bytes;
 use romi_core::{Code, Cx, EntryKind, Error, Result};
 use std::collections::{HashMap, HashSet};
+
+/// Most bytes of all directories of one filesystem. Many inodes can share the
+/// data of one.
+const MAX_DIRECTORIES: u64 = 256 << 20;
 
 fn read(cx: &mut Cx<'_>, reader: &mut Reader, inode: &Inode) -> Result<Vec<u8>> {
     if inode.size > MAX_BUFFER {
@@ -46,7 +50,17 @@ pub(super) fn walk(
     let mut pending = vec![(Vec::new(), root)];
     let mut seen = HashSet::from([root.nid]);
     let block = (superblock.block_size() as usize) << superblock.directory_bits;
+    let mut members = Members::default();
+    let mut directories = 0u64;
     while let Some((path, inode)) = pending.pop() {
+        directories = directories.saturating_add(inode.size);
+        if directories > MAX_DIRECTORIES {
+            cx.diag(Error::new(
+                Code::ItemLimit,
+                "the directories are too large together",
+            ));
+            break;
+        }
         let bytes = read(cx, &mut reader, &inode);
         let Some(bytes) = cx.keep(bytes)? else {
             continue;
@@ -58,7 +72,10 @@ pub(super) fn walk(
                 continue;
             };
             for (name, nid) in entries {
-                cx.tick()?;
+                let counted = members.count(cx);
+                if cx.keep(counted)?.is_none() {
+                    return Ok(());
+                }
                 let Some(child) = child_path(cx, &path, name) else {
                     continue;
                 };
@@ -106,8 +123,10 @@ fn add(
             item.content = Some(inode);
         }
         EntryKind::Symlink => {
-            let target = read(cx, reader, &inode);
-            item.target = cx.keep(target)?;
+            if target_fits(cx, inode.size) {
+                let target = read(cx, reader, &inode);
+                item.target = cx.keep(target)?;
+            }
             item.size = inode.size;
         }
         EntryKind::CharDevice | EntryKind::BlockDevice => {
@@ -132,8 +151,9 @@ fn add(
     if let Some(value) = value {
         item.attributes.push(capability(&value));
     }
+    item.attributes.push(("inode", inode.nid.into()));
     if inode.links > 1 && kind != EntryKind::Directory {
-        item.attributes.push(("linkCount", inode.links.into()));
+        item.attributes.push(("links", inode.links.into()));
     }
     listing.push(cx, item)
 }

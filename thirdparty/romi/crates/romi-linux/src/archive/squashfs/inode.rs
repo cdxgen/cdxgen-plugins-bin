@@ -41,6 +41,8 @@ pub(super) struct Inode {
     pub uid: u16,
     pub gid: u16,
     pub links: u32,
+    /// The inode number, which hard links share.
+    pub number: u32,
     /// Index of the extended attributes, `u32::MAX` for none.
     pub xattr: u32,
     pub body: Body,
@@ -61,16 +63,22 @@ fn device_v4(number: u32) -> (u32, u32) {
     )
 }
 
-fn blocks(cursor: &mut Cursor<'_, '_>, count: u64) -> Result<Vec<u32>> {
+/// Reads the size words of one file. `budget` is what all files together may
+/// still have, and each word that is read is taken from it.
+fn blocks(cursor: &mut Cursor<'_, '_>, count: u64, budget: &mut u64) -> Result<Vec<u32>> {
     if count > MAX_BLOCKS {
+        return Err(Error::new(Code::ItemLimit, "a file has too many blocks"));
+    }
+    if count > *budget {
         return Err(Error::new(
-            Code::SectionBudget,
-            "a file has too many blocks",
+            Code::ItemLimit,
+            "the files have too many blocks",
         ));
     }
     let mut blocks = Vec::new();
     for _ in 0..count {
         cursor.cx.tick()?;
+        *budget -= 1;
         blocks.push(cursor.u32()?);
     }
     Ok(blocks)
@@ -83,6 +91,7 @@ fn file(
     size: u64,
     fragment: u32,
     offset: u32,
+    budget: &mut u64,
 ) -> Result<Body> {
     let block_size = u64::from(block_size.max(1));
     let (fragment, count) = if fragment == NO_FRAGMENT {
@@ -93,7 +102,7 @@ fn file(
     Ok(Body::File(FileBlocks {
         start,
         size,
-        blocks: blocks(cursor, count)?,
+        blocks: blocks(cursor, count, budget)?,
         fragment,
     }))
 }
@@ -106,18 +115,23 @@ fn target(cursor: &mut Cursor<'_, '_>, length: u32) -> Result<Vec<u8>> {
 }
 
 /// Reads an inode of 4.0. Extended types are the basic ones plus seven.
-pub(super) fn read_v4(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<Inode> {
+pub(super) fn read_v4(
+    cursor: &mut Cursor<'_, '_>,
+    block_size: u32,
+    budget: &mut u64,
+) -> Result<Inode> {
     let kind = cursor.u16()?;
     let mut inode = Inode {
         mode: cursor.u16()?,
         uid: cursor.u16()?,
         gid: cursor.u16()?,
         links: 1,
+        number: 0,
         xattr: u32::MAX,
         body: Body::Fifo,
     };
     cursor.u32()?; // Modification time.
-    cursor.u32()?; // Inode number.
+    inode.number = cursor.u32()?;
     inode.body = match kind {
         1 => {
             let block = u64::from(cursor.u32()?);
@@ -150,7 +164,7 @@ pub(super) fn read_v4(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<In
             let fragment = cursor.u32()?;
             let offset = cursor.u32()?;
             let size = u64::from(cursor.u32()?);
-            file(cursor, block_size, start, size, fragment, offset)?
+            file(cursor, block_size, start, size, fragment, offset, budget)?
         }
         9 => {
             let start = cursor.u64()?;
@@ -160,7 +174,7 @@ pub(super) fn read_v4(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<In
             let fragment = cursor.u32()?;
             let offset = cursor.u32()?;
             inode.xattr = cursor.u32()?;
-            file(cursor, block_size, start, size, fragment, offset)?
+            file(cursor, block_size, start, size, fragment, offset, budget)?
         }
         3 | 10 => {
             inode.links = cursor.u32()?;
@@ -200,17 +214,22 @@ pub(super) fn read_v4(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<In
 }
 
 /// Reads an inode of 3.x.
-pub(super) fn read_v3(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<Inode> {
+pub(super) fn read_v3(
+    cursor: &mut Cursor<'_, '_>,
+    block_size: u32,
+    budget: &mut u64,
+) -> Result<Inode> {
     let big = cursor.big();
     let (kind, mode) = split(u64::from(cursor.u16()?), 16, 4, big);
     let uid = u16::from(cursor.u8()?);
     let gid = u16::from(cursor.u8()?);
     cursor.u32()?; // Modification time.
-    cursor.u32()?; // Inode number.
+    let number = cursor.u32()?;
     let mut inode = Inode {
         mode: mode as u16,
         uid,
         gid,
+        number,
         links: 1,
         xattr: u32::MAX,
         body: Body::Fifo,
@@ -255,7 +274,7 @@ pub(super) fn read_v3(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<In
             let fragment = cursor.u32()?;
             let offset = cursor.u32()?;
             let size = u64::from(cursor.u32()?);
-            file(cursor, block_size, start, size, fragment, offset)?
+            file(cursor, block_size, start, size, fragment, offset, budget)?
         }
         9 => {
             inode.links = cursor.u32()?;
@@ -263,7 +282,7 @@ pub(super) fn read_v3(cursor: &mut Cursor<'_, '_>, block_size: u32) -> Result<In
             let fragment = cursor.u32()?;
             let offset = cursor.u32()?;
             let size = cursor.u64()?;
-            file(cursor, block_size, start, size, fragment, offset)?
+            file(cursor, block_size, start, size, fragment, offset, budget)?
         }
         3 => {
             inode.links = cursor.u32()?;

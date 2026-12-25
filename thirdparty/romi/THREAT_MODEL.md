@@ -44,7 +44,7 @@ These rules assume that nobody else can write to the destination during the run.
 
 ## Secrets
 
-Firmware can hold keys and passwords. The report contains names, sizes, hashes and identifying strings, but not the contents of files, of UEFI variables other than the Secure Boot databases, or of bootloader variables outside a short list of harmless ones. `romi extract` does write file contents, because that is its purpose, so its output deserves the same protection as the image.
+Firmware can hold keys and passwords. The report contains names, sizes, hashes and identifying strings, but not the contents of files, of UEFI variables other than the Secure Boot databases, or of bootloader variables outside a short list of harmless ones. Kernel command lines, boot arguments and boot scripts are reported, with the values of settings whose names suggest a secret (such as `password`, `psk` or `token`) replaced by `***`. That goes by name only: a secret that is passed without such a name is reported as it is. `romi extract` does write file contents, because that is its purpose, so its output deserves the same protection as the image.
 
 ## Signatures and SBOMs
 

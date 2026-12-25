@@ -162,7 +162,92 @@ fn oversized_global_records_are_refused() {
     member(&mut out, "f", b'0', "", b"x");
     end(&mut out);
     let report = scan(out);
+    assert_eq!(report.codes(), ["item-limit"]);
+}
+
+#[test]
+fn hard_links_follow_what_the_name_holds() {
+    let mut out = Vec::new();
+    member(&mut out, "a", b'0', "", b"hello world\n");
+    member(&mut out, "b", b'1', "a", b"");
+    member(&mut out, "c", b'1', "b", b"");
+    member(&mut out, "a", b'2', "elsewhere", b"");
+    member(&mut out, "d", b'1', "a", b"");
+    end(&mut out);
+    let report = scan(out);
+    assert_eq!(report.path("c")["sha256"], HELLO);
+    // `a` is a symbolic link by now, so there is no content to give.
+    assert!(report.path("d")["sha256"].is_null());
     assert_eq!(report.codes(), ["malformed"]);
+}
+
+#[test]
+fn content_that_cannot_be_read_has_no_hash() {
+    let mut out = Vec::new();
+    member(&mut out, "gone", b'1', "missing", b"");
+    let records = record("GNU.sparse.major", "0") + &record("GNU.sparse.map", "0,1");
+    member(&mut out, "h", b'x', "", records.as_bytes());
+    member(&mut out, "old", b'0', "", b"x");
+    end(&mut out);
+    let report = scan(out);
+    for path in ["gone", "old"] {
+        assert!(report.path(path)["sha256"].is_null(), "{path}");
+    }
+    assert_eq!(report.codes(), ["malformed", "section-unsupported"]);
+}
+
+/// A sparse file of PAX 1.0 named `s`, of `size` bytes.
+fn sparse(size: u64, map: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let records = record("GNU.sparse.major", "1")
+        + &record("GNU.sparse.minor", "0")
+        + &record("GNU.sparse.realsize", &size.to_string());
+    member(&mut out, "h", b'x', "", records.as_bytes());
+    let mut stored = map.as_bytes().to_vec();
+    stored.resize(512, 0);
+    stored.extend(data);
+    member(&mut out, "s", b'0', "", &stored);
+    member(&mut out, "after", b'0', "", b"hello world\n");
+    end(&mut out);
+    out
+}
+
+#[test]
+fn a_sparse_file_far_larger_than_the_archive_is_refused() {
+    let report = scan(sparse(1 << 50, "0\n", b""));
+    assert_eq!(report.codes(), ["ratio-limit"]);
+    assert_eq!(report.path("after")["sha256"], HELLO);
+}
+
+#[test]
+fn a_sparse_map_stays_within_its_entry() {
+    let report = scan(sparse(2048, "1\n0\n2048\n", b"abc"));
+    assert_eq!(report.codes(), ["malformed"]);
+    assert!(report.path("s")["sha256"].is_null());
+    let hidden = scan(sparse(1, "1\n0\n1\n", b"abc"));
+    assert_eq!(hidden.codes(), ["malformed"]);
+    assert_eq!(hidden.path("s")["size"], 1);
+}
+
+#[test]
+fn a_global_size_applies_to_later_entries() {
+    let mut out = Vec::new();
+    member(&mut out, "g", b'g', "", record("size", "1").as_bytes());
+    member(&mut out, "f", b'0', "", b"xy");
+    end(&mut out);
+    assert_eq!(scan(out).path("f")["size"], 1);
+}
+
+#[test]
+fn the_name_of_a_hard_link_target_is_cut() {
+    let mut out = Vec::new();
+    let long = "n".repeat(10_000);
+    member(&mut out, "k", b'K', "", long.as_bytes());
+    member(&mut out, "f", b'1', "short", b"");
+    end(&mut out);
+    let report = scan(out);
+    let name = report.path("f")["attributes"]["hardLinkTo"].as_str();
+    assert!(name.is_some_and(|name| name.len() < 4200));
 }
 
 #[test]

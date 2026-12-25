@@ -44,7 +44,7 @@ const fn magic(bytes: &'static [u8]) -> Magic {
 
 /// End of the last node of the area that starts at the beginning of `data`.
 fn extent(data: &[u8], endian: Endian) -> usize {
-    let mut scanner = Scanner::new(data, endian);
+    let mut scanner = Scanner::until_junk(data, endian);
     for _ in scanner.by_ref() {}
     scanner.end
 }

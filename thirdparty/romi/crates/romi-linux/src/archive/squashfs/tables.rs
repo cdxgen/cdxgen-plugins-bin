@@ -4,13 +4,18 @@
 use super::blocks::Metadata;
 use super::superblock::{Fields, NO_TABLE, Superblock};
 use romi_core::Bytes;
-use romi_core::{Cx, Error, Result};
+use romi_core::{Code, Cx, Error, Result};
 use std::collections::HashMap;
 
 /// Entries of 16 bytes in one metadata block.
 const PER_BLOCK: u32 = 512;
 /// Most extended attributes that are looked at for one inode.
 const MAX_XATTRS: u32 = 1024;
+/// Most extended attributes that are looked at in one filesystem, where many
+/// sets can share their attributes.
+const MAX_ALL_XATTRS: u32 = 1 << 22;
+/// Bytes of a capability that are reported.
+const SHOWN: u32 = 64;
 /// The bit of an xattr type whose value is stored elsewhere.
 const OUT_OF_LINE: u16 = 0x100;
 /// The namespace `security.` of an xattr type.
@@ -32,7 +37,10 @@ pub(super) struct Tables {
     fragment_table: u64,
     fragment_count: u32,
     xattr_table: u64,
-    capabilities: HashMap<u32, Option<Vec<u8>>>,
+    /// The capability by where a set of attributes starts and its length, so
+    /// that sets with the same attributes are read once.
+    capabilities: HashMap<(u64, u32), Option<Vec<u8>>>,
+    xattrs_left: u32,
 }
 
 impl Tables {
@@ -47,6 +55,7 @@ impl Tables {
             fragment_count: superblock.fragment_count,
             xattr_table: superblock.xattr_table,
             capabilities: HashMap::new(),
+            xattrs_left: MAX_ALL_XATTRS,
         }
     }
 
@@ -136,20 +145,6 @@ impl Tables {
         if id == u32::MAX || self.xattr_table == NO_TABLE {
             return Ok(None);
         }
-        if let Some(found) = self.capabilities.get(&id) {
-            return Ok(found.clone());
-        }
-        let found = self.read_capability(cx, metadata, id)?;
-        self.capabilities.insert(id, found.clone());
-        Ok(found)
-    }
-
-    fn read_capability(
-        &self,
-        cx: &mut Cx<'_>,
-        metadata: &mut Metadata,
-        id: u32,
-    ) -> Result<Option<Vec<u8>>> {
         let mut header = Fields::at(&self.data, self.xattr_table, self.big)?;
         let values = header.u64()?;
         if id >= header.u32()? {
@@ -162,12 +157,35 @@ impl Tables {
         let mut cursor = metadata.at(cx, position, (id % PER_BLOCK) as u16 * 16)?;
         let first = cursor.u64()?;
         let count = cursor.u32()?;
-        if count > MAX_XATTRS {
-            return Err(Error::malformed("an inode has too many attributes"));
+        if let Some(found) = self.capabilities.get(&(first, count)) {
+            return Ok(found.clone());
         }
+        if count > MAX_XATTRS {
+            return Err(Error::new(
+                Code::ItemLimit,
+                "an inode has too many attributes",
+            ));
+        }
+        let found = self.read_capability(cx, metadata, values, first, count)?;
+        self.capabilities.insert((first, count), found.clone());
+        Ok(found)
+    }
+
+    /// Looks for the capability in the `count` attributes at `first`.
+    fn read_capability(
+        &mut self,
+        cx: &mut Cx<'_>,
+        metadata: &mut Metadata,
+        values: u64,
+        first: u64,
+        count: u32,
+    ) -> Result<Option<Vec<u8>>> {
         let mut cursor = metadata.at(cx, values.saturating_add(first >> 16), first as u16)?;
         for _ in 0..count {
             cursor.cx.tick()?;
+            self.xattrs_left = self.xattrs_left.checked_sub(1).ok_or_else(|| {
+                Error::new(Code::ItemLimit, "the inodes have too many attributes")
+            })?;
             let kind = cursor.u16()?;
             let length = cursor.u16()?;
             let name = cursor.take(usize::from(length))?;
@@ -178,7 +196,7 @@ impl Tables {
             let value = cursor.take(size as usize)?;
             if kind & 0xff == SECURITY && name == b"capability" {
                 if kind & OUT_OF_LINE == 0 {
-                    return Ok(Some(value));
+                    return Ok(Some(value.into_iter().take(SHOWN as usize).collect()));
                 }
                 let reference = value
                     .first_chunk()
@@ -192,7 +210,7 @@ impl Tables {
                     .ok_or_else(|| Error::malformed("an attribute reference is too short"))?;
                 let position = values.saturating_add(reference >> 16);
                 let mut stored = metadata.at(cx, position, reference as u16)?;
-                let size = stored.u32()?.min(64);
+                let size = stored.u32()?.min(SHOWN);
                 return stored.take(size as usize).map(Some);
             }
         }

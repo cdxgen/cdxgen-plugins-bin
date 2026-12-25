@@ -16,6 +16,8 @@ const MAGICS: &[Magic] = &[Magic {
     align: 4,
 }];
 const MAX_ENTRIES: usize = 256;
+/// Longest table that is followed to its end.
+const MAX_TABLE: usize = 4096;
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,8 @@ struct Toc {
     serial: u32,
     flags: u64,
     entries: Vec<Entry>,
+    /// Whether the table holds more entries than are kept.
+    more: bool,
     /// Size of the package, from the offset of the terminating entry.
     size: u64,
     /// Bytes of the table itself.
@@ -51,7 +55,7 @@ fn toc(data: &[u8]) -> Result<Toc> {
     let serial = reader.u32_le()?;
     let header_flags = reader.u64_le()?;
     let mut entries = Vec::new();
-    loop {
+    for count in 0..=MAX_TABLE {
         let uuid = reader.array()?;
         let offset = reader.u64_le()?;
         let size = reader.u64_le()?;
@@ -62,19 +66,23 @@ fn toc(data: &[u8]) -> Result<Toc> {
                 flags: header_flags,
                 size: offset,
                 length: reader.pos() as u64,
+                more: count > MAX_ENTRIES,
                 entries,
             });
         }
-        if entries.len() == MAX_ENTRIES {
-            return Err(Error::new(Code::ItemLimit, "too many package entries"));
+        if entries.len() < MAX_ENTRIES {
+            entries.push(Entry {
+                uuid,
+                offset,
+                size,
+                flags,
+            });
         }
-        entries.push(Entry {
-            uuid,
-            offset,
-            size,
-            flags,
-        });
     }
+    Err(Error::new(
+        Code::ItemLimit,
+        "the package table does not end",
+    ))
 }
 
 /// UUID, fiptool option name and description of the known entries.
@@ -386,6 +394,9 @@ impl Parser for Fip {
         let mut toc = toc(&data)?;
         cx.attr("serialNumber", format!("0x{:08x}", toc.serial));
         cx.attr("flags", format!("0x{:016x}", toc.flags));
+        if toc.more {
+            cx.diag(Error::new(Code::ItemLimit, "too many package entries"));
+        }
         toc.entries.sort_by_key(|entry| entry.offset);
         let mut used = 0;
         for entry in toc.entries {
