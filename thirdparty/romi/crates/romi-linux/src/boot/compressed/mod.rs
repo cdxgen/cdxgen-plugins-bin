@@ -19,8 +19,6 @@ use romi_core::{
     Registry, Result,
 };
 
-/// Most bytes that the members of one stream may decompress to together.
-const MAX_JOINED: u64 = 256 << 20;
 /// Most members of one stream that are joined.
 const MAX_MEMBERS: u32 = 4096;
 
@@ -70,7 +68,11 @@ fn decompress(cx: &mut Cx<'_>, codec: &Codec, input: &[u8]) -> Result<Stream> {
         let Some(next) = (codec.algo)(rest) else {
             break;
         };
-        let decoded = cx.decode_up_to(next, rest, MAX_JOINED.saturating_sub(out.len() as u64));
+        let decoded = cx.decode_up_to(
+            next,
+            rest,
+            cx.max_section().saturating_sub(out.len() as u64),
+        );
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) if members == 0 || error.code.ends_walk() => return Err(error),

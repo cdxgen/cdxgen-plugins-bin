@@ -160,3 +160,18 @@ fn an_environment_at_the_start_needs_no_usual_variable() {
     );
     assert!(!report.0.to_string().contains("hunter2"));
 }
+
+#[test]
+fn a_loader_before_another_part_is_found() {
+    let banner = "U-Boot 2024.01 (Jan 08 2024 - 12:00:00 +0000)";
+    let mut image = program(&[banner]);
+    image.resize(4096, 0x13);
+    image.extend(BOARD);
+    // Too large to be taken for a loader as a whole.
+    image.resize(5 << 20, 0xff);
+    let report = scan(image);
+    let formats = formats(&report);
+    assert_eq!(formats[..2], ["composite", "u-boot"]);
+    assert!(formats.contains(&"device-tree"));
+    assert_eq!(report.identities()[0]["version"], "2024.01");
+}

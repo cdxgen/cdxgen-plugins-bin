@@ -16,7 +16,7 @@ The romi binary, its command line, and the system it runs on are trusted. The by
 | --- | --- | --- | --- |
 | Input size | 4 GiB | `--max-input` | the command fails |
 | Nesting depth of nodes | 64 | `--max-depth` | `depth-limit` |
-| One decompressed payload | 256 MiB | `--max-section` | `section-budget` |
+| One decompressed payload | 1 GiB | `--max-section` | `section-budget` |
 | All decompressed payloads, and separately all file contents | 4 GiB | `--max-total` | `input-budget` |
 | Expansion factor of payloads above 16 MiB | 1000 | `--max-ratio` | `ratio-limit` |
 | Nodes in the report, and about 256 MiB of text and decoded SBOMs | 1,000,000 | `--max-nodes` | `node-limit` |

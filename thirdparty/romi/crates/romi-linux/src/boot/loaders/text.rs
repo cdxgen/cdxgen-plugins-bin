@@ -32,7 +32,7 @@ pub(super) fn may_search(data: &[u8], origin: Origin<'_>, name_parts: &[&str]) -
         let name = lower.rsplit('/').next().unwrap_or_default();
         is_boot_material(path) || name_parts.iter().any(|part| name.contains(part))
     };
-    !origin.carved
+    (origin.between || !origin.carved)
         && data.len() <= limit
         && origin.path.is_none_or(named)
         && !holds_other_images(data)

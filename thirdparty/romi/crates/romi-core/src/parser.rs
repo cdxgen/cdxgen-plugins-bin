@@ -59,6 +59,9 @@ pub struct Origin<'a> {
     pub path: Option<&'a str>,
     /// True when the payload was found by searching unknown data.
     pub carved: bool,
+    /// True when the payload is what lies between the parts that a search
+    /// found. It is looked at once, so a probe may read all of it.
+    pub between: bool,
 }
 
 /// One format.

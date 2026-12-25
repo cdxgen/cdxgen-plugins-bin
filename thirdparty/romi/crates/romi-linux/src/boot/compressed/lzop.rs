@@ -28,8 +28,6 @@ const CRC32_HEADER: u32 = 0x0000_1000;
 
 /// Largest block that is accepted; lzop writes blocks of 256 KiB.
 const MAX_BLOCK: u32 = 64 << 20;
-/// Most bytes that all blocks may decompress to.
-const MAX_OUTPUT: usize = 256 << 20;
 
 pub(super) struct Lzop;
 
@@ -153,7 +151,7 @@ fn blocks(cx: &mut Cx<'_>, data: &[u8], header: &Header<'_>) -> Result<(Vec<u8>,
             ));
         }
         let size = size as usize;
-        if size > MAX_OUTPUT - out.len() {
+        if (out.len() + size) as u64 > cx.max_section() {
             return Err(Error::new(
                 Code::SectionBudget,
                 "the lzop content is too large",

@@ -129,3 +129,22 @@ fn search_finds_streams_between_other_bytes() {
     assert_eq!(formats(&report)[..3], ["composite", "padding", "gzip"]);
     assert_eq!(report.nodes()[2]["carved"], "medium");
 }
+
+#[test]
+fn joined_members_share_the_limit_of_one_payload() {
+    let two = [GZ, GZ].concat();
+    let codes = |max_section| {
+        let limits = romi_core::Limits {
+            max_section,
+            ..romi_core::Limits::default()
+        };
+        let report = romi_core::testing::scan_with(crate::register, two.clone(), &limits);
+        report
+            .codes()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert!(codes(2 * PAYLOAD.len() as u64).is_empty());
+    assert_eq!(codes(2 * PAYLOAD.len() as u64 - 1), ["section-budget"]);
+}

@@ -68,6 +68,7 @@ impl Cx<'_> {
         let origin = Origin {
             path: self.path.as_deref(),
             carved: self.carved || start > 0,
+            between: false,
         };
         let mut best: Option<(usize, Match)> = None;
         for (index, parser) in registry.iter().enumerate() {
@@ -188,6 +189,7 @@ impl Cx<'_> {
         let origin = Origin {
             path: None,
             carved: true,
+            between: true,
         };
         let found = registry.iter().enumerate().find_map(|(index, parser)| {
             let found = parser

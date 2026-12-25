@@ -37,7 +37,7 @@ impl Default for Limits {
         Self {
             max_input: 4 << 30,
             max_depth: 64,
-            max_section: 256 << 20,
+            max_section: 1 << 30,
             max_total: 4 << 30,
             max_ratio: 1000,
             max_nodes: 1_000_000,

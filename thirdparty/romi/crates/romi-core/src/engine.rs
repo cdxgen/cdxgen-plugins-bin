@@ -365,6 +365,11 @@ impl Cx<'_> {
         });
     }
 
+    /// Most bytes that one payload may decompress to.
+    pub fn max_section(&self) -> u64 {
+        self.state.budget.limits.max_section
+    }
+
     /// Fails when the walk has run out of time. Call it in loops whose length
     /// depends on the input.
     pub fn tick(&mut self) -> Result<()> {
