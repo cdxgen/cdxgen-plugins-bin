@@ -1,0 +1,112 @@
+packages/darwin-amd64/build-darwin-amd64.sh
+  s_292d24df4505a8::t_e707b78388187d 9-10,20
+build.ps1
+  s_292d24df4505a8::t_e707b78388187d 124-130
+packages/linuxmusl-arm64/build-linuxmusl-arm64.sh
+  s_292d24df4505a8::t_e707b78388187d 5-6,21
+.github/workflows/release.yml
+  s_292d24df4505a8::t_e707b78388187d 210-275,284-285,351-360,446,457
+packages/windows-arm64/build-windows-arm64.sh
+  s_292d24df4505a8::t_e707b78388187d 8-9,17
+scripts/generate-metadata.test.js
+  s_292d24df4505a8::t_e707b78388187d 198,210,242
+.github/workflows/romi-test.yml
+  s_292d24df4505a8::t_165613b101d486 1-109
+packages/linux-amd64/build-linux-amd64.sh
+  s_292d24df4505a8::t_e707b78388187d 9-10,30
+thirdparty/romi/crates/romi-core/src/engine.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 164-189,191,202-208,226,258
+  s_292d24df4505a8::t_ea22b04ff2b974 156
+packages/windows-amd64/build-windows-amd64.sh
+  s_292d24df4505a8::t_e707b78388187d 8-9,19
+thirdparty/romi/fuzz/Cargo.toml
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-87
+thirdparty/romi/fuzz/fuzz_targets/codecs.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+build-ppc64.sh
+  s_292d24df4505a8::t_e707b78388187d 7
+scripts/plugin-platform-support.sh
+  s_292d24df4505a8::t_e707b78388187d 37
+thirdparty/romi/fuzz/fuzz_targets/trust.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/src/lib.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 4,8-10,15-17,25-36
+  s_292d24df4505a8::t_42e0c04d8d2827 37
+thirdparty/romi/fuzz/fuzz_targets/boot.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/schemas/romi-1.schema.json
+  s_292d24df4505a8::t_165613b101d486 1-436
+.github/workflows/egress-test.yml
+  s_292d24df4505a8::t_5fe7166e2f08a3 116-118
+thirdparty/romi/fuzz/fuzz_targets/archive.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/fuzz/fuzz_targets/platform.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+packages/darwin-arm64/build-darwin-arm64.sh
+  s_292d24df4505a8::t_e707b78388187d 9-10,31
+thirdparty/romi/fuzz/fuzz_targets/flash.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+packages/linux-riscv64/build-linux-riscv64.sh
+  s_292d24df4505a8::t_e707b78388187d 6,10
+packages/linux-arm/build-linux-arm.sh
+  s_292d24df4505a8::t_e707b78388187d 8-9,14
+thirdparty/romi/Makefile
+  s_292d24df4505a8::t_e707b78388187d 1-178
+thirdparty/romi/fuzz/fuzz_targets/disk.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+scripts/check-plugin-coverage.test.sh
+  s_292d24df4505a8::t_e707b78388187d 44,93,117,125
+packages/linuxmusl-amd64/build-linuxmusl-amd64.sh
+  s_292d24df4505a8::t_e707b78388187d 5-6,28
+scripts/egress-test.js
+  s_292d24df4505a8::t_e707b78388187d 21,568-600,663
+thirdparty/romi/fuzz/src/lib.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-46
+thirdparty/romi/src/main.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 2,156-161
+thirdparty/romi/THREAT_MODEL.md
+  s_292d24df4505a8::t_165613b101d486 1-62
+packages/linux-arm64/build-linux-arm64.sh
+  s_292d24df4505a8::t_e707b78388187d 13-14,33
+packages/ppc64/build-ppc64.sh
+  s_292d24df4505a8::t_e707b78388187d 8
+scripts/check-plugin-coverage.sh
+  s_292d24df4505a8::t_e707b78388187d 40
+.github/workflows/test.yml
+  s_292d24df4505a8::t_e707b78388187d 215-282,623-624,696-705
+scripts/generate-metadata.js
+  s_292d24df4505a8::t_e707b78388187d 36,173-189,286,386
+thirdparty/romi/crates/romi-core/src/testing.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 3,44-45,47-49
+  s_292d24df4505a8::t_e6358b8bf8ea60 112,114,158-180
+thirdparty/romi/fuzz/fuzz_targets/scan.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/fuzz/fuzz_targets/volume.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/crates/romi-core/src/lib.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 23
+build.sh
+  s_292d24df4505a8::t_e707b78388187d 9-10,12,18
+thirdparty/romi/crates/romi-core/src/codec/mod.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 47-65
+thirdparty/romi/fuzz/fuzz_targets/sbom.rs
+  s_292d24df4505a8::t_5fe7166e2f08a3 1-3
+thirdparty/romi/fuzz/Cargo.lock
+  s_292d24df4505a8::t_eb7d4779600a53 1-587
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d19b79e65e0fe3b5e00262a2a2bde2fd02dbe0e5",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
