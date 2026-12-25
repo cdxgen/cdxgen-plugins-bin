@@ -1,0 +1,83 @@
+thirdparty/romi/Cargo.lock
+  s_292d24df4505a8::t_bc37f23c2f843c 863-864
+thirdparty/romi/Cargo.toml
+  s_292d24df4505a8::t_ee8a533b123a38 23
+thirdparty/romi/crates/romi-core/src/codec/rtime.rs
+  s_292d24df4505a8::t_60692b4c5f289c 1-3,7-53
+thirdparty/romi/crates/romi-linux/Cargo.toml
+  s_292d24df4505a8::t_d9522411da30f2 15,20
+thirdparty/romi/crates/romi-linux/src/flash/crc.rs
+  s_292d24df4505a8::t_eddae0c900a3ca 1-28
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/collect.rs
+  s_292d24df4505a8::t_2fb78d92ab303e 1-137
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/data.rs
+  s_292d24df4505a8::t_c7266dd6aeb7fd 1-165
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/files.rs
+  s_292d24df4505a8::t_912264f7af1130 1-167
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/mod.rs
+  s_292d24df4505a8::t_300388707c634d 1-136
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/node.rs
+  s_292d24df4505a8::t_d6f33e1291abd5 1-277
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/scan.rs
+  s_292d24df4505a8::t_92a0c630b8b20b 1-76
+thirdparty/romi/crates/romi-linux/src/flash/jffs2/tests.rs
+  s_292d24df4505a8::t_45df01dc077201 1-384
+thirdparty/romi/crates/romi-linux/src/flash/mod.rs
+  s_292d24df4505a8::t_803d0e94533e5c 3-9,13-18
+thirdparty/romi/crates/romi-linux/src/flash/tree/mod.rs
+  s_292d24df4505a8::t_8ead47ea31245d 1-174
+thirdparty/romi/crates/romi-linux/src/flash/tree/tests.rs
+  s_292d24df4505a8::t_0b62d0c1e73fc3 1-98
+thirdparty/romi/crates/romi-linux/src/flash/tree/walk.rs
+  s_292d24df4505a8::t_49c6a81a0534d9 1-172
+thirdparty/romi/crates/romi-linux/src/flash/ubi/geometry.rs
+  s_292d24df4505a8::t_b6816fefa76b8f 1-93
+thirdparty/romi/crates/romi-linux/src/flash/ubi/layout.rs
+  s_292d24df4505a8::t_e4cb5494023630 1-162
+thirdparty/romi/crates/romi-linux/src/flash/ubi/mod.rs
+  s_292d24df4505a8::t_53516f856cc0ed 1-82
+thirdparty/romi/crates/romi-linux/src/flash/ubi/scan.rs
+  s_292d24df4505a8::t_2ba66df171f8a6 1-142
+thirdparty/romi/crates/romi-linux/src/flash/ubi/tests.rs
+  s_292d24df4505a8::t_958456c94f8e5b 1-275
+thirdparty/romi/crates/romi-linux/src/flash/ubi/volume.rs
+  s_292d24df4505a8::t_2736062700d430 1-260
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/files.rs
+  s_292d24df4505a8::t_79e87a842cc862 1-199
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/index.rs
+  s_292d24df4505a8::t_3a3a099dc88f15 1-151
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/journal.rs
+  s_292d24df4505a8::t_d18581e6fd6bca 1-163
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/mod.rs
+  s_292d24df4505a8::t_3baa7845f6ccdc 1-174
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/node.rs
+  s_292d24df4505a8::t_60066f791343c8 1-97
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/replay.rs
+  s_292d24df4505a8::t_4e815e0a3d2726 1-104
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/state.rs
+  s_292d24df4505a8::t_a71905a17438b0 1-54
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/superblock.rs
+  s_292d24df4505a8::t_acf734c2f7fcac 1-129
+thirdparty/romi/crates/romi-linux/src/flash/ubifs/tests.rs
+  s_292d24df4505a8::t_53ebf3b6c782c1 1-462
+thirdparty/romi/crates/romi-linux/src/flash/yaffs2/mod.rs
+  s_292d24df4505a8::t_7ede8e26c69958 1-157
+thirdparty/romi/crates/romi-linux/src/flash/yaffs2/tests.rs
+  s_292d24df4505a8::t_0f0b6374f537f4 1-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7d88fe64d5dcdd38cbce4bfd2d89317bdc20233f",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
