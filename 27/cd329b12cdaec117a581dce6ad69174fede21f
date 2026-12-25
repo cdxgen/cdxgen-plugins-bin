@@ -1,0 +1,19 @@
+thirdparty/romi/crates/romi-core/src/report.rs
+  s_292d24df4505a8::t_4c34f63ca76de1 164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "27cd329b12cdaec117a581dce6ad69174fede21f",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
