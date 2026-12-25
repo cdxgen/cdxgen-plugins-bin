@@ -41,7 +41,7 @@ romi notices                         print the licences of included data
 | Archives and read-only filesystems | `squashfs`, `cpio`, `tar`, `erofs`, `cramfs`, `romfs` | Files with their metadata. Vendor and big-endian 4.0 SquashFS, SquashFS before version 3 and some EROFS features are recognized and not listed. |
 | SBOMs | `uswid`, `coswid`, `cyclonedx`, `spdx` | The document and its main facts. CycloneDX and SPDX are read as JSON only. Signed tags are not verified. |
 
-`romi formats` prints the exact list for a build, and the [attribute reference](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/romi/JSON_ATTRIBUTE_REFERENCE.md) says what is reported for each. Data that romi does not know is searched for the start of known formats. A part found that way has a `carved` field with the confidence of the match, and the bytes between parts are reported as `padding` or `unknown`, so every byte of an image is accounted for.
+`romi formats` prints the exact list for a build, and the [attribute reference](https://github.com/cdxgen/cdxgen-plugins-bin/blob/main/thirdparty/romi/JSON_ATTRIBUTE_REFERENCE.md) says what is reported for each. Data that romi does not know is searched for the start of known formats. A part found that way has a `carved` field with the confidence of the match, and the bytes between parts are reported as `padding` or `unknown`. Small alignment gaps inside CBFS, CPIO and tar are the exception: data hidden there is not reported.
 
 ## The report
 
