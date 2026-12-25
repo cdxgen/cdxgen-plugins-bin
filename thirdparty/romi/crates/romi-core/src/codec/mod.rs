@@ -87,8 +87,8 @@ impl Algo {
 #[derive(Debug, Default)]
 pub struct Decoded {
     pub data: Vec<u8>,
-    /// Bytes of input that the stream used. Data may follow it. LZMA and
-    /// Brotli read ahead, so for them this is the whole input.
+    /// Bytes of input that the stream used. Data may follow it. For
+    /// [`Algo::LzmaX86`] and [`Algo::Brotli`] this is the whole input.
     pub consumed: usize,
 }
 
@@ -135,6 +135,8 @@ impl Budget {
     pub fn decode(&mut self, algo: Algo, input: &[u8], cap: u64) -> Result<Decoded> {
         let cap = cap.min(self.limits.max_section);
         let mut src = input;
+        // Bytes that a decoder took from `src` but did not use.
+        let mut unread = 0;
         let data = match algo {
             Algo::Gzip => self.pump(flate2::bufread::GzDecoder::new(&mut src), input, cap)?,
             Algo::Zlib => self.pump(flate2::bufread::ZlibDecoder::new(&mut src), input, cap)?,
@@ -142,7 +144,12 @@ impl Budget {
                 self.pump(flate2::bufread::DeflateDecoder::new(&mut src), input, cap)?
             }
             Algo::Bzip2 => self.pump(bzip2::bufread::BzDecoder::new(&mut src), input, cap)?,
-            Algo::Lzma => self.pump(lzma(&mut src, cap)?, input, cap)?,
+            Algo::Lzma => {
+                let mut reader = lzma(&mut src, cap)?;
+                let data = self.pump(&mut reader, input, cap)?;
+                unread = reader.into_parts().1.len();
+                data
+            }
             Algo::LzmaX86 => {
                 let lzma = lzma(&mut src, cap)?;
                 self.pump(
@@ -196,12 +203,12 @@ impl Budget {
                 out
             }
         };
-        if matches!(algo, Algo::Lzma | Algo::LzmaX86 | Algo::Brotli) {
+        if matches!(algo, Algo::LzmaX86 | Algo::Brotli) {
             src = &[];
         }
         Ok(Decoded {
             data,
-            consumed: input.len() - src.len(),
+            consumed: input.len() - src.len() - unread,
         })
     }
 

@@ -12,8 +12,10 @@ pub use romi_uefi as uefi;
 /// Every format this build understands.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
-    uefi::register(&mut registry);
+    // Of two equally good matches the first wins. Linux kernels and GRUB are
+    // also valid PE files, so the more specific formats come first.
     linux::register(&mut registry);
+    uefi::register(&mut registry);
     sbom::register(&mut registry);
     registry
 }

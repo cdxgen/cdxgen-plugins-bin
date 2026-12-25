@@ -707,11 +707,38 @@ impl Cx<'_> {
                         cx.run(registry, parser)
                     })
                 }
-                None => self.gap(range),
+                None => self.between(registry, range),
             };
             self.keep(result)?;
         }
         Ok(())
+    }
+
+    /// Describes the bytes between two parts. Formats without a magic are only
+    /// recognized here, because a search cannot find where they start.
+    fn between(&mut self, registry: &Registry, range: Range<usize>) -> Result<()> {
+        let part = slice(&self.data, range.start, range.len())?;
+        let origin = Origin {
+            path: None,
+            carved: true,
+        };
+        let found = registry.iter().enumerate().find_map(|(index, parser)| {
+            let found = parser
+                .magics()
+                .is_empty()
+                .then(|| parser.probe(&part, origin))??;
+            let fits = found.size.is_none_or(|size| size <= part.len() as u64);
+            fits.then_some((index, found.confidence))
+        });
+        match found {
+            Some((parser, confidence)) if fill(&part).is_none() => {
+                let child = Child::default().carved(confidence);
+                self.child(child, range.start as u64, range.len() as u64, |cx| {
+                    cx.run(registry, parser)
+                })
+            }
+            _ => self.gap(range),
+        }
     }
 
     /// Reports bytes that belong to no known part, so that the report accounts

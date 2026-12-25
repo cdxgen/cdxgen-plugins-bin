@@ -23,6 +23,7 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 lz4_flex = "1"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
+md-5 = "0.11"
 romi-core = { path = "crates/romi-core" }
 romi-linux = { path = "crates/romi-linux" }
 romi-sbom = { path = "crates/romi-sbom" }

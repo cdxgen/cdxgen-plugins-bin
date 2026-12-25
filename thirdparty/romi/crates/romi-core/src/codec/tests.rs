@@ -70,12 +70,12 @@ fn lzma_family() {
         let mut encoder =
             lzma_rust2::LzmaWriter::new_use_header(Vec::new(), &options, size).unwrap();
         encoder.write_all(&sample()).unwrap();
-        check(Algo::Lzma, &encoder.finish().unwrap(), false);
+        check(Algo::Lzma, &encoder.finish().unwrap(), size.is_some());
     }
     let options = lzma_rust2::XzOptions::with_preset(6);
     let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
     encoder.write_all(&sample()).unwrap();
-    check(Algo::Xz, &encoder.finish().unwrap(), false);
+    check(Algo::Xz, &encoder.finish().unwrap(), true);
 }
 
 #[test]

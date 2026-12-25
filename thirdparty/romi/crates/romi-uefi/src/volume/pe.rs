@@ -29,7 +29,7 @@ const TE_MAGICS: &[Magic] = &[Magic {
 
 fn probed(image: Image) -> Option<Match> {
     (machine_name(image.machine) != "unknown")
-        .then(|| Match::new(Confidence::High, Some(image.end)))
+        .then(|| Match::new(Confidence::Medium, Some(image.end)))
 }
 
 impl Parser for Pe {
