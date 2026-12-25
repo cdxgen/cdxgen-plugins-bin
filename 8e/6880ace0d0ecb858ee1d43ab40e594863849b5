@@ -1,0 +1,86 @@
+thirdparty/romi/crates/romi-linux/src/boot/uimage.rs
+  s_292d24df4505a8::t_4565141b66145a 246
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/contents.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 16-17,237
+thirdparty/romi/crates/romi-linux/src/boot/android/sparse.rs
+  s_292d24df4505a8::t_d0398ed3560001 176
+thirdparty/romi/crates/romi-core/src/codec/mod.rs
+  s_292d24df4505a8::t_4565141b66145a 144,237-239,241,243-247
+  s_292d24df4505a8::t_d0398ed3560001 240,242
+  s_292d24df4505a8::t_5dc8ea4cc7de44 95-97,104-105,116,132-139,145-146
+  s_292d24df4505a8::t_ba0db2c0fd64a4 140-143
+  s_292d24df4505a8::t_a31ddee4fcb677 147
+thirdparty/romi/crates/romi-uefi/src/platform/intel_microcode/mod.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 138,140
+thirdparty/romi/crates/romi-linux/src/boot/android/vendor.rs
+  s_292d24df4505a8::t_4565141b66145a 127
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/payload.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 74-76
+thirdparty/romi/crates/romi-uefi/src/trust/time.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 53-54
+thirdparty/romi/crates/romi-linux/src/disk/ext/walk.rs
+  s_292d24df4505a8::t_4565141b66145a 109
+thirdparty/romi/crates/romi-linux/src/flash/ubi/volume.rs
+  s_292d24df4505a8::t_d0398ed3560001 162-163
+thirdparty/romi/crates/romi-linux/src/flash/tree/walk.rs
+  s_292d24df4505a8::t_4565141b66145a 113
+thirdparty/romi/crates/romi-linux/src/boot/compressed/mod.rs
+  s_292d24df4505a8::t_4565141b66145a 100
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/mod.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 106-107,110-111
+  s_292d24df4505a8::t_3e821a07272a00 108-109
+thirdparty/romi/crates/romi-linux/src/boot/fdt/tree.rs
+  s_292d24df4505a8::t_4565141b66145a 182,215
+thirdparty/romi/crates/romi-core/src/diag.rs
+  s_292d24df4505a8::t_4565141b66145a 40-42
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/mod.rs
+  s_292d24df4505a8::t_ba0db2c0fd64a4 100-101
+  s_292d24df4505a8::t_5dc8ea4cc7de44 102-103
+thirdparty/romi/crates/romi-linux/src/flash/tree/mod.rs
+  s_292d24df4505a8::t_4565141b66145a 102
+thirdparty/romi/crates/romi-uefi/src/trust/authenticode.rs
+  s_292d24df4505a8::t_4565141b66145a 80,112
+  s_292d24df4505a8::t_5dc8ea4cc7de44 63-68,128-132
+thirdparty/romi/crates/romi-uefi/src/volume/identity.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 104,112,128-129,132
+  s_292d24df4505a8::t_ba0db2c0fd64a4 105-109
+thirdparty/romi/crates/romi-uefi/src/platform/amd_psp/mod.rs
+  s_292d24df4505a8::t_4565141b66145a 237,299
+thirdparty/romi/schemas/romi-1.schema.json
+  s_292d24df4505a8::t_4565141b66145a 347
+thirdparty/romi/crates/romi-core/src/text.rs
+  s_292d24df4505a8::t_5dc8ea4cc7de44 6-20,26-27,30,37-39,41-42
+thirdparty/romi/crates/romi-linux/src/boot/fdt/fit.rs
+  s_292d24df4505a8::t_4565141b66145a 228,270
+thirdparty/romi/crates/romi-linux/src/boot/loaders/env.rs
+  s_292d24df4505a8::t_4565141b66145a 125
+thirdparty/romi/crates/romi-linux/src/disk/fat/walk.rs
+  s_292d24df4505a8::t_4565141b66145a 128
+thirdparty/romi/crates/romi-linux/src/boot/fip.rs
+  s_292d24df4505a8::t_4565141b66145a 69
+thirdparty/romi/crates/romi-core/src/engine.rs
+  s_292d24df4505a8::t_4565141b66145a 455-458,648
+  s_292d24df4505a8::t_5dc8ea4cc7de44 10,107-111,116-119,360,374,406-413,539,553-555
+  s_292d24df4505a8::t_ba0db2c0fd64a4 112-115,425-427
+thirdparty/romi/tests/image/mod.rs
+  s_292d24df4505a8::t_d0398ed3560001 65-67
+  s_292d24df4505a8::t_81b4c4928e678f 68
+thirdparty/romi/crates/romi-linux/src/boot/android/tests.rs
+  s_292d24df4505a8::t_84bfaf55c1f731 185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e6880ace0d0ecb858ee1d43ab40e594863849b5",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
