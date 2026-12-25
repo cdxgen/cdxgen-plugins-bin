@@ -10,8 +10,8 @@ rm -rf plugins/dosai
 # binary only runs next to that exact toolchain (cdxgen-plugins-bin#119).
 # cdxgen's container images build it against their own Swift instead.
 rm -rf plugins/sourcekitten
-rm -rf plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
-mkdir -p plugins/osquery plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
+rm -rf plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
+mkdir -p plugins/osquery plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
 
 # kosi natives are staged into ../../plugins/kosi by build.sh, from
 # thirdparty/kosi/build - built there (test.yml's kosi_*_prebuild jobs) or
@@ -30,7 +30,7 @@ sha256sum plugins/osquery/osqueryi-linux-arm64 > plugins/osquery/osqueryi-linux-
 bash ../../scripts/thirdparty-downloads.sh install-dosai linux-arm64 plugins/dosai/dosai-linux-arm64
 sha256sum plugins/dosai/dosai-linux-arm64 > plugins/dosai/dosai-linux-arm64.sha256
 
-for plug in trivy trustinspector golem rusi kosi cdxui cdxrs
+for plug in trivy trustinspector golem rusi kosi cdxui cdxrs romi
 do
     mkdir -p "plugins/$plug"
     bash ../../scripts/stage-built-plugins.sh "../../plugins/$plug" "plugins/$plug" "linux-arm64"

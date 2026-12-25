@@ -6,16 +6,16 @@ set -e
 node ./scripts/check-versions.js
 
 rm -rf plugins/trivy plugins/osquery plugins/dosai plugins/sourcekitten
-rm -rf plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
-mkdir -p plugins/osquery plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
+rm -rf plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
+mkdir -p plugins/osquery plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
 
-for plug in trivy trustinspector golem rusi kosi cdxui cdxrs
+for plug in trivy trustinspector golem rusi kosi cdxui cdxrs romi
 do
     mkdir -p plugins/$plug
     pushd thirdparty/$plug
     # `find -print -quit` exits 0 whether or not it matched, so the presence
     # test has to look at what it PRINTED, not at its status.
-    if { [[ "$plug" == "rusi" ]] || [[ "$plug" == "cdxui" ]] || [[ "$plug" == "cdxrs" ]] || [[ "$plug" == "kosi" ]]; } && [[ -n "$(find build -maxdepth 1 -type f -name "${plug}-*" ! -name '*.sha256' -print -quit 2>/dev/null)" ]]; then
+    if { [[ "$plug" == "rusi" ]] || [[ "$plug" == "cdxui" ]] || [[ "$plug" == "cdxrs" ]] || [[ "$plug" == "romi" ]] || [[ "$plug" == "kosi" ]]; } && [[ -n "$(find build -maxdepth 1 -type f -name "${plug}-*" ! -name '*.sha256' -print -quit 2>/dev/null)" ]]; then
         make sbom
     else
         make all

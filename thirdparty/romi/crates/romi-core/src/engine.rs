@@ -153,7 +153,7 @@ fn clip(mut text: String) -> String {
     text
 }
 
-fn sha256(data: &[u8]) -> String {
+pub(crate) fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
@@ -161,20 +161,34 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Walks `data` and describes everything in it.
-///
-/// `databases` names the embedded data that influences the result. The walk is
-/// single-threaded, so that the report depends on nothing but its inputs.
-pub fn scan(
-    name: &str,
-    data: Bytes,
-    registry: Arc<Registry>,
-    limits: &Limits,
-    databases: BTreeMap<String, String>,
-    extractor: Option<Extractor>,
-) -> Report {
+/// How to walk an image.
+#[derive(Debug)]
+pub struct Options {
+    pub limits: Limits,
+    /// How to interpret the input itself.
+    pub mode: Mode,
+    /// Versions of the embedded data that influences the result.
+    pub databases: BTreeMap<String, String>,
+    /// Where to write payloads, if anywhere.
+    pub extractor: Option<Extractor>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            mode: Mode::Search,
+            databases: BTreeMap::new(),
+            extractor: None,
+        }
+    }
+}
+
+/// Walks `data` and describes everything in it. The walk is single-threaded,
+/// so that the report depends on nothing but its inputs.
+pub fn scan(name: &str, data: Bytes, registry: Registry, options: Options) -> Report {
     std::thread::scope(|scope| {
-        let walk = || walk(name, data, registry, limits, databases, extractor);
+        let walk = || walk(name, data, Arc::new(registry), options);
         let thread = std::thread::Builder::new()
             .stack_size(STACK)
             .spawn_scoped(scope, walk);
@@ -185,14 +199,13 @@ pub fn scan(
     })
 }
 
-fn walk(
-    name: &str,
-    data: Bytes,
-    registry: Arc<Registry>,
-    limits: &Limits,
-    databases: BTreeMap<String, String>,
-    extractor: Option<Extractor>,
-) -> Report {
+fn walk(name: &str, data: Bytes, registry: Arc<Registry>, options: Options) -> Report {
+    let Options {
+        limits,
+        mode,
+        databases,
+        extractor,
+    } = options;
     let mut patterns = Vec::new();
     let mut magics = Vec::new();
     for (index, parser) in registry.iter().enumerate() {
@@ -210,7 +223,7 @@ fn walk(
         registry,
         finder: AhoCorasick::new(magics).expect("magics are few and short"),
         patterns,
-        budget: Budget::new(limits.clone()),
+        budget: Budget::new(limits),
         nodes: vec![Node {
             id: "0".into(),
             parent: None,
@@ -242,7 +255,7 @@ fn walk(
         path: None,
         carved: false,
     };
-    if let Err(error) = cx.descend(Mode::Search) {
+    if let Err(error) = cx.descend(mode) {
         cx.diag(error);
     }
     if let Some(mut extractor) = state.extractor.take() {

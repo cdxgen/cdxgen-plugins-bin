@@ -121,6 +121,13 @@ copy target\release\cdxrs.exe ..\..\plugins\cdxrs\cdxrs-windows-amd64.exe
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\cdxrs\cdxrs-windows-amd64.exe
 cd ..\..
 
+New-Item -ItemType Directory -Path plugins\romi -Force
+cd thirdparty\romi
+cargo build --release --locked
+copy target\release\romi.exe ..\..\plugins\romi\romi-windows-amd64.exe
+& "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\romi\romi-windows-amd64.exe
+cd ..\..
+
 node .\scripts\generate-metadata.js .\plugins
 
 Remove-Item "osquery-$osqueryVersion.windows_x86_64" -Recurse -Force

@@ -4,7 +4,7 @@ rm -rf plugins/trivy
 rm -rf plugins/osquery
 mkdir -p plugins/osquery
 
-# The Rust tools (rusi, cdxrs, cdxui) have no ppc64le build; see
+# The Rust tools (rusi, cdxrs, cdxui, romi) have no ppc64le build; see
 # scripts/plugin-platform-support.sh.
 for plug in trivy
 do

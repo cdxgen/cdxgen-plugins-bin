@@ -18,7 +18,7 @@
 // recorded, otherwise the run proves nothing and fails.
 //
 // Usage: node scripts/egress-test.js --safer-exec <path to safer-exec cli.js>
-//            [--helpers golem,rusi,cdxrs,kosi,trivy,trustinspector,cdxui]
+//            [--helpers golem,rusi,cdxrs,romi,kosi,trivy,trustinspector,cdxui]
 //
 // Each helper's binary is taken from <NAME>_BIN, for example GOLEM_BIN, or
 // from where its Makefile or cargo puts it. Nothing here needs the network.
@@ -565,6 +565,39 @@ const helpers = {
     );
   },
 
+  async romi(work, binary) {
+    // A CPIO archive with one file whose name and content hold addresses.
+    const name = "http:cdxcanary.invalid\0";
+    const content = "http://cdxcanary.invalid/update";
+    const member = (name, size, mode) =>
+      `070701${[1, mode, 0, 0, 1, 0, size, 0, 0, 0, 0, name.length, 0]
+        .map((value) => value.toString(16).padStart(8, "0"))
+        .join("")}${name}`;
+    const pad = (text) => text.padEnd(Math.ceil(text.length / 4) * 4, "\0");
+    const image = join(work, "image.cpio");
+    write(
+      image,
+      pad(member(name, content.length, 0o100644)) +
+        pad(content) +
+        pad(member("TRAILER!!!\0", 0, 0)),
+    );
+    for (const args of [
+      ["scan", image],
+      ["extract", image, "--dest", join(work, "extracted")],
+    ]) {
+      const result = await sandboxed(work, binary, args, {
+        env: baseEnv(work),
+      });
+      check(result.code === 0, `romi ${args[0]} failed`, result);
+      silent(result, `romi ${args[0]}`);
+      check(
+        result.stdout.includes("cdxcanary.invalid"),
+        `romi ${args[0]} did not list the file`,
+        result,
+      );
+    }
+  },
+
   async trivy(work, binary) {
     const rootfs = join(work, "rootfs");
     write(
@@ -627,6 +660,7 @@ const DEFAULT_BINARIES = {
   golem: "golem/build/golem",
   rusi: "rusi/target/debug/rusi",
   cdxrs: "cdxrs/target/debug/cdxrs",
+  romi: "romi/target/debug/romi",
   kosi: "kosi/modules/kosi-cli/build/dist/kosi-all.jar",
   trivy: "trivy/build/trivy-cdxgen-local",
   trustinspector: "trustinspector/build/trustinspector",

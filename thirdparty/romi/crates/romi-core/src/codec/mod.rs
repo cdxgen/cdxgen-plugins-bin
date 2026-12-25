@@ -44,6 +44,25 @@ pub enum Algo {
 }
 
 impl Algo {
+    pub const ALL: &'static [Algo] = &[
+        Algo::Gzip,
+        Algo::Zlib,
+        Algo::Deflate,
+        Algo::Lzma,
+        Algo::LzmaX86,
+        Algo::Xz,
+        Algo::Lz4Frame,
+        Algo::Lz4Legacy,
+        Algo::Lz4Block,
+        Algo::Zstd,
+        Algo::Bzip2,
+        Algo::Brotli,
+        Algo::Lzo,
+        Algo::Efi,
+        Algo::Tiano,
+        Algo::Rtime,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Algo::Gzip => "gzip",

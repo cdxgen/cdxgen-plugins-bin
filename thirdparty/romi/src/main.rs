@@ -1,5 +1,5 @@
 use clap::{Args, Parser, Subcommand};
-use romi::core::{Bytes, Extractor, Limits, Select};
+use romi::core::{Bytes, Extractor, Limits, Options, Select};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,12 @@ fn run(
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    let report = romi::scan(&name, data, limits, extractor);
+    let options = Options {
+        limits: limits.clone(),
+        extractor,
+        ..Options::default()
+    };
+    let report = romi::scan(&name, data, options);
     let mut out: Box<dyn Write> = match &output.output {
         Some(path) => Box::new(File::create(path)?),
         None => Box::new(io::stdout().lock()),

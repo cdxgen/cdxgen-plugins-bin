@@ -41,7 +41,7 @@ expect_failure() {
 # staged the way oras and the download steps write files: without an execute
 # bit.
 package_dir="$tmpdir/linux-amd64"
-for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs dosai osquery; do
+for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs romi dosai osquery; do
   stage_binary "$package_dir" "$plugin" linux-amd64
 done
 chmod 0644 "$package_dir/plugins/golem/golem-linux-amd64"
@@ -90,7 +90,7 @@ bash "$helper_script" "$package_dir" >/dev/null 2>&1
 # for dosai-linuxmusl-<arch> on a musl host, never found.
 for arch in amd64 arm64; do
   musl_dir="$tmpdir/linuxmusl-$arch"
-  for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs; do
+  for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs romi; do
     if ! plugin_platform_exemption "$plugin" "linuxmusl-$arch" >/dev/null; then
       stage_binary "$musl_dir" "$plugin" "linuxmusl-$arch"
     fi
@@ -114,7 +114,7 @@ done
 # macOS packages keep sourcekitten, and cdxgen runs osquery from inside its app
 # bundle.
 darwin_dir="$tmpdir/darwin-arm64"
-for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs sourcekitten dosai osquery; do
+for plugin in trivy trustinspector golem rusi kosi cdxui cdxrs romi sourcekitten dosai osquery; do
   stage_binary "$darwin_dir" "$plugin" darwin-arm64
 done
 generate_metadata "$darwin_dir"
@@ -122,7 +122,7 @@ bash "$helper_script" "$darwin_dir" >/dev/null 2>&1
 
 # Windows does not use the bit, and cdxgen runs the .exe name.
 windows_dir="$tmpdir/windows-amd64"
-for plugin in trivy trustinspector golem rusi cdxui cdxrs dosai osquery; do
+for plugin in trivy trustinspector golem rusi cdxui cdxrs romi dosai osquery; do
   stage_binary "$windows_dir" "$plugin" windows-amd64
   chmod 0644 "$windows_dir/plugins/$plugin/$(plugin_binary_name "$plugin" windows-amd64)"
 done

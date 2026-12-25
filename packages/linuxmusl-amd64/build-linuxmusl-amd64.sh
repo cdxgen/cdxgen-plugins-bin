@@ -2,8 +2,8 @@
 set -e  # Exit on error
 
 # Remove old plugin directories to ensure a clean build
-rm -rf plugins/trivy plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
-mkdir -p plugins/trivy plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/kosi
+rm -rf plugins/trivy plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
+mkdir -p plugins/trivy plugins/dosai plugins/trustinspector plugins/golem plugins/rusi plugins/cdxui plugins/cdxrs plugins/romi plugins/kosi
 
 # cdxgen resolves dosai as plugins/dosai/dosai-<platform>-<arch> and reports
 # linuxmusl as the platform on musl hosts, so an unsuffixed name is never found.
@@ -25,7 +25,7 @@ sha256sum plugins/dosai/dosai-linuxmusl-amd64 > plugins/dosai/dosai-linuxmusl-am
   exit 1
 }
 
-for plug in trivy trustinspector golem rusi kosi cdxui cdxrs
+for plug in trivy trustinspector golem rusi kosi cdxui cdxrs romi
 do
   mkdir -p "plugins/$plug"
   bash ../../scripts/stage-built-plugins.sh "../../plugins/$plug" "plugins/$plug" "linuxmusl-amd64"

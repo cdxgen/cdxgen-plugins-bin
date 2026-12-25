@@ -20,7 +20,7 @@ pub mod testing;
 pub use bytes::Bytes;
 pub use codec::{Algo, Decoded};
 pub use diag::{Code, Error, Result};
-pub use engine::{Child, Cx, Entry, EntryKind, EntryWriter, Mode, scan};
+pub use engine::{Child, Cx, Entry, EntryKind, EntryWriter, Mode, Options, scan};
 pub use extract::{Extractor, Select};
 pub use limits::Limits;
 pub use parser::{Confidence, Format, Magic, Match, Origin, Parser, Registry};

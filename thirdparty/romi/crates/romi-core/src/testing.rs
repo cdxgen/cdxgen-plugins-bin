@@ -1,9 +1,8 @@
 //! Helpers for tests. Only built with the `testing` feature.
 
-use crate::{Bytes, Extractor, Limits, Registry, Select, engine};
+use crate::{Bytes, Extractor, Limits, Options, Registry, Select, engine};
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Arc;
 
 /// A report as a consumer sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,16 +41,12 @@ fn run(
 ) -> Scanned {
     let mut registry = Registry::default();
     register(&mut registry);
-    let data = Bytes::from(data.into());
-    let registry = Arc::new(registry);
-    let report = engine::scan(
-        "test.bin",
-        data,
-        registry,
-        limits,
-        Default::default(),
+    let options = Options {
+        limits: limits.clone(),
         extractor,
-    );
+        ..Options::default()
+    };
+    let report = engine::scan("test.bin", Bytes::from(data.into()), registry, options);
     Scanned(serde_json::to_value(report).expect("a report is valid JSON"))
 }
 
@@ -114,7 +109,9 @@ impl Scanned {
 
 /// Runs `parser` on damaged forms of `image`: cut short at every length, and
 /// with bytes changed. The scans must end without a panic, within small limits.
+#[track_caller]
 pub fn torture(register: impl Fn(&mut Registry), image: &[u8]) {
+    seed(std::panic::Location::caller().file(), image);
     let limits = Limits {
         max_section: 8 << 20,
         max_total: 32 << 20,
@@ -157,4 +154,27 @@ pub fn torture(register: impl Fn(&mut Registry), image: &[u8]) {
         }
         scan_with(&register, damaged, &limits);
     }
+}
+
+/// Saves `image` as a seed for the fuzz targets when `ROMI_SEEDS` names their
+/// corpus directory. The directory of the test tells the target.
+fn seed(test: &str, image: &[u8]) {
+    let Some(corpus) = std::env::var_os("ROMI_SEEDS") else {
+        return;
+    };
+    let parts: Vec<_> = test.split(['/', '\\']).collect();
+    let family = match parts.iter().position(|part| *part == "src") {
+        Some(_) if parts.contains(&"romi-sbom") => "sbom",
+        Some(src) if parts.len() > src + 2 => parts[src + 1],
+        _ => return,
+    };
+    let save = |target: &str, bytes: &[u8]| {
+        let dir = Path::new(&corpus).join(target);
+        std::fs::create_dir_all(&dir).expect("the corpus directory can be created");
+        let name = engine::sha256(bytes);
+        std::fs::write(dir.join(name), bytes).expect("the seed can be written");
+    };
+    save("scan", image);
+    // A first byte that selects no single format, see `fuzz/src/lib.rs`.
+    save(family, &[&[0xff], image].concat());
 }

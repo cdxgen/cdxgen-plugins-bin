@@ -1,34 +1,37 @@
 //! romi, the ROM inspector. The binary is a thin layer over this library, so
 //! that tests and fuzzers run the same code.
 
-use romi_core::{Bytes, Extractor, Limits, Registry, Report};
+use romi_core::{Bytes, Options, Registry, Report};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 pub use romi_core as core;
+pub use romi_linux as linux;
+pub use romi_sbom as sbom;
+pub use romi_uefi as uefi;
 
 /// Every format this build understands.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
-    romi_uefi::register(&mut registry);
-    romi_linux::register(&mut registry);
-    romi_sbom::register(&mut registry);
+    uefi::register(&mut registry);
+    linux::register(&mut registry);
+    sbom::register(&mut registry);
     registry
-}
-
-/// Describes an image that is already in memory.
-pub fn scan(name: &str, data: Bytes, limits: &Limits, extractor: Option<Extractor>) -> Report {
-    romi_core::scan(
-        name,
-        data,
-        Arc::new(registry()),
-        limits,
-        databases(),
-        extractor,
-    )
 }
 
 /// Versions of the embedded data that influences reports.
 pub fn databases() -> BTreeMap<String, String> {
     BTreeMap::new()
+}
+
+/// Describes an image with every format. The report names the databases.
+pub fn scan(name: &str, data: Bytes, options: Options) -> Report {
+    core::scan(
+        name,
+        data,
+        registry(),
+        Options {
+            databases: databases(),
+            ..options
+        },
+    )
 }
