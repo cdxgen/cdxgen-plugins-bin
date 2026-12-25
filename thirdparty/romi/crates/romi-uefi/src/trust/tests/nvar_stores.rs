@@ -111,7 +111,7 @@ fn entries_take_their_names_from_the_chain_and_the_guid_store() {
     assert_eq!(invalid["attributes"]["nvarAttributes"], "0x02");
 
     assert_eq!(
-        by_name(&report, "Sum")[0]["attributes"]["checksumMatches"],
+        by_name(&report, "Sum")[0]["attributes"]["checksumValid"],
         true
     );
     assert_eq!(by_name(&report, "Sum")[0]["attributes"]["dataSize"], 2);

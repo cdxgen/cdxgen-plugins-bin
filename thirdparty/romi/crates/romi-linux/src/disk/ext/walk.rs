@@ -6,7 +6,7 @@ use super::map::{self, Run};
 use super::superblock::incompat;
 use super::volume::Volume;
 use super::xattr;
-use romi_core::{Code, Cx, Entry, EntryKind, EntryWriter, Error, Result};
+use romi_core::{Code, Cx, Entry, EntryKind, EntryWriter, Error, Result, hex};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -204,11 +204,12 @@ fn emit(cx: &mut Cx<'_>, volume: &mut Volume<'_>, found: &Found) -> Result<()> {
     if matches!(kind, EntryKind::CharDevice | EntryKind::BlockDevice)
         && let Some((major, minor)) = inode.device()
     {
-        attributes.push(("device", json!(format!("{major},{minor}"))));
+        attributes.push(("deviceMajor", json!(major)));
+        attributes.push(("deviceMinor", json!(minor)));
     }
     let capability = capability(volume, &inode);
     if let Some(Some(value)) = cx.keep(capability)? {
-        attributes.push(("capability", json!(value)));
+        attributes.push(("securityCapability", json!(value)));
     }
 
     let target = if kind == EntryKind::Symlink && !inode.is_encrypted() {
@@ -243,13 +244,7 @@ fn capability(volume: &Volume<'_>, inode: &Inode<'_>) -> Result<Option<String>> 
     let found = attributes
         .iter()
         .find(|a| a.is(xattr::SECURITY, b"capability"));
-    Ok(found.map(|a| {
-        a.value
-            .iter()
-            .take(MAX)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }))
+    Ok(found.map(|a| hex(&a.value[..a.value.len().min(MAX)])))
 }
 
 fn link_target(volume: &Volume<'_>, inode: &Inode<'_>) -> Result<Vec<u8>> {

@@ -41,7 +41,7 @@ fn check_tree(report: &Scanned) {
         assert_eq!(tool["sha256"], TOOL, "{name}");
         assert_eq!(tool["attributes"]["links"], 2);
         assert_eq!(
-            tool["attributes"]["capability"],
+            tool["attributes"]["securityCapability"],
             "0100000200200000000000000000000000000000"
         );
     }
@@ -50,7 +50,8 @@ fn check_tree(report: &Scanned) {
     assert_eq!(report.path("bin/slow")["attributes"]["target"], slow);
     let console = &report.path("etc/console")["attributes"];
     assert_eq!(console["type"], "char-device");
-    assert_eq!(console["device"], "5,1");
+    assert_eq!(console["deviceMajor"], 5);
+    assert_eq!(console["deviceMinor"], 1);
     let paths = report.paths();
     let mut sorted = paths.clone();
     sorted.sort_by_key(|path| path.as_bytes());

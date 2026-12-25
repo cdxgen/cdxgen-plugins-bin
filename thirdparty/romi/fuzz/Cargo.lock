@@ -336,6 +336,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -402,6 +412,7 @@ dependencies = [
  "brotli-decompressor",
  "bytes",
  "bzip2",
+ "crc32fast",
  "flate2",
  "lz4_flex",
  "lzma-rust2",
@@ -423,8 +434,11 @@ dependencies = [
 name = "romi-linux"
 version = "4.8.0"
 dependencies = [
+ "md-5",
  "romi-core",
  "serde_json",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]
@@ -441,6 +455,8 @@ version = "4.8.0"
 dependencies = [
  "romi-core",
  "serde_json",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]
@@ -493,6 +509,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

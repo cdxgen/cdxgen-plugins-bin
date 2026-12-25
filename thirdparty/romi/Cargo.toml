@@ -58,7 +58,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-insta = "1"
+flate2.workspace = true
+insta = { version = "1", features = ["json"] }
 jsonschema = { version = "0.56", default-features = false }
 
 # Shared release profile across the Rust tools (cdxrs, cdxui, rusi, romi): thin

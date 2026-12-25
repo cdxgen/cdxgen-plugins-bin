@@ -31,7 +31,7 @@ impl Parser for Ext {
             id: "ext",
             kind: Kind::Filesystem,
             version: 1,
-            description: "ext2, ext3 and ext4 filesystem (Linux kernel documentation)",
+            description: "ext2, ext3 and ext4 filesystem",
         }
     }
 

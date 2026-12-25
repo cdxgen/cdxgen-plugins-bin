@@ -53,7 +53,7 @@ impl Parser for Variables {
             id: "uefi-variables",
             kind: Kind::Region,
             version: 1,
-            description: "UEFI variable store (EDK II VariableFormat.h) or AMI NVAR store",
+            description: "UEFI variable store of EDK II or AMI NVAR store",
         }
     }
 

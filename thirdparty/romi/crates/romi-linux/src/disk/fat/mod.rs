@@ -29,7 +29,7 @@ impl Parser for Fat {
             id: "fat",
             kind: Kind::Filesystem,
             version: 1,
-            description: "FAT12, FAT16 and FAT32 filesystem (Microsoft fatgen103)",
+            description: "FAT12, FAT16 and FAT32 filesystem",
         }
     }
 

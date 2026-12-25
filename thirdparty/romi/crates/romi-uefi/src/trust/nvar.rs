@@ -242,7 +242,7 @@ fn read_name(reader: &mut Reader<'_>, attributes: u8) -> Result<String> {
 fn describe(cx: &mut Cx<'_>, parsed: Parsed) -> Result<()> {
     cx.attr("state", parsed.state);
     if let Some(matches) = parsed.checksum {
-        cx.attr("checksumMatches", matches);
+        cx.attr("checksumValid", matches);
         if !matches {
             cx.diag(Error::new(
                 romi_core::Code::ChecksumMismatch,
