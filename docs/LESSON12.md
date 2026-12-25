@@ -56,7 +56,7 @@ jq '.stats' /tmp/firmware/report.json
 }
 ```
 
-Read `complete` first. It is `true`, so no limit and no damage hid a part of the image. The 28 `unknown` nodes are data that romi has no parser for, such as fonts and pictures. The 2 MB file holds 9 MB of modules, because one volume contains a second, compressed one.
+Read `complete` and `diagnostics` first. No limit was reached and nothing was damaged, so no part of the image is hidden. The 28 `unknown` nodes are data that romi has no parser for, such as fonts and pictures. The 2 MB file holds 9 MB of modules, because one volume contains a second, compressed one.
 
 ## Find the driver
 

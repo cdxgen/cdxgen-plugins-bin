@@ -24,7 +24,7 @@ The report follows [`schemas/romi-1.schema.json`](schemas/romi-1.schema.json), a
 - `identities`: the software that romi could name, each with a confidence and the evidence for it.
 - `sboms`: CoSWID, SPDX and CycloneDX documents found in the image.
 - `diagnostics`: a code, a node and a message for each thing that was not read or deserves attention.
-- `stats`: counts, and `complete`, which is `false` when a limit or damage kept romi from reading a part.
+- `stats`: counts, and `complete`, which is `false` when a limit kept romi from reading a part.
 
 The same image and the same romi version always give the same bytes.
 

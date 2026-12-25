@@ -77,7 +77,7 @@ The confidence is that of the best evidence. A build path in the debug data of a
 
 ## When something could not be read
 
-`stats.complete` is `false` when damage or a limit kept romi from reading a part. Each problem is in `diagnostics` with a code, the node and a message, and each code belongs to a category:
+`stats.complete` is `false` when a limit kept romi from reading a part of the image. Damage and unsupported formats do not change it, so look at `diagnostics` as well: each problem is there with a code, the node and a message, and each code belongs to a category:
 
 | Category | Meaning |
 | --- | --- |
