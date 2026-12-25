@@ -12,8 +12,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
+md-5.workspace = true
 romi-core.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 romi-core = { workspace = true, features = ["testing"] }
