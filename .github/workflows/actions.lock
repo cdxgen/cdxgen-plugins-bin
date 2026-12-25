@@ -49,6 +49,9 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'docker/setup-qemu-action@v4.4.0'
         - 'oras-project/setup-oras@v2.0.4'
+    '.github/workflows/romi-test.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/rusi-test.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/test.yml':
