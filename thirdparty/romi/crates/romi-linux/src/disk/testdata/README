@@ -1,0 +1,4 @@
+Test images as zlib streams, made in a Debian bookworm container from files that
+the tests describe. ext2, ext4 and inline: `mke2fs -d` (e2fsprogs 1.47.0).
+fat12: `mkfs.vfat -F 12` and `mcopy` (dosfstools 4.2, mtools 4.0.32). gpt:
+`sgdisk` (gptfdisk 1.0.9). mbr: `sfdisk` (util-linux 2.38).
