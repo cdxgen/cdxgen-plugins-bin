@@ -1,0 +1,47 @@
+thirdparty/romi/crates/romi-core/src/engine.rs
+  s_292d24df4505a8::t_2dcb83b5633567 31-32
+thirdparty/romi/crates/romi-uefi/src/trust/nvar.rs
+  s_292d24df4505a8::t_6ad312a5892012 287-305
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/tests.rs
+  s_292d24df4505a8::t_1986e149244aee 117,203-255,257
+  s_292d24df4505a8::t_aaa47ca003c2b7 256
+thirdparty/romi/crates/romi-core/tests/walker.rs
+  s_292d24df4505a8::t_2dcb83b5633567 337-358
+thirdparty/romi/crates/romi-core/src/engine/search.rs
+  s_292d24df4505a8::t_2dcb83b5633567 40,44-45
+  s_292d24df4505a8::t_f52ef42bcba670 162
+thirdparty/romi/crates/romi-uefi/src/platform/capsule/tests.rs
+  s_292d24df4505a8::t_4d0363357556e6 180-188
+thirdparty/romi/crates/romi-uefi/src/platform/cbfs/contents.rs
+  s_292d24df4505a8::t_0fe358586d3bca 115-117
+thirdparty/romi/crates/romi-uefi/src/platform/intel_csme/tests.rs
+  s_292d24df4505a8::t_37caa6ee1bcf18 89-98
+thirdparty/romi/crates/romi-uefi/src/platform/intel_microcode/mod.rs
+  s_292d24df4505a8::t_b23c8de50308a3 71-73,75,85,89,141-146,152
+thirdparty/romi/crates/romi-uefi/src/platform/intel_microcode/tests.rs
+  s_292d24df4505a8::t_807f3f52d8fd93 99-120
+thirdparty/romi/crates/romi-uefi/src/trust/tests/nvar_stores.rs
+  s_292d24df4505a8::t_76233858fd0726 178-194
+thirdparty/romi/crates/romi-uefi/src/trust/tests/signatures.rs
+  s_292d24df4505a8::t_19ef4edc6b804b 161-200
+thirdparty/romi/crates/romi-uefi/src/trust/tests/stores.rs
+  s_292d24df4505a8::t_96b056f219cf37 291-304
+thirdparty/romi/crates/romi-uefi/src/volume/tests/images.rs
+  s_292d24df4505a8::t_6e91639b77d385 161-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "caa5ecf2dcabc8842d022e8d892af32c620d7580",
+  "prompts": {},
+  "sessions": {
+    "s_292d24df4505a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5fe184a-e39c-43bb-8ec5-4c323286afaa",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
