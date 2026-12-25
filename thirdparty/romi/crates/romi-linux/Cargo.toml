@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+crc32fast.workspace = true
 flate2.workspace = true
 md-5.workspace = true
 romi-core.workspace = true
@@ -20,5 +21,4 @@ sha1.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-flate2.workspace = true
 romi-core = { workspace = true, features = ["testing"] }

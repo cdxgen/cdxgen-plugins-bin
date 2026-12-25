@@ -870,6 +870,7 @@ dependencies = [
 name = "romi-linux"
 version = "4.8.0"
 dependencies = [
+ "crc32fast",
  "flate2",
  "md-5",
  "romi-core",
