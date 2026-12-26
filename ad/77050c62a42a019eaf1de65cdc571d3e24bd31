@@ -1,0 +1,32 @@
+thirdparty/rusi/README.md
+  h_6a4cc5cdf68def 54-61,226
+thirdparty/rusi/THREAT_MODEL.md
+  h_6a4cc5cdf68def 134-139,196
+thirdparty/rusi/crates/rusi-cli/tests/read_only.rs
+  h_6a4cc5cdf68def 1-367
+thirdparty/rusi/crates/rusi-core/src/cache_dir.rs
+  h_6a4cc5cdf68def 142-143,150
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  h_6a4cc5cdf68def 60
+thirdparty/rusi/crates/rusi-core/src/network.rs
+  h_6a4cc5cdf68def 15,18-19,138-139,164-193
+thirdparty/rusi/crates/rusi-core/src/read_only.rs
+  h_6a4cc5cdf68def 1-193
+thirdparty/rusi/crates/rusi-driver/src/lib.rs
+  h_6a4cc5cdf68def 14-16,297-302,1207-1258,1261,1268-1270,1304-1305,1318,1420,1491,1493,1530-1536
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/macro_origin.rs
+  h_6a4cc5cdf68def 16,133,232
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  h_6a4cc5cdf68def 402-408,416,428,9320,9324,9377-9407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ad77050c62a42a019eaf1de65cdc571d3e24bd31",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
