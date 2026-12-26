@@ -11,6 +11,9 @@ use proc_macro2::Span;
 use quote::ToTokens;
 use rusi_core::cache_dir::{create_owner_only_dir, rusi_cache_base};
 use rusi_core::network;
+use rusi_core::read_only::{
+    LOCKFILE_PATH_ENV, PrivateLockfile, external_build_dir, is_writable_dir,
+};
 use rusi_core::{AnalyzeOptionsInput, CompilerBackendPayload};
 use rusi_schema::{
     CallGraph, CompilerEvidence, CryptoComponent, CryptoEvidence, CryptoFinding, CryptoLibrary,
@@ -291,7 +294,12 @@ fn run_driver_on_this_thread(options: &DriverOptions) -> Result<DriverProtocolEn
             options.debug,
             format_args!("pass=embedded-compiler-backend"),
         );
-        match collect_embedded_compiler_evidence(&analysis_root, options, &capabilities) {
+        match collect_embedded_compiler_evidence(
+            &analysis_root,
+            metadata.workspace_root.as_std_path(),
+            options,
+            &capabilities,
+        ) {
             Ok(evidence) => {
                 capabilities.source_evidence_collected = !evidence.declarations.is_empty();
                 capabilities.mir_evidence_collected =
@@ -1196,16 +1204,70 @@ fn ensure_embedded_wrapper_built(
     }
 }
 
+/// Where the compiler backend's `cargo check` writes.
+struct BuildPlace {
+    /// The directory the artifact and build directories are kept below: the
+    /// analysis root, or a directory outside it when it cannot be written.
+    root: PathBuf,
+    external: bool,
+    /// Set when the workspace cannot take a `Cargo.lock`.
+    lockfile: Option<PrivateLockfile>,
+}
+
+impl BuildPlace {
+    fn choose(analysis_root: &Path, workspace_root: &Path) -> Result<Self> {
+        let in_tree = ["rusi-embedded", "rusi-embedded-build"]
+            .iter()
+            .all(|name| is_writable_dir(&analysis_root.join("target").join(name)));
+        let root = if in_tree {
+            analysis_root.to_path_buf()
+        } else {
+            external_build_dir(analysis_root)?
+        };
+        let lockfile = (!is_writable_dir(workspace_root))
+            .then(|| PrivateLockfile::for_workspace(workspace_root))
+            .transpose()?;
+        Ok(Self {
+            root,
+            external: !in_tree,
+            lockfile,
+        })
+    }
+
+    fn child(&self, name: &str) -> Result<PathBuf> {
+        if self.external {
+            scoped_child_dir(&self.root, &[name])
+        } else {
+            scoped_child_dir(&self.root, &["target", name])
+        }
+    }
+
+    /// Points a cargo command at the build directory and the lock file.
+    fn apply(&self, command: &mut Command, build_target_dir: &Path) {
+        command.env("CARGO_TARGET_DIR", build_target_dir);
+        if self.external {
+            // A `build.build-dir` setting of the project would otherwise put
+            // intermediate files back below the source.
+            command.env("CARGO_BUILD_BUILD_DIR", build_target_dir);
+        }
+        if let Some(lockfile) = &self.lockfile {
+            command.env(LOCKFILE_PATH_ENV, lockfile.path());
+        }
+    }
+}
+
 fn collect_embedded_compiler_evidence(
     analysis_root: &Path,
+    workspace_root: &Path,
     options: &DriverOptions,
     capabilities: &DriverCapabilities,
 ) -> Result<CompilerEvidence> {
     let offline = network::is_offline(analysis_root);
     let wrapper = ensure_embedded_wrapper_built(capabilities, options.debug, offline)?;
     let wrapper_hash = compiler_cache::file_hash(&wrapper)?;
-    let emit_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded"])?;
-    let build_target_dir = scoped_child_dir(analysis_root, &["target", "rusi-embedded-build"])?;
+    let place = BuildPlace::choose(analysis_root, workspace_root)?;
+    let emit_dir = place.child("rusi-embedded")?;
+    let build_target_dir = place.child("rusi-embedded-build")?;
     let payload_cache = compiler_cache::CompilerPayloadCache::resolve(options.no_cache);
     if let Some(cache) = payload_cache.as_ref() {
         cache.sweep_if_due();
@@ -1239,8 +1301,8 @@ fn collect_embedded_compiler_evidence(
         .with_context(|| format!("failed to create {}", emit_dir.display()))?;
     fs::create_dir_all(&build_target_dir)
         .with_context(|| format!("failed to create {}", build_target_dir.display()))?;
-    ensure_directory_within_root(analysis_root, &emit_dir)?;
-    ensure_directory_within_root(analysis_root, &build_target_dir)?;
+    ensure_directory_within_root(&place.root, &emit_dir)?;
+    ensure_directory_within_root(&place.root, &build_target_dir)?;
     fs::write(&settings_marker, &recorded)
         .with_context(|| format!("failed to write {}", settings_marker.display()))?;
 
@@ -1253,7 +1315,7 @@ fn collect_embedded_compiler_evidence(
             capabilities,
             &wrapper,
             &emit_dir,
-            &build_target_dir,
+            &place,
         )?;
         let units = parse_cargo_units(&output.stdout);
         // Every fresh unit is served from the store; the units the wrapper
@@ -1355,7 +1417,7 @@ fn collect_embedded_compiler_evidence(
         for package in &packages {
             clean.args(["-p", package]);
         }
-        clean.env("CARGO_TARGET_DIR", &build_target_dir);
+        place.apply(&mut clean, &build_target_dir);
         let cleaned = clean.output().with_context(|| {
             format!(
                 "failed to clean {} in {}",
@@ -1426,8 +1488,9 @@ fn run_embedded_cargo_check(
     capabilities: &DriverCapabilities,
     wrapper: &Path,
     emit_dir: &Path,
-    build_target_dir: &Path,
+    place: &BuildPlace,
 ) -> Result<std::process::Output> {
+    let build_target_dir = place.child("rusi-embedded-build")?;
     let mut command = Command::new("cargo");
     command.current_dir(analysis_root);
     if capabilities.rustup_available && !capabilities.resolved_toolchain.is_empty() {
@@ -1464,7 +1527,13 @@ fn run_embedded_cargo_check(
     if options.debug {
         command.env("RUSI_DEBUG", "1");
     }
-    command.env("CARGO_TARGET_DIR", build_target_dir);
+    place.apply(&mut command, &build_target_dir);
+    command.env("RUSI_EMIT_ROOT", &place.root);
+    if place.external {
+        command.env("RUSI_EXTERNAL_BUILD_DIR", &build_target_dir);
+    } else {
+        command.env_remove("RUSI_EXTERNAL_BUILD_DIR");
+    }
     command.env("CARGO_INCREMENTAL", "0");
     debug_log(
         options.debug,

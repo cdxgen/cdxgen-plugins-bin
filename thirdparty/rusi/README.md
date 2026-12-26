@@ -51,6 +51,14 @@ Offline mode does not sandbox anything. The compiler backend's `cargo check` run
 
 A caller can tell whether a build of rusi has the flag from `rusi analyze --help`, which lists `--offline`; an older build exits 2 when given it.
 
+## Read-only source trees
+
+Rusi can analyze a tree it cannot write, and gives the report it would give for a writable copy at the same path. It still reads the manifests and sources where they are.
+
+Where the workspace has no `Cargo.lock`, or one that Cargo would have to update, `cargo metadata` fails to write it. Rusi then runs it again with `resolver.lockfile-path` pointing at a lock file in a private temporary directory, which starts as a copy of the workspace's own lock file where there is one and is removed afterwards. This needs Cargo 1.97 or newer. With an older Cargo, which a `rust-toolchain.toml` can select, the run fails and says so; `RUSTUP_TOOLCHAIN` selects a newer one, and an up-to-date `Cargo.lock` needs none. Offline behaves as it does on a writable tree: a crate that is not in the cargo home or a vendor directory fails the run with its name.
+
+The compiler backend builds in `target/` below the analyzed directory. When it cannot, it builds in `$CARGO_TARGET_DIR/rusi/<hash of the directory>` if that variable names a writable place, and otherwise in `builds/<hash of the directory>` under the rusi cache directory. The directory is kept for the next run, and `rusi cache prune --all` removes the ones under the cache directory. A build script that writes into its own source directory still fails there, as it does under `cargo build`.
+
 ## What Rusi reads
 
 Rusi always starts from Cargo workspace/package discovery via `cargo metadata`.
@@ -215,7 +223,7 @@ target/debug/rusi analyze \
   --out rusi-compiler-with-deps.json
 ```
 
-Pre-building the repository with ordinary `cargo build` usually does **not** make compiler-mode Rusi much faster. Rusi uses an isolated target directory under the analyzed repository and runs `cargo check`, not `cargo build`, so normal `target/debug` build artifacts are not reused. It can still help to run `cargo fetch` or a normal build/check once if dependencies have not been downloaded yet, because Cargo's registry and git caches are shared globally.
+Pre-building the repository with ordinary `cargo build` usually does **not** make compiler-mode Rusi much faster. Rusi uses an isolated target directory (under the analyzed repository, or outside it for a [read-only tree](#read-only-source-trees)) and runs `cargo check`, not `cargo build`, so normal `target/debug` build artifacts are not reused. It can still help to run `cargo fetch` or a normal build/check once if dependencies have not been downloaded yet, because Cargo's registry and git caches are shared globally.
 
 For example, to analyze `mini-redis`:
 

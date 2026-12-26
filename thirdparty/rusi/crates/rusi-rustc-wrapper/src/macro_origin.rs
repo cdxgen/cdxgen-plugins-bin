@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusi_schema::{ExpandedFrom, relative_display_path};
+use rusi_schema::ExpandedFrom;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::{ExpnData, ExpnKind, FileName, MacroKind, Span};
@@ -130,7 +130,7 @@ fn origin_location(
         backtrace[outermost - 1].call_site
     };
     if let Some(path) = candidate_file_path(tcx, candidate) {
-        let display = relative_display_path(root, &path);
+        let display = crate::display_path(root, &path);
         // A token pasted from the invocation arguments sits in the invoking
         // file, not in the definition's file; the definition is reported for
         // it instead of a line the macro never wrote.
@@ -229,5 +229,5 @@ fn line_at(tcx: TyCtxt<'_>, span: Span) -> Option<usize> {
 /// The path as the report names it: relative to the analysis root, falling
 /// back to the full path for a file outside it.
 fn file_display_path(tcx: TyCtxt<'_>, root: &Path, span: Span) -> Option<String> {
-    candidate_file_path(tcx, span).map(|path| relative_display_path(root, &path))
+    candidate_file_path(tcx, span).map(|path| crate::display_path(root, &path))
 }

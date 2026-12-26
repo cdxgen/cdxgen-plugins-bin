@@ -399,7 +399,13 @@ fn collect_and_write_artifact(
     unit_id: Option<String>,
     debug: bool,
 ) -> Result<()> {
-    let (analysis_root, emit_dir) = prepare_emit_dir(analysis_root, emit_dir)?;
+    // The artifacts sit below the analysis root, unless the driver had to
+    // build elsewhere because that tree cannot be written.
+    let emit_root = std::env::var_os("RUSI_EMIT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| analysis_root.to_path_buf());
+    let (emit_root, emit_dir) = prepare_emit_dir(&emit_root, emit_dir)?;
+    let analysis_root = canonical_path(analysis_root);
     debug_log(
         debug,
         format_args!("pass=rustc-wrapper crate={}", tcx.crate_name(LOCAL_CRATE)),
@@ -407,7 +413,7 @@ fn collect_and_write_artifact(
     let artifact = EmbeddedCollector::collect(tcx, &analysis_root, debug)?;
     fs::create_dir_all(&emit_dir)
         .with_context(|| format!("failed to create {}", emit_dir.display()))?;
-    ensure_directory_within_root(&analysis_root, &emit_dir)?;
+    ensure_directory_within_root(&emit_root, &emit_dir)?;
     // The artifact's JSON text is produced once and used for both writes:
     // the artifact file and the payload copy, so a served payload merges
     // as the same bytes the wrapper wrote.
@@ -419,7 +425,7 @@ fn collect_and_write_artifact(
             .sess
             .local_crate_source_file()
             .and_then(|path| path.into_local_path())
-            .map(|path| relative_display_path(&analysis_root, &path))
+            .map(|path| display_path(&analysis_root, &path))
             .unwrap_or_default();
         // The unit takes part in the name: a library and its test build
         // compile the same root, as do a crate built twice with different
@@ -9311,11 +9317,11 @@ fn span_site(tcx: TyCtxt<'_>, root: &Path, span: Span) -> SpanSite {
     let source_map = tcx.sess.source_map();
     let lo = source_map.lookup_char_pos(callsite.lo());
     let hi = source_map.lookup_char_pos(callsite.hi());
-    let debug_name = format!("{:?}", lo.file.name);
+    let debug_name = file_debug_name(root, format!("{:?}", lo.file.name));
     let (file_path, filename) = match &lo.file.name {
         FileName::Real(real) => match real.clone().into_local_path() {
             Some(path) => {
-                let relative = relative_display_path(root, &path);
+                let relative = display_path(root, &path);
                 (relative.clone(), relative)
             }
             None => ("<non-local>".to_string(), debug_name.clone()),
@@ -9366,6 +9372,37 @@ fn path_is_under_root(root: &Path, path: &Path) -> bool {
     let root = canonical_path(root);
     let path = canonical_path(path);
     path.starts_with(root)
+}
+
+/// The build directory, when the tree could not be written and the driver
+/// put it elsewhere.
+fn external_build_dir() -> Option<&'static Path> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("RUSI_EXTERNAL_BUILD_DIR").map(PathBuf::from))
+        .as_deref()
+}
+
+/// Where a build inside the tree would have put the build directory. Files
+/// the build generated are named from here, in paths and in the ids hashed
+/// from them, so the report does not depend on where the build ran.
+fn in_tree_build_dir(root: &Path) -> PathBuf {
+    root.join("target").join("rusi-embedded-build")
+}
+
+/// `path` as the report names it, relative to the analysis root.
+fn display_path(root: &Path, path: &Path) -> String {
+    match external_build_dir().and_then(|dir| path.strip_prefix(dir).ok()) {
+        Some(generated) => relative_display_path(root, &in_tree_build_dir(root).join(generated)),
+        None => relative_display_path(root, path),
+    }
+}
+
+/// rustc's debug spelling of a file name, with the build directory respelled.
+fn file_debug_name(root: &Path, spelled: String) -> String {
+    match external_build_dir().and_then(Path::to_str) {
+        Some(dir) => spelled.replace(dir, &in_tree_build_dir(root).to_string_lossy()),
+        None => spelled,
+    }
 }
 
 fn prepare_emit_dir(analysis_root: &Path, emit_dir: &Path) -> Result<(PathBuf, PathBuf)> {

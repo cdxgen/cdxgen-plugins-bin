@@ -131,6 +131,12 @@ cargo's fingerprint is what stands in for source freshness there. A
 checkout you do not trust should be analyzed with `--no-cache` or from a
 clean tree, which clears the directory and rebuilds through the wrapper.
 
+When the analyzed tree cannot be written, the build directory is under
+`CARGO_TARGET_DIR` or under `builds/` in the rusi cache directory, and the
+same trust applies to whoever can write there. The lock file such a run
+needs is written to a new owner-only directory below the system temp
+directory and removed when the run ends; nothing in it is executed.
+
 The second is the payload store, in the same user cache directory and
 under the same rules as the dependency package cache: refused when the
 directory is a symlink or another account's, written by rename, checksummed
@@ -187,7 +193,7 @@ Mitigations:
 Current hardening:
 
 - stable and native source discovery skip symlinked directories/files and reject canonicalized files that escape the package root
-- compiler artifact directories are validated to stay under the canonical analysis root and reject symlinked path components such as a symlinked `target/`
+- compiler artifact directories are validated to stay under the canonical analysis root (or, for a tree that cannot be written, under the external build directory) and reject symlinked path components such as a symlinked `target/`
 
 ### 3. Sensitive metadata exposure in reports
 
