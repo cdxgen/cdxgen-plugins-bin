@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use anyhow::Context;
 use cargo_metadata::{Metadata, MetadataCommand};
+
+use crate::read_only::{LOCKFILE_PATH_ENV, PrivateLockfile, is_lockfile_write_error};
 
 /// The values of `runtime.network_mode` in a report.
 pub const NETWORK_MODE_DEFAULT: &str = "default";
@@ -132,7 +135,8 @@ fn net_offline_setting(config: &str) -> Option<bool> {
 
 /// Runs `cargo metadata` with the cargo of `toolchain`, or the default one
 /// when it is `None`. An `offline` run adds `--offline` and [`OFFLINE_ENV`],
-/// and names the crate when that is why it failed.
+/// and names the crate when that is why it failed. When cargo cannot write
+/// the workspace's lock file, it runs again with a private one.
 pub fn exec_metadata(
     mut command: MetadataCommand,
     toolchain: Option<&str>,
@@ -157,7 +161,36 @@ pub fn exec_metadata(
         command.env(TOOLCHAIN_ENV, toolchain);
     }
     command.other_options(arguments);
-    command.exec().map_err(|error| {
+    let mut result = command.exec();
+    if let Err(error) = &result
+        && is_lockfile_write_error(&error.to_string())
+    {
+        let mut locate = command.clone();
+        locate.no_deps().other_options(if offline {
+            vec!["--offline".to_string()]
+        } else {
+            Vec::new()
+        });
+        let workspace_root = locate
+            .exec()
+            .context("cargo metadata failed")?
+            .workspace_root
+            .into_std_path_buf();
+        let lockfile = PrivateLockfile::for_workspace(&workspace_root)?;
+        command.env(LOCKFILE_PATH_ENV, lockfile.path());
+        result = command.exec();
+        if let Err(error) = &result
+            && is_lockfile_write_error(&error.to_string())
+        {
+            anyhow::bail!(
+                "cargo metadata failed: {} cannot be written, and this cargo cannot keep \
+                 Cargo.lock anywhere else, which takes Cargo 1.97 or newer. Select a newer \
+                 toolchain with RUSTUP_TOOLCHAIN, or add an up-to-date Cargo.lock: {error}",
+                workspace_root.display()
+            );
+        }
+    }
+    result.map_err(|error| {
         match offline
             .then(|| missing_crate_message(&error.to_string()))
             .flatten()

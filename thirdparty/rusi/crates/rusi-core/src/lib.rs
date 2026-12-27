@@ -57,6 +57,7 @@ pub mod network;
 mod package_cache;
 mod package_key;
 pub mod package_store;
+pub mod read_only;
 pub mod stats;
 
 use api_discovery::discover_api_endpoints;
