@@ -75,6 +75,13 @@ Same discipline as rusi's, applied to a Kotlin front end.
    environment or flags, never from the analysed tree, and a filesystem root
    never counts as one. Only `--classpath` and `--classpath-file` reach other
    paths.
+   Extracted class files are reused only from a directory nobody else can
+   write to. The `classes.jar` of an AAR and the modules of a JDK image are
+   kept in `kosi-<user>` in the system temporary directory, which other
+   users may share. That directory is created with access for its owner
+   only, and used only when it is no link, belongs to the user running kosi
+   and gives no other user write access. Otherwise the run extracts into a
+   new private directory and removes it at exit (`ExtractionCache`).
 10. **The analysis reads only the tree it was given.** Every read of a
    file in the analysed tree (sources, build files, `application.*`
    config, manifests, descriptors, the discovered

@@ -123,7 +123,8 @@ object ClasspathResolver {
      * a filesystem root are dropped.
      */
     fun discoveryRoots(root: Path, extraRoots: List<Path>, environment: Environment): List<Path> {
-        val candidates = mutableListOf(m2Repository(), aarExtractionRoot())
+        val candidates = mutableListOf(m2Repository())
+        ExtractionCache.SYSTEM.directory(AAR_KIND)?.let { candidates.add(it) }
         candidates.addAll(gradleCacheRoots(root, environment))
         for (name in listOf("ANDROID_HOME", "ANDROID_SDK_ROOT")) {
             val sdk = environmentPath(environment, name) ?: continue
@@ -775,25 +776,21 @@ object ClasspathResolver {
 
     /**
      * Android libraries are published as AARs; the FIR session reads jars,
-     * so the AAR's classes.jar is extracted next to the cache entry
+     * so the AAR's classes.jar is extracted into kosi's [ExtractionCache]
      * (deterministic path, reused across runs) and returned instead.
      */
-    private fun usableArtifact(path: Path): Path {
+    internal fun usableArtifact(path: Path, cache: ExtractionCache = ExtractionCache.SYSTEM): Path {
         if (!path.fileName.toString().endsWith(".aar")) return path
-        val stamp = path.toAbsolutePath().normalize().toString().hashCode().toUInt().toString()
-        // A FIXED directory, so the extraction is genuinely reused across
-        // runs. `createTempDirectory` returns a fresh unique directory every
-        // call, which re-extracted every AAR on every run (hundreds of them
-        // on an Android repo, times every matrix slot) and leaked each one.
-        val dir = aarExtractionRoot().resolve(stamp)
-        val target = dir.resolve("classes.jar")
-        if (Files.isRegularFile(target)) return target
         return try {
-            Files.createDirectories(dir)
+            val dir = cache.directory(AAR_KIND) ?: return path
+            val target = dir.resolve(ExtractionCache.stamp(path)).resolve("classes.jar")
+            if (Files.isRegularFile(target)) return target
             java.util.zip.ZipFile(path.toFile()).use { zip ->
                 val entry = zip.getEntry("classes.jar") ?: return path
-                zip.getInputStream(entry).use { input ->
-                    Files.copy(input, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                ExtractionCache.publish(target) { temp ->
+                    zip.getInputStream(entry).use { input ->
+                        Files.copy(input, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    }
                 }
             }
             target
@@ -897,7 +894,8 @@ object ClasspathResolver {
 
     private fun m2Repository(): Path = Path.of(System.getProperty("user.home"), ".m2", "repository")
 
-    private fun aarExtractionRoot(): Path = Path.of(System.getProperty("java.io.tmpdir"), "kosi-aar")
+    /** The [ExtractionCache] directory that [usableArtifact] extracts into. */
+    private const val AAR_KIND = "aar"
 
     /** Kotlin multiplatform target suffixes a JVM consumer can load. */
     private val KMP_TARGET_SUFFIXES = listOf("jvm", "android", "androidRelease")

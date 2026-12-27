@@ -21,21 +21,6 @@ class BytecodeLowererTest {
     }
 
     @Test
-    fun lowersTimberWithClosure() {
-        val jar = java.nio.file.Path.of("/var/folders/rg/1z98wnk91g7b0h0s530h6vz80000gn/T/kosi-aar/2387639140/classes.jar")
-        if (!java.nio.file.Files.isRegularFile(jar)) return
-        val result = BytecodeLowerer.lower(
-            jars = listOf(BytecodeLowerer.JarSpec(jar, "pkg:maven/com.jakewharton.timber/timber@5.0.1")),
-            wantedCallables = setOf("timber.log.Timber.d", "timber.log.Timber.w"),
-            maxClasses = 100,
-        )
-        val names = result.module.functions.map { it.canonicalName }
-        println("TIMBER FUNCS: " + names.filter { it.startsWith("timber") }.sorted())
-        println("TIMBER classes=${result.classCount} unlowered=${result.unlowered}")
-        println("TIMBER bodyless=${result.bodylessRecords}")
-    }
-
-    @Test
     fun lowersTheHelperJarIntoKir() {
         val jar = fixtureDir.resolve("libs").resolve("dep-helper.jar")
         val result = BytecodeLowerer.lower(

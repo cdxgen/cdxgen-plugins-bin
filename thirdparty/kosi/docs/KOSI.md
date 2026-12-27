@@ -83,7 +83,9 @@ these directories:
 - `~/.gradle/caches/modules-2`, and `$GRADLE_USER_HOME/caches/modules-2`
   when `GRADLE_USER_HOME` is set;
 - `~/.m2/repository`;
-- kosi's AAR extraction directory under the system temporary directory;
+- kosi's own directory for extracted AARs, `kosi-<user>/aar` in the system
+  temporary directory, or a private one for the run when another user could
+  write to that;
 - the `platforms` and `build-tools` directories of the Android SDK named by
   `ANDROID_HOME` or `ANDROID_SDK_ROOT`, and the JDK named by `JAVA_HOME`;
 - any absolute directory passed with `--classpath-root` (repeatable) or
