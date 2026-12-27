@@ -1,0 +1,29 @@
+thirdparty/kosi/THREAT_MODEL.md
+  s_7bc4d839f93d80::t_f41762a2778b69 78-84
+thirdparty/kosi/docs/KOSI.md
+  s_7bc4d839f93d80::t_857893b8c92d0e 86-88
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JdkModules.kt
+  s_7bc4d839f93d80::t_f4f0dc2e4f519b 3,248-251,254,256-257,274,283
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/ClasspathResolver.kt
+  s_7bc4d839f93d80::t_26062832bc3b80 126-127,779,782,785-787,790-793,897-898
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/ExtractionCache.kt
+  s_7bc4d839f93d80::t_949275a1c5d3cf 1-128
+thirdparty/kosi/modules/kosi-project/src/test/kotlin/io/cdxgen/kosi/project/ExtractionCacheTest.kt
+  s_7bc4d839f93d80::t_10de4dfbfcf4b8 1-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a6a17a428b76700c9a03ca28ed3a505307da6710",
+  "prompts": {},
+  "sessions": {
+    "s_7bc4d839f93d80": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3951d8ee-38cf-44ac-b0ac-4df10bd2ff0a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
