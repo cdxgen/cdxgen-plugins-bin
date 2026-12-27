@@ -1,11 +1,9 @@
 package io.cdxgen.kosi.front
 
+import io.cdxgen.kosi.project.ExtractionCache
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.util.SortedMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -247,19 +245,16 @@ internal object JdkModules {
     // ---- image extraction ----------------------------------------------------
 
     /**
-     * One jar per module of the module image, under
-     * `$TMPDIR/kosi-jdk/<stamp>/`, keyed by (path, size, mtime) so a JDK
-     * that changed on disk re-extracts and an unchanged one reuses the
-     * previous jars across processes. Each jar is written to a temp file and
-     * moved into place atomically, so a name that exists is always a
+     * One jar per module of the module image, in kosi's [ExtractionCache],
+     * keyed by (path, size, mtime) so a JDK that changed on disk re-extracts
+     * and an unchanged one reuses the previous jars across processes. Each
+     * jar is moved into place atomically, so a name that exists is always a
      * complete jar — the same reuse-or-fail contract as the AAR cache.
      */
-    internal fun extractedModuleJars(home: Path): List<Path> {
+    internal fun extractedModuleJars(home: Path, cache: ExtractionCache = ExtractionCache.SYSTEM): List<Path> {
         val image = home.resolve("lib").resolve("modules")
-        val stamp = sha256(
-            "$home|${Files.size(image)}|${Files.getLastModifiedTime(image).toMillis()}",
-        ).substring(0, 24)
-        val dir = Path.of(System.getProperty("java.io.tmpdir"), "kosi-jdk", stamp)
+        val dir = cache.directory("jdk")?.resolve(ExtractionCache.stamp(image))
+            ?: throw IOException("no directory can be written to extract the JDK modules into")
         // A warm cache must skip the READ, not just the write. Reading the
         // module image materializes every class of every JDK module in
         // memory (hundreds of MB) before the loop below discovers it has
@@ -276,18 +271,7 @@ internal object JdkModules {
         for ((module, entries) in jars) {
             val target = dir.resolve("module-$module.jar")
             if (!Files.isRegularFile(target)) {
-                Files.createDirectories(dir)
-                val temp = Files.createTempFile(dir, "module-", ".tmp")
-                try {
-                    writeZip(entries, temp)
-                    try {
-                        Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE)
-                    } catch (_: AtomicMoveNotSupportedException) {
-                        Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
-                    }
-                } finally {
-                    Files.deleteIfExists(temp)
-                }
+                ExtractionCache.publish(target) { writeZip(entries, it) }
             }
             out.add(target)
         }
@@ -296,17 +280,8 @@ internal object JdkModules {
         // Written last and atomically: a readable manifest means every jar it
         // names is already complete on disk.
         if (!Files.isRegularFile(manifest)) {
-            Files.createDirectories(dir)
-            val temp = Files.createTempFile(dir, "modules-", ".tmp")
-            try {
+            ExtractionCache.publish(manifest) { temp ->
                 Files.writeString(temp, sorted.joinToString("\n") { it.fileName.toString() } + "\n")
-                try {
-                    Files.move(temp, manifest, StandardCopyOption.ATOMIC_MOVE)
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(temp, manifest, StandardCopyOption.REPLACE_EXISTING)
-                }
-            } finally {
-                Files.deleteIfExists(temp)
             }
         }
         return sorted
@@ -407,8 +382,4 @@ internal object JdkModules {
         crc.update(bytes)
         return crc.value
     }
-
-    internal fun sha256(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
 }
