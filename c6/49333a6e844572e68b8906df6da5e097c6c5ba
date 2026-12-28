@@ -1,0 +1,25 @@
+thirdparty/romi/Makefile
+  s_1bf157f241c2c0::t_e46c91e5a08d4c 101-105,109
+thirdparty/rusi/Makefile
+  s_1bf157f241c2c0::t_e46c91e5a08d4c 104-108,112
+thirdparty/cdxui/Makefile
+  s_1bf157f241c2c0::t_e46c91e5a08d4c 102-106,110
+thirdparty/cdxrs/Makefile
+  s_1bf157f241c2c0::t_e46c91e5a08d4c 101-105,109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c649333a6e844572e68b8906df6da5e097c6c5ba",
+  "prompts": {},
+  "sessions": {
+    "s_1bf157f241c2c0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8e6b90f3-034c-434f-a790-29e448c71fa7",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
