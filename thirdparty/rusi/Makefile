@@ -101,10 +101,15 @@ define write_sha
 	fi
 endef
 
+# The oldest glibc the Linux binaries run on, as the version suffix cargo-zigbuild
+# reads from the target. Without one, zig's default is newer than the 2.28 that
+# Node.js needs, so the helpers did not start on RHEL 8. riscv64 begins at 2.27.
+glibc_floor = $(if $(findstring -linux-gnu,$(1)),$(if $(filter riscv64gc-%,$(1)),.2.27,.2.17))
+
 define zigbuild_binary
 	$(call ensure_zigbuild,$(3))
 	mkdir -p "$(build_dir)"
-	$(cargo_stable) zigbuild --manifest-path "$(workspace_manifest)" --release --locked -p "$(package_name)" --target "$(1)"
+	$(cargo_stable) zigbuild --manifest-path "$(workspace_manifest)" --release --locked -p "$(package_name)" --target "$(1)$(call glibc_floor,$(1))"
 	cp "target/$(1)/release/$(appname)$(4)" "$(build_dir)/$(2)$(4)"
 	$(call strip_binary,$(build_dir)/$(2)$(4))
 	$(call write_sha,$(build_dir)/$(2)$(4))
