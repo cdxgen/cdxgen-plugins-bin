@@ -1,0 +1,31 @@
+thirdparty/kosi/JSON_ATTRIBUTE_REFERENCE.md
+  s_610955f4a4e8da::t_ccf8e862b5fb0b 418-419,468-472
+thirdparty/kosi/modules/kosi-flow/src/main/kotlin/io/cdxgen/kosi/flow/TaintEngine.kt
+  s_610955f4a4e8da::t_7a0c5420259f7d 401-407,1275-1276,1280,2555-2557,2559,2944,3227,3288,3344-3345,3347
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_610955f4a4e8da::t_e5ca4dfe7fcb98 1006-1010,1012-1031
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/CallGraphPipelineTest.kt
+  s_610955f4a4e8da::t_d08aad1837b896 272-369
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/DepsInvarianceTest.kt
+  s_610955f4a4e8da::t_d6826e5340a2ce 95-122
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Roots.kt
+  s_610955f4a4e8da::t_b40ad8bbba2d0a 15-16,23,56-65,88-94,127-128
+thirdparty/kosi/modules/kosi-graph/src/test/kotlin/io/cdxgen/kosi/graph/RootsVocabularyTest.kt
+  s_610955f4a4e8da::t_d43a2131159df1 17-18,98-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "86c8c40a2d81ec1e7b39b9499de04e56fc0fe635",
+  "prompts": {},
+  "sessions": {
+    "s_610955f4a4e8da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33d23a04-bfed-45e5-8c87-749d22ced75a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
