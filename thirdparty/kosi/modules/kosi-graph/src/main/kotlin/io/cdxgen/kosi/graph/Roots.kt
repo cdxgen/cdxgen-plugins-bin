@@ -12,14 +12,15 @@ import io.cdxgen.kosi.schema.Severity
  * (local, non-synthetic, visibility public or protected — the two
  * visibilities a library consumer can name), `handlers` is framework
  * registration (RESOLVED annotation FQNs matched in pattern notation, never
- * short-name matched), `tests` and `android` are the source-tree and
+ * short-name matched, and overrides of a framework's handler interface),
+ * `tests` and `android` are the source-tree and
  * component-subtype conventions, `symbol:` a regex over canonical names.
  */
 internal object Roots {
 
     /**
      * Framework registration patterns (suffix segment match on RESOLVED
-     * annotation FQNs). Ships the annotation-driven set; DSL-routed and
+     * annotation FQNs). This is the annotation-driven set; DSL-routed and
      * manifest-declared handlers are the endpoint work and deliberately not
      * approximated here.
      */
@@ -52,6 +53,16 @@ internal object Roots {
         "io.micronaut.http.annotation.Post",
     )
 
+    /**
+     * Handler interfaces whose implementations the framework calls, matched
+     * against RESOLVED supertype FQNs, with the one method it calls. Ratpack
+     * 2.x and 1.x name the interface in different packages.
+     */
+    private val HANDLER_SUPERTYPES = mapOf(
+        "ratpack.core.handling.Handler" to "handle",
+        "ratpack.handling.Handler" to "handle",
+    )
+
     /** Android application components, matched against RESOLVED supertype FQNs. */
     private val ANDROID_COMPONENT_SUPERTYPES = listOf(
         "android.app.Activity",
@@ -73,6 +84,13 @@ internal object Roots {
 
     fun isFrameworkAnnotated(annotations: List<String>): Boolean =
         annotations.any { a -> FRAMEWORK_ANNOTATIONS.any { p -> Classification.suffixMatches(p, a) } }
+
+    /** Only the override is an entry point: the framework never calls the class's other members. */
+    fun isHandlerImplementation(node: GraphNodes.GNode): Boolean {
+        val function = node.function ?: return false
+        if ("override" !in function.modifiers && function.overrides.isEmpty()) return false
+        return node.supertypes.any { HANDLER_SUPERTYPES[it.substringBefore('<')] == node.name }
+    }
 
     fun isAndroidComponent(supertypes: List<String>): Boolean =
         supertypes.any { s -> ANDROID_COMPONENT_SUPERTYPES.any { p -> Classification.suffixMatches(p, s) } }
@@ -106,7 +124,8 @@ internal object Roots {
                             node.ownerVisibility == "protected")
 
                     RootScope.HANDLERS -> node.local &&
-                        (isFrameworkAnnotated(node.annotations) || isFrameworkAnnotated(node.ownerAnnotations))
+                        (isFrameworkAnnotated(node.annotations) || isFrameworkAnnotated(node.ownerAnnotations) ||
+                            isHandlerImplementation(node))
 
                     RootScope.TESTS -> node.local && isTestSource(node.filePath)
                     RootScope.ANDROID -> node.local && isAndroidComponent(node.supertypes)

@@ -75,6 +75,8 @@ type Options struct {
 	// set by module discovery only.
 	goWork          string
 	planDiagnostics []model.Diagnostic
+	// applications is shared by the modules of one run; nil in a single load.
+	applications *applicationPackages
 }
 
 type Analyzer struct {

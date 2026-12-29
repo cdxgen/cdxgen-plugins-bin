@@ -14,7 +14,8 @@ import kotlin.test.assertTrue
  * an implementation detail. Three facts are pinned:
  *
  *  1. `handlers` roots EXACTLY the annotation-declared handlers of the
- *     Spring / JAX-RS / Micronaut / messaging families — and NOT the DSL
+ *     Spring / JAX-RS / Micronaut / messaging families and the overrides of
+ *     Ratpack's `Handler.handle` — and NOT the DSL
  *     frameworks (Ktor, Vert.x, Javalin, http4k), whose routes carry no
  *     annotation at all. That gap is named, not papered over: for the DSL
  *     frameworks the taint engine's endpoint seeding (the endpoints pack's
@@ -92,6 +93,27 @@ class RootsVocabularyTest {
             "the handlers scope matched a DSL-framework symbol it does not actually declare — " +
                 " Roots.FRAMEWORK_ANNOTATIONS grew without the contract growing",
         )
+    }
+
+    @Test
+    fun ratpackHandlerOverridesAreRootsAndTheirLookalikesAreNot() {
+        fun handle(owner: String, supertype: String, name: String = "handle", modifiers: Set<String> = setOf("override")) =
+            GraphFixtures.function(
+                canonicalName = "$owner.$name",
+                enclosingClass = owner,
+                modifiers = modifiers,
+                supertypes = listOf(supertype),
+            )
+        val nodes = nodesWith(
+            handle("t.Current", "ratpack.core.handling.Handler"),
+            handle("t.Legacy", "ratpack.handling.Handler"),
+            // The application's own interface of the same simple name.
+            handle("t.Own", "t.handling.Handler"),
+            // Members of a real handler that Ratpack never calls.
+            handle("t.Extra", "ratpack.core.handling.Handler", name = "helper", modifiers = emptySet()),
+            handle("t.Overload", "ratpack.core.handling.Handler", modifiers = emptySet()),
+        )
+        assertEquals(setOf("t.Current.handle", "t.Legacy.handle"), rootNames(RootScope.HANDLERS, nodes))
     }
 
     @Test

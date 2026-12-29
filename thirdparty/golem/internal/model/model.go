@@ -653,9 +653,9 @@ type DataFlowSlice struct {
 	// dropping them would lose the dependency-internal flows that flag exists
 	// to preserve; this field is what lets a consumer tell those apart from
 	// flows the application can actually drive. It is a pointer so absent
-	// means "not computed" — no entry roots beyond package initializers (a
-	// library), or no graph could be built; DataFlowEvidence.SliceReachability
-	// says which — and never "unreachable". "Reachable" is function-level: a
+	// means "not computed" (no main function and no exported API to start
+	// from, or no graph could be built; DataFlowEvidence.SliceReachability
+	// says which) and never "unreachable". "Reachable" is function-level: a
 	// slice counts once one of its functions is reached, even if no reaching
 	// caller passes tainted data.
 	ReachableFromRoots *bool             `json:"reachableFromRoots,omitempty"`
@@ -732,18 +732,22 @@ type DataFlowEvidence struct {
 // answer, and it must not read the same as "not computed".
 type DataFlowSliceReachability struct {
 	// Status is "computed" when every slice carries a verdict, "skipped" when
-	// none does, and "partial" when a multi-module run mixed the two.
+	// none does, and "partial" when a module of a multi-module run has no
+	// verdict, which also leaves ReachablePackages incomplete.
 	Status string `json:"status"`
 	// Reason explains a skipped or partial status: "no-entry-roots" when the
-	// only roots are package initializers, "callgraph-unavailable" when no
-	// graph could be built.
+	// only roots are package initializers and the exported API of the module
+	// cannot be established, "callgraph-unavailable" when no graph could be
+	// built.
 	Reason string `json:"reason,omitempty"`
 	// Algorithm is the call graph the verdicts were computed on: "rta", or
 	// "cha" when RTA panicked and the conservative fallback ran. Multi-module
 	// runs that used different algorithms list them comma-separated.
 	Algorithm string `json:"algorithm,omitempty"`
 	// RootKinds are the distinct reasons the resolved roots were selected
-	// (main, init, exported, handler, synthetic-registration, ...).
+	// (main, init, exported, handler, synthetic-registration, ...). Without
+	// --roots, exported names a module without a main function that was judged
+	// from its exported API.
 	RootKinds []string `json:"rootKinds,omitempty"`
 	// ReachablePackages lists the non-standard packages holding at least one
 	// function, other than a package initializer, that the roots reach in

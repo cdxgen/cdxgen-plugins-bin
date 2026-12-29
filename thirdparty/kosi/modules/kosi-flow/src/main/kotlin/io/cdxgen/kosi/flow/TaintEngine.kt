@@ -398,6 +398,13 @@ object TaintEngine {
 
     data class Result(
         val evidence: DataFlowEvidence,
+        /**
+         * Slice id to the workspace function whose body carries the flow:
+         * the caller, for a slice that ends in a callee. The function names
+         * on a slice do not tell overloads apart, so the caller is given by
+         * canonical name and descriptor.
+         */
+        val sliceOwners: Map<String, SliceOwner>,
         /** Functions the worklist actually ran over — the denominator of the cap rate. */
         val functionsAnalysed: Int,
         val fixpointCapHits: Int,
@@ -1265,10 +1272,12 @@ object TaintEngine {
         // The caps live in the report, not in a diagnostic a
         // consumer must parse — `truncations{}` per cap, empty when none
         // bound (which is the depth doctrine's claim, checkable).
-        val evidence = materialise(candidates, nodeInfos, pack, options, allSummaries, context, bytecodeSummaries.size)
+        val sliceOwners = LinkedHashMap<String, SliceOwner>()
+        val evidence = materialise(candidates, nodeInfos, pack, options, allSummaries, context, bytecodeSummaries.size, sliceOwners)
             .let { it.copy(stats = it.stats.copy(truncations = truncations, skips = skips, convergence = convergence)) }
         return Result(
             evidence = evidence,
+            sliceOwners = sliceOwners,
             functionsAnalysed = functionsAnalysed,
             fixpointCapHits = fixpointCapHits,
             unnameableInvokes = context.unnameableInvokes,
@@ -2543,7 +2552,11 @@ object TaintEngine {
 
     // ---- slices, traces, evidence ------------------------------------------
 
+    /** The identity of a workspace function; [jvmDescriptor] is null for an extracted lambda. */
+    data class SliceOwner(val canonicalName: String, val jvmDescriptor: String?)
+
     private class SliceCandidate(
+        val owner: SliceOwner,
         val crossesModuleFlag: Boolean,
         val crossesDependencyFlag: Boolean,
         val flowKey: String,
@@ -2928,6 +2941,7 @@ object TaintEngine {
         val crossesDependency = depPurls.isNotEmpty() && traceNodes.any { it.purl in depPurls }
 
         return SliceCandidate(
+            owner = SliceOwner(compiled.function.canonicalName, compiled.function.jvmDescriptor),
             flowKey = flowKey,
             sourceSite = fact.site,
             sinkSite = hit.sinkSite,
@@ -3210,6 +3224,7 @@ object TaintEngine {
         val crossesDependency = depPurls.isNotEmpty() && traceNodes.any { it.purl in depPurls }
 
         return SliceCandidate(
+            owner = SliceOwner(compiled.function.canonicalName, compiled.function.jvmDescriptor),
             flowKey = flowKey,
             sourceSite = fact.site,
             sinkSite = effect.sinkSite,
@@ -3270,6 +3285,7 @@ object TaintEngine {
         summaries: List<io.cdxgen.kosi.schema.FlowSummary>,
         context: EngineContext,
         bytecodeSummaryCount: Int,
+        sliceOwners: MutableMap<String, SliceOwner>,
     ): DataFlowEvidence {
         // Deterministic ids: nodes sorted by (file, line, kind, name, site),
         // edges deduplicated by (from, to, kind), slices ordered by source
@@ -3325,8 +3341,10 @@ object TaintEngine {
                 edgeKeyToId.getValue(EdgeKey(nodeIds[i], nodeIds[i + 1], kind))
             }
             val crossingOrigins = candidate.origins.filter { it != SummaryOrigin.PACK }
+            val sliceId = "slice-" + (index + 1).toString().padStart(6, '0')
+            sliceOwners[sliceId] = candidate.owner
             FlowSlice(
-                id = "slice-" + (index + 1).toString().padStart(6, '0'),
+                id = sliceId,
                 sourceId = nodeIds.first(),
                 sinkId = nodeIds.last(),
                 sourceName = candidate.sourceName,

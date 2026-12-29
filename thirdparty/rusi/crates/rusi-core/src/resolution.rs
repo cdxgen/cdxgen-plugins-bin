@@ -334,6 +334,17 @@ pub(crate) fn resolve_call_target(
     local_index: &HashMap<String, Vec<String>>,
     trait_index: Option<&TraitImplIndex>,
 ) -> Option<String> {
+    resolve_call_target_by(callee, package_path, local_index, trait_index).map(|(id, _)| id)
+}
+
+/// [`resolve_call_target`], with whether the last segment of the callee is all
+/// that matched the target.
+pub(crate) fn resolve_call_target_by(
+    callee: &str,
+    package_path: &str,
+    local_index: &HashMap<String, Vec<String>>,
+    trait_index: Option<&TraitImplIndex>,
+) -> Option<(String, bool)> {
     stats::work()
         .resolve_call_target_calls
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -341,29 +352,29 @@ pub(crate) fn resolve_call_target(
     if let Some(ids) = local_index.get(&normalized)
         && ids.len() == 1
     {
-        return ids.first().cloned();
+        return Some((ids[0].clone(), false));
     }
     if let Some(ids) = local_index.get(callee)
         && ids.len() == 1
     {
-        return ids.first().cloned();
+        return Some((ids[0].clone(), !callee.contains("::")));
     }
     if let Some(ids) = local_index.get(last_segment(callee))
         && ids.len() == 1
     {
-        return ids.first().cloned();
+        return Some((ids[0].clone(), true));
     }
     if let Some(trait_index) = trait_index {
         let last = last_segment(callee);
         if let Some(impl_ids) = trait_index.method_to_impls.get(last)
             && impl_ids.len() == 1
         {
-            return impl_ids.first().cloned();
+            return Some((impl_ids[0].clone(), true));
         }
         if let Some(impl_ids) = trait_index.method_to_impls.get(callee)
             && impl_ids.len() == 1
         {
-            return impl_ids.first().cloned();
+            return Some((impl_ids[0].clone(), true));
         }
     }
     None
@@ -425,6 +436,10 @@ pub(crate) struct ResolvedCall {
     /// object resolved through that trait's impls. `None` for every other
     /// resolution shape.
     pub(crate) dispatch_trait: Option<String>,
+    /// Whether the target was found by a method's or trait's name with no
+    /// type to confirm it. Such a target in a dependency is possible only
+    /// when the reached code can hold a value of that crate.
+    pub(crate) by_name: bool,
 }
 
 /// The candidates of one method name: what the local index and the trait
@@ -810,8 +825,8 @@ pub(crate) fn resolve_call_targets(
             // be.
             if let Some(blanket_candidates) = blanket_method_candidates.get(method) {
                 return match blanket_candidates.len() {
-                    1 => resolutions(blanket_candidates, CallProvenance::TraitImpl),
-                    _ => resolutions(blanket_candidates, CallProvenance::TraitOverapprox),
+                    1 => resolutions_by_name(blanket_candidates, CallProvenance::TraitImpl),
+                    _ => resolutions_by_name(blanket_candidates, CallProvenance::TraitOverapprox),
                 };
             }
 
@@ -849,10 +864,10 @@ pub(crate) fn resolve_call_targets(
         // `Into` impl the value's type has, and the one `into` the analyzed
         // code declares is not evidence that it is that one.
         if !local_candidates.is_empty() {
-            return resolutions(local_candidates, CallProvenance::StaticOverapprox);
+            return resolutions_by_name(local_candidates, CallProvenance::StaticOverapprox);
         }
         if !trait_candidates.is_empty() {
-            return resolutions(trait_candidates, CallProvenance::TraitOverapprox);
+            return resolutions_by_name(trait_candidates, CallProvenance::TraitOverapprox);
         }
         return Vec::new();
     }
@@ -907,8 +922,8 @@ pub(crate) fn resolve_call_targets(
         }
         if !free.is_empty() {
             return match free.len() {
-                1 => resolutions(&free, CallProvenance::Static),
-                _ => resolutions(&free, CallProvenance::StaticOverapprox),
+                1 => resolutions_by_name(&free, CallProvenance::Static),
+                _ => resolutions_by_name(&free, CallProvenance::StaticOverapprox),
             };
         }
     }
@@ -1170,21 +1185,20 @@ pub(crate) fn resolve_qualified_trait_call(
         trait_with_args: parts.trait_with_args.clone(),
         method: parts.method.clone(),
     };
-    let matched =
-        resolve_qualified_trait_target_ids(&written_parts, trait_index, caller_generic_params);
-    match matched.len() {
-        0 => Vec::new(),
-        1 => resolutions(
-            &[interner.handle_of(&matched[0])],
-            CallProvenance::TraitImpl,
-        ),
-        _ => resolutions(
-            &matched
-                .iter()
-                .map(|id| interner.handle_of(id))
-                .collect::<Vec<u32>>(),
-            CallProvenance::TraitOverapprox,
-        ),
+    let matched: Vec<u32> =
+        resolve_qualified_trait_target_ids(&written_parts, trait_index, caller_generic_params)
+            .iter()
+            .map(|id| interner.handle_of(id))
+            .collect();
+    let provenance = match matched.len() {
+        1 => CallProvenance::TraitImpl,
+        _ => CallProvenance::TraitOverapprox,
+    };
+    // With no self type every impl of the trait fits, in any crate.
+    if written_parts.self_type.is_none() {
+        resolutions_by_name(&matched, provenance)
+    } else {
+        resolutions(&matched, provenance)
     }
 }
 
@@ -1288,6 +1302,19 @@ pub(crate) fn resolutions(ids: &[u32], provenance: CallProvenance) -> Vec<Resolv
             target_id: *handle,
             provenance,
             dispatch_trait: None,
+            by_name: false,
+        })
+        .collect()
+}
+
+/// Like [`resolutions`], for targets matched by name alone.
+pub(crate) fn resolutions_by_name(ids: &[u32], provenance: CallProvenance) -> Vec<ResolvedCall> {
+    ids.iter()
+        .map(|handle| ResolvedCall {
+            target_id: *handle,
+            provenance,
+            dispatch_trait: None,
+            by_name: true,
         })
         .collect()
 }
@@ -1305,6 +1332,7 @@ pub(crate) fn resolutions_via_trait(
             target_id: *handle,
             provenance,
             dispatch_trait: Some(dispatch_trait.to_string()),
+            by_name: true,
         })
         .collect()
 }
@@ -1542,6 +1570,81 @@ pub(crate) struct ReturnTypeIndex {
     pub(crate) by_name: HashMap<String, String>,
     /// Free function, by qualified name.
     pub(crate) by_qualified: HashMap<String, String>,
+    /// The element types of the containers the functions return, `Local` for
+    /// a function returning `Vec<Local>`.
+    pub(crate) elements: ElementReturns,
+}
+
+/// Element types of returned containers. A key is dropped when two functions
+/// disagree on it, one that returns no container included.
+#[derive(Debug, Default)]
+pub(crate) struct ElementReturns {
+    by_type_method: HashMap<(String, String), Option<String>>,
+    by_name: HashMap<String, Option<String>>,
+    by_qualified: HashMap<String, String>,
+}
+
+impl ElementReturns {
+    fn insert(&mut self, function: &FunctionRecord, receiver: Option<String>) {
+        fn agree<K: std::hash::Hash + Eq>(
+            map: &mut HashMap<K, Option<String>>,
+            key: K,
+            element: &Option<String>,
+        ) {
+            map.entry(key)
+                .and_modify(|known| {
+                    if known != element {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| element.clone());
+        }
+        let written = function.return_type.as_str();
+        let element =
+            container_element_type_of(unwrapped_type_text(written)).filter(|token| token != "Self");
+        let name = function.declaration.name.clone();
+        match receiver {
+            Some(receiver) => agree(&mut self.by_type_method, (receiver, name), &element),
+            None => {
+                agree(&mut self.by_name, name, &element);
+                if let Some(element) = element {
+                    self.by_qualified
+                        .insert(function.declaration.qualified_name.clone(), element);
+                }
+            }
+        }
+    }
+
+    fn free_function(&self, callee: &str) -> Option<String> {
+        // A path that is not in the index names a function outside it, which
+        // a function of the same name says nothing about.
+        match self.by_qualified.get(callee) {
+            Some(element) => Some(element.clone()),
+            None if callee.contains("::") => None,
+            None => self.by_name.get(callee).and_then(Option::clone),
+        }
+    }
+
+    fn method(&self, receiver_type: &str, method: &str) -> Option<String> {
+        self.by_type_method
+            .get(&(receiver_type.to_string(), method.to_string()))
+            .and_then(Option::clone)
+    }
+}
+
+/// The type text inside a `Result` or `Option`, or the text itself.
+fn unwrapped_type_text(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(open) = trimmed.find('<').filter(|_| trimmed.ends_with('>')) else {
+        return trimmed;
+    };
+    if !is_typing_wrapper(&trimmed[..open]) {
+        return trimmed;
+    }
+    split_generic_arguments(&trimmed[open + 1..trimmed.len() - 1])
+        .into_iter()
+        .find(|argument| !argument.trim_start().starts_with('\''))
+        .map_or(trimmed, unwrapped_type_text)
 }
 
 impl ReturnTypeIndex {
@@ -1554,6 +1657,14 @@ impl ReturnTypeIndex {
         let mut poisoned_name: HashSet<String> = HashSet::with_hasher(Default::default());
 
         for function in functions {
+            if function.declaration.kind != "closure" {
+                let receiver = function
+                    .receiver_type
+                    .as_deref()
+                    .and_then(bare_type_token)
+                    .filter(|token| token != "Self");
+                index.elements.insert(function, receiver);
+            }
             let Some(returns) = unwrap_typing_wrapper(&function.return_type)
                 .or_else(|| bare_type_token(&function.return_type))
             else {
@@ -1677,6 +1788,13 @@ pub(crate) fn infer_expr_type(
             if let Some(returns) = return_types.method(&receiver_type, method_name) {
                 return Some(returns.to_string());
             }
+            // `queue.pop()` hands out an element of the container.
+            if ELEMENT_METHODS.contains(&method_name)
+                && let Some(element) =
+                    infer_element_type(receiver, bindings, field_types, None, return_types)
+            {
+                return Some(element);
+            }
             // No local method answers: the receiver is an external type whose
             // method bodies the index never sees. Only the methods known to
             // hand back a builder carry a type through, so the chained
@@ -1685,6 +1803,143 @@ pub(crate) fn infer_expr_type(
             // `resp.headers()` as the client it came from, and a later
             // `headers.get(&key)` fired the HTTP-client `get` sink.
             external_method_return(&receiver_type, method_name)
+        }
+        SimpleExpr::Compose(_) | SimpleExpr::Literal { .. } | SimpleExpr::Unknown => None,
+    }
+}
+
+/// Methods of the standard containers and iterators that hand out one element,
+/// itself or in an `Option`.
+pub(crate) const ELEMENT_METHODS: &[&str] = &[
+    "back",
+    "back_mut",
+    "find",
+    "first",
+    "first_mut",
+    "front",
+    "front_mut",
+    "get",
+    "get_mut",
+    "last",
+    "last_mut",
+    "max_by_key",
+    "min_by_key",
+    "next",
+    "next_back",
+    "nth",
+    "peek",
+    "pop",
+    "pop_back",
+    "pop_front",
+    "remove",
+    "swap_remove",
+];
+
+/// Methods whose result holds the same elements as their receiver.
+const ELEMENT_KEEPING_METHODS: &[&str] = &[
+    "as_mut_slice",
+    "as_slice",
+    "by_ref",
+    "cloned",
+    "copied",
+    "drain",
+    "filter",
+    "fuse",
+    "inspect",
+    "into_iter",
+    "into_values",
+    "iter",
+    "iter_mut",
+    "peekable",
+    "rev",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+    "to_vec",
+    "values",
+    "values_mut",
+];
+
+/// Iterator methods that pass each element to their closure argument.
+pub(crate) const ELEMENT_CLOSURE_METHODS: &[&str] = &[
+    "all",
+    "any",
+    "filter",
+    "filter_map",
+    "find",
+    "find_map",
+    "flat_map",
+    "for_each",
+    "inspect",
+    "map",
+    "map_while",
+    "max_by_key",
+    "min_by_key",
+    "partition",
+    "position",
+    "skip_while",
+    "take_while",
+    "try_for_each",
+];
+
+/// The key a binding table keeps the element type of the container `name`
+/// under. No binding is spelled this way.
+pub(crate) fn element_key(name: &str) -> String {
+    format!("{name}[]")
+}
+
+/// The type of the elements an expression holds or iterates over: `Local` for
+/// `mk().iter()` when `mk` returns `Vec<Local>`.
+pub(crate) fn infer_element_type(
+    expr: &SimpleExpr,
+    bindings: &HashMap<String, String>,
+    field_types: &HashMap<String, String>,
+    field_element_types: Option<&HashMap<String, String>>,
+    return_types: &ReturnTypeIndex,
+) -> Option<String> {
+    match expr {
+        SimpleExpr::Var(name) => bindings.get(&element_key(name)).cloned(),
+        SimpleExpr::Reference { expr, .. } => infer_element_type(
+            expr,
+            bindings,
+            field_types,
+            field_element_types,
+            return_types,
+        ),
+        SimpleExpr::Field { base, field } => {
+            let base_type = infer_expr_type(base, bindings, field_types, return_types)?;
+            field_element_types?
+                .get(&format!("{base_type}::{field}"))
+                .cloned()
+        }
+        SimpleExpr::Call { callee, .. } => return_types.elements.free_function(callee),
+        SimpleExpr::MethodCall {
+            receiver, method, ..
+        } => {
+            let method = last_segment(method);
+            let receiver_type = infer_expr_type(receiver, bindings, field_types, return_types);
+            if let Some(receiver_type) = &receiver_type
+                && !is_std_type(receiver_type)
+            {
+                return return_types.elements.method(receiver_type, method);
+            }
+            // A map iterates over pairs; only its values are typed here.
+            let is_map = matches!(receiver_type.as_deref(), Some("HashMap" | "BTreeMap"));
+            let keeps = ELEMENT_KEEPING_METHODS.contains(&method)
+                || TYPE_PRESERVING_METHODS.contains(&method)
+                || UNWRAPPING_METHODS.contains(&method);
+            if !keeps || (is_map && !method.contains("values") && method != "clone") {
+                return None;
+            }
+            infer_element_type(
+                receiver,
+                bindings,
+                field_types,
+                field_element_types,
+                return_types,
+            )
         }
         SimpleExpr::Compose(_) | SimpleExpr::Literal { .. } | SimpleExpr::Unknown => None,
     }
@@ -1914,6 +2169,34 @@ pub(crate) fn infer_type_bindings(
         bindings.insert("self".to_string(), self_type);
     }
 
+    // The parameter of a closure given to an iterator is one of the elements.
+    if let Some(element) = &function.closure_element
+        && !bindings.contains_key(&element.param)
+    {
+        let mut outer: HashMap<String, String> = HashMap::with_hasher(Default::default());
+        for (name, written) in &element.outer_types {
+            if let Some(token) = bare_type_token(written) {
+                outer.insert(name.clone(), token);
+            }
+            if let Some(token) = container_element_type_of(written) {
+                outer.insert(element_key(name), token);
+            }
+        }
+        if let Some(token) = infer_element_type(
+            &element.source,
+            &outer,
+            field_types,
+            Some(field_element_types),
+            return_types,
+        ) {
+            bindings.insert(element.param.clone(), token);
+        }
+    }
+
+    for (name, element) in infer_element_bindings(function) {
+        bindings.insert(element_key(&name), element);
+    }
+
     // An explicit annotation outranks every inference above it.
     for (name, declared) in &function.declared_types {
         bindings.insert(name.clone(), declared.clone());
@@ -1978,6 +2261,16 @@ pub(crate) fn infer_type_bindings(
             let inferred = binding_from_simple_expr(target, value)
                 .map(|(_, ty)| ty)
                 .or_else(|| infer_expr_type(value, &bindings, field_types, return_types));
+            if let Some(element) = infer_element_type(
+                value,
+                &bindings,
+                field_types,
+                Some(field_element_types),
+                return_types,
+            ) && !function.declared_element_types.contains_key(&var)
+            {
+                bindings.insert(element_key(&var), element);
+            }
             if let Some(ty) = inferred {
                 bindings.insert(var, ty);
             }

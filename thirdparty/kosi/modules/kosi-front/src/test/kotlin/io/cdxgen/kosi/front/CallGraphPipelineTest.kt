@@ -269,4 +269,102 @@ class CallGraphPipelineTest {
             "and the summary must not re-derive what the engine refused to claim",
         )
     }
+
+    private val deadCallers = mapOf(
+        "src/main/kotlin/Main.kt" to """
+            package t
+
+            fun main() {
+                helper("fixed")
+                live()
+                go(1)
+            }
+
+            fun helper(raw: String) { ProcessBuilder(raw).start() }
+
+            fun live() { helper(readLine()!!) }
+
+            fun never() { helper(readLine()!!) }
+
+            fun go(count: Int) { println(count) }
+
+            fun go(text: String) { ProcessBuilder(text + readLine()!!).start() }
+        """.trimIndent(),
+    )
+
+    private fun sourceFunctions(dataflow: io.cdxgen.kosi.schema.DataflowMode): List<String> {
+        val report = Analyzer.analyze(
+            project(deadCallers),
+            AnalyzeOptions(backend = Backend.RESOLVED, dataflow = dataflow),
+            commit = "test",
+        )
+        return assertNotNull(report.dataFlow).slices.map { it.sourceFunction }.distinct().sorted()
+    }
+
+    @Test
+    fun aFlowThatStartsInUncalledCodeIsNotReachable() {
+        // `never` shares its sink with a reached function, and the uncalled
+        // overload of `go` shares its name with a reached one.
+        assertEquals(listOf("t.live"), sourceFunctions(io.cdxgen.kosi.schema.DataflowMode.REACHABLE))
+    }
+
+    @Test
+    fun aRatpackHandlerIsReachedAndItsLookalikeIsNot() {
+        val root = project(
+            mapOf(
+                "src/main/kotlin/Ratpack.kt" to """
+                    package ratpack.core.handling
+
+                    interface Context
+                    interface Handler { fun handle(context: Context) }
+                """.trimIndent(),
+                "src/main/kotlin/App.kt" to """
+                    package t
+
+                    import ratpack.core.handling.Context
+
+                    interface Handler { fun handle(context: Context) }
+
+                    fun main() { shared("fixed") }
+
+                    fun shared(raw: String) { ProcessBuilder(raw).start() }
+
+                    class Real : ratpack.core.handling.Handler {
+                        override fun handle(context: Context) { shared(readLine()!!) }
+                    }
+
+                    class Lookalike : Handler {
+                        override fun handle(context: Context) { shared(readLine()!!) }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        // With only `main` declared the detected handler is kept as a carrier;
+        // with `handlers` it is a root and the graph marks it reached.
+        for (roots in listOf(listOf("main"), listOf("main", "handlers"))) {
+            val report = Analyzer.analyze(
+                root,
+                AnalyzeOptions(
+                    backend = Backend.RESOLVED,
+                    dataflow = io.cdxgen.kosi.schema.DataflowMode.REACHABLE,
+                    roots = roots,
+                ),
+                commit = "test",
+            )
+            assertEquals(listOf("t.Real.handle"), assertNotNull(report.dataFlow).slices.map { it.sourceFunction }, "$roots")
+            val graph = assertNotNull(report.callGraph)
+            val reached = graph.reachability.filter { it.reached }.map { it.nodeId }.toSet()
+            val names = graph.nodes.filter { it.id in reached }.map { it.canonicalName }
+            assertEquals("handlers" in roots, "t.Real.handle" in names, "$roots")
+            assertTrue("t.Lookalike.handle" !in names, "$roots")
+        }
+    }
+
+    @Test
+    fun theUnfilteredModeStillPublishesFlowsInUncalledCode() {
+        assertEquals(
+            listOf("t.go", "t.live", "t.never"),
+            sourceFunctions(io.cdxgen.kosi.schema.DataflowMode.SECURITY),
+        )
+    }
 }

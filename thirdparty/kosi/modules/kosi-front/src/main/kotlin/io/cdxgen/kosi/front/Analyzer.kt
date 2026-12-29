@@ -1003,11 +1003,32 @@ object Analyzer {
                     flowResult.evidence
                 }
                 if (options.dataflow == io.cdxgen.kosi.schema.DataflowMode.REACHABLE && graphResult != null) {
-                    val reachedFunctions = graphResult.callGraph.reachability
-                        .filter { it.reached }
-                        .mapNotNull { entry -> graphResult.callGraph.nodes.firstOrNull { it.id == entry.nodeId }?.canonicalName }
+                    val reachedIds = graphResult.callGraph.reachability.filter { it.reached }.map { it.nodeId }.toSet()
+                    val reachedNodes = graphResult.callGraph.nodes.filter { it.id in reachedIds }
+                    val reachedFunctions = reachedNodes.map { it.canonicalName }.toSet()
+                    val reachedOwners = reachedNodes.filter { it.local }
+                        .map { io.cdxgen.kosi.flow.TaintEngine.SliceOwner(it.canonicalName, it.jvmDescriptor) }
                         .toSet()
-                    val kept = evidence.slices.filter { it.sinkFunction in reachedFunctions }
+                    val workspaceFunctions = kirModule.functions.mapTo(HashSet()) { it.canonicalName }
+                    // Both ends of the claim are checked. A sink in a shared
+                    // helper is reached through any caller, so the function
+                    // that carries the flow has to be reached as well, and by
+                    // descriptor, because a reached overload says nothing
+                    // about an uncalled one of the same name. A handler the
+                    // endpoint pass detected counts as reached here: the
+                    // framework calls it, whether or not a root scope names it.
+                    // The graph has no node for the inside of a jar, so a sink
+                    // there rests on the carrying function alone, whose body
+                    // makes the call into the jar.
+                    val kept = evidence.slices.filter {
+                        val owner = flowResult.sliceOwners.getValue(it.id)
+                        if (it.sinkFunction in workspaceFunctions) {
+                            it.sinkFunction in reachedFunctions &&
+                                (owner in reachedOwners || owner.canonicalName in endpoints.sourceHandlers)
+                        } else {
+                            owner in reachedOwners
+                        }
+                    }
                     // The intersection IS the reachability fact — the
                     // per-slice flag that used to be stamped true here said
                     // only "this run was the reachable one", which

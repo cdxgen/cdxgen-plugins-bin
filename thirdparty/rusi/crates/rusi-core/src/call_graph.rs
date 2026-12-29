@@ -243,17 +243,222 @@ pub(crate) struct CallGraphBuilder<'a> {
     // disambiguates the impls of the trait.
     pub(crate) dyn_bindings_cache: HashMap<String, HashSet<String>>,
     pub(crate) dyn_type_texts_cache: HashMap<String, HashMap<String, String>>,
-    pub(crate) nodes: Vec<CallGraphNode>,
-    pub(crate) edges: Vec<CallGraphEdge>,
-    pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) seen_nodes: HashSet<String>,
+    /// The crates the reached code can hold a value of, when the run
+    /// analyzes dependencies. `None` accepts every candidate.
+    pub(crate) evidence: Option<std::sync::Arc<CrateEvidence<'a>>>,
+    pub(crate) output: GraphOutput,
+}
+
+/// The nodes, edges and diagnostics a builder has written, and the call sites
+/// it has not decided yet.
+#[derive(Default)]
+pub(crate) struct GraphOutput {
+    nodes: Vec<CallGraphNode>,
+    edges: Vec<CallGraphEdge>,
+    diagnostics: Vec<Diagnostic>,
+    seen_nodes: HashSet<String>,
     // Ambiguous call sites whose candidate list was truncated, reported once
     // in aggregate: one diagnostic per site would itself be tens of
     // thousands of records on a large workspace.
-    pub(crate) truncated_sites: usize,
-    pub(crate) truncated_candidates: usize,
-    pub(crate) dependency_truncated_sites: usize,
-    pub(crate) dependency_truncated_candidates: usize,
+    truncated_sites: usize,
+    truncated_candidates: usize,
+    dependency_truncated_sites: usize,
+    dependency_truncated_candidates: usize,
+    /// Call sites with candidates in crates that are not present.
+    pending: Vec<PendingSite>,
+}
+
+/// What a call site's edges carry besides their target.
+struct CallSite {
+    source_id: String,
+    /// The qualified name of the calling function.
+    caller: String,
+    package_path: String,
+    file_path: String,
+    in_dependency: bool,
+    max_call_candidates: usize,
+    /// The name of the external node the call goes to when it has no target
+    /// in the analyzed code.
+    external_name: String,
+    position: Position,
+    callee_text: String,
+    receiver: Option<String>,
+    method: Option<String>,
+    is_macro_call: bool,
+    expanded_from: Option<rusi_schema::ExpandedFrom>,
+}
+
+/// A call site and its candidates, split by whether they are possible yet.
+struct PendingSite {
+    site: CallSite,
+    /// How many candidates are possible, before the ceiling.
+    admitted: usize,
+    /// The possible candidates under the ceiling, which get an edge. One that
+    /// was chosen stays, so a function is never reached without its edge.
+    chosen: Vec<ResolvedCall>,
+    /// Candidates in crates that are not present.
+    waiting: Vec<ResolvedCall>,
+}
+
+impl PendingSite {
+    fn admit(
+        &mut self,
+        candidates: Vec<ResolvedCall>,
+        interner: &FunctionIdInterner<'_>,
+        id_to_qualified: &HashMap<&str, &str>,
+    ) {
+        self.admitted += candidates.len();
+        let room = match self.site.max_call_candidates {
+            0 => 0,
+            cap if self.chosen.len() < cap => cap - self.chosen.len(),
+            _ => return,
+        };
+        let emitted = truncate_candidates(
+            &candidates,
+            room,
+            &self.site.caller,
+            interner,
+            id_to_qualified,
+        );
+        self.chosen.extend(emitted.into_iter().cloned());
+    }
+
+    /// The function records of the chosen candidates from `from` on.
+    fn positions<'p>(
+        &'p self,
+        from: usize,
+        interner: &'p FunctionIdInterner<'_>,
+    ) -> impl Iterator<Item = usize> + 'p {
+        self.chosen[from..]
+            .iter()
+            .filter_map(|candidate| interner.position(candidate.target_id))
+    }
+}
+
+impl GraphOutput {
+    /// Records a call that leaves the analyzed code: a synthetic node, its
+    /// edge and a diagnostic, so consumers still see the call.
+    fn emit_external(&mut self, site: &CallSite) {
+        let synthetic_id = stable_id("cg-node", &["external", &site.external_name]);
+        if self.seen_nodes.insert(synthetic_id.clone()) {
+            self.nodes.push(CallGraphNode {
+                id: synthetic_id.clone(),
+                name: last_segment(&site.external_name).to_string(),
+                qualified_name: site.external_name.clone(),
+                canonical_name: rusi_schema::canonical_name(&site.external_name),
+                kind: "external-function".to_string(),
+                package_path: inferred_package_path(&site.external_name),
+                purl: String::new(),
+                file_path: String::new(),
+                local: false,
+                external: true,
+                receiver: None,
+                position: site.position.clone(),
+            });
+        }
+        // A dependency macro's target is the macro path itself; reporting it
+        // as an unresolved call would misread a target the analyzer does know.
+        if !site.is_macro_call {
+            self.diagnostics.push(Diagnostic {
+                kind: "resolution".to_string(),
+                message: format!("unresolved or external call target {}", site.callee_text),
+                package_path: Some(site.package_path.clone()),
+                file_path: Some(site.file_path.clone()),
+                position: Some(site.position.clone()),
+            });
+        }
+        let call_type = if site.is_macro_call {
+            "macro"
+        } else {
+            CallProvenance::External.call_type()
+        };
+        let edge = site.edge(&synthetic_id, call_type);
+        self.edges.push(edge);
+    }
+
+    /// Records a decided call site: one edge per chosen candidate, or the
+    /// external call when none is possible.
+    fn emit_site(&mut self, pending: &PendingSite, interner: &FunctionIdInterner<'_>) {
+        let site = &pending.site;
+        if pending.chosen.is_empty() {
+            self.emit_external(site);
+            return;
+        }
+        let candidate_count = pending.admitted;
+        let emitted_count = pending.chosen.len();
+        if emitted_count < candidate_count {
+            if site.in_dependency {
+                self.dependency_truncated_sites += 1;
+                self.dependency_truncated_candidates += candidate_count - emitted_count;
+            } else {
+                self.truncated_sites += 1;
+                self.truncated_candidates += candidate_count - emitted_count;
+            }
+        }
+        for candidate in &pending.chosen {
+            let mut edge = site.edge(
+                interner.id(candidate.target_id),
+                candidate.provenance.call_type(),
+            );
+            edge.candidate_count = (candidate_count > 1).then_some(candidate_count);
+            // Present only for a truncated site, so its presence marks the
+            // emitted edges as a sample.
+            edge.emitted_candidate_count =
+                (emitted_count < candidate_count).then_some(emitted_count);
+            edge.dispatch_trait = candidate.dispatch_trait.clone();
+            self.edges.push(edge);
+        }
+    }
+
+    fn merge(&mut self, partial: GraphOutput) {
+        for node in partial.nodes {
+            if self.seen_nodes.insert(node.id.clone()) {
+                self.nodes.push(node);
+            }
+        }
+        self.edges.extend(partial.edges);
+        self.diagnostics.extend(partial.diagnostics);
+        self.truncated_sites += partial.truncated_sites;
+        self.truncated_candidates += partial.truncated_candidates;
+        self.dependency_truncated_sites += partial.dependency_truncated_sites;
+        self.dependency_truncated_candidates += partial.dependency_truncated_candidates;
+        self.pending.extend(partial.pending);
+    }
+}
+
+impl CallSite {
+    fn edge(&self, target_id: &str, call_type: &str) -> CallGraphEdge {
+        let receiver = self.receiver.as_deref().unwrap_or_default();
+        CallGraphEdge {
+            // One id per candidate, so the edges of a site stay apart. Every
+            // link of a method chain shares the chain's start position; the
+            // receiver text is what tells `a.f(..).f(..)`'s two calls apart.
+            id: stable_id(
+                "cg-edge",
+                &[
+                    &self.source_id,
+                    target_id,
+                    &self.position.line.to_string(),
+                    &self.position.column.to_string(),
+                    receiver,
+                ],
+            ),
+            source_id: self.source_id.clone(),
+            target_id: target_id.to_string(),
+            call_type: call_type.to_string(),
+            line: self.position.line,
+            column: self.position.column,
+            callee_text: Some(self.callee_text.clone()),
+            receiver: self.receiver.clone(),
+            method: self.method.clone(),
+            candidate_count: None,
+            emitted_candidate_count: None,
+            dispatch_trait: None,
+            properties: IndexMap::new(),
+            target_purl: String::new(),
+            expanded_from: self.expanded_from.clone(),
+        }
+    }
 }
 
 impl<'a> CallGraphBuilder<'a> {
@@ -304,14 +509,8 @@ impl<'a> CallGraphBuilder<'a> {
             element_bindings_cache: HashMap::with_hasher(Default::default()),
             dyn_bindings_cache: HashMap::with_hasher(Default::default()),
             dyn_type_texts_cache: HashMap::with_hasher(Default::default()),
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            diagnostics: Vec::new(),
-            seen_nodes: HashSet::with_hasher(Default::default()),
-            truncated_sites: 0,
-            truncated_candidates: 0,
-            dependency_truncated_sites: 0,
-            dependency_truncated_candidates: 0,
+            evidence: None,
+            output: GraphOutput::default(),
         }
     }
 
@@ -335,14 +534,9 @@ impl<'a> CallGraphBuilder<'a> {
             element_bindings_cache,
             dyn_bindings_cache,
             dyn_type_texts_cache,
-            nodes,
-            edges,
-            diagnostics,
-            seen_nodes,
-            truncated_sites,
-            truncated_candidates,
-            dependency_truncated_sites,
-            dependency_truncated_candidates,
+            functions,
+            evidence,
+            output,
             ..
         } = self;
         let return_types = &tables.return_types;
@@ -396,6 +590,39 @@ impl<'a> CallGraphBuilder<'a> {
                 &tables.method_candidates,
             );
 
+            // A method call on a chain built from a dependency's constructor
+            // names the type it is called on, so `enc` reads
+            // `context_impl_tojson::Client::enc` and carries that crate.
+            let external_name = call
+                .method_name
+                .as_deref()
+                .and_then(|method| {
+                    qualified_receiver_crate_type(call, &function.package_path)
+                        .map(|type_path| format!("{type_path}::{method}"))
+                })
+                .or_else(|| {
+                    // A prelude function names its standard-library path.
+                    (call.method_name.is_none())
+                        .then(|| prelude_function_path(&call.callee_text))
+                        .flatten()
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| call.callee_text.clone());
+            let site = CallSite {
+                source_id: function.declaration.id.clone(),
+                caller: function.declaration.qualified_name.clone(),
+                package_path: function.package_path.clone(),
+                file_path: function.file_path.clone(),
+                in_dependency,
+                max_call_candidates,
+                external_name,
+                position: call.position.clone(),
+                callee_text: call.callee_text.clone(),
+                receiver: call.receiver_text.clone(),
+                method: call.method_name.clone(),
+                is_macro_call: call.is_macro_call,
+                expanded_from: call.expanded_from.clone(),
+            };
             if candidates.is_empty() {
                 // An empty resolution from a `dyn` receiver on a local trait
                 // that reads as not object safe is not "unknown target" — the
@@ -414,7 +641,7 @@ impl<'a> CallGraphBuilder<'a> {
                     element_bindings,
                     dyn_bindings,
                 ) {
-                    diagnostics.push(Diagnostic {
+                    output.diagnostics.push(Diagnostic {
                         kind: "object-safety".to_string(),
                         message: format!(
                             "receiver reads as `dyn {trait_name}`, and `{trait_name}` reads \
@@ -428,156 +655,78 @@ impl<'a> CallGraphBuilder<'a> {
                         position: Some(call.position.clone()),
                     });
                 }
-                // Truly external — preserve the legacy synthetic node + diagnostic
-                // so consumers still see the call (e.g. for reachability matching).
-                // A method call on a chain built from a dependency's
-                // constructor names the type it is called on, so `enc` reads
-                // `context_impl_tojson::Client::enc` and carries that crate.
-                let external_name = call
-                    .method_name
-                    .as_deref()
-                    .and_then(|method| {
-                        qualified_receiver_crate_type(call, &function.package_path)
-                            .map(|type_path| format!("{type_path}::{method}"))
-                    })
-                    .or_else(|| {
-                        // A prelude function names its standard-library path.
-                        (call.method_name.is_none())
-                            .then(|| prelude_function_path(&call.callee_text))
-                            .flatten()
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| call.callee_text.clone());
-                let synthetic_id = stable_id("cg-node", &["external", &external_name]);
-                if seen_nodes.insert(synthetic_id.clone()) {
-                    nodes.push(CallGraphNode {
-                        id: synthetic_id.clone(),
-                        name: last_segment(&external_name).to_string(),
-                        qualified_name: external_name.clone(),
-                        canonical_name: rusi_schema::canonical_name(&external_name),
-                        kind: "external-function".to_string(),
-                        package_path: inferred_package_path(&external_name),
-                        purl: String::new(),
-                        file_path: String::new(),
-                        local: false,
-                        external: true,
-                        receiver: None,
-                        position: call.position.clone(),
-                    });
-                }
-                // A dependency macro's target is the macro path itself;
-                // reporting it as an unresolved call would misread a target
-                // the analyzer does know.
-                if !call.is_macro_call {
-                    diagnostics.push(Diagnostic {
-                        kind: "resolution".to_string(),
-                        message: format!("unresolved or external call target {}", call.callee_text),
-                        package_path: Some(function.package_path.clone()),
-                        file_path: Some(function.file_path.clone()),
-                        position: Some(call.position.clone()),
-                    });
-                }
-                edges.push(CallGraphEdge {
-                    id: stable_id(
-                        "cg-edge",
-                        &[
-                            &function.declaration.id,
-                            &synthetic_id,
-                            &call.position.line.to_string(),
-                            &call.position.column.to_string(),
-                            call.receiver_text.as_deref().unwrap_or_default(),
-                        ],
-                    ),
-                    source_id: function.declaration.id.clone(),
-                    target_id: synthetic_id,
-                    call_type: if call.is_macro_call {
-                        "macro".to_string()
-                    } else {
-                        CallProvenance::External.call_type().to_string()
-                    },
-                    line: call.position.line,
-                    column: call.position.column,
-                    callee_text: Some(call.callee_text.clone()),
-                    receiver: call.receiver_text.clone(),
-                    method: call.method_name.clone(),
-                    candidate_count: None,
-                    emitted_candidate_count: None,
-                    dispatch_trait: None,
-                    properties: IndexMap::new(),
-                    target_purl: String::new(),
-                    expanded_from: call.expanded_from.clone(),
-                });
+                output.emit_external(&site);
                 continue;
             }
 
-            // Over-approx path: emit one edge per candidate, capped for
-            // ambiguous sites. The edge id is disambiguated by the candidate id
-            // so duplicates don't collapse.
-            let candidate_count = candidates.len();
-            let emitted = truncate_candidates(
-                &candidates,
-                max_call_candidates,
-                &function.declaration.qualified_name,
-                interner,
-                id_to_qualified,
-            );
-            let emitted_count = emitted.len();
-            if emitted_count < candidate_count {
-                if in_dependency {
-                    *dependency_truncated_sites += 1;
-                    *dependency_truncated_candidates += candidate_count - emitted_count;
-                } else {
-                    *truncated_sites += 1;
-                    *truncated_candidates += candidate_count - emitted_count;
-                }
+            // A candidate matched by name alone in a dependency the reached
+            // code holds no value of cannot be the target. More of the crate
+            // may be reached later, so the site waits for it.
+            let (candidates, waiting): (Vec<ResolvedCall>, Vec<ResolvedCall>) = match evidence {
+                Some(evidence) => candidates.into_iter().partition(|candidate| {
+                    !candidate.by_name
+                        || interner
+                            .position(candidate.target_id)
+                            .is_none_or(|position| {
+                                evidence.contains(&functions[position].package_path)
+                            })
+                }),
+                None => (candidates, Vec::new()),
+            };
+            let mut pending = PendingSite {
+                site,
+                admitted: 0,
+                chosen: Vec::new(),
+                waiting,
+            };
+            pending.admit(candidates, interner, id_to_qualified);
+            if let Some(targets) = targets.as_deref_mut() {
+                targets.extend(pending.positions(0, interner));
             }
-            for candidate in emitted {
-                if let Some(targets) = targets.as_deref_mut()
-                    && let Some(position) = interner.position(candidate.target_id)
-                {
-                    targets.push(position);
-                }
-                let target_id = interner.id(candidate.target_id);
-                edges.push(CallGraphEdge {
-                    id: stable_id(
-                        "cg-edge",
-                        &[
-                            &function.declaration.id,
-                            target_id,
-                            &call.position.line.to_string(),
-                            &call.position.column.to_string(),
-                            // Every link of a method chain shares the chain's
-                            // start position; the receiver text is what tells
-                            // `a.f(..).f(..)`'s two calls apart.
-                            call.receiver_text.as_deref().unwrap_or_default(),
-                        ],
-                    ),
-                    source_id: function.declaration.id.clone(),
-                    target_id: target_id.to_string(),
-                    call_type: candidate.provenance.call_type().to_string(),
-                    line: call.position.line,
-                    column: call.position.column,
-                    callee_text: Some(call.callee_text.clone()),
-                    receiver: call.receiver_text.clone(),
-                    method: call.method_name.clone(),
-                    candidate_count: (candidate_count > 1).then_some(candidate_count),
-                    // Present only for a truncated site, so its presence marks
-                    // the emitted edges as a sample.
-                    emitted_candidate_count: (emitted_count < candidate_count)
-                        .then_some(emitted_count),
-                    dispatch_trait: candidate.dispatch_trait.clone(),
-                    properties: IndexMap::new(),
-                    target_purl: String::new(),
-                    expanded_from: call.expanded_from.clone(),
-                });
+            if pending.waiting.is_empty() {
+                output.emit_site(&pending, interner);
+            } else {
+                output.pending.push(pending);
             }
         }
     }
 
+    /// Offers the waiting candidates of every open call site to `evidence`,
+    /// and returns the functions the sites now name.
+    pub(crate) fn admit_waiting(&mut self, evidence: &CrateEvidence<'_>) -> Vec<usize> {
+        let interner = &self.tables.interner;
+        let functions = self.functions;
+        let mut targets = Vec::new();
+        for pending in &mut self.output.pending {
+            let (admitted, waiting): (Vec<ResolvedCall>, Vec<ResolvedCall>) =
+                std::mem::take(&mut pending.waiting)
+                    .into_iter()
+                    .partition(|candidate| {
+                        interner
+                            .position(candidate.target_id)
+                            .is_none_or(|position| {
+                                evidence.contains(&functions[position].package_path)
+                            })
+                    });
+            pending.waiting = waiting;
+            if admitted.is_empty() {
+                continue;
+            }
+            let from = pending.chosen.len();
+            pending.admit(admitted, interner, &self.tables.id_to_qualified);
+            targets.extend(pending.positions(from, interner));
+        }
+        targets
+    }
+
     /// Adds the node of a function, if the graph has none for it yet.
     pub(crate) fn add_node(&mut self, function: &FunctionRecord) {
-        if self.seen_nodes.insert(function.declaration.id.clone()) {
-            self.nodes.push(CallGraphNode {
+        if self
+            .output
+            .seen_nodes
+            .insert(function.declaration.id.clone())
+        {
+            self.output.nodes.push(CallGraphNode {
                 id: function.declaration.id.clone(),
                 name: function.declaration.name.clone(),
                 qualified_name: function.declaration.qualified_name.clone(),
@@ -612,6 +761,7 @@ impl<'a> CallGraphBuilder<'a> {
         let field_element_types = self.field_element_types;
         let local_types = self.local_types;
         let type_scopes = self.type_scopes;
+        let evidence = &self.evidence;
         let caps = CandidateCaps {
             workspace: self.caps.workspace,
             dependency: self.caps.dependency,
@@ -664,6 +814,7 @@ impl<'a> CallGraphBuilder<'a> {
                 },
                 std::sync::Arc::clone(&tables),
             );
+            builder.evidence = evidence.clone();
             let id = record.declaration.id.clone();
             builder
                 .type_bindings_cache
@@ -686,31 +837,12 @@ impl<'a> CallGraphBuilder<'a> {
                     None
                 },
             );
-            FunctionPartial {
-                nodes: builder.nodes,
-                edges: builder.edges,
-                diagnostics: builder.diagnostics,
-                truncated_sites: builder.truncated_sites,
-                truncated_candidates: builder.truncated_candidates,
-                dependency_truncated_sites: builder.dependency_truncated_sites,
-                dependency_truncated_candidates: builder.dependency_truncated_candidates,
-                targets,
-            }
+            (builder.output, targets)
         });
         let mut all_targets = Vec::new();
-        for partial in partials {
-            for node in partial.nodes {
-                if self.seen_nodes.insert(node.id.clone()) {
-                    self.nodes.push(node);
-                }
-            }
-            self.edges.extend(partial.edges);
-            self.diagnostics.extend(partial.diagnostics);
-            self.truncated_sites += partial.truncated_sites;
-            self.truncated_candidates += partial.truncated_candidates;
-            self.dependency_truncated_sites += partial.dependency_truncated_sites;
-            self.dependency_truncated_candidates += partial.dependency_truncated_candidates;
-            all_targets.extend(partial.targets);
+        for (output, targets) in partials {
+            self.output.merge(output);
+            all_targets.extend(targets);
         }
         all_targets
     }
@@ -720,10 +852,22 @@ impl<'a> CallGraphBuilder<'a> {
         for function in self.functions {
             self.add_node(function);
         }
-        let mut diagnostics = self.diagnostics;
-        let mut nodes = self.nodes;
-        let mut edges = self.edges;
-        if self.truncated_sites > 0 {
+        // What still waits is in crates the reached code never holds a value
+        // of, so the sites are decided by the candidates they have.
+        for pending in std::mem::take(&mut self.output.pending) {
+            self.output.emit_site(&pending, &self.tables.interner);
+        }
+        let GraphOutput {
+            mut nodes,
+            mut edges,
+            mut diagnostics,
+            truncated_sites,
+            truncated_candidates,
+            dependency_truncated_sites,
+            dependency_truncated_candidates,
+            ..
+        } = self.output;
+        if truncated_sites > 0 {
             diagnostics.push(Diagnostic {
                 kind: "resolution".to_string(),
                 message: format!(
@@ -732,14 +876,14 @@ impl<'a> CallGraphBuilder<'a> {
                      over-approximated edges; affected edges carry candidateCount and \
                      candidatesTruncated. Raise --max-call-candidates (0 disables the cap) to emit \
                      the full candidate set",
-                    self.truncated_sites, self.caps.workspace, self.truncated_candidates
+                    truncated_sites, self.caps.workspace, truncated_candidates
                 ),
                 package_path: None,
                 file_path: None,
                 position: None,
             });
         }
-        if self.dependency_truncated_sites > 0 {
+        if dependency_truncated_sites > 0 {
             diagnostics.push(Diagnostic {
                 kind: "resolution".to_string(),
                 message: format!(
@@ -748,9 +892,9 @@ impl<'a> CallGraphBuilder<'a> {
                      affected edges carry candidateCount and candidatesTruncated. Raise \
                      --max-dep-call-candidates (0 disables the cap) to emit the full candidate \
                      set",
-                    self.dependency_truncated_sites,
+                    dependency_truncated_sites,
                     self.caps.dependency,
-                    self.dependency_truncated_candidates
+                    dependency_truncated_candidates
                 ),
                 package_path: None,
                 file_path: None,
@@ -780,17 +924,7 @@ impl<'a> CallGraphBuilder<'a> {
     }
 }
 
-struct FunctionPartial {
-    nodes: Vec<CallGraphNode>,
-    edges: Vec<CallGraphEdge>,
-    diagnostics: Vec<Diagnostic>,
-    truncated_sites: usize,
-    truncated_candidates: usize,
-    dependency_truncated_sites: usize,
-    dependency_truncated_candidates: usize,
-    targets: Vec<usize>,
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_call_graph(
     functions: &[FunctionRecord],
     trait_index: &TraitImplIndex,
@@ -799,6 +933,7 @@ pub(crate) fn build_call_graph(
     local_types: &HashSet<String>,
     type_scopes: &HashMap<String, TypeScope>,
     max_call_candidates: usize,
+    evidence: Option<CrateEvidence<'_>>,
 ) -> CallGraph {
     let mut builder = CallGraphBuilder::new(
         functions,
@@ -813,6 +948,7 @@ pub(crate) fn build_call_graph(
             workspace_packages: None,
         },
     );
+    builder.evidence = evidence.map(std::sync::Arc::new);
     let records: Vec<&FunctionRecord> = functions.iter().collect();
     builder.add_functions_parallel(&records, false);
     builder.finish()

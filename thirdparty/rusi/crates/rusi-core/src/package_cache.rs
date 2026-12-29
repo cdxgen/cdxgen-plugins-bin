@@ -72,7 +72,9 @@ use crate::{AnalyzedFile, HashMap};
 /// is not reused.
 /// Version 7 carries how the algorithm of a crypto record was chosen, which
 /// evidence stored before does not say.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 7;
+/// Version 8 carries the crate names each file uses and the iterator a
+/// closure's parameter is an element of.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 8;
 
 /// The analysis values of one dependency package.
 ///
@@ -581,11 +583,12 @@ mod tests {
     };
 
     use super::*;
+    use crate::crate_reach::FileNames;
     use crate::import_resolution::UseRecord;
     use crate::macro_expand::{MacroDefinition, MacroRule, ModDecl, PositionedUse};
     use crate::{
-        FunctionRecord, LoopRegion, Operation, QualifiedTraitCall, SimpleExpr, SimplifiedCall,
-        StaticInitializer, TraitDefRecord, TraitImplRecord,
+        ClosureElement, FunctionRecord, LoopRegion, Operation, QualifiedTraitCall, SimpleExpr,
+        SimplifiedCall, StaticInitializer, TraitDefRecord, TraitImplRecord,
     };
 
     /// A package whose values exercise every field of the unit: files with
@@ -722,6 +725,11 @@ mod tests {
                 "Handler".to_string(),
             )]),
             loop_iterables: vec![("handler".to_string(), "self.handlers".to_string())],
+            closure_element: Some(ClosureElement {
+                param: "row".to_string(),
+                source: SimpleExpr::Var("rows".to_string()),
+                outer_types: BTreeMap::from([("rows".to_string(), "Vec<Row>".to_string())]),
+            }),
             has_body: true,
             expanded_from: None,
         };
@@ -825,6 +833,15 @@ mod tests {
                 }),
             }],
             hygiene_renamed: true,
+            crate_names: FileNames {
+                items: BTreeSet::from(["util::".to_string(), "util".to_string()]),
+                bodies: BTreeMap::from([(
+                    "10:8".to_string(),
+                    BTreeSet::from(["util::".to_string()]),
+                )]),
+                extern_crates: vec![("u".to_string(), "util".to_string())],
+                provided_methods: BTreeSet::from([("ToJson".to_string(), "map".to_string())]),
+            },
             macro_expansion_work: 4321,
             static_initializers: vec![StaticInitializer {
                 name: "TOKEN".to_string(),

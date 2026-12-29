@@ -415,7 +415,8 @@ definition of the option).
 Root scopes: `main` (top-level `main`), `exported` (the public API: local,
 non-synthetic, visibility public/protected, in a class that is itself
 public/protected), `handlers` (RESOLVED framework annotation FQNs on the
-function or its class — type-resolved, never name-matched), `tests`
+function or its class, and overrides of Ratpack's `Handler.handle` —
+type-resolved, never name-matched), `tests`
 (test-source-set files), `android` (Android component supertypes), `all`,
 `symbol:<regex>`. A scope that matches nothing emits
 `callgraph-root-not-found`.
@@ -464,7 +465,11 @@ channel's ELEMENT state). A suspend boundary is transparent to the analysis —
 suspension does not launder taint — and `stats.suspendCrossingSlices` counts
 the slices whose trace crosses one. `--dataflow reachable` additionally
 intersects the slices with the call graph's reachability from the declared
-roots and keeps only the survivors (their `pathKind` is unchanged — the
+roots and keeps only the survivors: the function that carries the flow, which
+is the caller when the sink is inside a callee, and the sink's function must
+both be reached. A detected endpoint handler that no root scope covers still
+counts as a reached carrier, and a sink inside a dependency jar, which has no
+node in the graph, needs only its carrier to be reached (their `pathKind` is unchanged — the
 intersection IS the reachability fact; `stats.reachableSlices` equals
 `sliceCount` there); `--dataflow crypto` and `--dataflow all` run the same
 pack today; `security-deps` behaves as `security` unless `--deps` is in effect.

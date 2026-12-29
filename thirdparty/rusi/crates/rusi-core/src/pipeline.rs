@@ -640,6 +640,14 @@ pub(crate) fn analyze_parsed(
         memory_apis,
         ..
     } = task;
+    // All of the workspace's code is reached; a dependency's bodies count
+    // one function at a time, once the body stage reads them.
+    let body_names = match (package_ctx.workspace_member, *collect_bodies) {
+        (true, _) => crate_reach::BodyNames::WithItems,
+        (false, true) => crate_reach::BodyNames::PerFunction,
+        (false, false) => crate_reach::BodyNames::Skipped,
+    };
+    let crate_names = crate_reach::FileNames::of(syntax, evaluator, body_names);
     EXPANDED_VALUES.with(|values| values.borrow_mut().clear());
     EXPANSION_SEQUENCE.with(|sequence| sequence.set(0));
     let relative_file_path = relative_display_path(root, file_path);
@@ -709,5 +717,6 @@ pub(crate) fn analyze_parsed(
         memory_api_signals: collector.memory_api_signals,
         api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
+        crate_names,
     })
 }

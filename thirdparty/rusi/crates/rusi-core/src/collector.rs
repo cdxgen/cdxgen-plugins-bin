@@ -433,6 +433,51 @@ impl FunctionFrame {
         self.bound_closures = bound;
     }
 
+    /// An expression of this frame made readable outside it: the local its
+    /// receiver chain starts from is replaced by the value it was last
+    /// assigned, until it starts from a call or from a name whose type is
+    /// written. Returns that type under the name.
+    pub(crate) fn outer_value(&self, expr: SimpleExpr) -> (SimpleExpr, BTreeMap<String, String>) {
+        fn root(expr: &mut SimpleExpr) -> &mut SimpleExpr {
+            match expr {
+                SimpleExpr::MethodCall { receiver, .. } => root(receiver),
+                SimpleExpr::Reference { expr, .. } => root(expr),
+                SimpleExpr::Field { base, .. } => root(base),
+                other => other,
+            }
+        }
+        let mut expr = expr;
+        let mut before = self.operations.len();
+        loop {
+            let start = root(&mut expr);
+            let SimpleExpr::Var(name) = &*start else {
+                return (expr, BTreeMap::new());
+            };
+            let written = self
+                .declared_type_texts
+                .get(name)
+                .or_else(|| self.param_type_texts.get(name).filter(|_| name != "self"))
+                .or_else(|| self.receiver_type.as_ref().filter(|_| name == "self"));
+            let assigned = self.operations[..before].iter().rposition(
+                |operation| matches!(operation, Operation::Assign { target, .. } if target == name),
+            );
+            match (written, assigned) {
+                (Some(written), _) => {
+                    let types = BTreeMap::from([(name.clone(), written.clone())]);
+                    return (expr, types);
+                }
+                (None, Some(index)) => {
+                    let Operation::Assign { value, .. } = &self.operations[index] else {
+                        return (expr, BTreeMap::new());
+                    };
+                    *start = value.clone();
+                    before = index;
+                }
+                (None, None) => return (expr, BTreeMap::new()),
+            }
+        }
+    }
+
     pub(crate) fn record_operation(&mut self, operation: Operation) {
         if let Some(name) = global_stored_to(&operation) {
             self.global_writes.push(name.to_string());
@@ -1771,6 +1816,41 @@ impl SourceCollector {
         }
     }
 
+    /// Records which iterator the closure `closure_id` takes its parameter
+    /// from, when the parameter is a plain name with no written type.
+    pub(crate) fn record_closure_element(
+        &mut self,
+        closure_id: &str,
+        closure: &ExprClosure,
+        iterator: &Expr,
+    ) {
+        if !self.collect_bodies {
+            return;
+        }
+        let Some(param) = closure.inputs.first().and_then(|input| match input {
+            Pat::Ident(_) | Pat::Reference(_) => loop_pattern_ident(input),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(frame) = &self.current_function else {
+            return;
+        };
+        let (source, outer_types) = frame.outer_value(simple_expr(iterator));
+        if let Some(record) = self
+            .functions
+            .iter_mut()
+            .rev()
+            .find(|record| record.declaration.id == closure_id)
+        {
+            record.closure_element = Some(ClosureElement {
+                param,
+                source,
+                outer_types,
+            });
+        }
+    }
+
     pub(crate) fn collect_inline_closure(
         &mut self,
         closure: &ExprClosure,
@@ -1865,6 +1945,7 @@ impl SourceCollector {
             declared_type_texts: finished.declared_type_texts.clone(),
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
+            closure_element: None,
             has_body: self.collect_bodies,
             expanded_from: self.current_expanded_from(),
         });
@@ -2013,6 +2094,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             declared_type_texts: finished.declared_type_texts.clone(),
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
+            closure_element: None,
             has_body: self.collect_bodies,
             expanded_from: self.current_expanded_from(),
         });
@@ -2198,6 +2280,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     declared_type_texts: finished.declared_type_texts.clone(),
                     declared_element_types: finished.declared_element_types.clone(),
                     loop_iterables: finished.loop_iterables.clone(),
+                    closure_element: None,
                     has_body: self.collect_bodies,
                     expanded_from: self.current_expanded_from(),
                 });
@@ -2575,6 +2658,9 @@ impl<'ast> Visit<'ast> for SourceCollector {
                         index,
                     ),
                 );
+                if index == 0 && ELEMENT_CLOSURE_METHODS.contains(&method_name.as_str()) {
+                    self.record_closure_element(&closure_id, closure, &node.receiver);
+                }
                 if index == 0
                     && let Some(global) = &local_key
                 {
