@@ -93,6 +93,34 @@ class DepsInvarianceTest {
     }
 
     @Test
+    fun reachableModeKeepsAReachedFlowThatSinksInsideAJar() {
+        val root = project()
+        Files.writeString(root.resolve("src/main/kotlin/Entry.kt"),
+            """
+            package t
+
+            import dev.kosi.helper.Db
+
+            fun main() { live(Db()) }
+
+            fun live(db: Db) { db.runQuery(readLine() ?: "1=1") }
+            """.trimIndent(),
+        )
+        // Whether the view shows dependency nodes does not change the answer,
+        // and `throughJar`, which nothing calls, stays out in every view.
+        for (detail in io.cdxgen.kosi.schema.DependencyDetail.entries) {
+            val report = Analyzer.analyze(
+                root,
+                options(root, deps = true).copy(dataflow = DataflowMode.REACHABLE, dependencyDetail = detail),
+                commit = "test",
+            )
+            val slices = report.dataFlow!!.slices
+            assertEquals(listOf("t.live"), slices.map { it.sourceFunction }.distinct(), "$detail")
+            assertTrue(slices.all { it.crossesDependency }, "$detail")
+        }
+    }
+
+    @Test
     fun bytecodeSummariesArePublishedAppliedAndDistinctFromComputed() {
         val root = project()
         val with = Analyzer.analyze(root, options(root, deps = true), commit = "test")
