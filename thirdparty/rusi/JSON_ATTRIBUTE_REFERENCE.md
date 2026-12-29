@@ -450,7 +450,9 @@ already present on the node.
 `static` is one target, named by a path or by a bare free-function name. A method call
 whose receiver type is unknown matches by name alone and is `static-overapprox` (or
 `trait-overapprox` when only trait impls carry the name), even when a single method
-has that name. `receiver-typed` edges are filtered by the receiver's type and may still
+has that name. With `--deps`, such a match gives an edge into a dependency crate only
+when the reached code can hold a value of a type of that crate; the other matches are
+left out of the edges and of `candidate_count`. `receiver-typed` edges are filtered by the receiver's type and may still
 carry several targets (`candidateCount`), for example the impls of several traits for
 the same type.
 

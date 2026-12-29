@@ -30,13 +30,15 @@ use std::path::Path;
 use rusi_schema::CallGraph;
 
 use super::{
-    CallGraphBuilder, CandidateCaps, ExpansionDecisions, FileAnalysisTask, FileTexts,
-    FunctionRecord, ReturnTypeIndex, StaticInitializer, TraitImplIndex, TypeIndexes, TypeScope,
-    analyze_file, apply_import_resolution, build_local_function_index, build_site_targets,
-    collect_callee_texts, debug_log, parallel_map_prefix_until, resolve_call_target, stats,
+    CallGraphBuilder, CandidateCaps, CrateEvidence, CrateLinks, ExpansionDecisions,
+    FileAnalysisTask, FileTexts, FunctionRecord, ReturnTypeIndex, StaticInitializer,
+    TraitImplIndex, TypeIndexes, TypeScope, analyze_file, apply_import_resolution,
+    build_local_function_index, build_site_targets, collect_callee_texts, debug_log,
+    parallel_map_prefix_until, resolve_call_target_by, stats,
 };
 use super::{ImportResolution, Operation, SimpleExpr, is_global_name, relative_display_path};
-use crate::{HashMap, HashSet};
+use crate::crate_reach::FileNames;
+use crate::{HashMap, HashSet, normalize_local_path};
 
 /// What the stage read from the item stage and the options.
 pub(crate) struct BodyStageInput<'a> {
@@ -53,6 +55,9 @@ pub(crate) struct BodyStageInput<'a> {
     pub(crate) type_scopes: &'a HashMap<String, TypeScope>,
     /// The crate names of the workspace's own packages.
     pub(crate) workspace_packages: &'a HashSet<String>,
+    /// How the packages name each other. `None` when no dependency is
+    /// analyzed, and every match by name is followed.
+    pub(crate) crate_links: Option<&'a CrateLinks>,
     /// The `static` names each dependency file declares, by name, to the
     /// relative paths of the files that declare one.
     pub(crate) static_files: &'a HashMap<String, Vec<String>>,
@@ -170,6 +175,16 @@ pub(crate) fn run(
         let mut lowered: HashMap<String, Option<LoweredFile>> =
             HashMap::with_hasher(Default::default());
 
+        let mut evidence = input.crate_links.map(CrateEvidence::of_workspace);
+        // What a round matched by name alone in a crate that is not present.
+        // The functions and files wait here until the crate is.
+        let mut waiting = Waiting::default();
+        let package_of_file = |path: &str| {
+            tasks_by_path
+                .get(path)
+                .map_or("", |task| task.package_ctx.crate_name.as_str())
+        };
+
         // Round zero reads the workspace's own functions; later rounds read
         // the dependency functions the previous round lowered.
         let mut round_records: Vec<FunctionRecord> = Vec::new();
@@ -193,8 +208,17 @@ pub(crate) fn run(
             for record in &records {
                 collect_global_reads(record, &mut global_reads);
             }
+            if let Some(evidence) = evidence.as_mut() {
+                for record in &records {
+                    add_unread_paths(record, &functions, &local_index, &position, evidence);
+                }
+            }
             if let Some(builder) = builder.as_mut() {
+                builder.evidence = evidence.clone().map(std::sync::Arc::new);
                 targets.extend(builder.add_functions_parallel(&records, true));
+                if let Some(evidence) = &evidence {
+                    targets.extend(builder.admit_waiting(evidence));
+                }
             }
             data_flow_targets(
                 &records,
@@ -204,6 +228,7 @@ pub(crate) fn run(
                 &indexes,
                 input.max_call_candidates,
                 &mut targets,
+                &mut waiting.functions,
             );
             // A static initializer seeds a global the way a call in a body
             // would, so what it calls is reached too. Round zero holds the
@@ -214,6 +239,7 @@ pub(crate) fn run(
                 &local_index,
                 &position,
                 &mut targets,
+                &mut waiting.functions,
             );
 
             // Move the records the round read into their final places.
@@ -228,10 +254,27 @@ pub(crate) fn run(
             for name in &global_reads {
                 for id in input.global_writers.get(name).into_iter().flatten() {
                     if let Some(indexes) = same_id.get(id.as_str()) {
-                        targets.extend(indexes);
+                        waiting.functions.extend(indexes);
                     }
                 }
             }
+            // A function that reads a global needs the initializer of the
+            // `static` it names, which lives with the file that declares it.
+            waiting
+                .files
+                .extend(static_files_read(&global_reads, input.static_files));
+            let is_present = |package: &str| {
+                evidence
+                    .as_ref()
+                    .is_none_or(|evidence| evidence.contains(package))
+            };
+            waiting.functions.retain(|target| {
+                let present = is_present(&functions[*target].package_path);
+                if present {
+                    targets.push(*target);
+                }
+                !present
+            });
             let named = std::mem::take(&mut targets);
             for target in named {
                 targets.extend(&same_id[functions[target].declaration.id.as_str()]);
@@ -249,13 +292,13 @@ pub(crate) fn run(
                     .or_default()
                     .push(*target);
             }
-            // A function that reads a global needs the initializer of the
-            // `static` it names, which lives with the file that declares it.
-            for path in static_files_read(&global_reads, input.static_files) {
-                if !lowered.contains_key(path) {
+            waiting.files.retain(|path| {
+                let present = is_present(package_of_file(path));
+                if present && !lowered.contains_key(*path) {
                     wanted_by_file.entry(path).or_default();
                 }
-            }
+                !present
+            });
             if wanted_by_file.is_empty() {
                 break;
             }
@@ -315,6 +358,9 @@ pub(crate) fn run(
                 );
                 summary.unmatched_functions += unmatched;
                 for (position, record) in records {
+                    if let Some(evidence) = evidence.as_mut() {
+                        evidence.add_function(&record, &file.names);
+                    }
                     if let Some(position) = position {
                         bodied[position] = true;
                     } else {
@@ -354,10 +400,89 @@ pub(crate) fn run(
     }
 }
 
+/// The functions and files named so far that no code path leads to, only a
+/// name: a method matched without its receiver's type, or a global matched
+/// across crates. Each is taken up once its crate is present.
+#[derive(Default)]
+struct Waiting<'a> {
+    functions: BTreeSet<usize>,
+    files: BTreeSet<&'a str>,
+}
+
+/// Tells `evidence` of the dependency functions a record names whose bodies
+/// the stage will not read on its account: a path the function index does not
+/// hold, a method a trait provides, and a function passed as a value.
+fn add_unread_paths(
+    record: &FunctionRecord,
+    functions: &[FunctionRecord],
+    local_index: &HashMap<String, Vec<String>>,
+    position: &HashMap<&str, u32>,
+    evidence: &mut CrateEvidence<'_>,
+) {
+    let package = record.package_path.as_str();
+    let declared_in = |name: &str| -> Vec<&str> {
+        local_index
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| position.get(id.as_str()))
+            .map(|index| functions[*index as usize].package_path.as_str())
+            .collect()
+    };
+    for call in &record.direct_calls {
+        let path = call.callee_text.as_str();
+        if !call.is_macro_call {
+            evidence.add_provided_method(package, path);
+        }
+        if call.is_macro_call
+            || !path.contains("::")
+            || local_index.contains_key(path)
+            || local_index.contains_key(&normalize_local_path(path, package))
+        {
+            continue;
+        }
+        evidence.add_unread_path(package, path, declared_in);
+    }
+    let mut values = BTreeSet::new();
+    for operation in &record.operations {
+        match operation {
+            Operation::Assign { value, .. }
+            | Operation::AssignField { value, .. }
+            | Operation::AssignDeref { value, .. }
+            | Operation::Expr(value)
+            | Operation::Return(value) => collect_paths(value, &mut values),
+        }
+    }
+    for path in values {
+        evidence.add_unread_path(package, path, declared_in);
+    }
+}
+
+/// The names and paths an expression uses as values (`xs.map(depa::make)`).
+fn collect_paths<'e>(expr: &'e SimpleExpr, out: &mut BTreeSet<&'e str>) {
+    match expr {
+        SimpleExpr::Var(name) => {
+            out.insert(name);
+        }
+        SimpleExpr::Call { args, .. } => args.iter().for_each(|arg| collect_paths(arg, out)),
+        SimpleExpr::MethodCall { receiver, args, .. } => {
+            collect_paths(receiver, out);
+            args.iter().for_each(|arg| collect_paths(arg, out));
+        }
+        SimpleExpr::Compose(items) => items.iter().for_each(|item| collect_paths(item, out)),
+        SimpleExpr::Field { base, .. } | SimpleExpr::Reference { expr: base, .. } => {
+            collect_paths(base, out)
+        }
+        SimpleExpr::Literal { .. } | SimpleExpr::Unknown => {}
+    }
+}
+
 /// The function records of a file whose bodies were lowered, held until the
 /// stage ends so that a later round that reaches another function of the same
 /// file reads them instead of parsing the file again.
 struct LoweredFile {
+    /// The crate names each body uses.
+    names: FileNames,
     slots: Vec<Option<FunctionRecord>>,
     /// The slots that carry an id, in the order the walk produced them. The
     /// item stage's records of the file came from the same walk, so the
@@ -398,7 +523,14 @@ fn lower_file(
             .push(index);
     }
     let slots = analyzed.functions.into_iter().map(Some).collect();
-    Some((LoweredFile { slots, by_id }, static_initializers))
+    Some((
+        LoweredFile {
+            names: analyzed.crate_names,
+            slots,
+            by_id,
+        },
+        static_initializers,
+    ))
 }
 
 /// Takes from a lowered file the records a round keeps: the functions it
@@ -508,6 +640,7 @@ fn take_records(
 
 /// The positions of the functions the data-flow pass resolves the calls of
 /// `records` to, over every record.
+#[allow(clippy::too_many_arguments)]
 fn data_flow_targets(
     records: &[&FunctionRecord],
     local_index: &HashMap<String, Vec<String>>,
@@ -516,6 +649,7 @@ fn data_flow_targets(
     indexes: &TypeIndexes<'_>,
     max_call_candidates: usize,
     out: &mut Vec<usize>,
+    by_name: &mut BTreeSet<usize>,
 ) {
     let mut seen: HashSet<(&str, String)> = HashSet::with_hasher(Default::default());
     let mut callees: Vec<String> = Vec::new();
@@ -534,10 +668,15 @@ fn data_flow_targets(
             if !seen.insert((record.package_path.as_str(), callee.clone())) {
                 continue;
             }
-            if let Some(id) = resolve_call_target(&callee, &record.package_path, local_index, None)
+            if let Some((id, name_only)) =
+                resolve_call_target_by(&callee, &record.package_path, local_index, None)
                 && let Some(target) = position.get(id.as_str())
             {
-                out.push(*target as usize);
+                if name_only {
+                    by_name.insert(*target as usize);
+                } else {
+                    out.push(*target as usize);
+                }
             }
         }
     }
@@ -550,7 +689,7 @@ fn data_flow_targets(
         max_call_candidates,
     );
     for positions in site_targets.values() {
-        out.extend(positions.iter().map(|target| *target as usize));
+        by_name.extend(positions.iter().map(|target| *target as usize));
     }
 }
 
@@ -560,17 +699,22 @@ fn initializer_targets(
     local_index: &HashMap<String, Vec<String>>,
     position: &HashMap<&str, u32>,
     out: &mut Vec<usize>,
+    by_name: &mut BTreeSet<usize>,
 ) {
     let mut callees: Vec<String> = Vec::new();
     for initializer in initializers {
         callees.clear();
         collect_callee_texts(&initializer.value, &mut callees);
         for callee in &callees {
-            if let Some(id) =
-                resolve_call_target(callee, &initializer.package_path, local_index, None)
+            if let Some((id, name_only)) =
+                resolve_call_target_by(callee, &initializer.package_path, local_index, None)
                 && let Some(target) = position.get(id.as_str())
             {
-                out.push(*target as usize);
+                if name_only {
+                    by_name.insert(*target as usize);
+                } else {
+                    out.push(*target as usize);
+                }
             }
         }
     }

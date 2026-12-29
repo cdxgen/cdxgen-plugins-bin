@@ -154,6 +154,15 @@ unless the caller's module declares one: `drop(guard)` is an external call to
 proven. `static` means one target named by a path or a bare name; a method call whose
 receiver type is unknown matches by name alone, so it is `static-overapprox` even when
 only one method carries the name, and `trait-overapprox` when only trait impls do.
+Under `--deps` such a match enters a dependency crate only when the reached code can
+hold a value of that crate (section 3.6).
+
+A receiver takes its type from what the source states: an annotation, a constructor, a
+field, or the return type of a called function. The element type of a returned or stored
+container is kept as well, so `mk().pop().unwrap()` is a `Local` when `mk` returns
+`Vec<Local>`, and so is the parameter of a closure given to an iterator over it
+(`mk().iter().for_each(|x| ..)`). A variable a closure captures has no type inside the
+closure.
 
 The receiver type is a bare name such as `Mutex`, and every crate in a dependency
 closure may declare a type of that name, so the resolver reads the caller's file for
@@ -425,6 +434,29 @@ set to a fraction of the closure. The ceiling cuts which candidates are emitted
 and followed, and the report says so on the edges (`candidateCount`,
 `candidatesTruncated`) and in a resolution diagnostic that counts the sites cut
 inside dependency functions apart from the workspace's.
+
+A candidate that a call matched by name alone, because its receiver type is
+unknown, needs one thing more when it is in a dependency crate: the reached code
+must be able to hold a value of a type of that crate. A method runs only on such
+a value, and a value exists only where some code named the crate. The names are
+read from the source (`crate_reach.rs`). All of the workspace's code counts.
+Once a crate counts, so do the crates its items name: signatures, fields, impl
+headers, re-exports, constants, attributes and macro definitions, and the bodies
+of impls of the standard traits that run without a visible call, such as
+`Display`, `Drop` and `Iterator`. The bodies of its functions count when they are
+reached. A candidate in a crate that does not count yet waits, and is admitted
+in the round that makes the crate count. One that still waits at the end is not
+a possible target: it has no edge, its body is not lowered, and it is not part of
+the site's `candidateCount`. A site left without any candidate is an `external`
+edge.
+
+The rule keeps an edge whenever the source does not decide. If the application
+uses a crate anywhere, an untyped call still matches the methods of that name in
+it. Where reached code is not read, the whole dependency closure of its crate
+counts: a method a dependency's trait provides with a body of its own (clap's
+`Cli::parse()`), a function that is only passed as a value, a call through a
+re-export that is not followed, and, without `--dataflow security-deps`, every
+dependency. An edge found through a type or a path is never held back.
 
 The data-flow pass resolves a call in its own, narrower way: a unique name, or
 the call-site resolution for a trait call whose receiver type is known. Every

@@ -42,6 +42,7 @@ mod api_discovery;
 mod body_stage;
 pub mod cache_dir;
 mod cfg;
+mod crate_reach;
 mod crypto_choice;
 mod crypto_collect;
 mod crypto_rules;
@@ -234,6 +235,7 @@ pub(crate) use call_graph::*;
 pub(crate) use call_tables::*;
 pub(crate) use collector::*;
 pub(crate) use concrete::*;
+pub(crate) use crate_reach::{CrateEvidence, CrateLinks};
 pub(crate) use dataflow::*;
 pub(crate) use discovery::*;
 pub(crate) use evidence::*;
@@ -262,6 +264,9 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
 mod crypto_choice_tests;
 #[cfg(test)]
 mod crypto_rules_tests;
+/// Which dependency crates a call matched by name alone reaches.
+#[cfg(test)]
+mod dependency_reach_tests;
 #[cfg(test)]
 mod determinism_tests;
 #[cfg(test)]
@@ -1046,6 +1051,17 @@ fn analyze_on_this_thread(
         HashMap::with_hasher(Default::default())
     };
 
+    // With dependencies analyzed, a call matched by name alone reaches into
+    // one only when the reached code can hold a value of that crate.
+    let crate_links = (options.include_dependencies && analysis_needs_functions).then(|| {
+        CrateLinks::build(
+            &metadata,
+            &package_contexts,
+            &analyzed_files,
+            on_demand_bodies,
+        )
+    });
+
     let mut all_functions = Vec::new();
     let mut static_initializers = Vec::new();
     let mut unsafe_impl_facts = Vec::new();
@@ -1126,6 +1142,7 @@ fn analyze_on_this_thread(
                     local_types: &local_types,
                     type_scopes: &type_scopes,
                     workspace_packages: &workspace_packages,
+                    crate_links: crate_links.as_ref(),
                     static_files: &static_files,
                     global_writers: &global_writers,
                     max_call_candidates: options.max_call_candidates,
@@ -1166,6 +1183,7 @@ fn analyze_on_this_thread(
                 &local_types,
                 &type_scopes,
                 options.max_call_candidates,
+                crate_links.as_ref().map(CrateEvidence::of_workspace),
             )
         }))
     } else {

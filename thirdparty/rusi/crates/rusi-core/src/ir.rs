@@ -151,6 +151,10 @@ pub(crate) struct FunctionRecord {
     /// `(loop variable, iterable receiver path)` pairs from this function's
     /// `for` loops.
     pub(crate) loop_iterables: Vec<(String, String)>,
+    /// For a closure given to an iterator (`xs.iter().for_each(|x| ..)`),
+    /// what its parameter is an element of.
+    #[serde(default)]
+    pub(crate) closure_element: Option<ClosureElement>,
     /// Whether this record's body was analyzed.
     ///
     /// False for a dependency at the lighter tier. Data flow must skip such a
@@ -161,6 +165,18 @@ pub(crate) struct FunctionRecord {
     /// Present when the whole function was produced by a macro expansion;
     /// stamped onto the record's data-flow nodes.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,
+}
+
+/// The iterator a closure's parameter takes its value from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ClosureElement {
+    pub(crate) param: String,
+    /// The iterator, with the locals of the enclosing function replaced by
+    /// what they were last assigned.
+    pub(crate) source: SimpleExpr,
+    /// The types the enclosing function writes for the names left in
+    /// `source`: its parameters, its annotated locals and `self`.
+    pub(crate) outer_types: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1234,6 +1250,9 @@ pub(crate) struct AnalyzedFile {
     /// Components waiting for such a constant.
     #[serde(default)]
     pub(crate) crypto_pending: Vec<crate::crypto_collect::PendingKeySize>,
+    /// The names of the file that may stand for other crates.
+    #[serde(default)]
+    pub(crate) crate_names: crate::crate_reach::FileNames,
 }
 
 #[derive(Debug, Clone)]

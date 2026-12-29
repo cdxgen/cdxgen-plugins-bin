@@ -703,6 +703,9 @@ pub(crate) fn apply_import_resolution(
         for operation in &mut function.operations {
             rewrite_operation_paths(operation, resolution, &module_path);
         }
+        if let Some(element) = &mut function.closure_element {
+            rewrite_expr_paths(&mut element.source, resolution, &module_path);
+        }
         // Extractor types are usually imported (`use axum::extract::Query;`
         // then `q: Query<..>`), and the HTTP source table names them by
         // their full path, so a parameter's type is matched again with its
