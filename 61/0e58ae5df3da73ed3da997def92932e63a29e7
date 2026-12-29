@@ -1,0 +1,41 @@
+docs/GOLEM.md
+  s_610955f4a4e8da::t_80ed9e2266ed46 88
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_610955f4a4e8da::t_027de10a2f3f6c 317-318,320,322
+thirdparty/golem/README.md
+  s_610955f4a4e8da::t_c192a743338517 157
+thirdparty/golem/internal/analyzer/library_reachability.go
+  s_610955f4a4e8da::t_b8aebd9bbf5007 1-743
+thirdparty/golem/internal/analyzer/library_reachability_test.go
+  s_610955f4a4e8da::t_8350e713e3f0b3 1-343
+thirdparty/golem/internal/analyzer/multimodule.go
+  s_610955f4a4e8da::t_0fa22b34b0388b 15-18,20,22-29,32
+thirdparty/golem/internal/analyzer/multimodule_test.go
+  s_610955f4a4e8da::t_09d72c8e18c7e6 377-379,382,388,394-405
+thirdparty/golem/internal/analyzer/options.go
+  s_610955f4a4e8da::t_c1370072e08a9f 78-79
+thirdparty/golem/internal/analyzer/slice_reachability.go
+  s_610955f4a4e8da::t_af448f1dd7dd4c 54-71,80-82,89-90,99,102,166-175,178-179,267-270
+thirdparty/golem/internal/analyzer/slice_reachability_test.go
+  s_610955f4a4e8da::t_d18e8a95ae888b 6,123-126,143-144,148-154
+thirdparty/golem/internal/model/model.go
+  s_610955f4a4e8da::t_03e8b1354bdd2a 656-658,735-736,739-741,748-750
+thirdparty/golem/testdata/flowrootlib/lib.go
+  s_610955f4a4e8da::t_ae0586e905629b 1-2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "610e58ae5df3da73ed3da997def92932e63a29e7",
+  "prompts": {},
+  "sessions": {
+    "s_610955f4a4e8da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33d23a04-bfed-45e5-8c87-749d22ced75a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
