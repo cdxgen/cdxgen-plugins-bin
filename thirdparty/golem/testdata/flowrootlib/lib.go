@@ -1,6 +1,5 @@
-// Package flowrootlib is a library with no main: its only roots are package
-// initializers, so golem must withhold the per-slice reachability verdict
-// rather than report its exported API as unreachable.
+// Package flowrootlib is a library with no main: golem must compute the
+// per-slice reachability verdict from its exported API.
 package flowrootlib
 
 import (

@@ -12,19 +12,24 @@ import (
 // merges the reports.
 func analyzeAcrossChildModules(options Options, plan modulePlan, absDir string, progress *progressLogger) (*model.Report, error) {
 	progress.Logf("analysing %d modules one at a time", len(plan.modules))
+	options.applications = &applicationPackages{loadedBy: map[string][]string{}}
+	results := make([]*model.Report, len(plan.modules))
+	errs := make([]error, len(plan.modules))
+	for _, i := range applicationsFirst(plan.modules) {
+		child := options
+		child.Dir = plan.modules[i].dir
+		child.NoRecurse = true
+		child.goWork = plan.modules[i].goWork
+		results[i], errs[i] = Analyze(child)
+	}
 	var reports []*model.Report
 	var moduleDirs, failures []string
-	for _, module := range plan.modules {
-		child := options
-		child.Dir = module.dir
-		child.NoRecurse = true
-		child.goWork = module.goWork
-		report, err := Analyze(child)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", module.dir, err))
+	for i, module := range plan.modules {
+		if errs[i] != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", module.dir, errs[i]))
 			continue
 		}
-		reports = append(reports, report)
+		reports = append(reports, results[i])
 		moduleDirs = append(moduleDirs, module.dir)
 	}
 	if len(reports) == 0 {
@@ -181,7 +186,6 @@ func mergeReports(dst *model.Report, src *model.Report) {
 			}
 			dst.DataFlow.Diagnostics = append(dst.DataFlow.Diagnostics, src.DataFlow.Diagnostics...)
 			dst.DataFlow.SliceReachability = mergeSliceReachability(dst.DataFlow.SliceReachability, src.DataFlow.SliceReachability)
-			settleSliceReachability(dst.DataFlow)
 			recomputeDataFlowStats(dst.DataFlow)
 			dst.DataFlow.Stats.SummaryCount = len(dst.DataFlow.Summaries)
 			dst.DataFlow.Stats.TruncationReasons = dataFlowTruncationReasons(dst.DataFlow.Diagnostics)
@@ -519,31 +523,6 @@ func appendUniqueDataFlowSlices(dst, src []model.DataFlowSlice) []model.DataFlow
 		}
 	}
 	return dst
-}
-
-// settleSliceReachability states the status from the slices that are left after
-// a merge: computed when every slice has a verdict, skipped when none has and
-// partial otherwise. A module that could not give verdicts then does not turn
-// the whole report partial when another module judged all of its slices.
-func settleSliceReachability(df *model.DataFlowEvidence) {
-	info := df.SliceReachability
-	if info == nil || len(df.Slices) == 0 {
-		return
-	}
-	judged := 0
-	for _, slice := range df.Slices {
-		if slice.ReachableFromRoots != nil {
-			judged++
-		}
-	}
-	switch judged {
-	case len(df.Slices):
-		info.Status, info.Reason = "computed", ""
-	case 0:
-		info.Status = "skipped"
-	default:
-		info.Status = "partial"
-	}
 }
 
 func appendUniqueDataFlowSummaries(dst, src []model.DataFlowMethodSummary) []model.DataFlowMethodSummary {

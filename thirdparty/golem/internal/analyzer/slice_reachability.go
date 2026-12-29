@@ -51,10 +51,24 @@ func (a *Analyzer) annotateDataFlowReachability(report *model.Report, ctx *ssaCo
 	info.RootCount = len(roots)
 	info.RootKinds = a.rootKinds(roots)
 	if !a.hasEntryRoots(roots) {
-		// A library has no main; its only roots are package initializers,
-		// so every exported API would read as unreachable. That would be a
-		// statement about the root heuristic, not about the code, so the
-		// verdict is withheld rather than written as false.
+		// Initializers alone would make every exported function read as
+		// unreachable. That would be a statement about the root heuristic,
+		// not about the code, so a library is judged from its exported API,
+		// and the verdict is withheld when that API cannot be established. An
+		// explicit --roots is taken as given.
+		if len(a.options.Roots) == 0 {
+			if lib, ok := a.libraryReachability(report, ctx, roots); ok {
+				info.Status = "computed"
+				info.Algorithm = lib.algorithm
+				info.ReachablePackages = lib.packages
+				info.RootCount = len(lib.roots) + len(lib.generic)
+				if lib.hasAPI {
+					info.RootKinds = unionSorted(info.RootKinds, []string{"exported"})
+				}
+				annotateSliceReachability(df, lib.reachable)
+				return
+			}
+		}
 		info.Reason = "no-entry-roots"
 		return
 	}
@@ -63,14 +77,17 @@ func (a *Analyzer) annotateDataFlowReachability(report *model.Report, ctx *ssaCo
 		info.Reason = "callgraph-unavailable"
 		return
 	}
+	if len(a.options.Roots) == 0 {
+		a.options.applications.record(a)
+	}
 	info.Status = "computed"
 	info.Algorithm = algorithm
 	info.ReachablePackages = packages
 	annotateSliceReachability(df, reachable)
 }
 
-// hasEntryRoots reports whether the roots include a real entry point: a main
-// function, or any non-initializer root the user selected with --roots.
+// hasEntryRoots reports whether the roots include a real entry point: the main
+// function of a main package, or any non-initializer root the user selected with --roots.
 // Synthetic registrations found from a library's init do not count — they
 // would make the library's own exported API look unreachable.
 func (a *Analyzer) hasEntryRoots(roots []*ssa.Function) bool {
@@ -79,10 +96,10 @@ func (a *Analyzer) hasEntryRoots(roots []*ssa.Function) bool {
 			continue
 		}
 		reason := a.rootReasonFor(root)
-		if reason == "main" {
+		if len(a.options.Roots) > 0 && reason != "init" {
 			return true
 		}
-		if len(a.options.Roots) > 0 && reason != "init" {
+		if reason == "main" && root.Pkg != nil && root.Pkg.Pkg.Name() == "main" {
 			return true
 		}
 	}
@@ -146,10 +163,20 @@ func (a *Analyzer) rootReachability(ctx *ssaContext, roots []*ssa.Function) (map
 // function that is not a package initializer. Closures defined inside an init
 // count: they are code the init handed to someone else to call.
 func (a *Analyzer) reachablePackages(graph *callgraph.Graph, reachable map[string]bool) []string {
+	var functions []*ssa.Function
+	for fn := range graph.Nodes {
+		if fn != nil && reachable[fn.String()] {
+			functions = append(functions, fn)
+		}
+	}
+	return a.packagesOf(functions)
+}
+
+func (a *Analyzer) packagesOf(functions []*ssa.Function) []string {
 	seen := map[string]bool{}
 	var out []string
-	for fn := range graph.Nodes {
-		if fn == nil || !reachable[fn.String()] || isPackageInitializer(fn) {
+	for _, fn := range functions {
+		if isPackageInitializer(fn) {
 			continue
 		}
 		pkg := fn.Pkg
@@ -237,7 +264,10 @@ func countSliceReachability(df *model.DataFlowEvidence) {
 
 // mergeSliceReachability folds a child module's sliceReachability into the
 // merged report's. Slices keep their own verdicts; this only keeps the
-// metadata honest about how they were produced.
+// metadata honest about how they were produced. The result is computed only
+// when every module has a verdict: ReachablePackages says nothing about the
+// packages a module without one uses, so a consumer must not take a package
+// missing from it as unreached.
 func mergeSliceReachability(dst, src *model.DataFlowSliceReachability) *model.DataFlowSliceReachability {
 	if src == nil {
 		return dst

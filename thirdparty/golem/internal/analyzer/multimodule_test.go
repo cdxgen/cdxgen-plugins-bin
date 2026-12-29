@@ -374,28 +374,35 @@ func TestAnalyzeOnlyIgnoredModules(t *testing.T) {
 	}
 }
 
-// A library module analysed on its own has no verdicts. Where the application
-// that uses it judged the same slices, the merged report keeps those verdicts
-// and is not partial, whichever module comes first.
+// A module without a verdict says nothing about the packages it uses, so the
+// merged report is partial even where another module judged every slice, and
+// the slices keep the verdicts there are, whichever module comes first.
 func TestMergeReportsKeepsSliceVerdicts(t *testing.T) {
 	rooted := true
-	app := func() *model.Report {
+	judged := func() *model.Report {
 		return &model.Report{DataFlow: &model.DataFlowEvidence{
 			Slices:            []model.DataFlowSlice{{ID: "s", ReachableFromRoots: &rooted}},
 			SliceReachability: &model.DataFlowSliceReachability{Status: "computed"},
 		}}
 	}
-	library := func() *model.Report {
+	withheld := func() *model.Report {
 		return &model.Report{DataFlow: &model.DataFlowEvidence{
 			Slices:            []model.DataFlowSlice{{ID: "s"}},
 			SliceReachability: &model.DataFlowSliceReachability{Status: "skipped", Reason: "no-entry-roots"},
 		}}
 	}
-	for _, pair := range [][2]*model.Report{{app(), library()}, {library(), app()}} {
-		mergeReports(pair[0], pair[1])
-		df := pair[0].DataFlow
-		if got := df.SliceReachability; got.Status != "computed" || got.Reason != "" {
-			t.Errorf("reachability = %#v", got)
+	for _, c := range []struct {
+		dst, src       *model.Report
+		status, reason string
+	}{
+		{judged(), withheld(), "partial", "no-entry-roots"},
+		{withheld(), judged(), "partial", "no-entry-roots"},
+		{judged(), judged(), "computed", ""},
+	} {
+		mergeReports(c.dst, c.src)
+		df := c.dst.DataFlow
+		if got := df.SliceReachability; got.Status != c.status || got.Reason != c.reason {
+			t.Errorf("reachability = %#v, want %s %q", got, c.status, c.reason)
 		}
 		if len(df.Slices) != 1 || df.Slices[0].ReachableFromRoots == nil || !*df.Slices[0].ReachableFromRoots {
 			t.Errorf("slices = %#v", df.Slices)

@@ -3,6 +3,7 @@ package analyzer
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,10 +120,10 @@ func TestAnalyzeDataFlowSliceReachabilityDefaultView(t *testing.T) {
 	assertSliceVerdicts(t, analyzeFlowRoot(t, Options{CallGraphMode: "static"}))
 }
 
-// TestAnalyzeDataFlowSliceReachabilityLibraryWithheld covers a module with no
-// main: its only roots are initializers, so the verdict is withheld (absent)
-// rather than written as false for the whole exported API.
-func TestAnalyzeDataFlowSliceReachabilityLibraryWithheld(t *testing.T) {
+// TestAnalyzeDataFlowSliceReachabilityLibrary covers a module with no main:
+// it is judged from its exported API, which the root kinds name, while the
+// call graph keeps the default roots.
+func TestAnalyzeDataFlowSliceReachabilityLibrary(t *testing.T) {
 	report, err := Analyze(Options{
 		Dir:                   filepath.Join("..", "..", "testdata", "flowrootlib"),
 		IncludeLocal:          true,
@@ -139,13 +140,18 @@ func TestAnalyzeDataFlowSliceReachabilityLibraryWithheld(t *testing.T) {
 		t.Fatal("expected the library's exported API to produce a slice")
 	}
 	for _, slice := range report.DataFlow.Slices {
-		if slice.ReachableFromRoots != nil {
-			t.Fatalf("library slice must carry no verdict, got %v on %#v", *slice.ReachableFromRoots, slice)
+		if value, present := boolValue(slice.ReachableFromRoots); !present || !value {
+			t.Fatalf("a slice in the exported API must be reached, got %#v", slice)
 		}
 	}
 	info := report.DataFlow.SliceReachability
-	if info == nil || info.Status != "skipped" || info.Reason != "no-entry-roots" {
-		t.Fatalf("expected skipped/no-entry-roots, got %#v", info)
+	if info == nil || info.Status != "computed" || info.Reason != "" || !slices.Contains(info.RootKinds, "exported") {
+		t.Fatalf("expected a verdict computed from the exported API, got %#v", info)
+	}
+	for _, root := range report.CallGraph.Roots {
+		if root.RootReason == "exported" {
+			t.Fatalf("the default call graph roots must not change, got %#v", root)
+		}
 	}
 }
 
