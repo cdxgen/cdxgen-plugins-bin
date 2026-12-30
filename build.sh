@@ -26,7 +26,6 @@ do
     popd
 done
 
-upx -9 --lzma ./plugins/trivy/trivy-cdxgen-linux-amd64
 ./plugins/trivy/trivy-cdxgen-linux-amd64 -v
 
 for flavours in windows-amd64 linux-amd64 linux-arm64 linuxmusl-amd64 linuxmusl-arm64 linux-riscv64 linux-arm windows-arm64 darwin-arm64 darwin-amd64 ppc64
@@ -51,6 +50,9 @@ bash ./scripts/check-plugin-coverage.sh \
     packages/darwin-arm64 \
     packages/darwin-amd64 \
     packages/ppc64
+
+# plugins/ holds the programs published to GitHub releases and GHCR.
+node ./scripts/check-go-build-info.js plugins packages/*/plugins
 
 bash ./scripts/check-package-size.sh \
     packages/windows-amd64 \

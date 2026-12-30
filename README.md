@@ -331,7 +331,7 @@ The build process is orchestrated through GitHub Actions workflows and local bui
 
 1. **Third-party builds**: Each third-party tool has its own build script that compiles the binary for the target platform
 2. **Artifact staging**: Binaries are copied into the `plugins/` directory with platform-specific naming
-3. **Compression**: UPX is used to compress binaries where applicable
+3. **Compression**: UPX compresses osquery and the Rust and Kotlin helpers in the Linux packages
 4. **Checksum generation**: SHA-256 checksums are generated for all binaries
 5. **Metadata generation**: A Node.js script generates `sbom-postbuild.cdx.json` and `plugins-manifest.json`
 6. **Size validation**: Package size limits are enforced to stay within npm constraints
@@ -339,7 +339,15 @@ The build process is orchestrated through GitHub Actions workflows and local bui
 
 ### UPX Compression
 
-Binaries are compressed using UPX (Ultimate Packer for eXecutables) with LZMA compression to reduce package size. This is particularly important for large binaries like Trivy and osquery.
+The Linux packages compress osquery and the Rust and Kotlin helpers using UPX (Ultimate Packer for eXecutables) with LZMA compression to reduce package size.
+
+The Go programs (golem, trivy and trustinspector) are not compressed on any platform. UPX hides the module list and the function table that Go embeds in a program, and vulnerability scanners need both to tell whether a Go advisory applies. You can read the module list yourself:
+
+```bash
+go version -m plugins/golem/golem-linux-amd64
+```
+
+The build fails if a Go program in any package has no readable build info.
 
 ## Security Considerations
 

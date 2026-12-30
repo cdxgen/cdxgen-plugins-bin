@@ -11,7 +11,7 @@ This page is the reference for the build system. For a guided walkthrough with e
 | JDK 21+ and GraalVM   | kosi (Gradle build and native images) |
 | Swift 5.9+ (macOS)    | sourcekitten (macOS packages only)    |
 | Node.js 20+           | metadata generation and check scripts |
-| upx                   | optional compression in `build.sh`    |
+| upx                   | compression in the Linux packages     |
 
 ## Full local build
 
@@ -19,16 +19,19 @@ This page is the reference for the build system. For a guided walkthrough with e
 ./build.sh
 ```
 
-The script cleans and recreates `plugins/<helper>` directories, runs each helper's `make all` (or reuses an existing `build/` output when present), compresses the trivy amd64 binary with upx, then runs every `packages/<platform>/build-<platform>.sh` to assemble the platform packages. Two gates follow, and both must pass:
+The script cleans and recreates `plugins/<helper>` directories, runs each helper's `make all` (or reuses an existing `build/` output when present), then runs every `packages/<platform>/build-<platform>.sh` to assemble the platform packages. Three checks follow, and all must pass:
 
 ```bash
 bash scripts/check-plugin-coverage.sh packages/<platform> ...
+node scripts/check-go-build-info.js  plugins packages/*/plugins
 bash scripts/check-package-size.sh   packages/<platform> ...
 ```
 
 Coverage runs first on purpose. A package can be under its size limit and still be missing a plugin; shipping the package without golem is the worse outcome, so the gate that catches it runs before the one that measures bytes.
 
 Coverage looks for each binary under the exact name cdxgen runs (`plugin_binary_name` in `scripts/plugin-platform-support.sh`, which mirrors cdxgen's resolver) and checks that `plugins-manifest.json` points at the same file. cdxgen builds the name from the host and never lists the directory, so a binary under any other name is as good as missing: the musl packages once shipped dosai as `plugins/dosai/dosai`, which cdxgen never found.
+
+The Linux packaging scripts compress each binary through `scripts/pack-plugin-binary.sh`, which runs UPX on everything except Go programs. UPX hides the module list and the function table that Go embeds in a program, and vulnerability scanners read both to tell whether a Go advisory applies. The script recognises a Go program by its contents. `check-go-build-info.js` then reads each packaged golem, trivy and trustinspector with `go version -m` and fails if one cannot be read. It needs the go command but no network access.
 
 ## Per-helper builds
 

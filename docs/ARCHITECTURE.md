@@ -63,7 +63,9 @@ cdxgen-plugins-bin/
 └── scripts/                  # staging, coverage, size, metadata, and publish tooling
     ├── stage-built-plugins.sh
     ├── check-plugin-coverage.sh
+    ├── check-go-build-info.js # Go programs must ship unpacked and readable
     ├── check-package-size.sh
+    ├── pack-plugin-binary.sh # UPX for the Linux packages, except Go programs
     ├── generate-metadata.js
     ├── prune-go-sbom.js      # Go helper SBOMs, cut to the modules the binaries link
     ├── dotnet-bundle-sbom.js # dosai's SBOM, from the deps.json its binary bundles
@@ -93,7 +95,8 @@ flowchart TB
   S1[stage-built-plugins.sh] --> P[plugins/&lt;helper&gt;/ staging]
   P --> PKG[packages/&lt;platform&gt;/build-&lt;platform&gt;.sh]
   PKG --> COV{check-plugin-coverage.sh}
-  COV --> SIZE{check-package-size.sh}
+  COV --> GOI{check-go-build-info.js}
+  GOI --> SIZE{check-package-size.sh}
   SIZE --> NPM[npm platform packages]
   SIZE --> REL[GitHub Releases + SHA-256 sidecars]
   SIZE --> ORAS[GHCR via ORAS + SBOM attachments]

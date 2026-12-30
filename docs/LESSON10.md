@@ -42,7 +42,7 @@ cd thirdparty/trivy && make sbom
 #   and: node ../../scripts/prune-go-sbom.js build/sbom-trivy-postbuild.cdx.json build/trivy-cdxgen-*
 ```
 
-Two details in the script are load-bearing. A UPX-packed binary hides its build info, so the SBOM must be generated before compression, and the script skips such a binary with a warning rather than silently pruning against nothing. And a binary built from other module versions than `go.mod` requires, a stale one left in `build/`, is skipped too, because its build info describes a different program.
+Two details in the script matter. A UPX-packed binary hides its build info, so the script skips such a binary with a warning rather than silently pruning against nothing. The Go helpers therefore ship unpacked, and you can run `go version -m` on an installed one to compare it with its SBOM. And a binary built from other module versions than `go.mod` requires, a stale one left in `build/`, is skipped too, because its build info describes a different program.
 
 ## The Rust and Kotlin family: keep the kitchen out
 

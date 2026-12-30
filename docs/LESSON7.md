@@ -7,7 +7,7 @@ Build every helper locally, understand the staging and packaging pipeline, run t
 ## Pre-requisites
 
 - Go 1.27+, Rust stable, Node.js 20+
-- upx for the trivy compression step (optional but used by `build.sh`)
+- upx for compressing the binaries in the Linux packages, except the Go programs
 - oras CLI for the publishing section
 
 ## The pipeline in one picture
@@ -19,7 +19,8 @@ flowchart LR
   C --> D[plugins/&lt;helper&gt;/]
   D --> E[packages/&lt;tuple&gt;/build-&lt;tuple&gt;.sh]
   E --> F{check-plugin-coverage.sh}
-  F --> G{check-package-size.sh}
+  F --> B2{check-go-build-info.js}
+  B2 --> G{check-package-size.sh}
   G --> H[npm platform packages, releases, ORAS]
   D --> I[generate-metadata.js, manifest + post-build SBOM]
 ```
@@ -42,10 +43,11 @@ From the repository root:
 ./build.sh
 ```
 
-This cleans `plugins/<helper>`, runs each helper's build, compresses the trivy amd64 binary, assembles every platform package under `packages/`, and then runs the two gates. Note the order the script enforces, because it is a statement about which failure is worse:
+This cleans `plugins/<helper>`, runs each helper's build, assembles every platform package under `packages/`, and then runs the three gates. Note the order the script enforces, because it is a statement about which failure is worse:
 
 1. `check-plugin-coverage.sh` verifies each platform package contains every binary that platform promises, under the exact name cdxgen runs, and that `plugins-manifest.json` points at it. A package can be perfectly sized and still be missing golem; that is the outcome this gate exists to catch.
-2. `check-package-size.sh` enforces the npm size ceilings. It runs second because size failures are easy to reason about once you know the package is complete.
+2. `check-go-build-info.js` verifies that golem, trivy and trustinspector still show their module list to `go version -m`. The Linux packages compress the other helpers with UPX, which would hide that list, and a scanner could then no longer tell whether a Go advisory applies.
+3. `check-package-size.sh` enforces the npm size ceilings. It runs last because size failures are easy to reason about once you know the package is complete.
 
 ## Staging and provenance
 
@@ -72,6 +74,7 @@ Run them the way CI does, coverage first:
 
 ```bash
 bash scripts/check-plugin-coverage.sh packages/linux-amd64 packages/darwin-arm64
+node scripts/check-go-build-info.js packages/linux-amd64/plugins packages/darwin-arm64/plugins
 bash scripts/check-package-size.sh packages/linux-amd64 packages/darwin-arm64
 ```
 

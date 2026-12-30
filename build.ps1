@@ -46,6 +46,8 @@ plugins\osquery\osqueryi-windows-amd64.exe --help
 Invoke-WebRequest -Uri "https://github.com/owasp-dep-scan/dosai/releases/download/v$dosaiVersion/$dosaiArchive" -UseBasicParsing -OutFile plugins/dosai/dosai-windows-amd64.exe
 Assert-Sha256 -Path plugins/dosai/dosai-windows-amd64.exe -ExpectedHash $dosaiArchiveSha256
 
+# The Go programs (trivy, golem and trustinspector) ship unpacked: UPX hides the
+# module list and function table that vulnerability scanners read from them.
 cd thirdparty\trivy
 # Mirror the Makefile's GOPIN: trivy v0.74.0 targets encoding/json/v2 as Go
 # 1.26 exposed it under GOEXPERIMENT=jsonv2. Go 1.27 stabilised the package
@@ -69,7 +71,6 @@ $trivyVersion = $trivyRequire.Matches[0].Groups[1].Value + "-cdx"
 # pass ".overlay/overlay.json" to go as a package path.
 go build -mod=vendor "-overlay=.overlay/overlay.json" -trimpath -buildvcs=false -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=$trivyVersion -extldflags=-Wl,-z,now,-z,relro" -o build\trivy-windows-amd64.exe
 if ($LASTEXITCODE -ne 0) { throw "go build failed for trivy-cdxgen" }
-& "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma build\trivy-windows-amd64.exe
 copy build\* ..\..\plugins\trivy\
 Remove-Item build -Recurse -Force
 cd ..\..
@@ -83,7 +84,6 @@ cd thirdparty\golem
 $env:CGO_ENABLED = "0"
 go test ./...
 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$pluginVersion -extldflags=-Wl,-z,now,-z,relro" -o build\golem-windows-amd64.exe .\cmd\golem
-& "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma build\golem-windows-amd64.exe
 copy build\* ..\..\plugins\golem\
 Remove-Item build -Recurse -Force
 cd ..\..
@@ -91,7 +91,6 @@ cd ..\..
 cd thirdparty\trustinspector
 $env:CGO_ENABLED = "0"
 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$pluginVersion -extldflags=-Wl,-z,now,-z,relro" -o build\trustinspector-cdxgen-windows-amd64.exe
-& "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma build\trustinspector-cdxgen-windows-amd64.exe
 copy build\* ..\..\plugins\trustinspector\
 Remove-Item build -Recurse -Force
 cd ..\..
@@ -129,6 +128,8 @@ copy target\release\romi.exe ..\..\plugins\romi\romi-windows-amd64.exe
 cd ..\..
 
 node .\scripts\generate-metadata.js .\plugins
+node .\scripts\check-go-build-info.js .\plugins
+if ($LASTEXITCODE -ne 0) { throw "a Go program has no readable build info" }
 
 Remove-Item "osquery-$osqueryVersion.windows_x86_64" -Recurse -Force
 Remove-Item $osqueryArchive -Recurse -Force

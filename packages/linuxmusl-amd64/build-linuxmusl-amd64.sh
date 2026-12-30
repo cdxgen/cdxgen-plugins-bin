@@ -29,11 +29,10 @@ for plug in trivy trustinspector golem rusi kosi cdxui cdxrs romi
 do
   mkdir -p "plugins/$plug"
   bash ../../scripts/stage-built-plugins.sh "../../plugins/$plug" "plugins/$plug" "linuxmusl-amd64"
-  # Compress like every other flavour's package loop; `|| true` keeps the
-  # package build alive where upx declines a binary it cannot shrink.
+  # Compress like every other flavour's package loop.
   while IFS= read -r -d '' file; do
     if [[ "$file" != *.sha256 ]]; then
-      upx -9 --lzma "$file" || true
+      bash ../../scripts/pack-plugin-binary.sh "$file"
       sha256sum "$file" > "${file}.sha256"
     fi
   done < <(find "plugins/$plug" -maxdepth 1 -type f -name '*linuxmusl-amd64*' -print0)

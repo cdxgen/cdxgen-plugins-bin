@@ -36,8 +36,8 @@ build = $(GOPIN) CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) go build $(slim) -trimpath 
 sha = cd build && sha256sum $(appname)-$(1)-$(2)$(3) > $(appname)-$(1)-$(2)$(3).sha256
 # go.mod names every module Trivy's build graph reaches, about four times what
 # the slim binary links. prune-go-sbom.js keeps the modules the built binaries
-# record in their build info, so the SBOM has to be generated before any of
-# them is UPX-packed.
+# record in their build info, so the SBOM has to be generated after they are
+# built.
 generate_sbom = $(GOPIN) cdxgen -t go -o build/sbom-trivy-postbuild.cdx.json && \
 	node ../../scripts/prune-go-sbom.js build/sbom-trivy-postbuild.cdx.json build/$(appname)-*
 
@@ -112,7 +112,7 @@ build/linux_arm64: $(sources) $(overlay)
 # --platform, which turned an arm64 musl build into hours under qemu.
 # The container runs as the invoking user so the volume-mounted outputs stay
 # owned by that user on the host: as container root they arrive root-owned and
-# the caller's chmod/upx on them fails with EPERM (build.sh stages build/*
+# the caller's chmod on them fails with EPERM (build.sh stages build/*
 # with `chmod +x`). HOME and GOPATH move to /tmp because the image's /root
 # and /go are not writable by an unprivileged uid, and go refuses to build
 # without a writable cache.

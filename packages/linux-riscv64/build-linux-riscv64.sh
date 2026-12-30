@@ -13,7 +13,7 @@ do
     bash ../../scripts/stage-built-plugins.sh "../../plugins/$plug" "plugins/$plug" "linux-riscv64"
     while IFS= read -r -d '' file; do
         if [[ "$file" != *.sha256 ]]; then
-            upx -9 --lzma "$file" || true
+            bash ../../scripts/pack-plugin-binary.sh "$file"
             sha256sum "$file" > "${file}.sha256"
         fi
     done < <(find "plugins/$plug" -maxdepth 1 -type f -name '*linux-riscv64*' -print0)
