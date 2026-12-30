@@ -30,6 +30,14 @@ Golem accepts overrides for the package load (the `--goexperiment` flag, `Option
 
 The allowlist is a command-execution boundary, not a convenience. Keys that change how the toolchain invokes other programs must never be settable this way: `GOFLAGS` accepts `-toolexec`, which substitutes the compiler and linker with attacker-chosen commands, and `GOENV` would redirect the toolchain's whole configuration file. Because corpus annotations are untrusted input carried inside analyzed repositories, a key that can execute code in the analyst's environment is exactly as dangerous arriving through a `golem:env` line as through any other path. `CGO_ENABLED` and every other `CGO_*` key are rejected for the same reason and can never arrive through an annotation or an option.
 
+## Module mode and overlay
+
+`--mod` and `--overlay` set two flags of the `go` command, and only these two. Golem has no option for `GOFLAGS` or for other flags, for the reason given above. `--mod` accepts `vendor`, `readonly` and `mod`, and nothing else. `mod` can use the network and rewrite `go.mod` in the analysed tree, so it is refused with `--offline`.
+
+The overlay file is untrusted input. It must be a regular file of at most 16 MiB that holds a `Replace` object of strings, and each replacement must be a regular file of at most 64 MiB, 512 MiB together, so that a FIFO, a device or an endless file cannot stall the run. An overlay may name any file the analyst can read as the content of a Go file, as it can for `go build`. Golem parses that content as Go source and reports what it reports about any source, so an overlay from someone else deserves a look before it is used. The go command gets a copy of the overlay with absolute paths in a temporary file, which is removed after the load. The report holds the path of the overlay relative to the analysis directory, or its base name when it lies elsewhere, and never the paths of the replacements.
+
+Golem does not create the overlay or the vendor directory: that would run code of the analysed project.
+
 ## cgo and the host C compiler
 
 Loading a package that imports "C" makes the `go` command run the host C compiler and linker with flags the package itself chooses through its `#cgo` directives, `.syso` files and `#cgo pkg-config:` lines. On a Go toolchain older than go1.26.11 or go1.27.4 (CVE-2026-97033 through CVE-2026-97043), several of those inputs are command execution on the machine that loads the package.

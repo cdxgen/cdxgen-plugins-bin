@@ -10,6 +10,7 @@ import (
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/native"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 type Options struct {
@@ -57,7 +58,12 @@ type Options struct {
 	// Offline runs every go command so that it makes no network request: a
 	// module missing from the cache is reported, not downloaded. It wins over
 	// Env and the process environment (see OfflineEnv).
-	Offline          bool
+	Offline bool
+	// ModFlag is the -mod value of the load: vendor, readonly or mod.
+	ModFlag string
+	// Overlay names a `go build -overlay` file. Relative paths inside it start
+	// at Dir.
+	Overlay          string
 	MaxProcs         int
 	MemoryLimit      int64
 	Progress         bool
@@ -75,6 +81,9 @@ type Options struct {
 	// set by module discovery only.
 	goWork          string
 	planDiagnostics []model.Diagnostic
+	// overlay is the parsed Overlay and overlayName its name in the report.
+	overlay     *overlay.Files
+	overlayName string
 	// applications is shared by the modules of one run; nil in a single load.
 	applications *applicationPackages
 }

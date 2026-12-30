@@ -235,7 +235,7 @@ func (a *Analyzer) skipDataFlowFunctionMaterialization(fn *ssa.Function, maxInst
 	if a.options.DataFlowSkipTests && dataFlowTestLikeFunction(filename, fn) {
 		return true
 	}
-	if a.options.DataFlowSkipGenerated && isGeneratedFile(filename) {
+	if a.options.DataFlowSkipGenerated && isGeneratedFile(filename, a.options.overlay) {
 		return true
 	}
 	return false

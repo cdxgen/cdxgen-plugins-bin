@@ -2,7 +2,6 @@ package analyzer
 
 import (
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -71,11 +70,11 @@ func (a *Analyzer) memorySafetySources(pkgs []*packages.Package, moduleRoot stri
 				if !strings.HasSuffix(path, ".go") || seen[path] || !a.reportableSource(path) {
 					continue
 				}
-				data, err := os.ReadFile(path)
+				data, err := a.options.overlay.ReadFile(path)
 				if err != nil || !importsC(data) {
 					continue
 				}
-				if sf, ok := memsafe.ReadCgoFile(path, pkg.PkgPath); ok {
+				if sf, ok := memsafe.ReadCgoFile(path, pkg.PkgPath, a.options.overlay); ok {
 					add(sf)
 				}
 			}
@@ -100,7 +99,7 @@ func (a *Analyzer) memorySafetySources(pkgs []*packages.Package, moduleRoot stri
 			}
 			// A nested module gets its own run; reading it here would report
 			// its packages twice.
-			if _, err := os.Lstat(filepath.Join(path, "go.mod")); err == nil {
+			if fileExists(filepath.Join(path, "go.mod"), a.options.overlay) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -111,7 +110,7 @@ func (a *Analyzer) memorySafetySources(pkgs []*packages.Package, moduleRoot stri
 		if !a.reportableSource(path) {
 			return nil
 		}
-		if sf, ok := memsafe.ReadCgoFile(path, modulePackagePath(path, moduleRoot)); ok {
+		if sf, ok := memsafe.ReadCgoFile(path, modulePackagePath(path, moduleRoot), a.options.overlay); ok {
 			add(sf)
 		}
 		return nil

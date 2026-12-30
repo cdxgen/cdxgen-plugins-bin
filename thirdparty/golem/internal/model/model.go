@@ -41,6 +41,27 @@ type RuntimeInfo struct {
 	// NetworkMode is "offline" when the load ran with --offline and "default"
 	// when it used the go settings of the environment.
 	NetworkMode string `json:"networkMode,omitempty"`
+	// ModFlag is the value of --mod.
+	ModFlag string `json:"modFlag,omitempty"`
+	// Overlay names the --overlay file: its path relative to the analysis
+	// directory when it lies inside, and its base name otherwise. The report
+	// describes the replaced content of an overlaid file under the path that
+	// was replaced, so line numbers may not match the file on disk.
+	Overlay string `json:"overlay,omitempty"`
+	// BuildSettings is true when --overlay, --mod, --tags or --goexperiment
+	// was given.
+	BuildSettings bool `json:"buildSettings,omitempty"`
+	// ModulesComplete is true when every load was answered without an error,
+	// a missing module or a package that could not be loaded. A module that is
+	// absent from the report's modules is then not in the analysed build. When
+	// it is false, the absence of a module says nothing.
+	ModulesComplete bool `json:"modulesComplete"`
+	// CgoEnabled is the CGO_ENABLED the packages were loaded with.
+	CgoEnabled bool `json:"cgoEnabled"`
+	// CgoOnlyImports lists, for a load without cgo, the packages outside the
+	// standard library that the same build contains when cgo is on, and that
+	// are not loaded.
+	CgoOnlyImports []string `json:"cgoOnlyImports,omitempty"`
 }
 type AnalysisOptions struct {
 	Directory                       string   `json:"directory"`
@@ -947,4 +968,10 @@ type Report struct {
 	// loaded because the load failed. It is not part of the document; the
 	// command line turns it into a non-zero exit after writing the report.
 	LoadFailure string `json:"-"`
+	// LoadIncomplete is true when a load had an error or left a package out.
+	// It is not part of the document; runtime.modulesComplete is made from it.
+	LoadIncomplete bool `json:"-"`
+	// LoadedPackages holds the import path of every loaded package,
+	// dependencies included. It is not part of the document.
+	LoadedPackages map[string]bool `json:"-"`
 }

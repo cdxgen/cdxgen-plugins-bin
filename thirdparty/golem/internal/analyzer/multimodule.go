@@ -15,7 +15,7 @@ func analyzeAcrossChildModules(options Options, plan modulePlan, absDir string, 
 	options.applications = &applicationPackages{loadedBy: map[string][]string{}}
 	results := make([]*model.Report, len(plan.modules))
 	errs := make([]error, len(plan.modules))
-	for _, i := range applicationsFirst(plan.modules) {
+	for _, i := range applicationsFirst(plan.modules, options.overlay) {
 		child := options
 		child.Dir = plan.modules[i].dir
 		child.NoRecurse = true
@@ -58,6 +58,9 @@ func analyzeAcrossChildModules(options Options, plan modulePlan, absDir string, 
 		loadFailure = ""
 	}
 	merged.LoadFailure = loadFailure
+	// One module that was not answered may use what the others do not.
+	merged.LoadIncomplete = merged.LoadIncomplete || len(failures) > 0 || len(plan.diagnostics) > 0
+	merged.Runtime.ModulesComplete = !merged.LoadIncomplete && len(merged.Packages) > 0
 	for _, failure := range failures {
 		merged.Diagnostics = append(merged.Diagnostics, model.Diagnostic{Kind: "recurse", Message: failure})
 	}
@@ -165,6 +168,14 @@ func mergeReports(dst *model.Report, src *model.Report) {
 	dst.SupplyChain = mergeSupplyChainEvidence(dst.SupplyChain, src.SupplyChain)
 	dst.Cgo = mergeCgoEvidence(dst.Cgo, src.Cgo)
 	dst.Diagnostics = append(dst.Diagnostics, src.Diagnostics...)
+	dst.LoadIncomplete = dst.LoadIncomplete || src.LoadIncomplete
+	if dst.LoadedPackages == nil {
+		dst.LoadedPackages = map[string]bool{}
+	}
+	for path := range src.LoadedPackages {
+		dst.LoadedPackages[path] = true
+	}
+	dst.Runtime.CgoOnlyImports = mergeCgoOnlyImports(dst.Runtime.CgoOnlyImports, src.Runtime.CgoOnlyImports, dst.LoadedPackages)
 	if src.CallGraph != nil {
 		if dst.CallGraph == nil {
 			dst.CallGraph = src.CallGraph

@@ -6,12 +6,12 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // SourceFile is one file the memory-safety passes read. The analyzer builds
@@ -243,11 +243,11 @@ func (inv *inventory) relPath(path string) string {
 // ReadCgoFile parses one file that imports "C" and hands back a SourceFile
 // with the best type information available. Only a regular file is read, so a
 // FIFO or device under a .go name cannot block the read.
-func ReadCgoFile(path, pkgPath string) (SourceFile, bool) {
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+func ReadCgoFile(path, pkgPath string, files *overlay.Files) (SourceFile, bool) {
+	if !files.IsRegular(path) {
 		return SourceFile{}, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := files.ReadFile(path)
 	if err != nil || !strings.Contains(string(data), `import "C"`) {
 		return SourceFile{}, false
 	}

@@ -68,6 +68,9 @@ func Name() string { return "lib" }
 			if err != nil {
 				t.Fatal(err)
 			}
+			if report.Runtime.ModulesComplete {
+				t.Fatal("modulesComplete is true although a module is missing")
+			}
 			if report.CallGraph == nil {
 				t.Fatal("no call graph")
 			}

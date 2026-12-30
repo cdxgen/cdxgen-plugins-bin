@@ -6,7 +6,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 type cryptoClassification struct {
@@ -1026,8 +1026,8 @@ type godebugEntry struct {
 // goModGodebugEntries reads the name=value settings of a go.mod's godebug
 // lines, in the single-line and the block form. A file that cannot be read
 // yields nothing: the setting is reported only where it can be read.
-func goModGodebugEntries(path string) []godebugEntry {
-	data, err := os.ReadFile(path)
+func goModGodebugEntries(path string, files *overlay.Files) []godebugEntry {
+	data, err := files.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -1108,7 +1108,7 @@ func (a *Analyzer) applyCryptoGodebugSettings(report *model.Report) {
 			continue
 		}
 		mainGoMods[module.GoMod] = true
-		for _, entry := range goModGodebugEntries(module.GoMod) {
+		for _, entry := range goModGodebugEntries(module.GoMod, a.options.overlay) {
 			record(entry.name, entry.value, fmt.Sprintf("%s:%d", module.GoMod, entry.line))
 		}
 	}

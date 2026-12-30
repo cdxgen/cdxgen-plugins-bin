@@ -38,6 +38,22 @@ go run ./cmd/golem analyze --dir . --tags prod,linux --tests --out golem-tests.j
 
 The default package pattern is `./...`. Use `--patterns` to narrow the load set and `--tags` or `--tests` to match the build shape you want to inspect.
 
+### Analysing the program as it is built
+
+A project whose release is built with vendored modules, an overlay or a `GOEXPERIMENT` can contain other modules than a plain load of its source shows. Create the vendor directory and the overlay the way the project does, then pass the settings of its `go build` command:
+
+```bash
+golem analyze --dir . --patterns . --no-recurse --goexperiment jsonv2 --mod vendor --overlay .overlay/overlay.json --out golem.json
+```
+
+`--mod` takes `vendor`, `readonly` or `mod`. `mod` lets the go command download modules and rewrite `go.mod`, so it is a usage error together with `--offline`. `--overlay` takes the file that `go build -overlay` takes. The file is found from the working directory, and relative paths inside it start at `--dir`, which should be the directory the project is built in. An overlay that cannot be read, has another form, or names a replacement that is missing or not a regular file is a usage error.
+
+Golem does not run make or any code of the project, and does not read these settings from a Makefile. It reads the replaced content wherever it reads a source file, `go.mod`, `go.work` or `vendor/modules.txt`. The report names an overlaid file by the path that was replaced, as the go command does, so its line numbers are those of the replacement and may differ from the file on disk. A file that the overlay removes is listed in `buildShapeDeltas` with the reason `removed-by-overlay`, unless it is below `vendor`, which that check does not visit.
+
+When a run loads several modules, each of them is loaded with the same settings. With `--mod vendor` a module without a vendor directory fails to load if it has dependencies, and the diagnostics say so.
+
+`runtime.modulesComplete` is true when every load was answered without an error, a missing module or a package that could not be loaded. A module that is absent from `modules` is then not in the analysed build. The statement holds for the target in `runtime.targetGoos` and `runtime.targetGoarch`, the build tags, the test setting, the patterns and the cgo mode in `cgo.mode` of that report, and for nothing else. When it is false, the absence of a module says nothing. A load without cgo (`runtime.cgoEnabled` is false) lists in `runtime.cgoOnlyImports` the packages that the same build contains in addition when cgo is on, their dependencies included. That includes a package that a `...` pattern skips because all its files need cgo. Type errors do not make it false, because the modules are known before the types are checked.
+
 ### Workspaces and multiple modules
 
 The `./...` pattern of the go command matches one module only. With that default pattern, Golem therefore analyses the module at `--dir` if there is one, every module that the `go.work` at `--dir` uses below `--dir`, and every other module below `--dir`, one at a time, and merges the reports. A module that the `go.work` in effect does not use is loaded with `GOWORK=off`; so are the modules of a `go.work` that cannot be loaded (unparsable, a `use` of a directory without `go.mod`, or one module path twice), and a `workspace` diagnostic says so. If `GOWORK` is already set, including to `off`, Golem leaves it alone. Modules outside `--dir` are not analysed.

@@ -735,7 +735,7 @@ func TestDiscoverChildGoModuleDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".git", "hooks", "go.mod"), []byte("module should/not/be/seen\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := scanGoModules(root)
+	scan, err := scanGoModules(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

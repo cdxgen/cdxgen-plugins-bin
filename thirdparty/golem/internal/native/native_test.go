@@ -103,7 +103,7 @@ func TestBuildConstraintOfReadsTheExpression(t *testing.T) {
 	if err := os.WriteFile(path, []byte("//go:build !cgo\n\npackage p\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := buildConstraintOf(path); got != "!cgo" {
+	if got := buildConstraintOf(path, nil); got != "!cgo" {
 		t.Errorf("buildConstraintOf = %q, want !cgo", got)
 	}
 
@@ -111,7 +111,7 @@ func TestBuildConstraintOfReadsTheExpression(t *testing.T) {
 	if err := os.WriteFile(named, []byte("package p\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := buildConstraintOf(named); got != "GOOS=windows" {
+	if got := buildConstraintOf(named, nil); got != "GOOS=windows" {
 		t.Errorf("buildConstraintOf = %q, want GOOS=windows", got)
 	}
 
@@ -119,7 +119,7 @@ func TestBuildConstraintOfReadsTheExpression(t *testing.T) {
 	if err := os.WriteFile(plain, []byte("package p\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := buildConstraintOf(plain); got != "" {
+	if got := buildConstraintOf(plain, nil); got != "" {
 		t.Errorf("buildConstraintOf invented a constraint %q for an unconstrained file", got)
 	}
 }
