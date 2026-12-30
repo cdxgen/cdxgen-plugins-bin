@@ -107,26 +107,32 @@ var keyExpectations = map[string]struct {
 	name string
 	bits int
 }{
-	"rsa-512":         {"RSA-512", 512},
-	"rsa-16384":       {"RSA-16384", 16384},
-	"dsa-2048":        {"DSA-2048", 2048},
-	"rsa-pss-spki":    {"RSA-PSS-2048", 2048},
-	"ec-p224":         {"ECDSA-P224", 224},
-	"ec-p256":         {"ECDSA-P256", 256},
-	"ed25519":         {"Ed25519", 256},
-	"ed448":           {"Ed448", 448},
-	"x25519":          {"X25519", 256},
-	"x448":            {"X448", 448},
-	"gost2012-256":    {"1.2.643.7.1.1.1.1", 0},
-	"unknown-key-oid": {"1.3.6.1.4.1.99999.2", 0},
-	"ml-dsa-65":       {"ML-DSA-65", 0},
-	// Go does not look inside X25519 and Ed448 keys, so a key with parameters
-	// or the wrong length stays parsed.
+	"rsa-512":           {"RSA-512", 512},
+	"rsa-16384":         {"RSA-16384", 16384},
+	"dsa-2048":          {"DSA-2048", 2048},
+	"rsa-pss-spki":      {"RSA-PSS-2048", 2048},
+	"ec-p224":           {"ECDSA-P224", 224},
+	"ec-p256":           {"ECDSA-P256", 256},
+	"ed25519":           {"Ed25519", 256},
+	"ed448":             {"Ed448", 448},
+	"x25519":            {"X25519", 256},
+	"x448":              {"X448", 448},
+	"gost2012-256":      {"1.2.643.7.1.1.1.1", 0},
+	"unknown-key-oid":   {"1.3.6.1.4.1.99999.2", 0},
+	"ml-dsa-65":         {"ML-DSA-65", 0},
 	"x25519-params":     {"X25519", 256},
 	"x25519-short":      {"X25519", 256},
 	"ed448-params":      {"Ed448", 448},
 	"ml-kem-768":        {"ML-KEM-768", 0},
 	"slh-dsa-sha2-128s": {"SLH-DSA-SHA2-128s", 0},
+}
+
+// acceptedKeyIssues lists the certificates crypto/x509 accepts although their
+// key is damaged: it does not look inside X25519 and Ed448 keys.
+var acceptedKeyIssues = map[string]string{
+	"x25519-params": issueInvalidPublicKey,
+	"x25519-short":  issueInvalidPublicKey,
+	"ed448-params":  issueInvalidPublicKey,
 }
 
 // rsaExponents are the recorded exponents (Rule 5).
@@ -244,6 +250,12 @@ func TestNonconformantCertificates(t *testing.T) {
 			// certificate is lenient there; see the README.
 			if name == "rsa-exp-2p31plus1" && strconv.IntSize == 32 {
 				wantLenient, wantIssues = true, "rsa-exponent-out-of-range"
+			}
+
+			// The report has parseIssues for these too, so stateOf cannot
+			// tell them from a lenient certificate.
+			if issue, ok := acceptedKeyIssues[name]; ok {
+				wantLenient, wantIssues = true, issue
 			}
 
 			entries := parseFileMaterials(pemData, "/single/"+name+".crt", "generic", nil)

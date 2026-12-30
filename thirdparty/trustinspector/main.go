@@ -112,8 +112,9 @@ type trustMaterial struct {
 	PolicyOIDs             []string `json:"policyOids,omitempty"`
 	HasNameConstraints     bool     `json:"hasNameConstraints,omitempty"`
 	// ParseIssues lists why crypto/x509 refused a certificate that was still
-	// read (fixed codes, never parser text); Readable is false, and only then
-	// present, for an entry that could not be read at all.
+	// read, or what is wrong with one it accepted (fixed codes, never parser
+	// text); Readable is false, and only then present, for an entry that could
+	// not be read at all.
 	ParseIssues []string `json:"parseIssues,omitempty"`
 	Readable    *bool    `json:"readable,omitempty"`
 	// RSAPublicExponent is the public exponent of an RSA or RSA-PSS key as a

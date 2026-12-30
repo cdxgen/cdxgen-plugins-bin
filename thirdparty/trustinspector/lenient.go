@@ -66,7 +66,6 @@ type lenientCert struct {
 	tbsChildren     []tlv
 	extensionsIndex int
 	extensions      []extensionEntry
-	extensionsOK    bool
 	// sanRefused is set when crypto/x509 refused the SubjectAltName
 	// extension itself; its names are then not reported.
 	sanRefused bool
@@ -91,9 +90,28 @@ func sequenceChildren(element tlv) ([]tlv, bool) {
 	return children, err == nil
 }
 
-// algorithmOID reads an AlgorithmIdentifier's OID.
+// leadingChildren reads at most limit children of a SEQUENCE and leaves what
+// follows them unread, as crypto/x509 does where it takes the fields it knows
+// from the front of a SEQUENCE. ok is false when one of the children it reads
+// is damaged.
+func leadingChildren(element tlv, limit int) (children []tlv, ok bool) {
+	if !element.universal(tagSequence) || !element.constructed {
+		return nil, false
+	}
+	remaining := element.content
+	for len(remaining) > 0 && len(children) < limit {
+		child, rest, err := readTLV(remaining)
+		if err != nil {
+			return nil, false
+		}
+		children, remaining = append(children, child), rest
+	}
+	return children, true
+}
+
+// algorithmIdentifier reads an AlgorithmIdentifier's OID and parameters.
 func algorithmIdentifier(element tlv) (oid string, parameters *tlv, ok bool) {
-	children, ok := sequenceChildren(element)
+	children, ok := leadingChildren(element, 2)
 	if !ok || len(children) == 0 || !children[0].universal(tagOID) {
 		return "", nil, false
 	}
@@ -115,7 +133,7 @@ func walkCertificate(data []byte) (*lenientCert, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	parts, ok := sequenceChildren(outer)
+	parts, ok := leadingChildren(outer, 3)
 	if !ok || len(parts) < 3 || !parts[1].universal(tagSequence) || !parts[2].universal(tagBitString) || len(parts[2].content) < 1 {
 		return nil, nil, errTLV
 	}
@@ -172,30 +190,28 @@ func (c *lenientCert) walkTBS(tbs tlv) error {
 	if !issuer.universal(tagSequence) || !subject.universal(tagSequence) {
 		return errTLV
 	}
-	times, ok := sequenceChildren(validity)
+	times, ok := leadingChildren(validity, 2)
 	if !ok || len(times) < 2 {
 		return errTLV
 	}
-	spkiParts, ok := sequenceChildren(spki)
+	spkiParts, ok := leadingChildren(spki, 2)
 	if !ok || len(spkiParts) < 2 || !spkiParts[1].universal(tagBitString) {
 		return errTLV
 	}
 	if _, _, ok := algorithmIdentifier(spkiParts[0]); !ok {
 		return errTLV
 	}
-	// Go reads the optional issuerUniqueID [1], subjectUniqueID [2] and the
-	// first [3] extensions element, and ignores whatever follows. One pass,
-	// the first [3] wins, and the search stops there.
-search:
-	for offset, extra := range children[index+6:] {
-		switch {
-		case extra.is(classContext, 1) || extra.is(classContext, 2):
-		case extra.is(classContext, 3) && extra.constructed:
-			c.extensionsIndex = index + 6 + offset
-			break search
-		default:
-			break search
+	// Go skips one optional issuerUniqueID [1] and one optional
+	// subjectUniqueID [2], both primitive, reads the extensions from a [3]
+	// that comes next, and ignores whatever follows.
+	next := index + 6
+	for _, tag := range []int{1, 2} {
+		if next < len(children) && children[next].is(classContext, tag) && !children[next].constructed {
+			next++
 		}
+	}
+	if next < len(children) && children[next].is(classContext, 3) && children[next].constructed {
+		c.extensionsIndex = next
 	}
 	c.serial = bigIntFromContent(serial.content)
 	c.issuerRaw, c.subjectRaw = issuer.full, subject.full
@@ -209,24 +225,25 @@ search:
 	return nil
 }
 
-// readExtensions reads the [3] extensions list into entries. extensionsOK is
-// false when the list is damaged; the entries read before the damage are kept.
+// readExtensions reads the [3] extensions list into entries. When the list is
+// damaged, the entries read before the damage are kept. Data after the list in
+// [3], and after extnValue in an Extension, is ignored, as crypto/x509 ignores
+// it.
 func (c *lenientCert) readExtensions() {
 	if c.extensionsIndex < 0 {
-		c.extensionsOK = true
 		return
 	}
-	wrapper, err := c.tbsChildren[c.extensionsIndex].children()
-	if err != nil || len(wrapper) != 1 {
+	first, _, err := readTLV(c.tbsChildren[c.extensionsIndex].content)
+	if err != nil {
 		return
 	}
-	list, ok := sequenceChildren(wrapper[0])
+	list, ok := sequenceChildren(first)
 	if !ok {
 		return
 	}
 	for _, item := range list {
-		parts, ok := sequenceChildren(item)
-		if !ok || len(parts) < 2 || len(parts) > 3 || !parts[0].universal(tagOID) {
+		parts, ok := leadingChildren(item, 2)
+		if !ok || len(parts) < 2 || !parts[0].universal(tagOID) {
 			return
 		}
 		oid, ok := dottedOID(parts[0].content)
@@ -234,21 +251,21 @@ func (c *lenientCert) readExtensions() {
 			return
 		}
 		entry := extensionEntry{oid: oid, full: item.full}
-		valueIndex := 1
-		if len(parts) == 3 {
-			if !parts[1].universal(tagBoolean) || len(parts[1].content) != 1 {
+		value := parts[1]
+		if value.universal(tagBoolean) {
+			parts, ok = leadingChildren(item, 3)
+			if !ok || len(parts) < 3 || len(value.content) != 1 {
 				return
 			}
-			entry.critical = parts[1].content[0] != 0
-			valueIndex = 2
+			entry.critical = value.content[0] != 0
+			value = parts[2]
 		}
-		if !parts[valueIndex].universal(tagOctetString) {
+		if !value.universal(tagOctetString) {
 			return
 		}
-		entry.value = parts[valueIndex].content
+		entry.value = value.content
 		c.extensions = append(c.extensions, entry)
 	}
-	c.extensionsOK = true
 }
 
 func (c *lenientCert) extension(oid string) *extensionEntry {

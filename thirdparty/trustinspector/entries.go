@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,14 +17,16 @@ import (
 // certEntry is one certificate entry of a file or container, in one of three
 // states (see lenient.go):
 //
-//   - parsed: cert is set, issues is empty;
+//   - parsed: crypto/x509 accepted it (cert is set);
 //   - lenient: crypto/x509 refused it (cert is nil, issues says why) but the
 //     structural walk succeeded (lenient is set);
 //   - unreadable: neither (unreadable is true); only sha256 is known.
 //
-// A certificate that crypto/x509 accepted but that had bytes after it inside
-// one PEM block or keystore entry keeps cert and gets the issue
-// "trailing-data".
+// A parsed certificate can have issues too, and keeps cert: "trailing-data"
+// for bytes after it inside one PEM block or keystore entry, and the code of
+// its public key when the key is unusable in a way crypto/x509 does not check
+// (publicKeyIssue in keychecks.go). Whether a certificate was refused is
+// therefore a question for cert, not for issues.
 type certEntry struct {
 	cert       *x509.Certificate
 	lenient    *lenientCert
@@ -47,6 +49,8 @@ const (
 	issueRSAExponentSign      = "rsa-exponent-not-positive"
 	issueRSAModulusSign       = "rsa-modulus-not-positive"
 	issueInvalidPublicKey     = "invalid-public-key"
+	issueLowOrderKey          = "low-order-public-key"
+	issueZeroKey              = "zero-public-key"
 	issueECUnsupportedCurve   = "ec-unsupported-curve"
 	issueECExplicit           = "ec-explicit-parameters"
 	issueECCompressed         = "ec-compressed-point"
@@ -54,6 +58,7 @@ const (
 	issueInvalidNameString    = "invalid-name-string"
 	issueDuplicateExtension   = "duplicate-extension:"
 	issueInvalidExtension     = "invalid-extension:"
+	issueExtensionCritical    = "malformed-extension-critical"
 	issueMalformedSerial      = "malformed-serial"
 	issueInvalidVersion       = "invalid-version"
 	issueMalformedValidity    = "malformed-validity"
@@ -66,46 +71,64 @@ const (
 	issueHashMLDSAKey = "hash-ml-dsa-key-in-certificate"
 )
 
-var pointNotOnCurve = regexp.MustCompile(`^P\d+ point not on curve`)
+// refusalCode maps the start of one crypto/x509 message to a parse issue code.
+type refusalCode struct {
+	prefix, code string
+	// beforeKey marks what crypto/x509 reads before the subjectPublicKey BIT
+	// STRING. Such a refusal keeps its own code whatever the key looks like.
+	beforeKey bool
+}
 
 // refusalCodes maps the start of crypto/x509's error text to a parse issue
-// code. This is the one place the two meet: a Go upgrade that rewords an error
-// shows up as "rejected" in the fixture tests, which pin the code of every
-// refusal. The match is on the start of the message only, because messages
-// that embed certificate content (a SAN URI) put it after a fixed prefix.
-var refusalCodes = []struct{ prefix, code string }{
-	{"x509: RSA key missing NULL parameters", issueRSAParametersNotNull},
-	{"x509: invalid RSA public key", issueInvalidPublicKey},
-	{"x509: invalid RSA modulus", issueInvalidPublicKey},
-	{"x509: invalid RSA public exponent", issueRSAExponentRange},
-	{"x509: RSA public exponent is not a positive number", issueRSAExponentSign},
-	{"x509: RSA modulus is not a positive number", issueRSAModulusSign},
-	{"x509: malformed subjectPublicKey", issueInvalidPublicKey},
-	{"x509: Ed25519 key encoded with illegal parameters", issueInvalidPublicKey},
-	{"x509: wrong Ed25519 public key size", issueInvalidPublicKey},
-	{"x509: X25519 key encoded with illegal parameters", issueInvalidPublicKey},
-	{"x509: ML-DSA key encoded with illegal parameters", issueInvalidPublicKey},
-	{"x509: unsupported ML-DSA parameters", issueInvalidPublicKey},
-	{"mldsa: invalid public key length", issueInvalidPublicKey},
-	{"x509: invalid DSA public key", issueInvalidPublicKey},
-	{"x509: invalid DSA parameters", issueInvalidPublicKey},
-	{"x509: zero or negative DSA parameter", issueInvalidPublicKey},
-	{"x509: unsupported elliptic curve", issueECUnsupportedCurve},
-	{"x509: invalid ECDSA parameters", issueECExplicit},
-	{"ecdsa: invalid uncompressed public key", issueECCompressed},
-	{"x509: invalid RDNSequence", issueInvalidNameString},
-	{"x509: malformed serial number", issueMalformedSerial},
-	{"x509: invalid version", issueInvalidVersion},
-	{"x509: malformed GeneralizedTime", issueMalformedValidity},
-	{"x509: malformed UTCTime", issueMalformedValidity},
-	{"x509: inner and outer signature algorithm identifiers don't match", issueSignatureMismatch},
-	{"x509: trailing data", issueTrailingData},
+// code. This is the one place the two meet: TestRefusalMessages produces each
+// message with the toolchain's own parser, so a Go upgrade that rewords one
+// fails there. The match is on the start of the message only, because messages
+// that embed certificate content (a SAN URI) put it after a fixed prefix. The
+// first entry that matches decides.
+var refusalCodes = []refusalCode{
+	{"x509: malformed version", issueInvalidVersion, true},
+	{"x509: invalid version", issueInvalidVersion, true},
+	{"x509: malformed serial number", issueMalformedSerial, true},
+	{"x509: inner and outer signature algorithm identifiers don't match", issueSignatureMismatch, true},
+	// The algorithm OID or the parameters, of the signature or of the key.
+	{"x509: malformed OID", issueRejected, true},
+	{"x509: malformed parameters", issueRejected, true},
+	// crypto/x509 has the one message for the issuer and the subject.
+	{"x509: malformed issuer", issueInvalidNameString, true},
+	{"x509: invalid RDNSequence", issueInvalidNameString, true},
+	{"x509: malformed validity", issueMalformedValidity, true},
+	{"x509: unsupported time format", issueMalformedValidity, true},
+	{"x509: malformed UTCTime", issueMalformedValidity, true},
+	{"x509: malformed GeneralizedTime", issueMalformedValidity, true},
+	{"x509: RSA key missing NULL parameters", issueRSAParametersNotNull, false},
+	{"x509: invalid RSA public key", issueInvalidPublicKey, false},
+	{"x509: invalid RSA modulus", issueInvalidPublicKey, false},
+	{"x509: invalid RSA public exponent", issueRSAExponentRange, false},
+	{"x509: RSA public exponent is not a positive number", issueRSAExponentSign, false},
+	{"x509: RSA modulus is not a positive number", issueRSAModulusSign, false},
+	{"x509: malformed subjectPublicKey", issueInvalidPublicKey, false},
+	{"x509: Ed25519 key encoded with illegal parameters", issueInvalidPublicKey, false},
+	{"x509: wrong Ed25519 public key size", issueInvalidPublicKey, false},
+	{"x509: ML-DSA key encoded with illegal parameters", issueInvalidPublicKey, false},
+	{"x509: invalid DSA public key", issueInvalidPublicKey, false},
+	{"x509: invalid DSA parameters", issueInvalidPublicKey, false},
+	{"x509: zero or negative DSA parameter", issueInvalidPublicKey, false},
+	{"x509: unsupported elliptic curve", issueECUnsupportedCurve, false},
+	{"x509: invalid ECDSA parameters", issueECExplicit, false},
+	{"x509: malformed extension critical field", issueExtensionCritical, false},
+	// classifyRefusalCodes appends the OID.
+	{"x509: certificate contains duplicate extension", issueDuplicateExtension, false},
+	// The rest of the structure: an Extension or the list of them, the
+	// signature. No message about the content of an extension starts so.
+	{"x509: malformed ", issueRejected, false},
+	{"x509: trailing data", issueTrailingData, false},
 }
 
 // classifyRefusal turns crypto/x509's refusal of a walkable certificate into
-// parse issue codes.
-func classifyRefusal(l *lenientCert, refusal error) []string {
-	issues := classifyRefusalCodes(l, refusal)
+// parse issue codes. keyIssue is invalid-public-key when publicKeyIssue says so
+// of its key, else empty.
+func classifyRefusal(l *lenientCert, refusal error, keyIssue string) []string {
+	issues := classifyRefusalCodes(l, refusal, keyIssue)
 	for _, issue := range issues {
 		if issue == issueInvalidExtension+sanOID || issue == issueDuplicateExtension+sanOID {
 			l.sanRefused = true
@@ -114,36 +137,67 @@ func classifyRefusal(l *lenientCert, refusal error) []string {
 	return issues
 }
 
-func classifyRefusalCodes(l *lenientCert, refusal error) []string {
+func classifyRefusalCodes(l *lenientCert, refusal error, keyIssue string) []string {
 	if l.ber {
 		return []string{issueNonDER}
 	}
 	message := refusal.Error()
-	// The message for an exponent that is not a minimal INTEGER is the one
-	// for an exponent wider than an int; the key says which it is.
-	if strings.HasPrefix(message, "x509: invalid RSA public exponent") && l.key.exponentNonMinimal {
-		return []string{issueInvalidPublicKey}
+	var known refusalCode
+	if index := slices.IndexFunc(refusalCodes, func(entry refusalCode) bool {
+		return strings.HasPrefix(message, entry.prefix)
+	}); index >= 0 {
+		known = refusalCodes[index]
 	}
-	for _, entry := range refusalCodes {
-		if strings.HasPrefix(message, entry.prefix) {
-			return []string{entry.code}
+	// The key is read before the extensions and the signature. With unused
+	// bits, crypto/x509 refuses octets that are not in the certificate.
+	if keyIssue != "" && !known.beforeKey {
+		return []string{keyIssue}
+	}
+	if !strings.HasPrefix(message, "x509: ") {
+		// The package of the key type refused the key. The key says why, not
+		// the message, which differs by curve and by processor.
+		return []string{l.key.refusedKeyCode()}
+	}
+	switch known.code {
+	case issueRSAExponentRange:
+		// The message for an exponent that is not a minimal INTEGER is the
+		// one for an exponent wider than an int.
+		if l.key.exponentNonMinimal {
+			return []string{issueInvalidPublicKey}
 		}
-	}
-	if pointNotOnCurve.MatchString(message) {
-		return []string{issueECInvalidPoint}
-	}
-	if strings.HasPrefix(message, "x509: certificate contains duplicate extension") {
+	case issueECExplicit:
+		// The message for ECParameters is the one for parameters that are
+		// absent, of another type or an OID that does not decode.
+		if !l.key.explicitParameters {
+			return []string{issueInvalidPublicKey}
+		}
+	case issueDuplicateExtension:
 		if oid, ok := l.duplicateExtension(); ok {
 			return []string{issueDuplicateExtension + oid}
 		}
+		return []string{issueRejected}
+	case "":
+		// What is left is the content of an extension (each has its own
+		// message, most with content in it).
+		if oid, ok := l.damagedExtension(); ok {
+			return []string{issueInvalidExtension + oid}
+		}
+		return []string{issueRejected}
 	}
-	// What is left is a damaged extension (each has its own message, most
-	// with content in it). The extension is found by removing them one at a
-	// time and parsing again, not by reading the message.
-	if oid, ok := l.damagedExtension(); ok {
-		return []string{issueInvalidExtension + oid}
+	return []string{known.code}
+}
+
+// refusedKeyCode is the code of a key that crypto/ecdsa or crypto/mldsa
+// refused. A compressed point is 02 or 03 and one coordinate (SEC 1 section
+// 2.3.3); every other refused point is invalid.
+func (k spkiInfo) refusedKeyCode() string {
+	if k.oid != oidECPublicKey {
+		return issueInvalidPublicKey
 	}
-	return []string{issueRejected}
+	if body := k.keyBody; len(body) == 1+(k.bits+7)/8 && (body[0] == 2 || body[0] == 3) {
+		return issueECCompressed
+	}
+	return issueECInvalidPoint
 }
 
 func (c *lenientCert) duplicateExtension() (string, bool) {
@@ -160,40 +214,17 @@ func (c *lenientCert) duplicateExtension() (string, bool) {
 // maxExtensionSearch bounds the extensions tried by damagedExtension.
 const maxExtensionSearch = 64
 
-// damagedExtension finds the extension crypto/x509 refuses: the one whose
-// removal makes the certificate parse. It re-assembles the certificate with
-// DER lengths from the raw spans the walk already has, so it needs no parser
-// message.
+// damagedExtension finds the extension whose content crypto/x509 refuses: the
+// first one it refuses in a certificate that is otherwise valid. crypto/x509
+// reads the extensions in order, so this is the one its message is about, and
+// neither the message nor the rest of the certificate matters.
 func (c *lenientCert) damagedExtension() (string, bool) {
-	if c.extensionsIndex < 0 || !c.extensionsOK || len(c.extensions) == 0 || len(c.extensions) > maxExtensionSearch {
-		return "", false
-	}
-	for skip, extension := range c.extensions {
-		if _, err := x509Parse(c.withoutExtension(skip)); err == nil {
+	for _, extension := range c.extensions[:min(len(c.extensions), maxExtensionSearch)] {
+		if !strictAcceptsExtension(extension.full) {
 			return extension.oid, true
 		}
 	}
 	return "", false
-}
-
-func (c *lenientCert) withoutExtension(skip int) []byte {
-	var kept [][]byte
-	for index, extension := range c.extensions {
-		if index != skip {
-			kept = append(kept, extension.full)
-		}
-	}
-	var children [][]byte
-	for index, child := range c.tbsChildren {
-		switch {
-		case index != c.extensionsIndex:
-			children = append(children, child.full)
-		case len(kept) > 0:
-			children = append(children, encodeDERElement(0xa3, encodeDERElement(0x30, kept...)))
-		}
-	}
-	tbs := encodeDERElement(0x30, children...)
-	return encodeDERElement(0x30, tbs, c.sigAlg, c.sigFull)
 }
 
 // newCertEntry reads one certificate entry from blob. stored is what the
@@ -211,6 +242,9 @@ func newCertEntry(blob, stored []byte, flagTrailing bool) (certEntry, []byte) {
 		if outer, outerRest, tlvErr := readTLV(blob); tlvErr == nil {
 			if cert, parseErr := x509Parse(outer.full); parseErr == nil {
 				entry := certEntry{cert: cert, sha256: sha256SumHex(outer.full)}
+				if keyIssue := publicKeyIssue(parseSPKI(cert.RawSubjectPublicKeyInfo)); keyIssue != "" {
+					entry.issues = []string{keyIssue}
+				}
 				if flagTrailing && len(outerRest) > 0 {
 					entry.issues = append(entry.issues, issueTrailingData)
 				}
@@ -221,10 +255,19 @@ func newCertEntry(blob, stored []byte, flagTrailing bool) (certEntry, []byte) {
 	}
 	entry := certEntry{lenient: lenient, sha256: sha256SumHex(lenient.raw)}
 	cert, parseErr := x509Parse(lenient.raw)
+	keyIssue := publicKeyIssue(lenient.key)
+	insecure := keyIssue == issueLowOrderKey || keyIssue == issueZeroKey
 	if parseErr == nil {
 		entry.cert = cert
+	} else if insecure {
+		entry.issues = classifyRefusal(lenient, parseErr, "")
 	} else {
-		entry.issues = classifyRefusal(lenient, parseErr)
+		entry.issues = classifyRefusal(lenient, parseErr, keyIssue)
+	}
+	// Whoever accepts the certificate despite the refusal still gets a key
+	// that protects nothing, so the refusal does not hide it.
+	if keyIssue != "" && (parseErr == nil || insecure) {
+		entry.issues = append(entry.issues, keyIssue)
 	}
 	if flagTrailing && len(rest) > 0 {
 		entry.issues = append(entry.issues, issueTrailingData)
@@ -261,7 +304,7 @@ func (e certEntry) material(relPath string, position int) *trustMaterial {
 			Readable:    &notReadable,
 		}
 	}
-	material.ParseIssues = sortedCopy(e.issues)
+	material.ParseIssues = unionSorted(material.ParseIssues, e.issues)
 	material.TrustAcceptedPurposes = e.trustAcceptedPurposes
 	material.TrustRejectedPurposes = e.trustRejectedPurposes
 	return material

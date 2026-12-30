@@ -55,6 +55,15 @@ type spkiInfo struct {
 	// byte-aligned. The routed verifiers read the raw stateful, ML-DSA,
 	// SLH-DSA and SM2 keys out of it.
 	keyBody []byte
+	// unusedBits is true when the subjectPublicKey BIT STRING does not end on
+	// an octet boundary. Every key type is a whole number of octets, and
+	// crypto/x509 shifts such a key right before it reads it.
+	unusedBits bool
+	// hasParameters is true when the AlgorithmIdentifier has parameters, and
+	// explicitParameters when those of an EC key are ECParameters instead of
+	// a named curve.
+	hasParameters      bool
+	explicitParameters bool
 	// parameterSet names the parameter set a stateful key states in its
 	// body, in the spelling data/crypto-pq-algorithms.json keys use. The SPKI algorithm OID alone names the family; RFC 9708
 	// and RFC 9802 put the set in the key.
@@ -81,15 +90,17 @@ func parseSPKI(spki []byte) spkiInfo {
 	if err != nil {
 		return info
 	}
-	parts, ok := sequenceChildren(element)
+	parts, ok := leadingChildren(element, 2)
 	if !ok || len(parts) != 2 {
 		return info
 	}
+	info.unusedBits = parts[1].universal(tagBitString) && len(parts[1].content) >= 1 && parts[1].content[0] != 0
 	oid, parameters, ok := algorithmIdentifier(parts[0])
 	if !ok {
 		return info
 	}
 	info.oid = oid
+	info.hasParameters = parameters != nil
 	var keyBytes []byte
 	keyOK := parts[1].universal(tagBitString) && len(parts[1].content) >= 1 && parts[1].content[0] == 0
 	if keyOK {
@@ -218,6 +229,7 @@ func parseECKey(info *spkiInfo, parameters *tlv, keyBytes []byte, keyOK bool) {
 	case parameters.universal(tagSequence):
 		// ECParameters instead of a named curve (RFC 5480 section 2.1.1
 		// forbids them in PKIX): the size is the field's.
+		info.explicitParameters = parameters.constructed
 		info.bits = explicitFieldBits(*parameters)
 	default:
 		info.bits = pointBits

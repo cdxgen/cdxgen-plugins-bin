@@ -225,6 +225,10 @@ func TestHashMLDSAKeyInCertificateIsReported(t *testing.T) {
 	if len(material.ParseIssues) != 1 || material.ParseIssues[0] != "hash-ml-dsa-key-in-certificate" {
 		t.Fatalf("parseIssues = %v, want [hash-ml-dsa-key-in-certificate]", material.ParseIssues)
 	}
+	// The issue is in the report, next to the one of a damaged key.
+	if got, _ := issuesOf(t, patched); got != issueHashMLDSAKey {
+		t.Fatalf("reported parseIssues = %q, want %q", got, issueHashMLDSAKey)
+	}
 	// The unpatched certificate carries no issue.
 	original, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
