@@ -1,0 +1,87 @@
+docs/GOLEM.md
+  s_ba44fc66fe0e57::t_2ec9a01f4f5375 32,35-36
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_f08f2bd97cbd85::t_149bcb26630a03 40-45,832
+thirdparty/golem/README.md
+  s_f08f2bd97cbd85::t_04544333b46003 41-56
+thirdparty/golem/THREAT_MODEL.md
+  s_ba44fc66fe0e57::t_539d3c7a55c9c8 33-40
+thirdparty/golem/cmd/golem/main.go
+  s_ba44fc66fe0e57::t_2f5ce49a0f6164 140-141,211-215,361-365
+thirdparty/golem/cmd/golem/main_test.go
+  s_ba44fc66fe0e57::t_e66978090bdf7e 31-68
+thirdparty/golem/internal/analyzer/analyzer_test.go
+  s_ba44fc66fe0e57::t_50d0682598c396 738
+thirdparty/golem/internal/analyzer/buildsettings.go
+  s_ba44fc66fe0e57::t_ab62b82bece704 1-123
+thirdparty/golem/internal/analyzer/buildsettings_test.go
+  s_ba44fc66fe0e57::t_c6dca819b416a4 1-357
+thirdparty/golem/internal/analyzer/cgo.go
+  s_ba44fc66fe0e57::t_8ab282e3e1973f 19,26,100,174,183,188,193,267,270,275,278,364,394,478-479,482,484,515,518,658,662,838,842
+thirdparty/golem/internal/analyzer/cgoimports.go
+  s_f08f2bd97cbd85::t_84140eda3fd933 1-59
+thirdparty/golem/internal/analyzer/crypto.go
+  s_ba44fc66fe0e57::t_57e8ca544c7570 16,1029-1030,1111
+thirdparty/golem/internal/analyzer/dataflow.go
+  s_ba44fc66fe0e57::t_c72d6565c43ee5 238
+thirdparty/golem/internal/analyzer/extract.go
+  s_ba44fc66fe0e57::t_cfc91307322a61 143-145,172,177,181,185,189,193,197,202,206,210,214,218,222,235,237,242-243
+thirdparty/golem/internal/analyzer/library_reachability.go
+  s_ba44fc66fe0e57::t_af1e1565f2b724 18,157,160,170-171,181,189-198
+thirdparty/golem/internal/analyzer/memsafe.go
+  s_ba44fc66fe0e57::t_f0696a36281eba 73,77,102,113
+thirdparty/golem/internal/analyzer/missing_types_test.go
+  s_ba44fc66fe0e57::t_106cc67d4adde0 71-73
+thirdparty/golem/internal/analyzer/multimodule.go
+  s_ba44fc66fe0e57::t_e2c305ab368656 18,61-63,171-178
+thirdparty/golem/internal/analyzer/offline.go
+  s_ba44fc66fe0e57::t_a23f6a970391a4 17,138,166,195,197,200-201,207
+thirdparty/golem/internal/analyzer/options.go
+  s_ba44fc66fe0e57::t_dc7cd71e10e733 13,61-66,84-86
+thirdparty/golem/internal/analyzer/report.go
+  s_ba44fc66fe0e57::t_7d9f7c86e43c8b 34-36,123,198-201,228-239,246,303,307,354,375-376
+thirdparty/golem/internal/analyzer/supplychain.go
+  s_ba44fc66fe0e57::t_aa407ed4a41a02 12,18,37,39,45,109,111
+thirdparty/golem/internal/analyzer/util.go
+  s_ba44fc66fe0e57::t_0052f466ccc0dd 5,13,24,349,353-362,364,401-402
+thirdparty/golem/internal/analyzer/workspace.go
+  s_ba44fc66fe0e57::t_2e3695b2106808 14,42-44,48,57,63,70,79,82,108,110,129,133,168,196,204-206,219,224-253,270-273,280,282
+thirdparty/golem/internal/exporter/exporter_test.go
+  s_ba44fc66fe0e57::t_b485ee83b9208a 52-57
+thirdparty/golem/internal/memsafe/inventory.go
+  s_ba44fc66fe0e57::t_00b73fa8346d92 14,246-247,250
+thirdparty/golem/internal/model/model.go
+  s_f08f2bd97cbd85::t_09633cb37846e9 44-64,971-976
+thirdparty/golem/internal/native/cgoflags.go
+  s_ba44fc66fe0e57::t_395908a3600e78 20-21,379-383
+thirdparty/golem/internal/native/native.go
+  s_ba44fc66fe0e57::t_a8ab1f2f6d7e1e 25,501,525,544-549,563-564,579-580,599-600
+thirdparty/golem/internal/native/native_test.go
+  s_ba44fc66fe0e57::t_b4242569643d5f 106,114,122
+thirdparty/golem/internal/overlay/overlay.go
+  s_ba44fc66fe0e57::t_3b42bc895ac073 1-281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "44fd3bf07639ad826d79319069b51c1e918bb314",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_f08f2bd97cbd85": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ba2a4e75-e1ec-4887-8869-30e641977bd4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
