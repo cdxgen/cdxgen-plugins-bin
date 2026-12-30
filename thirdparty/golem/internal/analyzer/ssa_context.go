@@ -58,8 +58,8 @@ func (a *Analyzer) buildSSA(pkgs []*packages.Package, progress *progressLogger) 
 // go-unarr's exported signatures reference no C types, so its importers
 // type-check cleanly and their bodies are safe to build.
 //
-// Packages that are themselves broken — own type errors, or missing TypesInfo —
-// are registered with nil syntax so only their signatures are visible. Nothing
+// Packages that are themselves broken — own type errors, missing TypesInfo, or
+// expressions of a type that could not be loaded — are registered with nil syntax so only their signatures are visible. Nothing
 // is ever built from incomplete type information.
 func buildAllPackages(initial []*packages.Package, mode ssa.BuilderMode) (*ssa.Program, []*ssa.Package) {
 	var fset *token.FileSet
@@ -95,7 +95,107 @@ func buildAllPackages(initial []*packages.Package, mode ssa.BuilderMode) (*ssa.P
 // terms, ignoring p.IllTyped, which is true whenever any transitive dependency
 // has an error. p.Errors is not transitive, so it is the right question to ask.
 func ownTypeInfoComplete(p *packages.Package) bool {
-	return len(p.Errors) == 0 && p.TypesInfo != nil && len(p.Syntax) > 0
+	return len(p.Errors) == 0 && p.TypesInfo != nil && len(p.Syntax) > 0 &&
+		(!p.IllTyped || expressionsResolved(p))
+}
+
+// expressionsResolved reports whether the type checker found a type for every
+// expression in p. A package can use a value, a field or a function whose type
+// a dependency takes from a module that is not there. go/types calls that type
+// invalid, reports the error in the dependency only, and accepts every use of
+// it. The SSA builder panics on such a use, in a goroutine of its own where
+// nothing can recover it.
+//
+// A named type with an invalid field is no obstacle by itself: a cgo package
+// has many, and its importers are built as long as they leave the field alone.
+func expressionsResolved(p *packages.Package) bool {
+	info := p.TypesInfo
+	for _, value := range info.Types {
+		if mentionsInvalid(value.Type) {
+			return false
+		}
+	}
+	resolved := true
+	for _, file := range p.Syntax {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.SelectorExpr:
+				if selection := info.Selections[node]; selection != nil {
+					resolved = resolved && !mentionsInvalid(selection.Type())
+				} else if used := info.Uses[node.Sel]; used == nil || mentionsInvalid(used.Type()) {
+					resolved = false
+				}
+			case *ast.CompositeLit:
+				resolved = resolved && !setsInvalidField(info, node)
+			}
+			return resolved
+		})
+	}
+	return resolved
+}
+
+// setsInvalidField reports whether a composite literal gives a value to a
+// struct field whose type could not be loaded.
+func setsInvalidField(info *types.Info, literal *ast.CompositeLit) bool {
+	value := info.Types[literal].Type
+	if value == nil {
+		return true
+	}
+	if pointer, ok := value.Underlying().(*types.Pointer); ok {
+		value = pointer.Elem()
+	}
+	structure, ok := value.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for position, element := range literal.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			key, ok := pair.Key.(*ast.Ident)
+			if !ok || info.Uses[key] == nil || mentionsInvalid(info.Uses[key].Type()) {
+				return true
+			}
+		} else if position >= structure.NumFields() ||
+			mentionsInvalid(structure.Field(position).Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsInvalid reports whether a type is invalid or spells an invalid type
+// as one of its parts. It does not look inside named types.
+func mentionsInvalid(t types.Type) bool {
+	switch t := t.(type) {
+	case *types.Basic:
+		return t.Kind() == types.Invalid
+	case *types.Pointer:
+		return mentionsInvalid(t.Elem())
+	case *types.Slice:
+		return mentionsInvalid(t.Elem())
+	case *types.Array:
+		return mentionsInvalid(t.Elem())
+	case *types.Chan:
+		return mentionsInvalid(t.Elem())
+	case *types.Map:
+		return mentionsInvalid(t.Key()) || mentionsInvalid(t.Elem())
+	case *types.Alias:
+		return mentionsInvalid(types.Unalias(t))
+	case *types.Named:
+		for i := range t.TypeArgs().Len() {
+			if mentionsInvalid(t.TypeArgs().At(i)) {
+				return true
+			}
+		}
+	case *types.Tuple:
+		for i := range t.Len() {
+			if mentionsInvalid(t.At(i).Type()) {
+				return true
+			}
+		}
+	case *types.Signature:
+		return mentionsInvalid(t.Params()) || mentionsInvalid(t.Results())
+	}
+	return false
 }
 
 // importsRegistered reports whether every package p imports was created in the
