@@ -257,10 +257,10 @@ func (e *Engine) computeSCCSummary(scc []*ssa.Function) {
 	for iter := 0; iter < maxIter; iter++ {
 		changed := false
 		for _, fn := range scc {
-			prev := snapshotSummary(e.summaries[fn])
+			before := e.summaries[fn].size()
 			e.computeFuncSummary(fn)
 			cur := e.summaries[fn]
-			if cur != nil && cur.Changed(prev) {
+			if cur.size() != before {
 				changed = true
 				cur.IterationCount = iter + 1
 			}
@@ -278,51 +278,6 @@ func (e *Engine) computeSCCSummary(scc []*ssa.Function) {
 				describeSCC(scc), len(scc)))
 		}
 	}
-}
-
-// snapshotSummary returns a shallow copy with copied map contents, so changes
-// to the original can be detected by comparing field lengths.
-func snapshotSummary(s *FuncSummary) *FuncSummary {
-	if s == nil {
-		return nil
-	}
-	cp := &FuncSummary{
-		FuncID:              s.FuncID,
-		Passthrough:         s.Passthrough,
-		IsSummarized:        s.IsSummarized,
-		IterationCount:      s.IterationCount,
-		HitCap:              s.HitCap,
-		ParamReturn:         make(map[int][]TaintEffect, len(s.ParamReturn)),
-		ParamSink:           make(map[int][]SinkEffect, len(s.ParamSink)),
-		ReceiverFieldWrites: make(map[string][]int, len(s.ReceiverFieldWrites)),
-		ArgumentWrites:      append([]int{}, s.ArgumentWrites...),
-		ParamArgumentWrites: make(map[int][]int, len(s.ParamArgumentWrites)),
-		Sanitizes:           make(map[int][]SanitizeEffect, len(s.Sanitizes)),
-		Aliases:             make(map[int]int, len(s.Aliases)),
-		effectSize:          s.effectSize,
-	}
-	for k, v := range s.ParamReturn {
-		cp.ParamReturn[k] = v
-	}
-	for k, v := range s.ParamSink {
-		cp.ParamSink[k] = v
-	}
-	for k, v := range s.ReceiverFieldWrites {
-		cp.ReceiverFieldWrites[k] = v
-	}
-	for k, v := range s.ParamArgumentWrites {
-		cp.ParamArgumentWrites[k] = append([]int{}, v...)
-	}
-	for k, v := range s.Sanitizes {
-		cp.Sanitizes[k] = v
-	}
-	for k, v := range s.Aliases {
-		cp.Aliases[k] = v
-	}
-	if s.SourceReturns != nil {
-		cp.SourceReturns = append([]SourcePattern{}, s.SourceReturns...)
-	}
-	return cp
 }
 
 func describeSCC(scc []*ssa.Function) string {

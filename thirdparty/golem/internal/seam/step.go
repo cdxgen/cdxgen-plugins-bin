@@ -41,11 +41,10 @@ type Step struct {
 	// previous hop is the source itself.
 	Parent *Step
 
-	// Cached signature for route comparison. Steps are immutable after
-	// creation, so computing the signature twice yields the same value; the
-	// cache just avoids the O(depth) walk on repeated comparisons.
-	sigCache string
-	sigDone  bool
+	// Cached by Depth and header. A step does not change once a route is
+	// compared, so both stay valid.
+	depth      int
+	headerText string
 }
 
 // NodeID returns the deterministic identifier for this hop's report node.
@@ -70,11 +69,22 @@ func (s *Step) EdgeID(previousNodeID, nodeID string) string {
 
 // Depth returns the number of hops from the source to this step.
 func (s *Step) Depth() int {
-	depth := 0
-	for cur := s; cur != nil; cur = cur.Parent {
-		depth++
+	if s == nil {
+		return 0
 	}
-	return depth
+	if s.depth == 0 {
+		// Walked in a loop, because a route can be longer than a stack allows.
+		depth := 0
+		for cur := s; cur != nil; cur = cur.Parent {
+			if cur.depth != 0 {
+				depth += cur.depth
+				break
+			}
+			depth++
+		}
+		s.depth = depth
+	}
+	return s.depth
 }
 
 // Chain returns the steps from source to this step, in order.
@@ -90,32 +100,24 @@ func (s *Step) Chain() []*Step {
 	return chain
 }
 
-// signature is a deterministic description of the whole chain, used to choose
-// canonically between two routes of the same length. Cached on first call;
-// Steps are immutable so this is safe.
-func (s *Step) signature() string {
-	if s == nil {
-		return ""
+// header describes this hop alone, for the comparison of routes.
+func (s *Step) header() string {
+	if s.headerText == "" {
+		s.headerText = s.Kind + "|" + s.Symbol + "|" + strconv.Itoa(int(s.Pos)) + ";"
 	}
-	if !s.sigDone {
-		// Composed from the parent's signature rather than re-walking the
-		// chain, so a chain of n steps costs O(n) in total instead of O(n^2).
-		// This orders the string tail-first, where Chain() walks root-first.
-		// The signature is only ever compared against another signature to
-		// break a tie between two equal-length routes, so any total order will
-		// do — but it is not the same order, and it therefore picks a
-		// different (still deterministic) winner than the root-first form did.
-		out := make([]byte, 0, len(s.Kind)+len(s.Symbol)+24)
-		out = append(out, s.Kind...)
-		out = append(out, '|')
-		out = append(out, s.Symbol...)
-		out = append(out, '|')
-		out = strconv.AppendInt(out, int64(s.Pos), 10)
-		out = append(out, ';')
-		s.sigCache = string(out) + s.Parent.signature()
-		s.sigDone = true
+	return s.headerText
+}
+
+// routeBefore orders two routes of the same length, from the last hop back to
+// the source, so that one of them can be chosen canonically. Routes that join
+// are equal from there on, which is where most comparisons end.
+func routeBefore(a, b *Step) bool {
+	for ; a != b && a != nil && b != nil; a, b = a.Parent, b.Parent {
+		if left, right := a.header(), b.header(); left != right {
+			return left < right
+		}
 	}
-	return s.sigCache
+	return a == nil && b != nil
 }
 
 func (s *Step) String() string {
