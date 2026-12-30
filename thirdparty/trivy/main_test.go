@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
@@ -299,6 +304,179 @@ func TestParseAPKPackageTrust(t *testing.T) {
 	if trustMetadata.architecture != "x86_64" || trustMetadata.maintainer != "Busybox Maintainers <busybox@example.test>" || trustMetadata.origin != "busybox" || trustMetadata.source != "busybox-src" || trustMetadata.status != "trusted" {
 		t.Fatalf("unexpected apk trust metadata: %#v", trustMetadata)
 	}
+}
+
+func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
+	rootfs := t.TempDir()
+	writeRPMDB(t, rootfs,
+		rpmdb.PackageInfo{
+			Name: "glibc", Version: "2.42", Release: "4.fc43", Arch: "x86_64", Vendor: "Fedora Project",
+			DirNames:   []string{"/etc/", "/usr/lib64/"},
+			DirIndexes: []int32{0, 0, 0, 1},
+			BaseNames:  []string{"ld.so.cache", "gai.conf", "ld.so.conf", "libc.so.6"},
+			FileFlags: []int32{
+				rpmdb.RPMFILE_GHOST,
+				rpmdb.RPMFILE_CONFIG | rpmdb.RPMFILE_GHOST,
+				rpmdb.RPMFILE_CONFIG | rpmdb.RPMFILE_NOREPLACE,
+				0,
+			},
+		},
+		rpmdb.PackageInfo{
+			Name: "agent", Version: "1.0", Release: "1", Arch: "x86_64", Vendor: "Example Corp",
+			DirNames:   []string{"/var/log/"},
+			DirIndexes: []int32{0},
+			BaseNames:  []string{"agent.log"},
+			FileFlags:  []int32{rpmdb.RPMFILE_GHOST},
+		},
+	)
+	installedFiles := []string{"/etc/gai.conf", "/etc/ld.so.cache", "/etc/ld.so.conf", "/usr/lib64/libc.so.6"}
+
+	for _, tt := range []struct {
+		name           string
+		opts           enrichmentOptions
+		installedFiles []string
+		ghostFiles     []string
+		count          string
+	}{
+		{
+			name:           "with installed files",
+			opts:           enrichmentOptions{includeInstalledFiles: true},
+			installedFiles: installedFiles,
+			ghostFiles:     []string{"/etc/gai.conf", "/etc/ld.so.cache"},
+			count:          "4",
+		},
+		{name: "without installed files", count: "0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := trivytypes.Report{
+				ArtifactName: "rootfs",
+				ArtifactType: ftypes.TypeFilesystem,
+				Results: trivytypes.Results{{
+					Target: "fedora",
+					Class:  trivytypes.ClassOSPkg,
+					Type:   ftypes.Fedora,
+					Packages: []ftypes.Package{
+						{ID: "glibc@2.42-4.fc43.x86_64", Name: "glibc", Version: "2.42", InstalledFiles: installedFiles},
+						// Trivy leaves the file list of a third-party package empty.
+						{ID: "agent@1.0-1.x86_64", Name: "agent", Version: "1.0"},
+					},
+				}},
+			}
+			if err := enrichReportBOM(&report, rootfs, targetRootfs, tt.opts); err != nil {
+				t.Fatalf("enrich report bom: %v", err)
+			}
+
+			glibc := findComponentByProperty(report.BOM, core.PropertyPkgID, "glibc@2.42-4.fc43.x86_64")
+			if glibc == nil {
+				t.Fatal("expected glibc component to be present")
+			}
+			if got := propertyValues(glibc.Properties, propertyInstalledFile); !slices.Equal(got, tt.installedFiles) {
+				t.Errorf("unexpected installed files: %#v", got)
+			}
+			if got := propertyValues(glibc.Properties, propertyGhostInstalledFile); !slices.Equal(got, tt.ghostFiles) {
+				t.Errorf("unexpected ghost files: %#v", got)
+			}
+			assertHasProperty(t, glibc.Properties, propertyInstalledFileCount, tt.count)
+
+			agent := findComponentByProperty(report.BOM, core.PropertyPkgID, "agent@1.0-1.x86_64")
+			if agent == nil {
+				t.Fatal("expected agent component to be present")
+			}
+			assertHasProperty(t, agent.Properties, propertyPackageVendor, "Example Corp")
+			assertMissingProperty(t, agent.Properties, propertyGhostInstalledFile)
+		})
+	}
+}
+
+func TestParseRPMPackageTrustKeepsPackagesWithInvalidFileLists(t *testing.T) {
+	rootfs := t.TempDir()
+	writeRPMDB(t, rootfs, rpmdb.PackageInfo{
+		Name: "broken", Version: "1.0", Release: "1", Arch: "noarch", Vendor: "Fedora Project",
+		DirNames:   []string{"/etc/"},
+		DirIndexes: []int32{0, 7},
+		BaseNames:  []string{"first", "second"},
+		FileFlags:  []int32{rpmdb.RPMFILE_GHOST, rpmdb.RPMFILE_GHOST},
+	})
+
+	trust, ok := parseRPMPackageTrust(rootfs)["broken@1.0-1.noarch"]
+	if !ok || trust.architecture != "noarch" || trust.vendor != "Fedora Project" {
+		t.Fatalf("unexpected rpm trust metadata: %#v", trust)
+	}
+	if len(trust.ghostInstalledFiles) != 0 {
+		t.Fatalf("unexpected ghost files: %#v", trust.ghostInstalledFiles)
+	}
+}
+
+// writeRPMDB writes an sqlite rpm database that holds the given packages.
+func writeRPMDB(t *testing.T, rootfs string, pkgs ...rpmdb.PackageInfo) {
+	t.Helper()
+	dbPath := filepath.Join(rootfs, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("mkdir rpm db dir: %v", err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open rpm db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB NOT NULL)"); err != nil {
+		t.Fatalf("create rpm db table: %v", err)
+	}
+	for _, pkg := range pkgs {
+		if _, err := db.Exec("INSERT INTO Packages (blob) VALUES (?)", rpmHeader(pkg)); err != nil {
+			t.Fatalf("insert rpm package %s: %v", pkg.Name, err)
+		}
+	}
+}
+
+// rpmHeader encodes a package as an rpm header: the number of index entries,
+// the length of the data, the index entries and the data, all big-endian. The
+// integer arrays come first so that they are aligned without padding.
+func rpmHeader(pkg rpmdb.PackageInfo) []byte {
+	var index, data bytes.Buffer
+	entries := uint32(0)
+	add := func(tag, dataType uint32, count int, value []byte) {
+		for _, field := range []uint32{tag, dataType, uint32(data.Len()), uint32(count)} {
+			index.Write(binary.BigEndian.AppendUint32(nil, field))
+		}
+		data.Write(value)
+		entries++
+	}
+	addInts := func(tag uint32, values []int32) {
+		var encoded []byte
+		for _, value := range values {
+			encoded = binary.BigEndian.AppendUint32(encoded, uint32(value))
+		}
+		add(tag, rpmdb.RPM_INT32_TYPE, len(values), encoded)
+	}
+	addStrings := func(tag, dataType uint32, values ...string) {
+		add(tag, dataType, len(values), []byte(strings.Join(values, "\x00")+"\x00"))
+	}
+
+	addInts(rpmdb.RPMTAG_FILEFLAGS, pkg.FileFlags)
+	addInts(rpmdb.RPMTAG_DIRINDEXES, pkg.DirIndexes)
+	addStrings(rpmdb.RPMTAG_BASENAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.BaseNames...)
+	addStrings(rpmdb.RPMTAG_DIRNAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.DirNames...)
+	addStrings(rpmdb.RPMTAG_NAME, rpmdb.RPM_STRING_TYPE, pkg.Name)
+	addStrings(rpmdb.RPMTAG_VERSION, rpmdb.RPM_STRING_TYPE, pkg.Version)
+	addStrings(rpmdb.RPMTAG_RELEASE, rpmdb.RPM_STRING_TYPE, pkg.Release)
+	addStrings(rpmdb.RPMTAG_ARCH, rpmdb.RPM_STRING_TYPE, pkg.Arch)
+	addStrings(rpmdb.RPMTAG_VENDOR, rpmdb.RPM_STRING_TYPE, pkg.Vendor)
+
+	header := binary.BigEndian.AppendUint32(nil, entries)
+	header = binary.BigEndian.AppendUint32(header, uint32(data.Len()))
+	header = append(header, index.Bytes()...)
+	return append(header, data.Bytes()...)
+}
+
+func propertyValues(properties core.Properties, name string) []string {
+	var values []string
+	for _, property := range properties {
+		if property.Name == name {
+			values = append(values, property.Value)
+		}
+	}
+	return values
 }
 
 func findComponentByProperty(bom *core.BOM, name, value string) *core.Component {

@@ -176,6 +176,8 @@ Emits `InstalledCommand` and `InstalledCommandPath` properties for OS packages. 
 
 Emits one `InstalledFile` property per file installed by each OS package. This can significantly increase the intermediate Trivy SBOM size on full root filesystems, but it enables cdxgen to materialize package-owned file child components accurately. When disabled, file-level metadata is omitted.
 
+For rpm packages, a path that the package marks as `%ghost` also gets a `GhostInstalledFile` property. The rpm database then records only that the package owns the path. The content is not in the package, and the file may be absent from the root filesystem. For example, `glibc` owns `/etc/ld.so.cache`, but `ldconfig` writes it. The path is still listed as an `InstalledFile` and still counts towards `InstalledFileCount`. No other package format gets this property.
+
 ## Build Notes
 
 The wrapper builds with Go 1.26 and the `jsonv2` experiment enabled — a
