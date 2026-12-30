@@ -1,0 +1,31 @@
+.github/workflows/trivy-cdxgen-sbom-e2e.yml
+  s_aef3b8d4378b23::t_c026e29e51ac7c 93-133
+README.md
+  s_aef3b8d4378b23::t_c1bceadf1fcfd4 44
+docs/TRIVY.md
+  s_aef3b8d4378b23::t_a6a05a42c4d772 33-34
+scripts/assert-trivy-rpm-ghost-files.sh
+  s_aef3b8d4378b23::t_480eff3cffbbbf 1-45
+thirdparty/trivy/README.md
+  s_aef3b8d4378b23::t_0d35e2037d8de9 179-180
+thirdparty/trivy/main.go
+  s_aef3b8d4378b23::t_72593916046689 11,38,65,309,311-317,320-321,403-412,415,420-423,428,431,434,439-440,521,802-810,812-815
+thirdparty/trivy/main_test.go
+  s_aef3b8d4378b23::t_305c140294f4cd 4-6,13-14,307-479
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "370c4c085871dacfa5a368f81ae7135fa8d3d1a8",
+  "prompts": {},
+  "sessions": {
+    "s_aef3b8d4378b23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7987c5db-6fd9-4f08-86ff-84645680c7ee",
+        "model": "unknown"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
