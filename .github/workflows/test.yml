@@ -930,3 +930,26 @@ jobs:
         if (-not ($PathResult.inspections[0].properties | Where-Object { $_.name -eq 'cdx:windows:authenticode:status' })) {
           throw 'trustinspector paths output did not include Authenticode status properties.'
         }
+
+  # The result that branch protection requires. The matrix job names change with
+  # the matrix, and a job skipped by a failed dependency counts as passed, so
+  # this job fails unless every job succeeded. The packaging jobs
+  # do not run in the merge queue, where this job passes.
+  required:
+    name: npm package
+    if: always()
+    needs: [pkg, pkg_publish, winpkg]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$EVENT_NAME:$result" in
+              *:success|merge_group:skipped) ;;
+              *) echo "::error::a job ended with: $result"; exit 1 ;;
+            esac
+          done
