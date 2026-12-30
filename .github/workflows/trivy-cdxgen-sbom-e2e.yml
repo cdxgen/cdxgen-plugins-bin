@@ -2,6 +2,7 @@ name: trivy-cdxgen SBOM E2E
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -12,6 +13,7 @@ permissions: {}
 
 jobs:
   rootfs-scan:
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -94,6 +96,7 @@ jobs:
   # Compares the ghost paths in the SBOM with the answer of rpm itself, which
   # reads the same database inside the image.
   rpm-ghost-files:
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -131,3 +134,26 @@ jobs:
             --output "$workdir/sbom.cdx.json" \
             "$workdir/rootfs"
           bash ./scripts/assert-trivy-rpm-ghost-files.sh "$workdir/sbom.cdx.json" "$workdir/rpm-files.txt"
+
+  # The result that branch protection requires. The matrix job names change with
+  # the matrix, and a job skipped by a failed dependency counts as passed, so
+  # this job fails unless every job succeeded. The scans
+  # do not run in the merge queue, where this job passes.
+  required:
+    name: trivy SBOM tests
+    if: always()
+    needs: [rootfs-scan, rpm-ghost-files]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$EVENT_NAME:$result" in
+              *:success|merge_group:skipped) ;;
+              *) echo "::error::a job ended with: $result"; exit 1 ;;
+            esac
+          done
