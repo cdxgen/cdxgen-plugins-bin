@@ -41,7 +41,7 @@ A custom wrapper around [Trivy](https://github.com/aquasecurity/trivy) optimized
 
 - `TRIVY_CDXGEN_INCLUDE_OS_CAPABILITIES` (default: true) - emits Capability properties for supported APK, DPKG, and RPM rootfs scans
 - `TRIVY_CDXGEN_INCLUDE_OS_COMMANDS` (default: true) - emits InstalledCommand and InstalledCommandPath properties for OS packages
-- `TRIVY_CDXGEN_INCLUDE_OS_FILES` (default: true) - emits one InstalledFile property per file installed by each OS package
+- `TRIVY_CDXGEN_INCLUDE_OS_FILES` (default: true) - emits one InstalledFile property per file installed by each OS package, and one GhostInstalledFile property per `%ghost` path of an rpm package
 
 **Supported platforms:** linux-amd64, linux-arm64, linuxmusl-amd64, linuxmusl-arm64, linux-riscv64, linux-arm, windows-arm64, darwin-arm64, darwin-amd64, ppc64
 

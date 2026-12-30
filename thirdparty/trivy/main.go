@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ const (
 
 	propertyInstalledFile         = "InstalledFile"
 	propertyInstalledFileCount    = "InstalledFileCount"
+	propertyGhostInstalledFile    = "GhostInstalledFile"
 	propertyInstalledCommand      = "InstalledCommand"
 	propertyInstalledCommandPath  = "InstalledCommandPath"
 	propertyInstalledCommandCount = "InstalledCommandCount"
@@ -60,6 +62,7 @@ type enrichmentOptions struct {
 type packageDecoration struct {
 	capabilities          []string
 	installedFiles        []string
+	ghostInstalledFiles   []string
 	installedCommands     []string
 	installedCommandPaths []string
 	architecture          string
@@ -303,10 +306,19 @@ func collectPackageDecorations(results trivytypes.Results, target string, target
 				decoration.source = firstNonEmpty(trustDecoration.source, decoration.source)
 				decoration.status = firstNonEmpty(trustDecoration.status, decoration.status)
 				decoration.vendor = firstNonEmpty(trustDecoration.vendor, decoration.vendor)
+				decoration.ghostInstalledFiles = append(decoration.ghostInstalledFiles, trustDecoration.ghostInstalledFiles...)
 			}
+			installedFiles := uniqueSorted(decoration.installedFiles)
+			// Trivy reports no files for third-party packages. A ghost path
+			// is only kept when the same package also reports it as installed.
+			ghostInstalledFiles := slices.DeleteFunc(uniqueSorted(decoration.ghostInstalledFiles), func(ghostFile string) bool {
+				_, found := slices.BinarySearch(installedFiles, ghostFile)
+				return !found
+			})
 			decorations[pkgID] = packageDecoration{
 				capabilities:          uniqueSorted(decoration.capabilities),
-				installedFiles:        uniqueSorted(decoration.installedFiles),
+				installedFiles:        installedFiles,
+				ghostInstalledFiles:   ghostInstalledFiles,
 				installedCommands:     uniqueSorted(decoration.installedCommands),
 				installedCommandPaths: uniqueSorted(decoration.installedCommandPaths),
 				architecture:          decoration.architecture,
@@ -388,38 +400,44 @@ func appendPackageProperties(properties core.Properties, decoration packageDecor
 	if len(decoration.capabilities) == 0 && len(decoration.installedFiles) == 0 && len(decoration.installedCommands) == 0 && len(decoration.installedCommandPaths) == 0 && !hasTrustMetadata {
 		return properties
 	}
-	properties = appendProperties(properties,
-		core.Property{Name: propertyCapabilityCount, Value: strconv.Itoa(len(decoration.capabilities))},
-		core.Property{Name: propertyInstalledFileCount, Value: strconv.Itoa(len(decoration.installedFiles))},
-		core.Property{Name: propertyInstalledCommandCount, Value: strconv.Itoa(len(decoration.installedCommands))},
-		core.Property{Name: propertyPackageArchitecture, Value: decoration.architecture},
-		core.Property{Name: propertyPackageOrigin, Value: decoration.origin},
-		core.Property{Name: propertyPackageSource, Value: decoration.source},
-		core.Property{Name: propertyPackageStatus, Value: decoration.status},
-		core.Property{Name: propertyPackageVendor, Value: decoration.vendor},
-	)
+	additions := []core.Property{
+		{Name: propertyCapabilityCount, Value: strconv.Itoa(len(decoration.capabilities))},
+		{Name: propertyInstalledFileCount, Value: strconv.Itoa(len(decoration.installedFiles))},
+		{Name: propertyInstalledCommandCount, Value: strconv.Itoa(len(decoration.installedCommands))},
+		{Name: propertyPackageArchitecture, Value: decoration.architecture},
+		{Name: propertyPackageOrigin, Value: decoration.origin},
+		{Name: propertyPackageSource, Value: decoration.source},
+		{Name: propertyPackageStatus, Value: decoration.status},
+		{Name: propertyPackageVendor, Value: decoration.vendor},
+	}
 	if opts.includeCapabilities {
 		for _, capability := range decoration.capabilities {
-			properties = appendProperties(properties, core.Property{Name: propertyCapability, Value: capability})
+			additions = append(additions, core.Property{Name: propertyCapability, Value: capability})
 		}
 	}
 	if opts.includeInstalledFiles {
 		for _, installedFile := range decoration.installedFiles {
-			properties = appendProperties(properties, core.Property{Name: propertyInstalledFile, Value: installedFile})
+			additions = append(additions, core.Property{Name: propertyInstalledFile, Value: installedFile})
+		}
+		for _, ghostFile := range decoration.ghostInstalledFiles {
+			additions = append(additions, core.Property{Name: propertyGhostInstalledFile, Value: ghostFile})
 		}
 	}
 	if opts.includeInstalledCmds {
 		for _, commandPath := range decoration.installedCommandPaths {
-			properties = appendProperties(properties, core.Property{Name: propertyInstalledCommandPath, Value: commandPath})
+			additions = append(additions, core.Property{Name: propertyInstalledCommandPath, Value: commandPath})
 		}
 		for _, command := range decoration.installedCommands {
-			properties = appendProperties(properties, core.Property{Name: propertyInstalledCommand, Value: command})
+			additions = append(additions, core.Property{Name: propertyInstalledCommand, Value: command})
 		}
 	}
+	properties = appendProperties(properties, additions...)
 	sort.Sort(properties)
 	return properties
 }
 
+// appendProperties adds the properties that are not present yet. Each call
+// indexes the existing properties, so pass all additions together.
 func appendProperties(properties core.Properties, additions ...core.Property) core.Properties {
 	seen := make(map[string]struct{}, len(properties)+len(additions))
 	for _, property := range properties {
@@ -500,6 +518,7 @@ func mergePackageTrustMetadata(dst map[string]packageDecoration, src map[string]
 		existing.source = firstNonEmpty(existing.source, trustMetadata.source)
 		existing.status = firstNonEmpty(existing.status, trustMetadata.status)
 		existing.vendor = firstNonEmpty(existing.vendor, trustMetadata.vendor)
+		existing.ghostInstalledFiles = append(existing.ghostInstalledFiles, trustMetadata.ghostInstalledFiles...)
 		dst[pkgID] = existing
 	}
 }
@@ -780,10 +799,20 @@ func parseRPMPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			if arch == "" {
 				arch = "None"
 			}
+			var ghostFiles []string
+			// InstalledFiles returns no files when the package's file list is
+			// inconsistent. The trust metadata is still valid in that case.
+			files, _ := pkg.InstalledFiles()
+			for _, file := range files {
+				if int32(file.Flags)&rpmdb.RPMFILE_GHOST != 0 {
+					ghostFiles = append(ghostFiles, file.Path)
+				}
+			}
 			trustMetadataByPackage[fmt.Sprintf("%s@%s-%s.%s", pkg.Name, pkg.Version, pkg.Release, arch)] = packageDecoration{
-				architecture: arch,
-				source:       pkg.SourceRpm,
-				vendor:       pkg.Vendor,
+				architecture:        arch,
+				source:              pkg.SourceRpm,
+				vendor:              pkg.Vendor,
+				ghostInstalledFiles: ghostFiles,
 			}
 		}
 		if len(trustMetadataByPackage) > 0 {

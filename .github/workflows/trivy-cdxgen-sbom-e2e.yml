@@ -90,3 +90,44 @@ jobs:
           path: ${{ runner.temp }}/trivy-cdxgen/${{ matrix.image_name }}/sbom.cdx.json
           if-no-files-found: warn
           retention-days: 1
+
+  # Compares the ghost paths in the SBOM with the answer of rpm itself, which
+  # reads the same database inside the image.
+  rpm-ghost-files:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      IMAGE_REF: docker.io/library/fedora:43
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '~1.26.0'
+      - name: Build local trivy-cdxgen
+        working-directory: thirdparty/trivy
+        run: make local
+      - name: Export the root filesystem and the rpm file list
+        run: |
+          set -euo pipefail
+
+          workdir="${RUNNER_TEMP}/rpm-ghost-files"
+          mkdir -p "$workdir/rootfs"
+          docker pull --platform=linux/amd64 "$IMAGE_REF"
+          cid="$(docker create --platform=linux/amd64 "$IMAGE_REF")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker export "$cid" | tar -xf - -C "$workdir/rootfs"
+          docker run --rm --platform=linux/amd64 --network none "$IMAGE_REF" \
+            rpm -qa --qf '[%{=NAME}@%{=VERSION}-%{=RELEASE}.%{=ARCH}|%{FILENAMES}|%{FILEFLAGS:fflags}\n]' \
+            > "$workdir/rpm-files.txt"
+      - name: Compare the ghost paths with rpm
+        run: |
+          set -euo pipefail
+
+          workdir="${RUNNER_TEMP}/rpm-ghost-files"
+          thirdparty/trivy/build/trivy-cdxgen-local rootfs \
+            --output "$workdir/sbom.cdx.json" \
+            "$workdir/rootfs"
+          bash ./scripts/assert-trivy-rpm-ghost-files.sh "$workdir/sbom.cdx.json" "$workdir/rpm-files.txt"
