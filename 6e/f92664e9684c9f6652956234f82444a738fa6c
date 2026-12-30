@@ -1,0 +1,21 @@
+.github/workflows/test.yml
+  s_10cfac6b78cfda::t_7787c0ff07d892 933-955
+.github/workflows/trivy-cdxgen-sbom-e2e.yml
+  s_10cfac6b78cfda::t_2c5ae648f42086 5,16,99,137-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6ef92664e9684c9f6652956234f82444a738fa6c",
+  "prompts": {},
+  "sessions": {
+    "s_10cfac6b78cfda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aa5d0886-2a5a-4efc-bdfa-980516de5a18",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
