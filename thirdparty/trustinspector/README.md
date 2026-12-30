@@ -247,7 +247,10 @@ damaged extension, and more. Such a certificate used to vanish from the
 report without a trace. Now **every certificate entry in a file becomes one
 material**, whichever of three states it is in:
 
-- **parsed**: `crypto/x509` accepted it. This is the report as before.
+- **parsed**: `crypto/x509` accepted it. It has `parseIssues` only when its
+  public key is damaged or insecure in a way Go does not check (below), or
+  when data follows it in a PEM block or keystore entry, and it keeps every
+  field either way.
 - **lenient**: `crypto/x509` refused it, but a structural walk of
   `Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signature }`
   (RFC 5280 section 4.1) succeeded. The material carries as many identity
@@ -283,19 +286,24 @@ carry certificate content, such as a SAN URI with credentials in it):
 | `rsa-parameters-not-null`                           | rsaEncryption parameters absent or not NULL (RFC 8017 appendix A.1)                       |
 | `rsa-exponent-out-of-range`                         | a positive exponent Go cannot hold (wider than its `int`; see the note below the table)   |
 | `rsa-exponent-not-positive`, `rsa-modulus-not-positive` | the exponent or the modulus is zero or negative                                       |
-| `invalid-public-key`                                | other SubjectPublicKeyInfo damage: a BIT STRING with unused bits, a non-minimal RSA or DSA INTEGER, an Ed25519 or ML-DSA key with parameters or the wrong length, DSA parameters absent or not positive |
+| `invalid-public-key`                                | other SubjectPublicKeyInfo damage: a BIT STRING with unused bits (whatever the key type, and before any other key code), a non-minimal RSA or DSA INTEGER, DSA parameters absent or not positive, EC parameters that are absent, NULL or not a readable OID, an X25519, X448, Ed25519, Ed448, ML-KEM, ML-DSA or SLH-DSA key with parameters or the wrong length, an ML-KEM coefficient of 3329 or more, an Ed25519 or Ed448 key that does not decode to a point |
+| `low-order-public-key`                              | an X25519, X448, Ed25519 or Ed448 point of small order, in any encoding                   |
+| `zero-public-key`                                   | an ML-DSA key whose t1, or an ML-KEM key whose t, is all zero                             |
 | `ec-unsupported-curve`                              | a named curve Go does not implement                                                       |
 | `ec-explicit-parameters`                            | ECParameters instead of a named curve (forbidden in PKIX by RFC 5480 section 2.1.1)       |
-| `ec-compressed-point`, `ec-invalid-point`           | a compressed point, or a point not on the curve                                           |
-| `invalid-name-string`                               | a subject or issuer value that is not valid for its string type                           |
+| `ec-compressed-point`                               | 02 or 03 and one coordinate of the curve's size, on a curve Go implements; the coordinate is not checked |
+| `ec-invalid-point`                                  | any other point Go refuses: at infinity, hybrid, of the wrong length, with a coordinate that is not reduced, or not on the curve |
+| `invalid-name-string`                               | a subject or issuer that does not parse, or has a value that is not valid for its string type |
 | `duplicate-extension:<oid>`                         | the extension appears twice                                                               |
 | `invalid-extension:<oid>`                           | the extension with that OID does not parse                                                |
+| `malformed-extension-critical`                      | the critical BOOLEAN of an extension is not one octet of 0x00 or 0xff                     |
 | `malformed-serial`, `invalid-version`, `malformed-validity` | the serial, version or validity is damaged                                        |
 | `signature-algorithm-mismatch`                      | the inner and outer signature algorithms differ                                           |
 | `trailing-data`                                     | bytes after the Certificate inside one PEM block or keystore entry                        |
 | `non-der-encoding`                                  | BER lengths                                                                               |
 | `malformed-encoding`                                | unreadable (above)                                                                        |
-| `rejected`                                          | refused for a reason this table does not know                                             |
+| `hash-ml-dsa-key-in-certificate`                    | a HashML-DSA key, which RFC 9881 section 8.3 forbids in certificates                      |
+| `rejected`                                          | refused for a reason without a code: a damaged signature, algorithm OID or Extension structure |
 
 When one certificate is found in several files, `parseIssues` is the sorted
 union over its occurrences, so a code that belongs to a file rather than to
@@ -316,17 +324,30 @@ build; the key name, bits, hashes and every other field agree. The fixture
 test expects the difference (`strconv.IntSize`).
 
 Go's error text is mapped to a code in one place (`refusalCodes` in
-`entries.go`) and the fixture tests pin the code of every refusal, so a Go
-upgrade that rewords an error shows up as `rejected`. The extension that Go
-refuses is found without reading its message: the extensions are removed one
-at a time (at most 64) and the certificate is parsed again; the one whose
-removal makes it parse is the one.
+`entries.go`), and `TestRefusalMessages` produces every mapped message with
+the toolchain's own parser, so a Go upgrade that rewords one fails the test.
+The code names the first defect in the order Go reads a certificate;
+`low-order-public-key`, `zero-public-key` and `trailing-data` are added to it,
+so a refusal does not hide a key that protects nothing. Where one
+message covers several defects, the bytes decide: Go has one message for every
+EC point that does not start with 04, one for all unreadable EC parameters,
+and one for an RSA exponent that is wider than an `int` or not minimal. The
+extension that Go refuses is found without reading its message: each extension
+(at most 64) is parsed alone in a certificate that is otherwise valid, and the
+first one refused is the one. Data that Go skips, such as elements after the
+curve OID or after the value of an extension, is not an issue.
 
-Go does not look inside every key type: it checks RSA, EC, DSA, Ed25519 and
-ML-DSA keys and ignores the rest, so an X25519 or Ed448 key with parameters or
-the wrong length is parsed and is not an issue here. A non-minimal RSA
-exponent gets the same Go message as one wider than an `int`; the key says
-which it is, and the first is `invalid-public-key`.
+Go does not look inside every key type: it reads X25519, X448, Ed448, ML-KEM
+and SLH-DSA keys as opaque octets, takes any 32 octets as an Ed25519 key, and
+shifts away the unused bits of a BIT STRING. `keychecks.go` checks those keys
+after the standards that define them: RFC 8410 and RFC 8032, FIPS 203 section
+7.2 with RFC 9935, FIPS 204 with RFC 9881, and FIPS 205 with RFC 9909. The
+standards accept keys of small order and all-zero keys, so those have codes of
+their own: an exchange with such an X25519 key gives a known secret, and
+anyone can sign for such an Ed25519 or ML-DSA key. An X25519 or X448 value that
+is not reduced, a point on the twist and an Ed25519 point of mixed order are
+valid keys and are not issues. The checks cover the keys of certificates only;
+the public halves of private key files and OpenPGP keys have no `parseIssues`.
 
 Names are printed as Go's `pkix.Name.String()` prints them, for lenient and
 parsed certificates alike: the nine attribute types Go has a short name for

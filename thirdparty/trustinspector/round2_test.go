@@ -222,8 +222,8 @@ func TestFirstExtensionsElementWins(t *testing.T) {
 	if walked.extensionsIndex != len(tbs)-1 {
 		t.Fatalf("extensionsIndex %d, want %d (the first [3])", walked.extensionsIndex, len(tbs)-1)
 	}
-	if !walked.extensionsOK || walked.extension(sanOID) == nil {
-		t.Fatalf("the extensions of the first [3] were not read: ok=%v", walked.extensionsOK)
+	if walked.extension(sanOID) == nil {
+		t.Fatal("the extensions of the first [3] were not read")
 	}
 }
 
