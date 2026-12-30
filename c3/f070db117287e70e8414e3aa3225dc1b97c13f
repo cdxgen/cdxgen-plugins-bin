@@ -1,0 +1,43 @@
+thirdparty/trustinspector/lenient.go
+  s_e0d0b0158c38c5::t_14e287675e6176 93-112,114,136,193,197,204-210,213-215,228-231,236-237,240,245-246,254-257,260-261,263,266
+thirdparty/trustinspector/pqtable_test.go
+  s_e0d0b0158c38c5::t_641a7c99e528e2 228-231
+thirdparty/trustinspector/Makefile
+  s_e0d0b0158c38c5::t_5b36665acfbf51 3
+thirdparty/trustinspector/entries.go
+  s_e0d0b0158c38c5::t_79ca847b986a6c 12,20,25-29,52-53,61,74-80,83-124,128-131,140,145-149,151-154,156-159,161-174,178-185,187-195,197-200,217-220,222-223,245-247,258-259,262-263,265-270,307
+thirdparty/trustinspector/keychecks.go
+  s_e0d0b0158c38c5::t_8e9a336a79ee7f 1-207
+thirdparty/trustinspector/README.md
+  s_e0d0b0158c38c5::t_54c69c2a3b6578 250-253,289-291,294-296,299,305-306,327-350
+thirdparty/trustinspector/nonconformant_test.go
+  s_e0d0b0158c38c5::t_13b80721c4d9df 110-122,130-137,255-260
+thirdparty/trustinspector/main.go
+  s_e0d0b0158c38c5::t_631b49409571b9 115-117
+docs/TRUSTINSPECTOR.md
+  s_e0d0b0158c38c5::t_3a8ede9cced573 56
+thirdparty/trustinspector/round2_test.go
+  s_e0d0b0158c38c5::t_b7e142daf1f931 225-226
+thirdparty/trustinspector/keychecks_test.go
+  s_e0d0b0158c38c5::t_b86157087d01a8 1-581
+thirdparty/trustinspector/issue_codes_test.go
+  s_e0d0b0158c38c5::t_345e9cde8af6b7 1-463
+thirdparty/trustinspector/spki.go
+  s_e0d0b0158c38c5::t_dee4ca79599800 58-66,93,97,103,232
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c3f070db117287e70e8414e3aa3225dc1b97c13f",
+  "prompts": {},
+  "sessions": {
+    "s_e0d0b0158c38c5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2ee454df-0f97-4f22-b3ed-2d5b830aa8d5",
+        "model": "unknown"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

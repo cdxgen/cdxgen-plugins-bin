@@ -1,0 +1,21 @@
+thirdparty/trivy/go.mod
+  s_10cfac6b78cfda::t_3bb3bb1b229e94 210,303,332,336-337,340,346,348,350-351,353-356,358
+thirdparty/trivy/go.sum
+  s_10cfac6b78cfda::t_0ae9174a500d09 562-563,836-837,922-923,946-949,958-959,973-974,980-981,988-989,999-1000,1007-1008,1021-1022,1024-1025,1031-1032,1040-1041
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ab8e1d24ac9ec9d704ec539851df7bcf7df3223",
+  "prompts": {},
+  "sessions": {
+    "s_10cfac6b78cfda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aa5d0886-2a5a-4efc-bdfa-980516de5a18",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
