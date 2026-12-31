@@ -1,0 +1,61 @@
+thirdparty/kosi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_8eebb9f4f3d682 469,471,476-513
+thirdparty/kosi/README.md
+  s_ba44fc66fe0e57::t_bdbb99d0da6180 81
+thirdparty/kosi/docs/KOSI.md
+  s_ba44fc66fe0e57::t_9c1c41a2ecaabe 163-164,195-199
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_ba44fc66fe0e57::t_2d4341e51f605c 734-735
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/CallerFacts.kt
+  s_ba44fc66fe0e57::t_7c34c1bcf6eec7 36,89-91,160-163,416
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/HandedValues.kt
+  s_ba44fc66fe0e57::t_472dbe50cb958e 1-459
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaKirLowering.kt
+  s_ba44fc66fe0e57::t_43ae8c331950d8 96,220-221,469,652,697,748,974-977,1268,1513,2174,2282,2673-2676,2711,2721-2741
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirLowering.kt
+  s_ba44fc66fe0e57::t_fae77cf442a148 910,961-963,966
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/LibraryCallbacksTest.kt
+  s_ba44fc66fe0e57::t_a1014025e9f86e 1-244
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/LibraryCallsTest.kt
+  s_ba44fc66fe0e57::t_e9c324f507f97e 179-180,185,187,193
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/ObjectMemberCallsTest.kt
+  s_ba44fc66fe0e57::t_624440c7dead99 35-36
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/OperatorCallsTest.kt
+  s_ba44fc66fe0e57::t_5c6e783af51ccf 44-45
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/PossibleCallersTest.kt
+  s_ba44fc66fe0e57::t_2eb7a6aa99b3ed 147,151,158
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/given-to-a-library/src/main/java/demo/Given.java
+  s_ba44fc66fe0e57::t_5b36d1f2e7af8a 1-37
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/given-to-a-library/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_1748ca3fa7d022 1-42
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/CallGraphBuilder.kt
+  s_ba44fc66fe0e57::t_78692ca55fffac 5,50-55,176-178,186,205,214,428-430,635-637,644-646,723-740,748,762,859-882
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Dispatch.kt
+  s_ba44fc66fe0e57::t_4384ddb4c89bef 192-195
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/LibraryCallbacks.kt
+  s_ba44fc66fe0e57::t_450dda2750d7e8 1-134
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirModule.kt
+  s_ba44fc66fe0e57::t_499be7b0de1488 61-88
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirReader.kt
+  s_ba44fc66fe0e57::t_32f17149f2887f 44,82-87,148
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirWriter.kt
+  s_ba44fc66fe0e57::t_22252ada46cd28 61-63
+thirdparty/kosi/modules/kosi-kir/src/test/kotlin/io/cdxgen/kosi/kir/KirRoundTripTest.kt
+  s_ba44fc66fe0e57::t_138fd801c91d45 45-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a89602ef4a26a0b6a8b169a9b79b31a1328999d2",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
