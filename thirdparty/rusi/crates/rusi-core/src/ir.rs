@@ -82,6 +82,11 @@ pub(crate) struct SimplifiedCall {
     pub(crate) qualified_trait_call: Option<QualifiedTraitCall>,
     /// Present when the call site was produced by a macro expansion.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,
+    /// Whether the function is given as a value (`map(dep::parse)`) and not
+    /// called here. Only the files of the workspace have such records, which
+    /// the package cache does not store.
+    #[serde(skip)]
+    pub(crate) is_value: bool,
     /// The type or the trait of another crate whose function the call means
     /// (see `typed_receivers`). Known once the dependency's source confirmed
     /// it, which is after the package cache stored its files, so the cache does
@@ -131,6 +136,33 @@ pub(crate) struct StaticInitializer {
     pub(crate) value: SimpleExpr,
     pub(crate) position: Position,
     pub(crate) package_path: String,
+}
+
+/// When the code of an item outside of functions runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Runs {
+    CompileTime,
+    /// On the first use of a lazy value.
+    FirstUse,
+    /// When the code that a macro makes of it says.
+    ByMacro,
+}
+
+impl Runs {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::CompileTime => "compile-time",
+            Self::FirstUse => "first-use",
+            Self::ByMacro => "macro",
+        }
+    }
+}
+
+impl FunctionRecord {
+    /// Whether a call can mean the record by its name.
+    pub(crate) fn has_callable_name(&self) -> bool {
+        self.runs.is_none() && !self.is_provided
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -192,6 +224,19 @@ pub(crate) struct FunctionRecord {
     /// function does nothing", so summarizing it would conclude that taint stops
     /// there and silently drop real flows through it.
     pub(crate) has_body: bool,
+    /// When the code runs, for the code of an item outside of functions.
+    /// Nothing calls such a record. Only the files of the workspace have them,
+    /// as with the two fields below, so the package cache does not store it.
+    #[serde(skip)]
+    pub(crate) runs: Option<Runs>,
+    /// Whether this is the body that a trait provides for a method. A call
+    /// means it only when the types say so, never by its name alone.
+    #[serde(skip)]
+    pub(crate) is_provided: bool,
+    /// Where the body mentions a path as a value: the line and the column.
+    /// Emptied when the paths that mean a function became calls.
+    #[serde(skip)]
+    pub(crate) values: Vec<(usize, usize)>,
     /// Present when the whole function was produced by a macro expansion;
     /// stamped onto the record's data-flow nodes.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,

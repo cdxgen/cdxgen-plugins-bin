@@ -691,6 +691,10 @@ pub struct CallGraphNode {
     pub external: bool,
     pub receiver: Option<String>,
     pub position: Position,
+    /// When the code of an item outside of functions runs: `compile-time`,
+    /// `first-use` or `macro`. Absent for functions and closures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

@@ -172,7 +172,7 @@ and with it the file keeps the kind of the program.
 | `name`           | `string`         | Short declaration name.                                                                                                                                                                                                                    |
 | `qualified_name` | `string`         | Fully qualified symbol name.                                                                                                                                                                                                               |
 | `canonical_name` | `string`         | Normalized, generic-free, hash-free join key (`crate::module::Type::method`).                                                                                                                                                              |
-| `kind`           | `string`         | Declaration kind such as `function`, `method`, `module`, `struct`, `trait`, or `macro` (a `macro_rules!` definition, whose `qualified_name` is the crate root path for a `#[macro_export]` macro and the defining module plus the name otherwise).                                                                                                                                                             |
+| `kind`           | `string`         | Declaration kind such as `function`, `method`, `module`, `struct`, `trait`, `static`, `const`, `type-alias`, `impl` and `macro-item` (these five only for an item whose code calls something, see [Code outside of functions](#callgraphnode)), or `macro` (a `macro_rules!` definition, whose `qualified_name` is the crate root path for a `#[macro_export]` macro and the defining module plus the name otherwise).                                                                                                                                                             |
 | `package_path`   | `string`         | Owning package path.                                                                                                                                                                                                                       |
 | `purl`           | `string`         | Package URL of the owning package.                                                                                                                                                                                                         |
 | `file_path`      | `string`         | Relative file containing the declaration.                                                                                                                                                                                                  |
@@ -469,6 +469,36 @@ backend analyzed has none either, because it was compiled.
 | `external`       | `boolean`        | Whether the node is synthetic/external.                         |
 | `receiver`       | `string \| null` | Receiver type when known.                                       |
 | `position`       | `Position`       | Node position.                                                  |
+| `runs`           | `string?`        | When the code of an item outside of functions runs: `compile-time`, `first-use` or `macro` (see below). Omitted for functions and closures. |
+
+**Code outside of functions** has a node of its own as the caller. The stable
+backend gives one to each item of the workspace whose code calls something:
+
+| `kind`                              | The code                                                                  | `qualified_name`                                    | `runs`                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `static`                            | The initializer                                                           | `app::CONFIG`                                       | `compile-time`, or `first-use` for `Lazy::new`, `LazyLock::new`, `LazyCell::new`, `thread_local!` and `lazy_static!` |
+| `const`                             | The value, also of an associated constant and of its default in a trait   | `app::LIMIT`, `app::Type::LIMIT`, `app::<impl Trait for app::Type>::LIMIT`, `app::_` | `compile-time`                                       |
+| `struct`, `union`, `enum`, `trait`, `type-alias` | Array lengths and constant arguments in types, and discriminants | The name of the type                                | `compile-time`                                                                             |
+| `impl`                              | Array lengths and constant arguments in the header                        | `app::<impl Trait for app::Type>`, `app::<impl Type<{size()}>>` | `compile-time`                                                                 |
+| `macro-item`                        | What a macro of a dependency or of the standard library is given in the place of an item | `app::fuzz_target!`                  | `macro`                                                                                    |
+
+- `runs: "macro"` says that the macro decides when the code runs, and whether it
+  does. The code may be an entry point of its own (`fuzz_target!`,
+  `criterion_group!`), or run before `main` (`inventory::submit!`). A `static` or
+  a `const` that such a macro is given has `macro` as well, except for the lazy
+  values above.
+- No edge leads to such a node, so nothing in the report says that `main` runs
+  it. A consumer that follows the calls from entry points has to start at these
+  nodes too.
+- Several items can have one `qualified_name` (`const _`, or two invocations of
+  one macro). The `id` and the `position` tell them apart.
+- An item inside of a function has no node. Its calls belong to the function, as
+  do the array lengths in the function's signature.
+- An invocation of a macro of the workspace is expanded, and the items that it
+  writes have the nodes.
+- The body that a trait provides for a method is a `method` node
+  (`app::Trait::name`) without `runs`. A call has an edge to it when the types
+  show that the type does not have a method of its own.
 
 **The purl of an external node** names the crate the calling package means. The
 first segment of the name is looked up in the resolve graph of `cargo metadata`
@@ -573,6 +603,14 @@ left out of the edges and of `candidate_count`. `receiver-typed` edges are filte
 carry several targets (`candidateCount`), for example the impls of several traits for
 the same type.
 
+A function that is given as a value (`items.map(dep::parse)`,
+`criterion_group!(benches, bench_a)`, `[check_a, check_b]`) has a `higher-order`
+edge from the code that names it, at the place of the path. The edge says that the
+function is handed on, and most often something calls it later. It is there when
+the sources show that the path means a function, and not for a path in the
+expansion of a macro of the workspace. The edge to a function of a dependency is
+`higher-order` as well, and its target is an external node.
+
 `call_type` values: `static`, `receiver-typed`, `trait-impl`, `static-overapprox`,
 `trait-overapprox`, `higher-order`, `external`, `macro` (a dependency macro invocation,
 whose edge carries the crate's `targetPurl`; both backends emit it, once per call
@@ -632,7 +670,7 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 | -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `target`             | `string`   | Pattern role: `source`, `sink`, or `passthrough`. When reading custom JSON it may be omitted and inferred from the containing array.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `pattern`            | `string`   | Pattern text used for matching.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `category`           | `string`   | Category assigned when the pattern matches. Common categories for sources: `env`, `cli`, `file`, `http-request`, `proxy-derived`, `secret`, `crypto-material`. For sinks: `process-exec`, `filesystem-write`, `filesystem-read`, `filesystem-open`, `filesystem-delete`, `filesystem-permission`, `network-connect`, `network-request`, `sql-query`, `html-response`. For passthroughs: `value-wrapper`, `smart-pointer`, `lock-accessor`, `iterator-adapter`, `channel-io`, `linker-accessor`, `string-format`, `ffi-wrapper`, `sql-builder`, `pointer-arithmetic`, `auto-discovered-passthrough`. Crypto-specific: `crypto-digest`, `crypto-key`, `crypto-keygen`, `tls`, `jwt`. |
+| `category`           | `string`   | Category assigned when the pattern matches. Common categories for sources: `env`, `cli`, `file`, `http-request`, `proxy-derived`, `fuzz-input` (the parameter of the closure in `libfuzzer_sys::fuzz_target!`), `secret`, `crypto-material`. For sinks: `process-exec`, `filesystem-write`, `filesystem-read`, `filesystem-open`, `filesystem-delete`, `filesystem-permission`, `network-connect`, `network-request`, `sql-query`, `html-response`. For passthroughs: `value-wrapper`, `smart-pointer`, `lock-accessor`, `iterator-adapter`, `channel-io`, `linker-accessor`, `string-format`, `ffi-wrapper`, `sql-builder`, `pointer-arithmetic`, `auto-discovered-passthrough`. Crypto-specific: `crypto-digest`, `crypto-key`, `crypto-keygen`, `tls`, `jwt`. |
 | `relevant_arguments` | `number[]` | Argument indexes used by the rule. Defaults to `[]` for custom JSON. For a method call, index 0 is the receiver, so the first real argument is 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `receiver_type`      | `string?`  | Restricts the rule to a method call whose receiver resolves to this type, so a rule named after a common method (`arg`, `write_all`) does not fire on every type that has one. Omitted when the rule matches on the callee alone; a rule that has it never fires on an unresolved receiver.                                                                                                                                                                                                                                                                                                        |
 

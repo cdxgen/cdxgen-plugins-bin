@@ -23,6 +23,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 
 use crate::HashMap;
+use crate::MacroCode;
 use crate::cfg::{CfgEvaluator, CfgExpr};
 use crate::item_attrs;
 use crate::item_model::{
@@ -265,6 +266,9 @@ pub(crate) struct FileUses {
     /// The functions of `impl` blocks with the trait: the line, the column and
     /// the name.
     pub(crate) implementing: Vec<((usize, usize, String), Def)>,
+    /// The functions that are given as values: the line and the column of the
+    /// path, and the path.
+    pub(crate) values: Vec<((usize, usize), String)>,
 }
 
 /// Walks over a file of the workspace.
@@ -2271,11 +2275,20 @@ impl<'w> Walker<'_, 'w, '_> {
                 let self_type = Ty::Param("Self".to_string());
                 let outer = std::mem::replace(&mut walker.types.self_type, self_type);
                 for member in &item.items {
-                    if let syn::TraitItem::Fn(function) = member {
-                        walker.attributes(&function.attrs, &function.sig.ident.to_string());
-                        if let Some(block) = &function.default {
-                            walker.function(&function.sig, block);
+                    match member {
+                        syn::TraitItem::Fn(function) => {
+                            walker.attributes(&function.attrs, &function.sig.ident.to_string());
+                            if let Some(block) = &function.default {
+                                walker.function(&function.sig, block);
+                            }
                         }
+                        syn::TraitItem::Const(constant) => {
+                            if let Some((_, value)) = &constant.default {
+                                let ty = walker.types.written(&constant.ty);
+                                walker.expr(value, &ty);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 walker.types.self_type = outer;
@@ -2698,7 +2711,11 @@ impl<'w> Walker<'_, 'w, '_> {
         match expr {
             syn::Expr::Paren(paren) => self.expr(&paren.expr, expected),
             syn::Expr::Group(group) => self.expr(&group.expr, expected),
-            syn::Expr::Path(path) => self.path_value(path),
+            syn::Expr::Path(path) => {
+                let value = self.value(path);
+                self.function_value(path, &value);
+                self.type_of_value(value)
+            }
             syn::Expr::Lit(literal) => self.literal(&literal.lit),
             syn::Expr::MethodCall(call) => self.method_call(call, expected),
             syn::Expr::Call(call) => self.call(call, expected),
@@ -3156,6 +3173,7 @@ impl<'w> Walker<'_, 'w, '_> {
             .map(|last| last.ident.to_string())
             .unwrap_or_default();
         let mut arguments = Vec::new();
+        let mut items = None;
         // `println!("{}", grid.num_rows())` evaluates its arguments where it
         // stands. Arguments that are not expressions are left out.
         let parsed =
@@ -3187,9 +3205,17 @@ impl<'w> Walker<'_, 'w, '_> {
                     });
                 }
             }
-            Err(_) => {}
+            Err(_) => items = MacroCode::read(&call.tokens),
         }
         let was_in_macro = std::mem::replace(&mut self.in_macro, true);
+        match items {
+            Some(MacroCode::Arguments(of)) => arguments = of,
+            Some(MacroCode::Block(block)) => {
+                self.block(&block, &Ty::Unknown);
+            }
+            Some(MacroCode::Items(items)) => self.items(items.iter()),
+            None => {}
+        }
         let types: Vec<Ty> = self.scoped(|walker| {
             let types = arguments.iter();
             types
@@ -3616,24 +3642,7 @@ impl<'w> Walker<'_, 'w, '_> {
             };
         };
         let value = self.value(path);
-        let target = match &value {
-            Value::Function(callee, _) if !matches!(callee.owner, Owner::Module) => {
-                self.types.owner(callee).map(|target| match &callee.owner {
-                    // `Trait::function(value)` may run the function of any
-                    // type with the trait.
-                    Owner::Trait { def, .. } => Use::Dispatched(target, *def),
-                    _ => Use::Known(target),
-                })
-            }
-            Value::Constructor(def, Some(_), Ty::Adt(adt)) => {
-                self.types.target(*def, adt.via.as_ref()).map(Use::Known)
-            }
-            _ => None,
-        };
-        let target = target.or_else(|| match &value {
-            Value::Function(callee, _) => self.types.our_function(callee),
-            _ => None,
-        });
+        let target = self.target_of_value(&value);
         if let Some(name) = path.path.segments.last() {
             let start = crate::lowering::start_of_call(&call.attrs, &call.func);
             self.record(start, &name.ident, String::new(), target);
@@ -3667,6 +3676,28 @@ impl<'w> Walker<'_, 'w, '_> {
         }
     }
 
+    /// What of a dependency, or which function of the workspace, a path means.
+    fn target_of_value(&self, value: &Value<'w>) -> Option<Use> {
+        let target = match value {
+            Value::Function(callee, _) if !matches!(callee.owner, Owner::Module) => {
+                self.types.owner(callee).map(|target| match &callee.owner {
+                    // `Trait::function(value)` may run the function of any
+                    // type with the trait.
+                    Owner::Trait { def, .. } => Use::Dispatched(target, *def),
+                    _ => Use::Known(target),
+                })
+            }
+            Value::Constructor(def, Some(_), Ty::Adt(adt)) => {
+                self.types.target(*def, adt.via.as_ref()).map(Use::Known)
+            }
+            _ => None,
+        };
+        target.or_else(|| match &value {
+            Value::Function(callee, _) => self.types.our_function(callee),
+            _ => None,
+        })
+    }
+
     /// What calling a value gives.
     fn called(&self, ty: &Ty) -> Ty {
         for step in self.types.derefs(ty) {
@@ -3680,8 +3711,25 @@ impl<'w> Walker<'_, 'w, '_> {
         Ty::Unknown
     }
 
-    fn path_value(&mut self, path: &syn::ExprPath) -> Ty {
-        match self.value(path) {
+    /// Notes a function that is given as a value. The code of an expansion has
+    /// the place of the invocation, which does not tell its paths apart.
+    fn function_value(&mut self, path: &syn::ExprPath, value: &Value<'w>) {
+        if self.expansion.is_some() || !matches!(value, Value::Function(..)) {
+            return;
+        }
+        let Some(name) = path.path.segments.last() else {
+            return;
+        };
+        let start = path.span().start();
+        let written = crate::callee_text_from_expr(&syn::Expr::Path(path.clone()));
+        let at = (start.line, start.column + 1);
+        self.found.values.push((at, written));
+        let target = self.target_of_value(value);
+        self.record(path.span(), &name.ident, String::new(), target);
+    }
+
+    fn type_of_value(&mut self, value: Value<'w>) -> Ty {
+        match value {
             Value::Other(ty) => ty,
             Value::Constructor(def, variant, ty) => {
                 let Some(fields) = self

@@ -228,6 +228,7 @@ mod evidence;
 mod fast_hash;
 mod imports;
 mod ir;
+mod item_code;
 mod item_model;
 mod lowering;
 mod patterns;
@@ -249,6 +250,7 @@ pub(crate) use discovery::*;
 pub(crate) use evidence::*;
 pub(crate) use imports::*;
 pub(crate) use ir::*;
+pub(crate) use item_code::MacroCode;
 pub(crate) use lowering::*;
 pub use patterns::built_in_dataflow_patterns;
 pub(crate) use pipeline::*;
@@ -294,6 +296,8 @@ mod impl_form_matching_tests;
 /// the exact enclosing module and block, whatever the source order.
 #[cfg(test)]
 mod import_scope_tests;
+#[cfg(test)]
+mod item_code_tests;
 #[cfg(test)]
 mod package_purl_tests;
 /// Tests for the taint passthrough catalogs.

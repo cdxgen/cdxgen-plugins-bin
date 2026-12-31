@@ -79,7 +79,7 @@ use crate::{AnalyzedFile, HashMap};
 /// Version 10 carries the kind of Cargo target that reaches each file, and
 /// takes a gate whose target facts exclude each other for one that is off.
 /// Version 11 shows at most 256 calls inside each other in the record of a call.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 11;
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 12;
 
 /// The analysis values of one dependency package.
 ///
@@ -710,6 +710,7 @@ mod tests {
                 is_higher_order: false,
                 closure_id: None,
                 is_macro_call: false,
+                is_value: false,
                 qualified_trait_call: Some(QualifiedTraitCall {
                     self_type: Some("Product".to_string()),
                     trait_with_args: "ToJson<ApiCtx>".to_string(),
@@ -739,6 +740,9 @@ mod tests {
             }),
             implemented_trait: None,
             has_body: true,
+            runs: None,
+            is_provided: false,
+            values: Vec::new(),
             expanded_from: None,
         };
         let analyzed = AnalyzedFile {

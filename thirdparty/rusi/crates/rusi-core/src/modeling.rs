@@ -613,6 +613,7 @@ mod tests {
                         external: false,
                         receiver: None,
                         position: position("src/main.rs"),
+                        runs: None,
                     },
                     CallGraphNode {
                         id: "callee".to_string(),
@@ -627,6 +628,7 @@ mod tests {
                         external: false,
                         receiver: None,
                         position: position("src/main.rs"),
+                        runs: None,
                     },
                 ],
                 edges: vec![CallGraphEdge {
@@ -682,6 +684,7 @@ mod tests {
                     external: true,
                     receiver: None,
                     position: position("<external>"),
+                    runs: None,
                 }],
                 edges: Vec::new(),
                 diagnostics: Vec::new(),

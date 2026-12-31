@@ -308,6 +308,9 @@ pub(crate) fn build_local_position_index(
 ) -> HashMap<String, Vec<u32>> {
     let mut index: HashMap<String, Vec<u32>> = HashMap::with_hasher(Default::default());
     for (position, function) in functions.iter().enumerate() {
+        if !function.has_callable_name() {
+            continue;
+        }
         let qualified_name = function.declaration.qualified_name.as_str();
         index
             .entry(qualified_name.to_string())
@@ -1670,6 +1673,9 @@ impl ReturnTypeIndex {
         let mut poisoned_name: HashSet<String> = HashSet::with_hasher(Default::default());
 
         for function in functions {
+            if !function.has_callable_name() {
+                continue;
+            }
             if function.declaration.kind != "closure" {
                 let receiver = function
                     .receiver_type

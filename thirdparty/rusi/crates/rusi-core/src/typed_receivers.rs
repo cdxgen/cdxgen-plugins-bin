@@ -28,8 +28,8 @@ use crate::planning::FileAnalysisTask;
 use crate::type_inference::{CallUse, FileUses, Target, Use, file_uses};
 use crate::type_names::{CrateItems, Names, Place, WorkspaceCrate, World};
 use crate::{
-    AnalyzedFile, HashMap, HashSet, LocalTargets, NameStyle, SimplifiedCall, relative_display_path,
-    stable_id,
+    AnalyzedFile, HashMap, HashSet, LocalTargets, NameStyle, Position, SimplifiedCall,
+    relative_display_path, stable_id,
 };
 
 /// The methods of the standard library's types and traits, by name only. The
@@ -196,8 +196,62 @@ pub(crate) fn find_uses(
             Ok(uses) => analyzed_files[index].crate_uses = uses,
             Err(panic) => std::panic::resume_unwind(panic),
         }
+        add_function_values(&mut analyzed_files[index]);
     }
     world
+}
+
+/// Adds a call record for each function that a body gives as a value
+/// (`map(dep::parse)`), and drops the items outside of functions that turn out
+/// to call nothing.
+fn add_function_values(analyzed: &mut AnalyzedFile) {
+    let found: HashMap<(usize, usize), String> = std::mem::take(&mut analyzed.crate_uses.values)
+        .into_iter()
+        .collect();
+    let file = &analyzed.file.path;
+    let mut empty: HashSet<String> = HashSet::default();
+    for function in &mut analyzed.functions {
+        for at in std::mem::take(&mut function.values) {
+            if let Some(path) = found.get(&at) {
+                function.direct_calls.push(SimplifiedCall {
+                    callee_text: path.clone(),
+                    position: Position {
+                        filename: file.clone(),
+                        line: at.0,
+                        column: at.1,
+                    },
+                    receiver_text: None,
+                    receiver_expr: None,
+                    method_name: None,
+                    is_higher_order: false,
+                    closure_id: None,
+                    is_macro_call: false,
+                    qualified_trait_call: None,
+                    expanded_from: None,
+                    is_value: true,
+                    receiver_crate_type: None,
+                    local_targets: Default::default(),
+                });
+            }
+        }
+        if function.runs.is_some() && function.direct_calls.is_empty() {
+            empty.insert(function.declaration.id.clone());
+        }
+    }
+    if empty.is_empty() {
+        return;
+    }
+    for usage in &analyzed.usages {
+        if let Some(id) = &usage.enclosing_declaration {
+            empty.remove(id);
+        }
+    }
+    analyzed
+        .functions
+        .retain(|function| !empty.contains(&function.declaration.id));
+    analyzed
+        .declarations
+        .retain(|declaration| !empty.contains(&declaration.id));
 }
 
 /// The derives and attribute macros of a file as usages, for those that a

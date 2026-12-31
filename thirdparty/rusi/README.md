@@ -76,6 +76,7 @@ The default `stable` backend:
 - treats a call on a known receiver type with no matching local impl as external, rather than guessing at every same-named local method
 - matches sinks on the receiver's type where the method name alone would be ambiguous, so `Command::new(..).arg(tainted)` is a process-exec sink while another builder's `arg` is not
 - recovers the Rust inside macro invocations, so calls in `write!`/`println!`/`assert!`/`vec![]`/`lazy_static!` arguments are visible
+- gives the code outside of functions (initializers of `static` and `const`, array lengths, discriminants, and what item macros such as `fuzz_target!` are given) a node as the caller, which says when that code runs
 - constructs a deterministic source-level call graph, capping the edge fan-out of ambiguous call sites (see `--max-call-candidates`)
 - gives each call into a dependency the package URL of the crate the calling package resolved, with its exact name and version, also for a renamed dependency and for two versions side by side
 - gives the receivers of method calls in the workspace the types that the sources declare, through chains of calls, `?`, `await`, loops, patterns, closures, fields and `Deref`, and names the crate of the method; for this it reads the sources of the dependencies that the code names, and of the crates that their types lead to

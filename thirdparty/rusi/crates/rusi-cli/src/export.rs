@@ -959,6 +959,7 @@ mod tests {
                         line: 1,
                         column: 1,
                     },
+                    runs: None,
                 },
                 CallGraphNode {
                     id: "dst".to_string(),
@@ -977,6 +978,7 @@ mod tests {
                         line: 1,
                         column: 1,
                     },
+                    runs: None,
                 },
             ],
             edges: vec![CallGraphEdge {

@@ -3681,6 +3681,7 @@ fn build_call_graph(
                 external: false,
                 receiver: None,
                 position: function.position.clone(),
+                runs: None,
             });
         for block in &function.blocks {
             for op in &block.ops {
@@ -3735,6 +3736,7 @@ fn build_call_graph(
                                 external: true,
                                 receiver: None,
                                 position: function.position.clone(),
+                                runs: None,
                             });
                     }
                     if !local
@@ -3852,6 +3854,7 @@ fn build_call_graph(
                     external: false,
                     receiver: None,
                     position: declaration.position.clone(),
+                    runs: None,
                 },
             );
         }
@@ -3904,6 +3907,7 @@ fn build_call_graph(
                         external: true,
                         receiver: call.resolved.receiver_type.clone(),
                         position: call.position.clone(),
+                        runs: None,
                     });
             }
             let mut properties = IndexMap::new();
@@ -4027,6 +4031,7 @@ fn build_call_graph(
                 external: true,
                 receiver: None,
                 position: macro_call.position.clone(),
+                runs: None,
             });
         let edge_id = stable_id(
             "cg-edge",

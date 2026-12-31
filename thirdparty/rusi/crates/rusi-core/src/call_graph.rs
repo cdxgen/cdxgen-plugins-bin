@@ -223,7 +223,9 @@ impl<'a> CallResolutionTables<'a> {
         let mut trait_functions: HashMap<(Def, &str), Vec<u32>> = HashMap::default();
         for (handle, function) in functions.iter().enumerate() {
             let at = &function.declaration.position;
-            places.insert((&*function.file_path, at.line, at.column), handle as u32);
+            if function.runs.is_none() {
+                places.insert((&*function.file_path, at.line, at.column), handle as u32);
+            }
             if let Some(of) = function.implemented_trait {
                 let key = (of, function.declaration.name.as_str());
                 trait_functions.entry(key).or_default().push(handle as u32);
@@ -338,6 +340,7 @@ struct CallSite {
     receiver: Option<String>,
     method: Option<String>,
     is_macro_call: bool,
+    is_value: bool,
     /// Whether nothing but its name is known of the function.
     has_name_only: bool,
     expanded_from: Option<rusi_schema::ExpandedFrom>,
@@ -409,11 +412,12 @@ impl GraphOutput {
                 external: true,
                 receiver: None,
                 position: site.position.clone(),
+                runs: None,
             });
         }
         // A dependency macro's target is the macro path itself; reporting it
         // as an unresolved call would misread a target the analyzer does know.
-        if !site.is_macro_call {
+        if !site.is_macro_call && !site.is_value {
             self.diagnostics.push(Diagnostic {
                 kind: "resolution".to_string(),
                 message: format!("unresolved or external call target {}", site.callee_text),
@@ -424,6 +428,8 @@ impl GraphOutput {
         }
         let call_type = if site.is_macro_call {
             "macro"
+        } else if site.is_value {
+            CallProvenance::HigherOrder.call_type()
         } else {
             CallProvenance::External.call_type()
         };
@@ -453,7 +459,11 @@ impl GraphOutput {
         for candidate in &pending.chosen {
             let mut edge = site.edge(
                 interner.id(candidate.target_id),
-                candidate.provenance.call_type(),
+                if site.is_value {
+                    CallProvenance::HigherOrder.call_type()
+                } else {
+                    candidate.provenance.call_type()
+                },
             );
             edge.candidate_count = (candidate_count > 1).then_some(candidate_count);
             // Present only for a truncated site, so its presence marks the
@@ -744,6 +754,7 @@ impl<'a> CallGraphBuilder<'a> {
                 receiver: call.receiver_text.clone(),
                 method: call.method_name.clone(),
                 is_macro_call: call.is_macro_call,
+                is_value: call.is_value,
                 has_name_only: call.receiver_crate_type.is_none()
                     && (call.method_name.is_some() || !call.callee_text.contains("::")),
                 expanded_from: call.expanded_from.clone(),
@@ -864,6 +875,7 @@ impl<'a> CallGraphBuilder<'a> {
                 external: false,
                 receiver: function.declaration.receiver.clone(),
                 position: function.declaration.position.clone(),
+                runs: function.runs.map(|runs| runs.name().to_string()),
             });
         }
     }

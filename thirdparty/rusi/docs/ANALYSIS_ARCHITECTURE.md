@@ -142,7 +142,18 @@ same principle. When the receiver type pins a single implementation the edge is 
 and when it does not the resolver over-approximates to all implementations of the method
 rather than dropping the call. Calls to closures passed into common combinators such as
 `map`, `and_then`, and the spawning functions are connected to the closure body with a
-dedicated higher order edge kind.
+dedicated higher order edge kind. So are the functions given as a value
+(`map(dep::parse)`), when the type walk finds that the path means a function.
+
+Code also runs outside of functions: in the initializer of a `static` or a `const`, in
+an array length or a discriminant, and in what an item macro is given. The collector
+walks such an item with a record of its own (`item_code.rs`), so its calls resolve as
+those of a function do. The record is left out of the name index, because nothing can
+call it, and its node carries `runs`, which says whether the code runs during
+compilation, on the first use, or when the macro says so. An item that calls nothing has
+no record. The body that a trait provides for a method has a record too. It is not in
+the name index either: a call reaches it only when the types say that the receiver's
+type does not have a method of its own.
 
 What a call can name depends on how it is written. `value.name(..)` can only name a
 method that takes `self`: a free function or an associated function of the same name
