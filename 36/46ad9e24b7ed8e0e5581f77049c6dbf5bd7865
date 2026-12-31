@@ -1,0 +1,43 @@
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_b36d25cb389c86 501-505,614-617,659-660
+thirdparty/rusi/crates/rusi-core/src/call_graph.rs
+  s_ba44fc66fe0e57::t_48fbbcedd690de 139-211,442-443,446,757,793-809,1198-1199,1211-1212,1240-1245
+thirdparty/rusi/crates/rusi-core/src/collector.rs
+  s_ba44fc66fe0e57::t_51d4f81488f175 398-399,441,1954,2008,2120,2166,2320,2373,2649-2653,2847-2861
+thirdparty/rusi/crates/rusi-core/src/ir.rs
+  s_ba44fc66fe0e57::t_c79b407163d4d4 111-113,121-133,157-165,265-267
+thirdparty/rusi/crates/rusi-core/src/item_code.rs
+  s_ba44fc66fe0e57::t_a5fa3c8f139849 113-114,290
+thirdparty/rusi/crates/rusi-core/src/item_code_tests.rs
+  s_ba44fc66fe0e57::t_469aec94126717 310,348-542
+thirdparty/rusi/crates/rusi-core/src/item_model.rs
+  s_ba44fc66fe0e57::t_316a90c65dbc2b 70-71,1017-1020,1511
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  s_ba44fc66fe0e57::t_b9d13d3f181359 746
+thirdparty/rusi/crates/rusi-core/src/resolution.rs
+  s_ba44fc66fe0e57::t_2df784b8a5dc3d 446-448,1325,1338,1357
+thirdparty/rusi/crates/rusi-core/src/type_inference.rs
+  s_ba44fc66fe0e57::t_b73bf897df71d7 38,165-166,175,187,218-222,264-267,279-281,1891-1893,1897-1918,2061,3344,3369,3453-3455,3462-3463,3493-3496,3516,3547,3675-3685,3687,3689,3715-3730,3732,3734-3737,3751,3756-3774,3788-3789,3791-3792,3796-3808,3957,3971
+thirdparty/rusi/crates/rusi-core/src/type_names.rs
+  s_ba44fc66fe0e57::t_f5e6d96e24a1ca 1113-1114,1196,1935-1963
+thirdparty/rusi/crates/rusi-core/src/typed_receivers.rs
+  s_ba44fc66fe0e57::t_69cb1e5418009d 28,31-32,211-228,234-251,274-296,349,352,372-374,408-411,420,426-428,493,509-515,552-553
+thirdparty/rusi/docs/ANALYSIS_ARCHITECTURE.md
+  s_ba44fc66fe0e57::t_6a629e451d8ed2 146-154,164-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3646ad9e24b7ed8e0e5581f77049c6dbf5bd7865",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
