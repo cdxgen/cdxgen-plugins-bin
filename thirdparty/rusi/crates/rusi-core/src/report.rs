@@ -36,6 +36,15 @@ pub(crate) fn enrich_graph_component_purls(
             continue;
         }
         usage.purl = purls.owner(&usage.package_path, &usage.position.filename);
+        // The names of derives and attributes are read from the source with
+        // either backend.
+        let style = match usage.kind.as_str() {
+            "macro-call" => style,
+            "derive" | "attribute-macro" => NameStyle::Source,
+            _ => continue,
+        };
+        usage.target_purl =
+            purls.external(&usage.name, &usage.position.filename, style, &|_, _| false);
     }
     for signal in &mut report.security_signals {
         signal.purl = purls.owner(&signal.package_path, &signal.file_path);
@@ -174,8 +183,8 @@ fn attribute_external_nodes(
     }
 }
 
-/// Marks the evidence whose code is in a file that a `#[cfg]` leaves out of
-/// the build on every target. A flow is marked when any step of it is in such a
+/// Marks the evidence whose code is in a file that no build holds: a `#[cfg]`
+/// leaves it out on every target, or nothing names it. A flow is marked when any step of it is in such a
 /// file, since no build then has the flow.
 pub(crate) fn mark_cfg_disabled(report: &mut Report, files: &HashSet<String>) {
     if files.is_empty() {

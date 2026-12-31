@@ -1512,6 +1512,7 @@ impl EmbeddedCollector {
                 usages: Vec::new(),
                 security_signals: Vec::new(),
                 crypto: Some(CryptoEvidence::default()),
+                target_kind: None,
             })
     }
 }
@@ -1779,6 +1780,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
             properties: properties.clone(),
             expanded_from: expanded_from.clone(),
             cfg_disabled: false,
+            target_purl: String::new(),
         };
         if !self.usages.iter().any(|existing| existing.id == usage.id) {
             self.usages.push(usage.clone());
@@ -1809,6 +1811,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                     properties: IndexMap::new(),
                     expanded_from: expanded_from.clone(),
                     cfg_disabled: false,
+                    target_purl: String::new(),
                 };
                 self.usages.push(macro_usage.clone());
                 self.file_entry(&file_path).usages.push(macro_usage);
@@ -2060,6 +2063,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                 usages: Vec::new(),
                 security_signals: Vec::new(),
                 crypto: Some(CryptoEvidence::default()),
+                target_kind: None,
             })
     }
 }

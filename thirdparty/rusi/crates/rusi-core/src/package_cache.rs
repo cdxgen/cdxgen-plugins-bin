@@ -76,7 +76,9 @@ use crate::{AnalyzedFile, HashMap};
 /// closure's parameter is an element of.
 /// Version 9 carries which files a `#[cfg]` leaves out of the build on every
 /// target.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 9;
+/// Version 10 carries the kind of Cargo target that reaches each file, and
+/// takes a gate whose target facts exclude each other for one that is off.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 10;
 
 /// The analysis values of one dependency package.
 ///
@@ -764,6 +766,7 @@ mod tests {
                     properties: IndexMap::from([("callee".to_string(), "put".to_string())]),
                     expanded_from: None,
                     cfg_disabled: false,
+                    target_purl: String::new(),
                 }],
                 security_signals: vec![SecuritySignal {
                     id: "sig-1".to_string(),
@@ -784,6 +787,7 @@ mod tests {
                     expanded_from: None,
                 }],
                 crypto: None,
+                target_kind: None,
             },
             declarations: Vec::new(),
             usages: Vec::new(),
@@ -837,7 +841,7 @@ mod tests {
                 }),
             }],
             hygiene_renamed: true,
-            typed_receiver_calls: Vec::new(),
+            crate_uses: Default::default(),
             crate_names: FileNames {
                 items: BTreeSet::from(["util::".to_string(), "util".to_string()]),
                 bodies: BTreeMap::from([(
@@ -880,6 +884,7 @@ mod tests {
                 target_name: "app".to_string(),
                 target_kind: "lib".to_string(),
                 orphan: false,
+                reached_kind: None,
                 cfg_disabled: false,
             }],
             prepasses: vec![prepass],

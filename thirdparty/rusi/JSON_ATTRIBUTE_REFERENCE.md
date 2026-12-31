@@ -123,6 +123,18 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `usages`           | `LibraryUsage[]`         | Omitted in the report (see note below).         |
 | `security_signals` | `SecuritySignal[]`       | Omitted in the report (see note below).         |
 | `crypto`           | `CryptoEvidence \| null` | File-scoped crypto evidence, if any.            |
+| `targetKind`       | `string?`                | The kind of the Cargo target that holds the file, on any platform. See below. |
+
+`targetKind` tells the code of the program from the code that checks it. It is
+the Cargo kind of the first target whose crate root reaches the file (`lib`,
+`bin`, `proc-macro`, `test`, `bench`, `example`, ..), where the targets of the
+program come before the tests, benches and examples. It is also `test` when only
+a build with `cfg(test)` holds the file, as with `#[cfg(test)] mod tests;`. It is
+omitted when no crate root reaches the file through `mod` items. Integration
+tests, benches and examples are in the report only with `--tests`. The value does
+not depend on the platform of the scan. A test function inside a file of the
+program (`#[cfg(test)] mod tests { .. }`) is not in the report without `--tests`,
+and with it the file keeps the kind of the program.
 
 > **Per-file collections are not serialized.** Earlier report versions repeated
 > each file's `imports`/`declarations`/`usages`/`security_signals` both inside
@@ -192,7 +204,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | Field                   | Type                    | Meaning                                                                                                           |
 | ----------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `id`                    | `string`                | Stable usage ID.                                                                                                  |
-| `kind`                  | `string`                | Usage category such as `call`, `method-call`, or `macro-call` (a dependency macro invocation, whose `name` is the resolved path with a trailing `!`; both backends record it, once per call site; when more than one `#[macro_use] extern crate` could supply the name, `properties.candidates` lists them and the usage carries no purl). |
+| `kind`                  | `string`                | Usage category such as `call`, `method-call`, `derive`, `attribute-macro` (see below for the last two), or `macro-call` (a dependency macro invocation, whose `name` is the resolved path with a trailing `!`; both backends record it, once per call site; when more than one `#[macro_use] extern crate` could supply the name, `properties.candidates` lists them and the usage carries no purl). |
 | `name`                  | `string`                | Captured callee or symbol name.                                                                                   |
 | `package_path`          | `string`                | Owning package path.                                                                                              |
 | `purl`                  | `string`                | PURL associated with the usage package when derivable.                                                            |
@@ -200,7 +212,20 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `position`              | `Position`              | Usage location.                                                                                                   |
 | `properties`            | `object<string,string>` | Extra metadata such as receiver text, dispatch confidence, resolved symbol, specialization key, or semantic tags. The compiler backend adds `viaMacro` to a call whose code comes from a dependency bang macro's expansion: the macro the invoking line wrote (`log::info!`), while `name` stays the helper the expansion actually calls. A call written by hand, or written by a workspace macro's transcriber, carries no `viaMacro`. |
 | `expanded_from`         | `object \| null`        | Present when the usage was produced by a macro expansion. See [`ExpandedFrom`](#expandedfrom). |
-| `cfgDisabled`           | `boolean?`              | `true` when the usage is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
+| `cfgDisabled`           | `boolean?`              | `true` when the usage is in a file that a `#[cfg]` leaves out of the build on every target, or that nothing names. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
+| `targetPurl`            | `string?`               | The purl of the crate that provides the macro, for the kinds `derive`, `attribute-macro` and `macro-call`. Omitted when it is not known, and for every other kind. |
+
+**Derives and attribute macros.** `#[derive(serde::Serialize)]` gives a usage of
+kind `derive`, and `#[tokio::main]` one of kind `attribute-macro`. The `name` is
+the path of the macro as the imports show it (`serde::Serialize` also for
+`use serde::Serialize as Ser; #[derive(Ser)]`), `properties.item` is the item it
+is on, and `targetPurl` names the crate the path starts with. `purl` is, as for
+every usage, the package whose code has the usage. The macro runs in the
+compiler, so there is no call graph edge for it. These usages are read from the
+source with either backend, for the workspace only. Nothing is recorded for the
+derives of the standard library, for an attribute that a derive reads
+(`#[serde(..)]`), and for a plain name whose import is not in the same file, such
+as one from a glob import or from `#[macro_use]`.
 
 ### `SecuritySignal`
 
@@ -410,12 +435,21 @@ The mark does not depend on the machine that scans, nor on a configured build
 target. A file for another platform, behind `#[cfg(windows)]` or
 `#[cfg(target_os = "linux")]`, never has it, whichever platform the scan runs
 on, because a build for that platform has the file. The same holds for
-`#[cfg(not(debug_assertions))]`, which a release build has. Two platforms that
-exclude each other, as in `all(unix, windows)`, are not recognized, and the file
-has no mark.
+`#[cfg(not(debug_assertions))]`, which a release build has. Facts that exclude
+each other, as in `all(unix, windows)` or two values of `target_os`, hold on no
+target, so such a file has the mark. The gates of one `mod` item count together;
+two gates that exclude each other in two different files on the way to a third
+one are not compared.
 
-A file that an ungated `mod` item also names has no mark, nor has one that no
-`mod` item names, since nothing says whether it is used. A file the compiler
+A file that belongs to no crate has the mark too: no crate root reaches it, and
+no other code of the workspace mentions the name of the module anywhere in its
+text. If some code does mention it, the file can still be part of a build through
+`include!` or a macro that writes the `mod` item, and it has no mark. The
+`module-resolution` diagnostics say which of the reasons applies to a file: a
+`#[cfg]` on every target, a `#[cfg]` on this target, or not reachable from any
+crate root.
+
+A file that an ungated `mod` item also names has no mark. A file the compiler
 backend analyzed has none either, because it was compiled.
 
 ### `CallGraphNode`
@@ -451,11 +485,25 @@ its own, with the same `qualified_name` and another `id` and `purl`.
 - Without a resolve graph the purl is made from the name alone, without a
   version.
 
-A method call on a local variable names the type (`toodee::TooDee::insert_row`)
-when the source writes the type down, in the signature, in a `let` with a type
-or as `Type::constructor(..)`, and the source of the crate that declares the
-type confirms the method. Otherwise the node has only the method's name and no
-purl.
+A method call names the type of its receiver (`toodee::TooDee::insert_row`) when
+the source writes the type down, in the signature, in a `let` with a type, as
+`Type::constructor(..)`, in a `static`, or in the field of a struct of the same
+module (`self.table.insert_row(..)`), and the source of the crate that declares
+the type confirms the method. References, `Box`, `Arc`, `Rc`, `LazyLock` and the
+guards of locks are looked through.
+
+A call of a method that a dependency's trait declares names the trait by the path
+of its import (`unicode_segmentation::UnicodeSegmentation::graphemes`), when
+exactly one import in scope brings a trait with the method. That can be a named
+import, one `as _`, or a glob whose module shows the trait in its source. If the
+type of the receiver is not known, the call stays without a crate when the
+standard library, the workspace or the source of another direct dependency has a
+method of the same name. `Args::parse()` on a type of the workspace names
+`clap::Parser::parse` in the same way, when the type has no such function itself.
+
+In every other case the node has only the method's name and no purl. This is so
+for a method reached through the `Deref` of another crate's type, a field of a
+struct of another module, and the result of another call.
 
 ### `CallGraphEdge`
 

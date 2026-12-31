@@ -47,6 +47,7 @@ mod crate_reach;
 mod crypto_choice;
 mod crypto_collect;
 mod crypto_rules;
+mod dependency_traits;
 mod endpoint_auth;
 mod import_resolution;
 mod macro_expand;
@@ -687,7 +688,22 @@ fn analyze_on_this_thread(
         .iter()
         .flat_map(|plan| &plan.module_tree.files)
         .filter(|file| file.cfg_disabled)
-        .map(|file| relative_display_path(&analysis_root, &file.path))
+        .map(|file| file.path.clone())
+        .chain(module_tree::files_no_code_names(
+            package_plans
+                .iter()
+                .filter(|plan| plan.package_ctx.workspace_member)
+                .map(|plan| &plan.module_tree),
+        ))
+        .map(|path| relative_display_path(&analysis_root, &path))
+        .collect();
+    let target_kinds: HashMap<String, String> = package_plans
+        .iter()
+        .flat_map(|plan| &plan.module_tree.files)
+        .filter_map(|file| {
+            let kind = file.reached_kind.clone()?;
+            Some((relative_display_path(&analysis_root, &file.path), kind))
+        })
         .collect();
 
     debug_log(
@@ -966,6 +982,15 @@ fn analyze_on_this_thread(
         for (alias, name) in &analyzed.crate_names.extern_crates {
             crate_purls.add_extern_crate(&analyzed.file.path, alias, name);
         }
+    }
+    for analyzed in &mut analyzed_files {
+        let usages = typed_receivers::macro_usages(
+            &analyzed.crate_uses,
+            &analyzed.file.package_path,
+            &analyzed.file.path,
+            &crate_purls,
+        );
+        analyzed.usages.extend(usages);
     }
     // With `--deps` a method of a dependency resolves to its own record.
     if options.call_graph_mode != "none"
@@ -1388,6 +1413,9 @@ fn analyze_on_this_thread(
         stats::time_phase("export_normalize", || {
             normalize_report(&mut report, &crate_purls, name_style);
             mark_cfg_disabled(&mut report, &cfg_disabled_files);
+            for file in &mut report.files {
+                file.target_kind = target_kinds.get(&file.path).cloned();
+            }
         });
         debug_log(options.debug, format_args!("pass=canonical-names"));
         stats::time_phase("export_canonical_names", || report.fill_canonical_names());

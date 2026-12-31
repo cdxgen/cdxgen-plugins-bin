@@ -62,8 +62,13 @@ impl Project {
     }
 
     fn report_with(&self, include_dependencies: bool) -> Report {
+        self.analyze(include_dependencies, false)
+    }
+
+    fn analyze(&self, include_dependencies: bool, include_tests: bool) -> Report {
         let report = analyze(AnalyzeOptionsInput {
             dir: self.root.join("app"),
+            include_tests,
             call_graph_mode: "static".to_string(),
             data_flow_mode: "security".to_string(),
             include_dependencies,
@@ -115,6 +120,50 @@ impl Report {
             .collect();
         calls.sort();
         calls
+    }
+
+    /// Every usage of a kind as `file:line name purl`, in the order of the
+    /// report, with the item it is on. The purl is that of the macro's crate.
+    fn macro_uses(&self, kind: &str) -> Vec<String> {
+        let mut uses: Vec<String> = self.0["usages"]
+            .as_array()
+            .expect("usages")
+            .iter()
+            .filter(|usage| usage["kind"] == kind)
+            .map(|usage| {
+                let text = |value: &Value| value.as_str().unwrap_or("-").to_string();
+                assert_eq!(
+                    usage["purl"], "pkg:cargo/app@1.0.0",
+                    "the package that uses it"
+                );
+                format!(
+                    "{}:{} {} {} on {}",
+                    text(&usage["position"]["filename"]),
+                    usage["position"]["line"],
+                    text(&usage["name"]),
+                    text(&usage["targetPurl"]),
+                    text(&usage["properties"]["item"]),
+                )
+            })
+            .collect();
+        uses.sort();
+        uses
+    }
+
+    /// The files of the report with the kind of target that holds them.
+    fn target_kinds(&self) -> Vec<String> {
+        self.0["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|file| {
+                format!(
+                    "{} {}",
+                    file["path"].as_str().expect("a path"),
+                    file["targetKind"].as_str().unwrap_or("-")
+                )
+            })
+            .collect()
     }
 
     /// The files whose edges, usages and flows carry the mark, and those with
@@ -317,17 +366,13 @@ fn evidence_of_files_that_a_cfg_turns_off_is_marked() {
         "src/gated.rs",
         "src/inline/deep.rs",
         "src/never.rs",
+        // No code names this one.
+        "src/stray.rs",
     ];
     for (kind, enabled) in [
-        (
-            "edges",
-            &["src/active.rs", "src/main.rs", "src/stray.rs"][..],
-        ),
-        (
-            "usages",
-            &["src/active.rs", "src/main.rs", "src/stray.rs"][..],
-        ),
-        ("slices", &["src/active.rs", "src/stray.rs"][..]),
+        ("edges", &["src/active.rs", "src/main.rs"][..]),
+        ("usages", &["src/active.rs", "src/main.rs"][..]),
+        ("slices", &["src/active.rs"][..]),
     ] {
         let (marked, unmarked) = report.marked_files(kind);
         assert_eq!(marked, disabled, "{kind}");
@@ -632,4 +677,573 @@ fn a_trait_method_counts_when_the_trait_is_in_scope() {
         grid_calls(code, "::twice"),
         ["app::add -> grid::Grid::twice pkg:cargo/grid-types@0.2.4"]
     );
+}
+
+#[test]
+fn a_file_that_some_code_names_without_a_mod_item_is_not_marked() {
+    let report = Project::new()
+        .app(
+            "",
+            "macro_rules! module { ($name:ident) => { mod $name; } }\nmodule!(written);\n\
+             include!(\"included.rs\");\nfn main() {}\n",
+        )
+        .file("app/src/written.rs", READ_AND_RUN)
+        .file("app/src/included.rs", READ_AND_RUN)
+        // Only a file that nothing names mentions this one.
+        .file(
+            "app/src/alone.rs",
+            "pub mod below;\npub fn go() { below::run(); }\n",
+        )
+        .file("app/src/alone/below.rs", READ_AND_RUN)
+        .report();
+    let (marked, unmarked) = report.marked_files("usages");
+    assert_eq!(marked, ["src/alone.rs", "src/alone/below.rs"]);
+    assert_eq!(unmarked, ["src/included.rs", "src/written.rs"]);
+}
+
+#[test]
+fn a_file_says_which_kind_of_target_holds_it() {
+    let project = Project::new()
+        .app(
+            "",
+            "#[cfg(test)] mod checks;\n#[cfg(windows)] mod win;\n\
+             #[cfg(not(windows))] mod not_win;\nfn main() {}\n",
+        )
+        .file("app/src/lib.rs", "pub mod shared;\n")
+        .file("app/src/shared.rs", READ_AND_RUN)
+        .file("app/src/checks.rs", READ_AND_RUN)
+        .file("app/src/win.rs", READ_AND_RUN)
+        .file("app/src/not_win.rs", READ_AND_RUN)
+        .file("app/src/stray.rs", READ_AND_RUN)
+        .file("app/tests/whole.rs", READ_AND_RUN)
+        .file("app/benches/speed.rs", READ_AND_RUN)
+        .file("app/examples/show.rs", READ_AND_RUN);
+    let without_tests = [
+        "src/checks.rs test",
+        "src/lib.rs lib",
+        "src/main.rs bin",
+        "src/not_win.rs bin",
+        "src/shared.rs lib",
+        "src/stray.rs -",
+        "src/win.rs bin",
+    ];
+    assert_eq!(project.report().target_kinds(), without_tests);
+    let mut with_tests = vec![
+        "benches/speed.rs bench",
+        "examples/show.rs example",
+        "tests/whole.rs test",
+    ];
+    with_tests.extend(without_tests);
+    with_tests.sort_unstable();
+    assert_eq!(project.analyze(false, true).target_kinds(), with_tests);
+}
+
+#[test]
+fn the_note_about_a_file_says_why_no_build_holds_it() {
+    let report = Project::new()
+        .app(
+            "",
+            "#[cfg(test)] mod checks;\n#[cfg(all(windows, not(windows)))] mod never;\n\
+             #[cfg(windows)] mod win;\n#[cfg(not(windows))] mod not_win;\nfn main() {}\n",
+        )
+        .file("app/src/checks.rs", "")
+        .file("app/src/never.rs", "")
+        .file("app/src/win.rs", "")
+        .file("app/src/not_win.rs", "")
+        .file("app/src/stray.rs", "")
+        .report();
+    let notes: Vec<String> = report.0["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|note| note["kind"] == "module-resolution")
+        .map(|note| {
+            let message = note["message"].as_str().expect("a message");
+            format!(
+                "{} {}",
+                note["file_path"].as_str().expect("a file"),
+                message.split(';').next().expect("a reason")
+            )
+        })
+        .collect();
+    let other_platform = if cfg!(windows) { "not_win" } else { "win" };
+    let mut expected = vec![
+        "src/checks.rs file is left out of the build by a `#[cfg]` on every target".to_string(),
+        "src/never.rs file is left out of the build by a `#[cfg]` on every target".to_string(),
+        format!(
+            "src/{other_platform}.rs file is left out of the build by a `#[cfg]` on this target"
+        ),
+        "src/stray.rs file is not reachable from any crate root".to_string(),
+    ];
+    expected.sort();
+    let mut notes = notes;
+    notes.sort();
+    assert_eq!(notes, expected);
+}
+
+/// An application with crates that provide derives and attribute macros.
+fn macros_app(main: &str) -> Report {
+    Project::new()
+        .package(
+            "errors",
+            "this-error",
+            "2.0.1",
+            "[lib]\nproc-macro = true\n",
+        )
+        .file("errors/src/lib.rs", "")
+        .package("ser", "serial", "1.0.9", "")
+        .file("ser/src/lib.rs", "pub trait Serialize {}\n")
+        .package("rt", "runtime", "1.5.0", "")
+        .file("rt/src/lib.rs", "")
+        .app(
+            "[dependencies]\nthis-error = { path = \"../errors\" }\n\
+             ser = { package = \"serial\", path = \"../ser\" }\nruntime = { path = \"../rt\" }\n",
+            main,
+        )
+        .report()
+}
+
+#[test]
+fn a_derive_of_a_dependency_names_its_crate() {
+    for (main, expected) in [
+        (
+            "#[derive(Debug, this_error::Error)] enum Failure {}\nfn main() {}",
+            &["src/main.rs:1 this_error::Error pkg:cargo/this-error@2.0.1 on Failure"][..],
+        ),
+        // The derive and the type have the same name, in two namespaces.
+        (
+            "use this_error::Error;\n#[derive(Error)] enum Error {}\nfn main() {}",
+            &["src/main.rs:2 this_error::Error pkg:cargo/this-error@2.0.1 on Error"],
+        ),
+        // The standard library has a trait of the name, which is no derive.
+        (
+            "use std::error::Error;\nuse this_error::Error;\n#[derive(Error)] enum E {}\nfn main() {}",
+            &["src/main.rs:3 this_error::Error pkg:cargo/this-error@2.0.1 on E"],
+        ),
+        (
+            "use ser::Serialize as Ser;\nfn main() { #[derive(Clone, Ser)] struct Row; }",
+            &["src/main.rs:2 ser::Serialize pkg:cargo/serial@1.0.9 on Row"],
+        ),
+        (
+            "#[cfg_attr(not(feature = \"off\"), derive(ser::Serialize))] struct Row;\n\
+             #[cfg_attr(feature = \"off\", derive(ser::Serialize))] struct Off;\nfn main() {}",
+            &["src/main.rs:1 ser::Serialize pkg:cargo/serial@1.0.9 on Row"],
+        ),
+    ] {
+        assert_eq!(macros_app(main).macro_uses("derive"), expected, "{main}");
+    }
+}
+
+#[test]
+fn an_attribute_macro_of_a_dependency_names_its_crate() {
+    let report = macros_app(
+        "use runtime::instrument;\n\
+         struct S;\nimpl S {\n#[instrument] fn go(&self) {}\n}\n\
+         #[runtime::main]\nasync fn main() {}\n",
+    );
+    assert_eq!(
+        report.macro_uses("attribute-macro"),
+        [
+            "src/main.rs:4 runtime::instrument pkg:cargo/runtime@1.5.0 on go",
+            "src/main.rs:6 runtime::main pkg:cargo/runtime@1.5.0 on main",
+        ]
+    );
+    // Neither is a call.
+    assert_eq!(report.calls("::instrument"), [""; 0]);
+    assert_eq!(report.calls("runtime::main"), [""; 0]);
+}
+
+#[test]
+fn a_derive_or_an_attribute_that_is_no_macro_of_a_dependency_gives_no_usage() {
+    for main in [
+        "#[derive(Debug, Clone, std::hash::Hash)] struct S;",
+        // Nothing here says where the name comes from.
+        "#[derive(Serialize)] struct S;",
+        "use ser::*;\n#[derive(Serialize)] struct S;",
+        // The application's own name.
+        "mod own {}\nuse own::Serialize;\n#[derive(Serialize)] struct S;",
+        // Two crates provide the name.
+        "mod a { pub use ser::Serialize; }\n\
+         #[cfg(any())] use this_error::Serialize;\nuse ser::Serialize as Other;\n\
+         #[derive(Serialize)] struct S;",
+        // An attribute that a derive reads.
+        "use ser::{command, Serialize as _};\n#[derive(Debug)]\n#[command(name = \"x\")] struct S;",
+        "#[rustfmt::skip]\n#[clippy::msrv = \"1\"]\n#[inline]\n#[must_use]\nfn f() -> u8 { 1 }",
+    ] {
+        let report = macros_app(&format!("{main}\nfn main() {{}}\n"));
+        assert_eq!(report.macro_uses("derive"), [""; 0], "{main}");
+        assert_eq!(report.macro_uses("attribute-macro"), [""; 0], "{main}");
+    }
+}
+
+#[test]
+fn a_macro_call_names_the_crate_of_the_macro() {
+    let report = Project::new()
+        .package("js", "json-text", "1.0.3", "")
+        .file(
+            "js/src/lib.rs",
+            "#[macro_export] macro_rules! json { ($($t:tt)*) => { $crate::text() } }\n\
+             pub fn text() {}\n",
+        )
+        .app(
+            "[dependencies]\njs = { package = \"json-text\", path = \"../js\" }\n",
+            "fn main() { js::json!(1); }\n",
+        )
+        .report();
+    assert_eq!(
+        report.macro_uses("macro-call"),
+        ["src/main.rs:1 js::json! pkg:cargo/json-text@1.0.3 on -"]
+    );
+}
+
+#[test]
+fn a_method_on_a_field_or_a_static_names_the_crate_of_its_type() {
+    for code in [
+        "struct App { table: grid::Grid<u32> }\n\
+         impl App { fn add(&mut self) { self.table.insert_row(1); } }",
+        "use grid::Grid;\nstruct App { inner: Inner }\nstruct Inner { table: Box<Grid<u32>> }\n\
+         impl App { fn add(&mut self) { self.inner.table.insert_row(1); } }",
+        "struct App { table: grid::Grid<u32> }\n\
+         fn add(app: &mut App) { app.table.insert_row(1); }",
+        "struct App(u8, grid::Grid<u32>);\nfn add(app: &mut App) { app.1.insert_row(1); }",
+        "static TABLE: std::sync::LazyLock<grid::Grid<u32>> = todo!();\n\
+         fn add() { TABLE.insert_row(1); }",
+        "use std::sync::MutexGuard;\n\
+         fn add(mut table: MutexGuard<'_, grid::Grid<u32>>) { table.insert_row(1); }",
+    ] {
+        let calls = grid_calls(code, "insert_row");
+        assert_eq!(calls.len(), 1, "{code}");
+        assert!(
+            calls[0].ends_with("add -> grid::Grid::insert_row pkg:cargo/grid-types@0.2.4"),
+            "{code}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_method_on_a_field_whose_type_is_not_certain_names_no_crate() {
+    for code in [
+        // Another type, and another field.
+        "struct App { table: Vec<u32>, other: grid::Grid<u32> }\n\
+         impl App { fn add(&mut self) { self.table.insert_row(1); } }",
+        // The parameter of the type hides the import.
+        "use grid::Grid;\nstruct App<Grid> { table: Grid }\n\
+         impl<T> App<T> { fn add(&mut self) { self.table.insert_row(1); } }",
+        // Which of the two structs is built depends on the platform.
+        "#[cfg(unix)] struct App { table: grid::Grid<u32> }\n\
+         #[cfg(not(unix))] struct App { table: grid::Grid<u32> }\n\
+         mod other { fn add(app: &mut App) { app.table.insert_row(1); } }",
+        // A local hides the static.
+        "static TABLE: grid::Grid<u32> = todo!();\n\
+         fn add(TABLE: Vec<u32>) { TABLE.insert_row(1); }",
+        "struct App { table: std::sync::Mutex<grid::Grid<u32>> }\n\
+         impl App { fn add(&mut self) { self.table.insert_row(1); } }",
+    ] {
+        let calls = grid_calls(code, "insert_row");
+        assert!(
+            !calls.is_empty() && calls.iter().all(|call| call.ends_with(' ')),
+            "{code}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_method_of_a_result_does_not_belong_to_the_type_in_it() {
+    for method in ["is_ok_and", "map_or", "ok_or_else", "expect_err", "to_vec"] {
+        let code = format!("fn add() {{ grid::Grid::<u32>::open(\"x\").{method}(1); }}");
+        let calls = grid_calls(&code, method);
+        assert_eq!(calls.len(), 1, "{method}");
+        assert!(calls[0].ends_with(' '), "{method}: {calls:?}");
+    }
+}
+
+/// The crates of the tests about traits. `digest` declares one that `sha`
+/// passes on, `words` one that it has in a module and in its prelude.
+fn traits_app(main: &str) -> Report {
+    Project::new()
+        .package("digest", "digest", "0.10.7", "")
+        .file(
+            "digest/src/lib.rs",
+            "pub trait Digest { fn new() -> Self; fn update(&mut self, _: &[u8]); \
+             fn finalize(self) -> Vec<u8>; fn output_size() -> usize; }\n",
+        )
+        .package(
+            "sha",
+            "sha-two",
+            "0.10.8",
+            "[dependencies]\ndigest = { path = \"../digest\" }\n",
+        )
+        .file(
+            "sha/src/lib.rs",
+            "pub use digest::{self, Digest};\npub struct Wrapper<T>(T);\n\
+             pub type Sha = Wrapper<u8>;\n",
+        )
+        .package("words", "unicode-words", "1.12.0", "")
+        .file(
+            "words/src/lib.rs",
+            "pub mod prelude { pub use crate::seg::*; }\npub mod seg;\npub struct Graph;\n",
+        )
+        .file(
+            "words/src/seg.rs",
+            "pub trait Words { fn graphemes(&self); fn clusters(&self); fn len(&self) -> usize; }\n\
+             trait Hidden { fn secret(&self); }\n",
+        )
+        .package("texts", "texts", "3.0.0", "")
+        .file(
+            "texts/src/lib.rs",
+            "pub struct Text;\nimpl Text { pub fn clusters(&self) {} }\n\
+             pub trait More { fn extra(&self); }\n",
+        )
+        .package("cli", "cli-builder", "4.5.0", "")
+        .file(
+            "cli/src/lib.rs",
+            // The crate has a type of the same name for itself.
+            "mod inner { pub(crate) struct Parser; }\n\
+             pub trait Parser: Sized { fn parse() -> Self { todo!() } fn try_parse() -> Self; }\n",
+        )
+        .package(
+            "clip",
+            "cli",
+            "4.5.1",
+            "[dependencies]\ncli_builder = { package = \"cli-builder\", path = \"../cli\" }\n",
+        )
+        .file("clip/src/lib.rs", "pub use cli_builder::*;\n")
+        .app(
+            "[dependencies]\nsha = { package = \"sha-two\", path = \"../sha\" }\n\
+             words = { package = \"unicode-words\", path = \"../words\" }\n\
+             texts = { path = \"../texts\" }\ncli = { path = \"../clip\" }\n",
+            &format!("{main}\nfn main() {{}}\n"),
+        )
+        .report()
+}
+
+#[test]
+fn a_method_of_an_imported_trait_names_the_crate_of_the_import() {
+    const GRAPHEMES: &str = "app::f -> words::seg::Words::graphemes pkg:cargo/unicode-words@1.12.0";
+    for (code, method, expected) in [
+        (
+            "use words::seg::Words;\nfn f(s: &str) { s.graphemes(); }",
+            "graphemes",
+            GRAPHEMES,
+        ),
+        (
+            "use words::seg::Words as _;\nfn f() { \"a\".trim().graphemes(); }",
+            "graphemes",
+            GRAPHEMES,
+        ),
+        (
+            "fn f(s: &str) { use words::seg::Words; s.graphemes(); }",
+            "graphemes",
+            GRAPHEMES,
+        ),
+        // The source of the crate says what the prelude holds.
+        (
+            "use words::prelude::*;\nfn f(s: &str) { s.graphemes(); }",
+            "graphemes",
+            "app::f -> words::prelude::Words::graphemes pkg:cargo/unicode-words@1.12.0",
+        ),
+        // A function without a `self` is no method.
+        (
+            "use words::seg::Words;\nstruct S;\nimpl S { fn graphemes() {} }\n\
+             fn f(s: &str) { s.graphemes(); }",
+            "graphemes",
+            GRAPHEMES,
+        ),
+        // The type is known, so a method of an integer or a cell of the same
+        // name cannot be meant.
+        (
+            "use sha::{Digest, Sha};\nfn f(mut h: Sha) { h.update(b\"x\"); }",
+            "update",
+            "app::f -> sha::Sha::update pkg:cargo/sha-two@0.10.8",
+        ),
+        (
+            "use sha::{Digest, Sha};\nfn f() { let mut h = Sha::new(); h.update(b\"x\"); }",
+            "update",
+            "app::f -> sha::Sha::update pkg:cargo/sha-two@0.10.8",
+        ),
+    ] {
+        assert_eq!(traits_app(code).calls(method), [expected], "{code}");
+    }
+}
+
+/// `facade` passes on a type of `inner` that has a method with the name of a
+/// trait's.
+#[test]
+fn a_type_that_a_crate_passes_on_keeps_its_methods() {
+    for (code, expected) in [
+        (
+            "use facade::{Backend, Terminal};\nfn f(t: &mut Terminal<u8>) { t.draw(); }",
+            "app::f -> facade::Terminal::draw pkg:cargo/facade@0.30.0",
+        ),
+        (
+            "fn f(t: facade::shapes::Terminal<u8>) { t.draw(); }",
+            "app::f -> facade::shapes::Terminal::draw pkg:cargo/facade@0.30.0",
+        ),
+        // Only the module of the type is passed on.
+        (
+            "fn f(t: facade::style::Brush) { t.draw(); }",
+            "app::f -> facade::style::Brush::draw pkg:cargo/facade@0.30.0",
+        ),
+        // The chain names the type, which says more than the trait.
+        (
+            "use facade::Backend;\nfn f() { facade::Screen::new().draw(); }",
+            "app::f -> facade::Screen::draw pkg:cargo/facade@0.30.0",
+        ),
+    ] {
+        let report = Project::new()
+            .package("brushes", "brushes", "0.1.0", "")
+            .file(
+                "brushes/src/lib.rs",
+                "pub mod style { pub struct Brush;\nimpl Brush { pub fn draw(&self) {} } }\n",
+            )
+            .package("inner", "inner", "0.1.0", "")
+            .file(
+                "inner/src/lib.rs",
+                "pub struct Terminal<B>(B);\nimpl<B> Terminal<B> { pub fn draw(&mut self) {} }\n",
+            )
+            .package(
+                "facade",
+                "facade",
+                "0.30.0",
+                "[dependencies]\ninner = { path = \"../inner\" }\n\
+                 brushes = { path = \"../brushes\" }\n",
+            )
+            .file(
+                "facade/src/lib.rs",
+                "pub mod shapes { pub use inner::*; }\npub use inner::Terminal;\n\
+                 pub use brushes::style;\n\
+                 pub trait Backend { fn draw(&mut self); }\npub struct Screen;\n\
+                 impl Screen { pub fn new() -> Self { Screen } pub fn draw(&mut self) {} }\n",
+            )
+            .app(
+                "[dependencies]\nfacade = { path = \"../facade\" }\n",
+                &format!("{code}\nfn main() {{}}\n"),
+            )
+            .report();
+        assert_eq!(report.calls("::draw"), [expected], "{code}");
+    }
+}
+
+/// A program whose types are in the library of the same package.
+#[test]
+fn a_type_of_the_own_library_has_the_functions_of_its_derive() {
+    let report = Project::new()
+        .package("cli", "cli-builder", "4.5.0", "")
+        .file(
+            "cli/src/lib.rs",
+            "pub trait Parser: Sized { fn parse() -> Self { todo!() } }\n",
+        )
+        .app(
+            "[dependencies]\ncli = { package = \"cli-builder\", path = \"../cli\" }\n\
+             [lib]\nname = \"app_lib\"\n",
+            "use app_lib::args::Args;\nuse cli::Parser;\nfn main() { Args::parse(); }\n",
+        )
+        .file("app/src/lib.rs", "pub mod args;\n")
+        .file(
+            "app/src/args.rs",
+            "#[derive(cli::Parser)] pub struct Args;\n",
+        )
+        .report();
+    assert_eq!(
+        report.calls("::parse"),
+        ["app::main -> cli::Parser::parse pkg:cargo/cli-builder@4.5.0"]
+    );
+}
+
+#[test]
+fn a_method_that_several_crates_may_mean_names_none() {
+    for (code, method) in [
+        // The trait is not in scope.
+        ("fn f(s: &str) { s.graphemes(); }", "graphemes"),
+        (
+            "fn g() { use words::seg::Words; }\nfn f(s: &str) { s.graphemes(); }",
+            "graphemes",
+        ),
+        (
+            "use words::seg::Words;\nmod inner { fn f(s: &str) { s.graphemes(); } }",
+            "graphemes",
+        ),
+        // The crate does not say that the glob imports it.
+        (
+            "use words::*;\nfn f(s: &str) { s.graphemes(); }",
+            "graphemes",
+        ),
+        // The standard library has the method.
+        ("use words::seg::Words;\nfn f(s: &str) { s.len(); }", "len"),
+        (
+            "use sha::Digest;\nfn f(h: &std::cell::Cell<u8>) { h.update(1); }",
+            "update",
+        ),
+        // Another dependency has it.
+        (
+            "use words::seg::Words;\nfn f() { text().clusters(); }\nfn text() -> texts::Text { todo!() }",
+            "clusters",
+        ),
+        (
+            "use words::seg::Words;\nfn f(t: texts::Text) { t.clusters(); }",
+            // This one is certain: the type has the method.
+            "none",
+        ),
+        // The application has it.
+        (
+            "use words::seg::Words;\nstruct S;\nimpl S { fn graphemes(&self) {} }\n\
+             fn f(s: S) { s.graphemes(); }",
+            "graphemes",
+        ),
+        // Not a public trait.
+        (
+            "use words::seg::Hidden;\nfn f(s: &str) { s.secret(); }",
+            "secret",
+        ),
+    ] {
+        let calls = traits_app(code).calls(method);
+        assert!(
+            calls.iter().all(|call| !call.contains("unicode-words")
+                && !call.contains("sha-two")
+                && !call.contains("texts@")),
+            "{code}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_function_that_a_derive_gives_a_local_type_names_the_crate_of_the_trait() {
+    const PARSE: &str = "app::f -> cli::Parser::parse pkg:cargo/cli@4.5.1";
+    for code in [
+        "use cli::Parser;\n#[derive(Parser)] struct Args;\nfn f() { let a = Args::parse(); }",
+        "use cli::Parser as _;\nmod args { #[derive(cli::Parser)] pub struct Args; }\n\
+         fn f() { args::Args::parse(); }",
+        "use cli::Parser;\nmod args { #[derive(cli::Parser)] pub struct Args; }\nuse args::Args;\n\
+         fn f() { Args::parse(); }",
+        // Nor does a trait that the type does not implement.
+        "use cli::Parser;\n#[derive(Parser)] struct Args;\nstruct Other;\n\
+         trait Mine { fn parse() {} }\nimpl Mine for Other {}\nfn f() { Args::parse(); }",
+        // Another type with such a function does not matter.
+        "use cli::Parser;\n#[derive(Parser)] struct Args;\nstruct Other;\n\
+         impl Other { fn parse() {} }\nfn f() { Args::parse(); }",
+    ] {
+        let calls = traits_app(code).calls("parse");
+        assert_eq!(calls, [PARSE], "{code}");
+    }
+    for code in [
+        // The type has the function itself.
+        "use cli::Parser;\nstruct Args;\nimpl Args { fn parse() {} }\nfn f() { Args::parse(); }",
+        "struct Args;\nfn f() { Args::parse(); }",
+        // The trait does not have it.
+        "use cli::Parser;\nstruct Args;\nfn f() { Args::other(); }",
+        // The trait of the application has it too.
+        "use cli::Parser;\nstruct Args;\ntrait Mine { fn parse() {} }\nimpl Mine for Args {}\n\
+         fn f() { Args::parse(); }",
+        "use cli::Parser;\nfn f() { let n = u8::parse(); }",
+        "use cli::Parser;\nstruct Args;\ntrait Mine { fn parse() {} }\nimpl<T> Mine for T {}\n\
+         fn f() { Args::parse(); }",
+    ] {
+        let report = traits_app(code);
+        for name in ["parse", "other"] {
+            assert!(
+                report.calls(name).iter().all(|call| !call.contains("cli@")),
+                "{code}"
+            );
+        }
+    }
 }

@@ -6327,6 +6327,7 @@ fn compiler_coverage_replaces_the_stable_macro_call_and_drops_its_note() {
             usages: Vec::new(),
             security_signals: Vec::new(),
             crypto: None,
+            target_kind: None,
         }],
         usages: vec![compiler_call],
         ..CompilerBackendPayload::default()
@@ -6543,6 +6544,7 @@ fn compiler_payload_merges_source_evidence_into_report() {
             usages: Vec::new(),
             security_signals: Vec::new(),
             crypto: None,
+            target_kind: None,
         }],
         imports: Vec::new(),
         declarations: vec![Declaration {

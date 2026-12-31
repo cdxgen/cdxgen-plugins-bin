@@ -21,7 +21,7 @@
 //! custom cfg is `Unknown` only for a package whose build script names it or
 //! builds a cfg name at run time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cargo_metadata::Package;
 use syn::punctuated::Punctuated;
@@ -467,6 +467,93 @@ impl CfgOutcome {
     }
 }
 
+/// The `target_os` values whose builds have `unix` set. Another value says
+/// nothing about it, except `windows`.
+const UNIX_SYSTEMS: &[&str] = &[
+    "android",
+    "dragonfly",
+    "freebsd",
+    "illumos",
+    "ios",
+    "linux",
+    "macos",
+    "netbsd",
+    "openbsd",
+    "solaris",
+    "tvos",
+    "visionos",
+    "watchos",
+];
+
+/// The target keys that have one value in a build.
+const SINGLE_VALUED_KEYS: &[&str] = &[
+    "target_arch",
+    "target_endian",
+    "target_env",
+    "target_os",
+    "target_pointer_width",
+    "target_vendor",
+];
+
+/// The most combinations of target facts that are tried to show that a
+/// predicate holds on no target.
+const MAX_TARGETS_TRIED: usize = 1024;
+
+/// What the evaluation takes for the target of the build.
+#[derive(Clone, Copy)]
+enum Target<'t> {
+    /// The target the analysis runs for.
+    Host,
+    /// Any target: a fact about it is neither true nor false.
+    Any,
+    /// A target with the facts chosen here.
+    Assumed(&'t AssumedTarget),
+}
+
+/// One choice of the target facts a predicate names. A key with one value in a
+/// build has its value under the key, and every other fact is a flag under its
+/// name, `true` or `false`.
+type AssumedTarget = BTreeMap<String, String>;
+
+/// The name of the flag for a fact that is not a single-valued key.
+fn flag_name(key: &str, value: &str) -> String {
+    format!("{key}={value}")
+}
+
+/// Whether the target facts of `assumed` make an atom or a key true. `None`
+/// when they do not tell.
+fn assumed_fact(assumed: &AssumedTarget, key: &str, value: Option<&str>) -> Option<bool> {
+    let system = assumed.get("target_os").map(String::as_str);
+    match (key, value) {
+        ("windows", None) | ("target_family", Some("windows")) => {
+            system.map(|system| system == "windows")
+        }
+        ("unix", None) | ("target_family", Some("unix")) => match system? {
+            "windows" | OTHER_SYSTEM => Some(false),
+            OTHER_UNIX => Some(true),
+            system => UNIX_SYSTEMS.contains(&system).then_some(true),
+        },
+        (key, Some(value)) if SINGLE_VALUED_KEYS.contains(&key) => {
+            assumed.get(key).map(|known| known == value)
+        }
+        (key, value) => assumed
+            .get(&flag_name(key, value.unwrap_or_default()))
+            .map(|flag| flag == "true"),
+    }
+}
+
+/// Stand for the systems a predicate does not name.
+const OTHER_UNIX: &str = "<another unix>";
+const OTHER_SYSTEM: &str = "<neither unix nor windows>";
+const OTHER_VALUE: &str = "<another value>";
+
+/// Whether an atom is a fact about the target or the profile of the build.
+fn is_target_atom(atom: &str) -> bool {
+    matches!(atom, "unix" | "windows")
+        || atom.starts_with("target_")
+        || BUILD_DEPENDENT_ATOMS.contains(&atom)
+}
+
 /// A file name a `mod` item can have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathCandidate {
@@ -570,7 +657,9 @@ impl CfgEvaluator {
             let Some(predicate) = nested.next() else {
                 continue;
             };
-            if self.evaluate(&CfgPredicate::from_meta(&predicate), false) != CfgOutcome::False {
+            if self.evaluate(&CfgPredicate::from_meta(&predicate), Target::Host)
+                != CfgOutcome::False
+            {
                 continue;
             }
             for applied in nested {
@@ -644,7 +733,7 @@ impl CfgEvaluator {
                 };
                 let applies = match (
                     applies,
-                    self.evaluate(&CfgPredicate::from_meta(&predicate), true),
+                    self.evaluate(&CfgPredicate::from_meta(&predicate), Target::Any),
                 ) {
                     (CfgOutcome::False, _) | (_, CfgOutcome::False) => CfgOutcome::False,
                     (CfgOutcome::True, CfgOutcome::True) => CfgOutcome::True,
@@ -677,12 +766,22 @@ impl CfgEvaluator {
         let Some(predicate) = nested.next() else {
             return;
         };
-        if self.evaluate(&CfgPredicate::from_meta(&predicate), false) == CfgOutcome::False {
+        if self.evaluate(&CfgPredicate::from_meta(&predicate), Target::Host) == CfgOutcome::False {
             return;
         }
         for applied in nested {
             self.expand_cfg_attr(applied, out);
         }
+    }
+
+    /// The attributes that apply, with every `cfg_attr` replaced by what it
+    /// adds.
+    pub(crate) fn applied_attrs(&self, attrs: &[Attribute]) -> Vec<Meta> {
+        let mut applied = Vec::new();
+        for attr in attrs {
+            self.expand_cfg_attr(attr.meta.clone(), &mut applied);
+        }
+        applied
     }
 
     pub(crate) fn attrs_enabled(&self, attrs: &[Attribute]) -> bool {
@@ -692,42 +791,138 @@ impl CfgEvaluator {
     pub(crate) fn is_enabled(&self, expr: &CfgExpr) -> bool {
         expr.predicates
             .iter()
-            .all(|predicate| self.evaluate(predicate, false) != CfgOutcome::False)
+            .all(|predicate| self.evaluate(predicate, Target::Host) != CfgOutcome::False)
     }
 
     /// Whether the attributes turn an item off for every target, not only the
     /// host: with the target atoms, the `target_*` keys and what depends on the
     /// build profile left undecided, the predicate is still false. A feature or
     /// a custom cfg that is not set is off wherever the crate is built;
-    /// `#[cfg(windows)]` is off on a Linux host only. The answer is the same on
-    /// every host. Two targets that exclude each other, as in
-    /// `all(unix, windows)`, are not recognized as false.
+    /// `#[cfg(windows)]` is off on a Linux host only. Facts that exclude each
+    /// other, as in `all(unix, windows)`, are off everywhere too. The answer is
+    /// the same on every host.
     pub(crate) fn attrs_disabled_on_every_target(&self, attrs: &[Attribute]) -> bool {
-        CfgExpr::from_attrs(attrs)
-            .predicates
-            .iter()
-            .any(|predicate| self.evaluate(predicate, true) == CfgOutcome::False)
+        let predicate = CfgPredicate::All(CfgExpr::from_attrs(attrs).predicates);
+        self.evaluate(&predicate, Target::Any) == CfgOutcome::False
+            || self.contradicts_itself(&predicate)
     }
 
-    fn evaluate(&self, predicate: &CfgPredicate, target_agnostic: bool) -> CfgOutcome {
-        match predicate {
-            CfgPredicate::Atom(atom)
-                if target_agnostic
-                    && (matches!(atom.as_str(), "unix" | "windows")
-                        || atom.starts_with("target_")
-                        || BUILD_DEPENDENT_ATOMS.contains(&atom.as_str())) =>
-            {
-                CfgOutcome::Unknown
-            }
+    /// The same evaluation of a build with, or without, `cfg(test)`.
+    pub(crate) fn with_test(&self, test_enabled: bool) -> Self {
+        Self {
+            options: self.options.clone(),
+            test_enabled,
+        }
+    }
+
+    /// Whether the predicate is false for every choice of the target facts it
+    /// names. One that names too many is not decided.
+    fn contradicts_itself(&self, predicate: &CfgPredicate) -> bool {
+        let mut choices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        self.collect_target_facts(predicate, &mut choices);
+        let combinations = choices
+            .values()
+            .try_fold(1usize, |total, values| total.checked_mul(values.len()));
+        // Without a target fact there is nothing to try.
+        if choices.is_empty() || combinations.is_none_or(|total| total > MAX_TARGETS_TRIED) {
+            return false;
+        }
+        let mut targets = vec![AssumedTarget::new()];
+        for (key, values) in &choices {
+            targets = targets
+                .iter()
+                .flat_map(|target| {
+                    values.iter().map(|value| {
+                        let mut target = target.clone();
+                        target.insert(key.clone(), value.clone());
+                        target
+                    })
+                })
+                .collect();
+        }
+        targets
+            .iter()
+            .all(|target| self.evaluate(predicate, Target::Assumed(target)) == CfgOutcome::False)
+    }
+
+    /// Collects the target facts a predicate names, each with the values to
+    /// try for it.
+    fn collect_target_facts(
+        &self,
+        predicate: &CfgPredicate,
+        choices: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let (key, value) = match predicate {
+            CfgPredicate::Atom(atom) if is_target_atom(atom) => (atom.as_str(), None),
             CfgPredicate::KeyValue { key, value }
-                if target_agnostic
-                    && if key == "feature" {
-                        self.options.other_platform_features.contains(value)
-                    } else {
-                        self.options.knows_key(key)
-                    } =>
+                if key != "feature" && self.is_target_key(key) =>
             {
-                CfgOutcome::Unknown
+                (key.as_str(), Some(value.as_str()))
+            }
+            CfgPredicate::All(nested) | CfgPredicate::Any(nested) => {
+                for inner in nested {
+                    self.collect_target_facts(inner, choices);
+                }
+                return;
+            }
+            CfgPredicate::Not(inner) => return self.collect_target_facts(inner, choices),
+            _ => return,
+        };
+        let is_system = matches!(
+            (key, value),
+            ("unix" | "windows", None)
+                | ("target_os", Some(_))
+                | ("target_family", Some("unix" | "windows"))
+        );
+        let (key, values) = if is_system {
+            let named = value.filter(|_| key == "target_os");
+            let values = ["windows", OTHER_UNIX, OTHER_SYSTEM];
+            (
+                "target_os".to_string(),
+                values.into_iter().chain(named).collect::<Vec<_>>(),
+            )
+        } else if SINGLE_VALUED_KEYS.contains(&key) {
+            let values = [OTHER_VALUE];
+            (key.to_string(), values.into_iter().chain(value).collect())
+        } else {
+            (
+                flag_name(key, value.unwrap_or_default()),
+                vec!["true", "false"],
+            )
+        };
+        choices
+            .entry(key)
+            .or_default()
+            .extend(values.into_iter().map(str::to_string));
+    }
+
+    fn is_target_key(&self, key: &str) -> bool {
+        key.starts_with("target_") || self.options.knows_key(key)
+    }
+
+    fn evaluate(&self, predicate: &CfgPredicate, target: Target<'_>) -> CfgOutcome {
+        let on_target = |key: &str, value: Option<&str>| match target {
+            Target::Assumed(assumed) => match assumed_fact(assumed, key, value) {
+                Some(true) => CfgOutcome::True,
+                Some(false) => CfgOutcome::False,
+                None => CfgOutcome::Unknown,
+            },
+            _ => CfgOutcome::Unknown,
+        };
+        let any_target = !matches!(target, Target::Host);
+        match predicate {
+            CfgPredicate::Atom(atom) if any_target && is_target_atom(atom) => on_target(atom, None),
+            CfgPredicate::KeyValue { key, value } if any_target && key == "feature" => {
+                if self.options.other_platform_features.contains(value) {
+                    CfgOutcome::Unknown
+                } else if self.options.contains_key_value(key, value) {
+                    CfgOutcome::True
+                } else {
+                    CfgOutcome::False
+                }
+            }
+            CfgPredicate::KeyValue { key, value } if any_target && self.is_target_key(key) => {
+                on_target(key, Some(value))
             }
             CfgPredicate::Atom(atom) => match atom.as_str() {
                 "test" | "doctest" => {
@@ -774,7 +969,7 @@ impl CfgEvaluator {
             CfgPredicate::All(nested) => {
                 let mut outcome = CfgOutcome::True;
                 for inner in nested {
-                    match self.evaluate(inner, target_agnostic) {
+                    match self.evaluate(inner, target) {
                         CfgOutcome::False => return CfgOutcome::False,
                         CfgOutcome::Unknown => outcome = CfgOutcome::Unknown,
                         CfgOutcome::True => {}
@@ -785,7 +980,7 @@ impl CfgEvaluator {
             CfgPredicate::Any(nested) => {
                 let mut outcome = CfgOutcome::False;
                 for inner in nested {
-                    match self.evaluate(inner, target_agnostic) {
+                    match self.evaluate(inner, target) {
                         CfgOutcome::True => return CfgOutcome::True,
                         CfgOutcome::Unknown => outcome = CfgOutcome::Unknown,
                         CfgOutcome::False => {}
@@ -793,7 +988,7 @@ impl CfgEvaluator {
                 }
                 outcome
             }
-            CfgPredicate::Not(inner) => self.evaluate(inner, target_agnostic).negate(),
+            CfgPredicate::Not(inner) => self.evaluate(inner, target).negate(),
             CfgPredicate::Unknown => CfgOutcome::Unknown,
         }
     }
@@ -1116,6 +1311,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn target_facts_that_exclude_each_other_are_off_everywhere() {
+        for (gate, off) in [
+            ("all(unix, windows)", true),
+            (r#"all(windows, target_os = "linux")"#, true),
+            (r#"all(target_os = "linux", target_os = "macos")"#, true),
+            (r#"all(target_os = "macos", not(unix))"#, true),
+            (r#"all(target_arch = "x86", target_arch = "arm")"#, true),
+            (r#"all(target_family = "unix", windows)"#, true),
+            ("all(debug_assertions, not(debug_assertions))", true),
+            ("not(any(unix, not(unix)))", true),
+            // A browser build is neither, and WASI has its own system.
+            ("not(any(unix, windows))", false),
+            (r#"all(unix, target_os = "linux")"#, false),
+            (r#"all(unix, not(target_os = "linux"))"#, false),
+            (r#"any(target_os = "linux", target_os = "macos")"#, false),
+            // Whether an unknown system is a Unix is not known.
+            (r#"all(unix, target_os = "new_system")"#, false),
+            (r#"all(target_os = "linux", target_arch = "arm")"#, false),
+            // One target can have several of these.
+            (
+                r#"all(target_feature = "sse", target_feature = "avx")"#,
+                false,
+            ),
+            // Not a fact this evaluation knows.
+            ("all(unix, some_flag, not(windows))", true),
+            (r#"all(unix, custom = "a", custom = "b")"#, false),
+        ] {
+            for host in [
+                "target_os=\"linux\"\nunix",
+                "target_os=\"windows\"\nwindows",
+            ] {
+                let evaluator = CfgEvaluator::new(CfgOptions::from_rustc_cfg_output(host), false);
+                let item: syn::ItemFn = syn::parse_str(&format!("#[cfg({gate})] fn gated() {{}}"))
+                    .expect("fixture parses");
+                assert_eq!(
+                    evaluator.attrs_disabled_on_every_target(&item.attrs),
+                    off,
+                    "{gate}"
+                );
+            }
+        }
+        let item: syn::ItemFn =
+            syn::parse_str("#[cfg(unix)] #[cfg(windows)] fn gated() {}").expect("fixture parses");
+        assert!(evaluator(false).attrs_disabled_on_every_target(&item.attrs));
     }
 
     #[test]

@@ -1385,6 +1385,7 @@ impl SourceCollector {
             properties: IndexMap::new(),
             expanded_from,
             cfg_disabled: false,
+            target_purl: String::new(),
         });
         let (call_position, call_expanded_from) = (
             self.evidence_position(mac.path.span()),
@@ -1440,6 +1441,7 @@ impl SourceCollector {
             properties,
             expanded_from: self.current_expanded_from(),
             cfg_disabled: false,
+            target_purl: String::new(),
         });
     }
 
@@ -2507,6 +2509,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             properties: IndexMap::new(),
             expanded_from: self.current_expanded_from(),
             cfg_disabled: false,
+            target_purl: String::new(),
         });
 
         let (call_position, expanded_from) = (
@@ -2594,6 +2597,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             properties,
             expanded_from: self.current_expanded_from(),
             cfg_disabled: false,
+            target_purl: String::new(),
         });
 
         // A lazy initializer's closure argument is recorded as a call of the

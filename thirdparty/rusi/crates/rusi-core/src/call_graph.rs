@@ -591,8 +591,8 @@ impl<'a> CallGraphBuilder<'a> {
                 &tables.method_candidates,
             );
 
-            // A receiver whose type another crate declares rules out every
-            // local method that merely has the same name.
+            // A call that is known to leave the workspace rules out every local
+            // function that merely has the same name.
             let candidates = if call.receiver_crate_type.is_some()
                 && candidates.iter().all(|candidate| candidate.by_name)
             {
@@ -601,27 +601,35 @@ impl<'a> CallGraphBuilder<'a> {
                 candidates
             };
 
-            // A method call on a local of a dependency's type, or on a chain
-            // built from a dependency's constructor, names the type it is
-            // called on, so `enc` reads `context_impl_tojson::Client::enc`
-            // and carries that crate.
-            let external_name = call
+            // A call on a value of a dependency's type, of a trait's function,
+            // or on a chain built from a dependency's constructor, names the
+            // type or the trait, so `enc` reads
+            // `context_impl_tojson::Client::enc` and carries that crate.
+            let function_name = call
                 .method_name
                 .as_deref()
-                .and_then(|method| {
-                    call.receiver_crate_type
-                        .clone()
-                        .or_else(|| qualified_receiver_crate_type(call, &function.package_path))
-                        .map(|type_path| format!("{type_path}::{method}"))
-                })
-                .or_else(|| {
-                    // A prelude function names its standard-library path.
-                    (call.method_name.is_none())
-                        .then(|| prelude_function_path(&call.callee_text))
-                        .flatten()
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| call.callee_text.clone());
+                .or_else(|| call.callee_text.rsplit("::").next());
+            // For a trait and a type of one crate, the type says more.
+            let in_chain = qualified_receiver_crate_type(call, &function.package_path);
+            let external_name = match (&call.receiver_crate_type, in_chain) {
+                (Some(known), Some(built))
+                    if known.split("::").next() == built.split("::").next() =>
+                {
+                    Some(built)
+                }
+                (Some(known), _) => Some(known.clone()),
+                (None, built) => built,
+            }
+            .zip(function_name)
+            .map(|(path, name)| format!("{path}::{name}"))
+            .or_else(|| {
+                // A prelude function names its standard-library path.
+                (call.method_name.is_none())
+                    .then(|| prelude_function_path(&call.callee_text))
+                    .flatten()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| call.callee_text.clone());
             let site = CallSite {
                 source_id: function.declaration.id.clone(),
                 caller: function.declaration.qualified_name.clone(),

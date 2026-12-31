@@ -71,13 +71,23 @@ pub(crate) fn build_macro_table(
             }
         })
         .collect();
-    // Every package in the resolved graph answers by crate name; the
-    // analyzed crates are checked first at resolution time, so including
-    // their names here costs nothing.
+    // Every package in the resolved graph answers by crate name, and by the
+    // name a dependency has in the code, which the manifest or the library can
+    // choose. The analyzed crates are checked first at resolution time, so
+    // including their names here costs nothing.
     let dependency_crates: HashSet<String> = metadata
         .packages
         .iter()
         .map(|package| package.name.replace('-', "_"))
+        .chain(
+            metadata
+                .resolve
+                .iter()
+                .flat_map(|resolve| &resolve.nodes)
+                .flat_map(|node| &node.deps)
+                .map(|dependency| dependency.name.clone()),
+        )
+        .filter(|name| !name.is_empty())
         .collect();
     (
         macro_expand::MacroScopeTable::build(entries, dependency_crates),
@@ -678,6 +688,11 @@ pub(crate) fn analyze_parsed(
     // finalizer clears these anyway. Populating them held a second copy of all
     // per-file evidence for the whole run. The compiler backend still fills them
     // on its own path, which merges into the same top-level arrays.
+    let crate_uses = if package_ctx.workspace_member {
+        typed_receivers::crate_uses(syntax, &relative_file_path, evaluator)
+    } else {
+        typed_receivers::CrateUses::default()
+    };
     let file = FileEvidence {
         path: relative_file_path,
         package_name: file_ctx.package_name.clone(),
@@ -688,6 +703,7 @@ pub(crate) fn analyze_parsed(
         usages: Vec::new(),
         security_signals: Vec::new(),
         crypto: optional_crypto_evidence(&collector.crypto),
+        target_kind: None,
     };
 
     Ok(AnalyzedFile {
@@ -718,10 +734,6 @@ pub(crate) fn analyze_parsed(
         api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
         crate_names,
-        typed_receiver_calls: if package_ctx.workspace_member {
-            typed_receivers::typed_receiver_calls(syntax, evaluator)
-        } else {
-            Vec::new()
-        },
+        crate_uses,
     })
 }

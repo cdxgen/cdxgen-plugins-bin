@@ -431,10 +431,18 @@ pub struct LibraryUsage {
     pub expanded_from: Option<ExpandedFrom>,
     /// True when the calling code is in a file that a `#[cfg]` leaves out of
     /// the build on every target, such as one behind `test` or a feature that is
-    /// off. Omitted otherwise, also for a file of another platform and for one
-    /// that no `mod` names.
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
     #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
     pub cfg_disabled: bool,
+    /// The purl of the crate a macro comes from, for the kinds `derive`,
+    /// `attribute-macro` and `macro-call`. `purl` is the package that uses it.
+    #[serde(
+        rename = "targetPurl",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub target_purl: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -636,6 +644,16 @@ pub struct FileEvidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub security_signals: Vec<SecuritySignal>,
     pub crypto: Option<CryptoEvidence>,
+    /// The kind of the first Cargo target whose crate root reaches the file on
+    /// any platform (`lib`, `bin`, `test`, `bench`, `example`, ..), or `test`
+    /// when only a build with `cfg(test)` can hold the file. Omitted when no
+    /// target reaches it.
+    #[serde(
+        rename = "targetKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -749,8 +767,8 @@ pub struct CallGraphEdge {
     pub expanded_from: Option<ExpandedFrom>,
     /// True when the calling code is in a file that a `#[cfg]` leaves out of
     /// the build on every target, such as one behind `test` or a feature that is
-    /// off. Omitted otherwise, also for a file of another platform and for one
-    /// that no `mod` names.
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
     #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
     pub cfg_disabled: bool,
 }
@@ -914,8 +932,8 @@ pub struct DataFlowSlice {
     pub properties: IndexMap<String, String>,
     /// True when the calling code is in a file that a `#[cfg]` leaves out of
     /// the build on every target, such as one behind `test` or a feature that is
-    /// off. Omitted otherwise, also for a file of another platform and for one
-    /// that no `mod` names.
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
     #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
     pub cfg_disabled: bool,
 }

@@ -197,6 +197,24 @@ impl CratePurls {
             .and_then(|dependency| dependency.package.as_ref())
     }
 
+    /// Whether `name` is a crate of the package that owns `file`.
+    pub(crate) fn is_own_crate(&self, file: &str, name: &str) -> bool {
+        self.by_file
+            .get(file)
+            .is_some_and(|&index| self.packages[index].targets.contains(name))
+    }
+
+    /// The packages the owner of `file` depends on, as far as each name stands
+    /// for one.
+    pub(crate) fn dependencies(&self, file: &str) -> impl Iterator<Item = &PackageId> {
+        self.by_file
+            .get(file)
+            .and_then(|&index| self.packages[index].dependencies.as_ref())
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .filter_map(|dependency| dependency.package.as_ref())
+    }
+
     /// The purl of the crate that `path`, used in the code of `file`, starts
     /// with. Empty when the path starts with no crate, or with one of the
     /// standard library. `declares` tells whether the package that owns `file`
