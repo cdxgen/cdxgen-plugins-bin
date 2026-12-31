@@ -1,0 +1,641 @@
+thirdparty/kosi/.gitignore
+  s_ba44fc66fe0e57::t_ccd9554efd694b 2-3
+thirdparty/kosi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_6078dab18c2ddf 120,245-246,281,486-488,502-506,516-519,521-526,529-537,541-542,863-867
+thirdparty/kosi/docs/BUILD.md
+  s_ba44fc66fe0e57::t_9023956b7cbf90 635-652
+thirdparty/kosi/docs/KOSI.md
+  s_ba44fc66fe0e57::t_6ddf962e115a5b 175-178
+thirdparty/kosi/goldens/android-agp-namespace-deps.json
+  s_ba44fc66fe0e57::t_6f27dac896a307 1
+thirdparty/kosi/goldens/android-agp-namespace-endpoint.json
+  s_ba44fc66fe0e57::t_0abf78b61ae38f 1
+thirdparty/kosi/goldens/android-agp-namespace-exported.json
+  s_ba44fc66fe0e57::t_97425f7d857650 1
+thirdparty/kosi/goldens/android-agp-namespace-resolved.json
+  s_ba44fc66fe0e57::t_aee1d02bd11d81 1
+thirdparty/kosi/goldens/android-compose-app-deps.json
+  s_ba44fc66fe0e57::t_39f1fc454697a2 1
+thirdparty/kosi/goldens/android-compose-app-endpoint.json
+  s_ba44fc66fe0e57::t_7c240f18b5b297 1
+thirdparty/kosi/goldens/android-compose-app-exported.json
+  s_ba44fc66fe0e57::t_c6449e421f334b 1
+thirdparty/kosi/goldens/android-compose-app-resolved.json
+  s_ba44fc66fe0e57::t_c584bb50502f0f 1
+thirdparty/kosi/goldens/android-compose-app-security.json
+  s_ba44fc66fe0e57::t_89d84f68b08556 1
+thirdparty/kosi/goldens/async-flow-collect-deps.json
+  s_ba44fc66fe0e57::t_bdf191cd18bd12 1
+thirdparty/kosi/goldens/async-flow-collect-endpoint.json
+  s_ba44fc66fe0e57::t_4b88d533b40fe0 1
+thirdparty/kosi/goldens/async-flow-collect-exported.json
+  s_ba44fc66fe0e57::t_423130de0fb530 1
+thirdparty/kosi/goldens/async-flow-collect-resolved.json
+  s_ba44fc66fe0e57::t_87f5b773e97145 1
+thirdparty/kosi/goldens/command-exec-deps.json
+  s_ba44fc66fe0e57::t_3d3110e4a22717 1
+thirdparty/kosi/goldens/command-exec-endpoint.json
+  s_ba44fc66fe0e57::t_3a21f8d8b8f332 1
+thirdparty/kosi/goldens/command-exec-exported.json
+  s_ba44fc66fe0e57::t_82a863bb568139 1
+thirdparty/kosi/goldens/command-exec-resolved.json
+  s_ba44fc66fe0e57::t_1f4df7497e44b5 1
+thirdparty/kosi/goldens/deep-async-pipeline-resolved.json
+  s_ba44fc66fe0e57::t_cc5412f8932025 1
+thirdparty/kosi/goldens/endpoint-media-auth-deps.json
+  s_ba44fc66fe0e57::t_b62c20ed47e149 1
+thirdparty/kosi/goldens/endpoint-media-auth-endpoint.json
+  s_ba44fc66fe0e57::t_1d9862a5d6b605 1
+thirdparty/kosi/goldens/endpoint-media-auth-exported.json
+  s_ba44fc66fe0e57::t_77cafdc0fabf6e 1
+thirdparty/kosi/goldens/endpoint-media-auth-resolved.json
+  s_ba44fc66fe0e57::t_c559185c0b9c73 1
+thirdparty/kosi/goldens/framework-generations-deps.json
+  s_ba44fc66fe0e57::t_c7f6f0b2cbd65c 1
+thirdparty/kosi/goldens/framework-generations-endpoint.json
+  s_ba44fc66fe0e57::t_29bdb126b043c1 1
+thirdparty/kosi/goldens/framework-generations-exported.json
+  s_ba44fc66fe0e57::t_a4bfb3a6c53ae0 1
+thirdparty/kosi/goldens/framework-generations-resolved.json
+  s_ba44fc66fe0e57::t_9f5332a19760d3 1
+thirdparty/kosi/goldens/http4k-app-deps.json
+  s_ba44fc66fe0e57::t_af3b3ad34563a2 1
+thirdparty/kosi/goldens/http4k-app-endpoint.json
+  s_ba44fc66fe0e57::t_c898a549a4bbb0 1
+thirdparty/kosi/goldens/http4k-app-exported.json
+  s_ba44fc66fe0e57::t_c2c5570e929e24 1
+thirdparty/kosi/goldens/http4k-app-resolved.json
+  s_ba44fc66fe0e57::t_d155eb5f2dab55 1
+thirdparty/kosi/goldens/kmp-jvm-android-deps.json
+  s_ba44fc66fe0e57::t_b522c7afa3984a 1
+thirdparty/kosi/goldens/kmp-jvm-android-endpoint.json
+  s_ba44fc66fe0e57::t_365d0215e4e6a1 1
+thirdparty/kosi/goldens/kmp-jvm-android-exported.json
+  s_ba44fc66fe0e57::t_cae14deba73c7e 1
+thirdparty/kosi/goldens/kmp-jvm-android-resolved.json
+  s_ba44fc66fe0e57::t_3c267a60101156 1
+thirdparty/kosi/goldens/kmp-jvm-android-security.json
+  s_ba44fc66fe0e57::t_cd778ba937f225 1
+thirdparty/kosi/goldens/persistence-sinks-deps.json
+  s_ba44fc66fe0e57::t_cb0a804759c0e1 1
+thirdparty/kosi/goldens/persistence-sinks-endpoint.json
+  s_ba44fc66fe0e57::t_76762c0a9b9a48 1
+thirdparty/kosi/goldens/persistence-sinks-exported.json
+  s_ba44fc66fe0e57::t_2da377141725c2 1
+thirdparty/kosi/goldens/persistence-sinks-resolved.json
+  s_ba44fc66fe0e57::t_54d00e8b57de79 1
+thirdparty/kosi/goldens/spelling-gallery-deps.json
+  s_ba44fc66fe0e57::t_740d6a21d253bb 1
+thirdparty/kosi/goldens/spelling-gallery-endpoint.json
+  s_ba44fc66fe0e57::t_36207933208bdb 1
+thirdparty/kosi/goldens/spelling-gallery-exported.json
+  s_ba44fc66fe0e57::t_aacb68002e54cc 1
+thirdparty/kosi/goldens/spelling-gallery-resolved.json
+  s_ba44fc66fe0e57::t_b86a97b5945d99 1
+thirdparty/kosi/goldens/spring-mapping-shapes-deps.json
+  s_ba44fc66fe0e57::t_edb0386e4b1c22 1
+thirdparty/kosi/goldens/spring-mapping-shapes-endpoint.json
+  s_ba44fc66fe0e57::t_d9e86d761c4d8c 1
+thirdparty/kosi/goldens/spring-mapping-shapes-exported.json
+  s_ba44fc66fe0e57::t_c11f864ce6a0ed 1
+thirdparty/kosi/goldens/spring-mapping-shapes-resolved.json
+  s_ba44fc66fe0e57::t_876183da740df5 1
+thirdparty/kosi/gradle/libs.versions.toml
+  s_ba44fc66fe0e57::t_d5763b8c49f618 43
+thirdparty/kosi/modules/kosi-endpoints/src/main/kotlin/io/cdxgen/kosi/endpoints/EndpointDetector.kt
+  s_ba44fc66fe0e57::t_6d5158d8961ad4 68-69,578,580,1768-1770,1776,1779-1783,1789,1795-1843
+thirdparty/kosi/modules/kosi-flow/src/main/kotlin/io/cdxgen/kosi/flow/Summaries.kt
+  s_ba44fc66fe0e57::t_b565e660c8ccf3 13,604-606,608-610,629-633,635-636,723-725
+thirdparty/kosi/modules/kosi-front/build.gradle.kts
+  s_ba44fc66fe0e57::t_254a2f859215eb 142-160
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/AnalysisEnvironment.kt
+  s_ba44fc66fe0e57::t_e1db3faf4c4f94 8-9,112-117
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_ba44fc66fe0e57::t_4905a8b38740f9 667-675,731-733,872-882,1535-1537,1546-1550,1570,1579,1604,1614,1907-1909,1912-1913,1932,1936,1941,1946,1952,1991
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/CallerFacts.kt
+  s_ba44fc66fe0e57::t_13f435fee8656c 3,5-6,9-10,12,20,26-27,30-31,33,36,38,40,44-47,53,59,71-72,84-86,96-98,102-104,107,109,120,122-129,132-134,147-150,157,169,177-192,200,240-290,305,330-340,357-384,386-389,400,411
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/ImplicitCalls.kt
+  s_ba44fc66fe0e57::t_7713f3ad418ff0 6,9,12,21,119,239-241,277-289,314,352,370-375
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaAnnotations.kt
+  s_ba44fc66fe0e57::t_4b49c2cd208335 44-71,85-89
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaKirLowering.kt
+  s_ba44fc66fe0e57::t_1c9650e6d41b0a 164-165,249-250,308,794,796,804-811,1889,1950,1961-1993,2150,2190-2191,2196-2199,2203-2205,2246-2247,2281,2436-2437
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaUsages.kt
+  s_ba44fc66fe0e57::t_a45eff594eb22e 68,117-121,142
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirLowering.kt
+  s_ba44fc66fe0e57::t_43c8ec74136463 7,552,639,682,731,734,832,971-974,1806,1812-1834,1917,2284-2285,2293-2297,2795-2797,2811,3889-3890,3896-3897,3900
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KotlinLibraryClasses.kt
+  s_ba44fc66fe0e57::t_3939d355efb981 1-70
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KotlinOrigins.kt
+  s_ba44fc66fe0e57::t_1cf9b85ae68c5c 1-122
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Lookups.kt
+  s_ba44fc66fe0e57::t_3a476294610e2a 1-89
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/RecordMembers.kt
+  s_ba44fc66fe0e57::t_e84fec1cbd43ec 47
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/ResolvedAnalyzer.kt
+  s_ba44fc66fe0e57::t_c2cf7fb0105374 353-357,477-482,496-500,778-779,789-797,855-861
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/SyntaxAnalyzer.kt
+  s_ba44fc66fe0e57::t_1bf3fbe29cef3b 267,660,666-670,672,735-738
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/UsageTargets.kt
+  s_ba44fc66fe0e57::t_b99dbcc7ee1af8 16,84-88
+thirdparty/kosi/modules/kosi-front/src/test/java/io/cdxgen/kosi/front/ExecutedRecorder.java
+  s_ba44fc66fe0e57::t_c89b14818d8518 1-28
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/CompleteCallGraphTest.kt
+  s_ba44fc66fe0e57::t_14552218e7e5c2 1-300
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/ExecutedFunctionsTest.kt
+  s_ba44fc66fe0e57::t_65b2046e31e0f0 1-163
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/JavaKirLoweringTest.kt
+  s_ba44fc66fe0e57::t_c81a709865f73d 699,707,821
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/ObjectValuesTest.kt
+  s_ba44fc66fe0e57::t_0aa23c231087ca 91-114
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/PossibleCallersTest.kt
+  s_ba44fc66fe0e57::t_f74ee6b28605a3 233-234
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/RoutingAnnotationsTest.kt
+  s_ba44fc66fe0e57::t_331edc5af4b161 156-208
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/SampleCompiler.kt
+  s_ba44fc66fe0e57::t_0933e7453b3971 1-34
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-in-resources/build.gradle.kts
+  s_ba44fc66fe0e57::t_1405c798ac5365 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-in-resources/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_270e010006f3f5 1-18
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-in-resources/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_9433f76389195d 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-in-resources/src/main/resources/out/plugins.properties
+  s_ba44fc66fe0e57::t_280b40a254a4a4 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-with-dollar/build.gradle.kts
+  s_ba44fc66fe0e57::t_5e9fbb93b1ca14 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-with-dollar/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_b27b8ec6c5c9ce 1-7
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-with-dollar/src/main/java/demo/Holder.java
+  s_ba44fc66fe0e57::t_ee20697d314b83 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-with-dollar/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_a41514abd02aca 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/class-names-with-dollar/src/main/resources/p.properties
+  s_ba44fc66fe0e57::t_782ef04fb62fb9 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-body/build.gradle.kts
+  s_ba44fc66fe0e57::t_f75f5c2848a1d2 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-body/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_d694ee12772614 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-body/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_f2f48aa4a6aa6f 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-entries/build.gradle.kts
+  s_ba44fc66fe0e57::t_ac04ebd828649d 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-entries/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_cf9a8a6664d4ae 1-6
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-entries/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_db3910d3148fa7 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-members/build.gradle.kts
+  s_ba44fc66fe0e57::t_6f99dfa6a3bad5 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-members/src/main/java/demo/JE.java
+  s_ba44fc66fe0e57::t_21354bad39e0fb 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-members/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_edf8e0d1c61b64 1-29
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/enum-members/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_1a1ca19f37ef48 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/facade-from-java/build.gradle.kts
+  s_ba44fc66fe0e57::t_fda1925724cd10 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/facade-from-java/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_bc93df5d432c71 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/facade-from-java/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_e9d9b1a3fae743 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/facade-from-java/src/main/kotlin/demo/Util.kt
+  s_ba44fc66fe0e57::t_76d478b8e9de65 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/build.gradle.kts
+  s_ba44fc66fe0e57::t_133047a09d658e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_ffde6fc618765b 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/src/main/kotlin/demo/Main.kt
+  s_ba44fc66fe0e57::t_3f39ac03e97b37 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/src/main/kotlin/demo/Other.kt
+  s_ba44fc66fe0e57::t_d7eeab21857da0 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_fee3ccbb6fffde 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/file-jvm-name/src/main/kotlin/demo/Third.kt
+  s_ba44fc66fe0e57::t_379dd75dda33f9 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/groovy-names-kotlin/build.gradle.kts
+  s_ba44fc66fe0e57::t_4763acadea5715 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/groovy-names-kotlin/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_42efa9236d3db8 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/groovy-names-kotlin/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_33df0be1b953a7 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/groovy-names-kotlin/tools/run.main.kts
+  s_ba44fc66fe0e57::t_58bc51e5dec0d2 1-7
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/groovy-names-kotlin/tools/x.groovy
+  s_ba44fc66fe0e57::t_c3f6ec4c36869b 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/inherited-implementations/build.gradle.kts
+  s_ba44fc66fe0e57::t_515e31d58fd434 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/inherited-implementations/src/main/java/demo/J.java
+  s_ba44fc66fe0e57::t_46d56dd457c644 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/inherited-implementations/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_c3432342e4a303 1-16
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/inherited-implementations/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_fb429485915e38 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/interfaces-of-the-jdk/build.gradle.kts
+  s_ba44fc66fe0e57::t_18c256292b255a 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/interfaces-of-the-jdk/src/main/java/demo/J.java
+  s_ba44fc66fe0e57::t_119cea94da2a22 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/interfaces-of-the-jdk/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_3ef3ee04cefcdb 1-21
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/interfaces-of-the-jdk/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_3d711596284ea4 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-anonymous-initializer/build.gradle.kts
+  s_ba44fc66fe0e57::t_1ffdac11e266e5 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-anonymous-initializer/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_a0106300882e7d 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-anonymous-initializer/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_ac0c39b5924117 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/build.gradle.kts
+  s_ba44fc66fe0e57::t_22b5c65733dae6 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_6881bcdbe26463 1-55
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/src/main/java/demo/Service.java
+  s_ba44fc66fe0e57::t_8056f796c1e2a8 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/src/main/java/demo/ServiceImpl.java
+  s_ba44fc66fe0e57::t_a6bd4dd268c92b 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/src/main/java/demo/Texts.java
+  s_ba44fc66fe0e57::t_dab0b153c6e09f 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-callbacks/src/main/resources/META-INF/services/demo.Service
+  s_ba44fc66fe0e57::t_a6df56d8440bd1 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-classes/build.gradle.kts
+  s_ba44fc66fe0e57::t_7950a2aa640660 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-classes/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_918a7dec5c4d23 1-92
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-constructs/build.gradle.kts
+  s_ba44fc66fe0e57::t_8dc801c4184532 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-constructs/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_0237f47e3f5b1d 1-25
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-constructs/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_dd045fdd96360f 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-inheritance/build.gradle.kts
+  s_ba44fc66fe0e57::t_368776472ff507 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-inheritance/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_ad767c90173206 1-57
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-inheritance/src/main/java/demo/sub/Base.java
+  s_ba44fc66fe0e57::t_241690f32e6f58 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-classes/build.gradle.kts
+  s_ba44fc66fe0e57::t_572a3a7bcd0502 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-classes/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_9743cb9bdffb00 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-classes/src/main/kotlin/demo/K.kt
+  s_ba44fc66fe0e57::t_7dc6e340156c09 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-classes/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_143be35f813823 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-constructor/build.gradle.kts
+  s_ba44fc66fe0e57::t_8606fa1ceb4e31 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-constructor/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_a2e8f5d7936e70 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-local-constructor/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_1a7cc89093a467 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-one-file/build.gradle.kts
+  s_ba44fc66fe0e57::t_9c9f798e131cf6 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-one-file/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_3364418bfc1d46 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-one-file/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_ea55066de7fd8b 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-two-files/build.gradle.kts
+  s_ba44fc66fe0e57::t_28feb6dd563580 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-two-files/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_306c4d1b1ef70e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-two-files/src/main/java/demo/Sq.java
+  s_ba44fc66fe0e57::t_274717391d01c4 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-record-in-two-files/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_0a9f4ffd831209 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-references/build.gradle.kts
+  s_ba44fc66fe0e57::t_569c55b9af111e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-references/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_63fdc0601adadd 1-20
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-references/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_81ec9e4d8c5c20 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-uses-kotlin/build.gradle.kts
+  s_ba44fc66fe0e57::t_a124e8d802831e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-uses-kotlin/src/main/java/demo/Main.java
+  s_ba44fc66fe0e57::t_b59b9565362679 1-26
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-uses-kotlin/src/main/kotlin/demo/One.kt
+  s_ba44fc66fe0e57::t_a663d55b475b7c 1-11
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-uses-kotlin/src/main/kotlin/demo/Two.kt
+  s_ba44fc66fe0e57::t_39dcc63690b3ca 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-uses-kotlin/src/main/kotlin/demo/Types.kt
+  s_ba44fc66fe0e57::t_8a14f2b5230fd7 1-13
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-util-functions/build.gradle.kts
+  s_ba44fc66fe0e57::t_314138df0d3ec1 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/java-util-functions/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_d51ce690897696 1-11
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-constructs/build.gradle.kts
+  s_ba44fc66fe0e57::t_f1a9db0c31792e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-constructs/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_e3e00abb23a9b8 1-131
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-constructs/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_5e22826fe9636f 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-coroutines/build.gradle.kts
+  s_ba44fc66fe0e57::t_62aec06689d240 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-coroutines/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_f44882b0419bd1 1-49
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-dead-code/build.gradle.kts
+  s_ba44fc66fe0e57::t_d5d2eadd137209 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-dead-code/src/main/kotlin/demo/K.kt
+  s_ba44fc66fe0e57::t_b444198600b028 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-dead-code/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_f8685d52e52105 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-delegation/build.gradle.kts
+  s_ba44fc66fe0e57::t_1959821d6e8781 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-delegation/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_e28dc1c3395487 1-37
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-dispatch/build.gradle.kts
+  s_ba44fc66fe0e57::t_85cdc0c4986aa8 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-dispatch/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_913d32e3157959 1-59
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-expressions/build.gradle.kts
+  s_ba44fc66fe0e57::t_e067199f653309 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-expressions/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_48c5f781ef5e3a 1-54
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-expressions/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_ce4a52ecdc9e71 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-from-java/build.gradle.kts
+  s_ba44fc66fe0e57::t_c9d9f8d9da07bf 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-from-java/src/main/java/demo/Main.java
+  s_ba44fc66fe0e57::t_6b40b9692bb5d8 1-32
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-from-java/src/main/kotlin/demo/Lib.kt
+  s_ba44fc66fe0e57::t_02bef4a10b52e8 1-37
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-from-java/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_39f900a5476556 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-functions/build.gradle.kts
+  s_ba44fc66fe0e57::t_f97171d008dc8f 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-functions/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_0b56ce728127b4 1-69
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-implicit-calls/build.gradle.kts
+  s_ba44fc66fe0e57::t_e4181304888334 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-implicit-calls/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_8d0e6d8417a572 1-47
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-initialization/build.gradle.kts
+  s_ba44fc66fe0e57::t_414891a3c9e2e1 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-initialization/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_aa67a3521ca589 1-37
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-initialization/src/main/kotlin/demo/Other.kt
+  s_ba44fc66fe0e57::t_8cc0e048ef45a6 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-library-callbacks/build.gradle.kts
+  s_ba44fc66fe0e57::t_1f4e3afc33d228 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-library-callbacks/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_f200a0323afef9 1-58
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/build.gradle.kts
+  s_ba44fc66fe0e57::t_cf4c5fb8b781c4 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_5a694d409e3e87 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D0.kt
+  s_ba44fc66fe0e57::t_0662a0c8dc625c 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D12.kt
+  s_ba44fc66fe0e57::t_a70054c0f3fd61 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D18.kt
+  s_ba44fc66fe0e57::t_c2d8749fd64b28 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D24.kt
+  s_ba44fc66fe0e57::t_d0ce7f5ec01797 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D30.kt
+  s_ba44fc66fe0e57::t_983ac709030105 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D36.kt
+  s_ba44fc66fe0e57::t_ceeaff6619ff17 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D42.kt
+  s_ba44fc66fe0e57::t_8ccbd912d715a0 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D48.kt
+  s_ba44fc66fe0e57::t_e19afb2e31c61d 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D54.kt
+  s_ba44fc66fe0e57::t_8babe96d2ccbde 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D6.kt
+  s_ba44fc66fe0e57::t_bfe1fb1bc503cd 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D60.kt
+  s_ba44fc66fe0e57::t_dbdf7f0c95cfd8 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D66.kt
+  s_ba44fc66fe0e57::t_99aa4974fb95db 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D72.kt
+  s_ba44fc66fe0e57::t_65ece524ff00e0 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D78.kt
+  s_ba44fc66fe0e57::t_2a8c602bedd0ab 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/D84.kt
+  s_ba44fc66fe0e57::t_ff4665adf8af44 1-8
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-many-files/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_7c41077c40f9da 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-names-from-java/build.gradle.kts
+  s_ba44fc66fe0e57::t_752145bc77fed4 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-names-from-java/src/main/java/demo/J.java
+  s_ba44fc66fe0e57::t_d5c99449815f60 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-names-from-java/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_2e555fd5d61db2 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-names-from-java/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_b95578e5a70b13 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-operators/build.gradle.kts
+  s_ba44fc66fe0e57::t_53720914ae5d24 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-operators/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_654ee31a91eb55 1-48
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-references/build.gradle.kts
+  s_ba44fc66fe0e57::t_cf2ea203825886 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-references/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_d29627a84f7277 1-58
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-scopes/build.gradle.kts
+  s_ba44fc66fe0e57::t_aff6673a9d04ad 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-scopes/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_8aeaccd4158d69 1-51
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-start-in-object/build.gradle.kts
+  s_ba44fc66fe0e57::t_bdb0e8dd9332ae 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-start-in-object/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_4ef9fda4f985fd 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-start-in-object/src/main/kotlin/demo/Deeper.kt
+  s_ba44fc66fe0e57::t_2d0f789b8d4fa8 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-start-in-object/src/main/kotlin/demo/Suspended.kt
+  s_ba44fc66fe0e57::t_640e5383fef88d 1-6
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-statements/build.gradle.kts
+  s_ba44fc66fe0e57::t_408ebf14d2b4f9 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-statements/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_d87ae92c9f04cb 1-54
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-statements/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_837bc7996792db 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-uses-java/build.gradle.kts
+  s_ba44fc66fe0e57::t_97a579897b8589 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-uses-java/src/main/java/demo/JavaTypes.java
+  s_ba44fc66fe0e57::t_64d5ec7b2ebf88 1-27
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/kotlin-uses-java/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_40e61f5b46d81a 1-32
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/mixed-languages/build.gradle.kts
+  s_ba44fc66fe0e57::t_ce1bc7a4c9ede2 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/mixed-languages/src/main/java/demo/JavaSide.java
+  s_ba44fc66fe0e57::t_395c79109742e9 1-16
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/mixed-languages/src/main/java/demo/Main.java
+  s_ba44fc66fe0e57::t_6ddb1a40fdedbc 1-22
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/mixed-languages/src/main/kotlin/demo/Lib.kt
+  s_ba44fc66fe0e57::t_060fa55b5ea450 1-25
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/build.gradle.kts
+  s_ba44fc66fe0e57::t_042d359e6412f9 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/src/main/kotlin/demo/A.kt
+  s_ba44fc66fe0e57::t_af52b30139f8ec 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/src/main/kotlin/demo/B.kt
+  s_ba44fc66fe0e57::t_b2d89762278a78 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/src/main/kotlin/demo/C.kt
+  s_ba44fc66fe0e57::t_8ec1122a516e2a 1-6
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_e1a1b74d5a257d 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/overloads-and-unresolved/src/main/kotlin/demo2/C.kt
+  s_ba44fc66fe0e57::t_dae9ff34bc9ad6 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/packages-named-like-output/build.gradle.kts
+  s_ba44fc66fe0e57::t_c5cee015f8d7a6 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/packages-named-like-output/src/main/java/demo/target/JT.java
+  s_ba44fc66fe0e57::t_2215ca915a09b9 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/packages-named-like-output/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_0a6602c8d8d9d2 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/packages-named-like-output/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_c684201ff72454 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/packages-named-like-output/src/main/kotlin/demo/build/Go.kt
+  s_ba44fc66fe0e57::t_41eac6c6601ea4 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/partly-known-values/build.gradle.kts
+  s_ba44fc66fe0e57::t_077b2d7a63ebf5 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/partly-known-values/src/main/java/demo/J.java
+  s_ba44fc66fe0e57::t_e6260245402b90 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/partly-known-values/src/main/kotlin/demo/A.kt
+  s_ba44fc66fe0e57::t_b1a70438dae55e 1-128
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/partly-known-values/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_bb8ee126f27439 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-computed-name/build.gradle.kts
+  s_ba44fc66fe0e57::t_a02e982a08e383 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-computed-name/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_46e72aad879e25 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-computed-name/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_4343cf656dc6b5 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-declared-methods/build.gradle.kts
+  s_ba44fc66fe0e57::t_70610c0a7efe06 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-declared-methods/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_421c2252f77c58 1-11
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-declared-methods/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_920927ca81309a 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-introspector/build.gradle.kts
+  s_ba44fc66fe0e57::t_e510ea1edd9c3a 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-introspector/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_86e4b91722cf06 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-introspector/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_29b4542c01e8c0 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-java-reference/build.gradle.kts
+  s_ba44fc66fe0e57::t_613b71ed687e68 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-java-reference/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_e8fb372d71e345 1-12
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-java-reference/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_f3267425000115 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-jvm-name/build.gradle.kts
+  s_ba44fc66fe0e57::t_cca1d633cc90b3 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-jvm-name/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_e0782f57eaeffd 1-3
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-jvm-name/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_9fd476679288f4 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-member-properties/build.gradle.kts
+  s_ba44fc66fe0e57::t_2023504a23c2c8 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-member-properties/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_1f6e7c116a2d55 1-9
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-member-properties/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_e48c76657a1d11 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-method-handles/build.gradle.kts
+  s_ba44fc66fe0e57::t_7d9431f8105ec3 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-method-handles/src/main/java/demo/App.java
+  s_ba44fc66fe0e57::t_112d36509601a0 1-8
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-method-handles/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_db3b5c6bf710a3 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-nested-classes/build.gradle.kts
+  s_ba44fc66fe0e57::t_cd230fc17b661a 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-nested-classes/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_bff9e77bc16755 1-7
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-nested-classes/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_e3c0616afea61c 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-sealed-subclasses/build.gradle.kts
+  s_ba44fc66fe0e57::t_5c63a6f4b2111e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-sealed-subclasses/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_ebb77b848a170f 1-14
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/reflection-sealed-subclasses/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_058702c38db4d6 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/serialization/build.gradle.kts
+  s_ba44fc66fe0e57::t_c423dd55d2bcb6 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/serialization/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_8b18bd20c8c8a0 1-39
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/serialization/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_8c576cb0661107 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-method/build.gradle.kts
+  s_ba44fc66fe0e57::t_a1a422a8a08d11 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-method/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_180a3185d484a4 1-5
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-method/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_382d010fc767ed 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods-java/build.gradle.kts
+  s_ba44fc66fe0e57::t_1082418f3e4d55 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods-java/src/main/java/demo/J.java
+  s_ba44fc66fe0e57::t_381294a81b528e 1-4
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods-java/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_e9e3b7c18fa07f 1-18
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods-java/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_c704cfd608be8e 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods/build.gradle.kts
+  s_ba44fc66fe0e57::t_c083f3940c2a0e 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods/src/main/kotlin/demo/App.kt
+  s_ba44fc66fe0e57::t_2dcd48bf5b4abe 1-57
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/template-methods/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_36c8e3f728f4c0 1-2
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/values-from-calls/build.gradle.kts
+  s_ba44fc66fe0e57::t_ce818fd847e12c 1
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/values-from-calls/src/main/kotlin/demo/A.kt
+  s_ba44fc66fe0e57::t_6b7f61faecab52 1-65
+thirdparty/kosi/modules/kosi-front/src/test/resources/executed/values-from-calls/src/main/kotlin/demo/T.kt
+  s_ba44fc66fe0e57::t_0a4ba3bd9697d8 1-2
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/CallGraphBuilder.kt
+  s_ba44fc66fe0e57::t_3ed61b2323ff96 7,47-48,79,117-120,218,220,227-230,243,404,411-417,437-439,449-450,457-460,499,527-529,531,542,557-560,570,573,581,589,630,659,683-687,743-752,772-774,781-808,823-824,844-845,849-850,899,909-913,915-917
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Classification.kt
+  s_ba44fc66fe0e57::t_9ad0eb3a1689fd 41-50
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Dispatch.kt
+  s_ba44fc66fe0e57::t_f15de5e0203039 16-21,25,37-40,47-55,84-89,168-170,180,217-243,246-247,249-251,253-282
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/GraphNodes.kt
+  s_ba44fc66fe0e57::t_f119bc1d6d324a 14-15,53-56,88,174,184-185
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/PossibleCallers.kt
+  s_ba44fc66fe0e57::t_fed6e54d6f54f5 3,21-22,33-37,46,66,102-105,107,110,123,128,143-144,174,177,180-181,184,188-189,195-201,205,215,222-223,228,235,237-238,247-254,256,264,269,272,276,280,289-291,304-305,308
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Roots.kt
+  s_ba44fc66fe0e57::t_36a8556ed4414e 117-120,126-127
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/UnseenCallers.kt
+  s_ba44fc66fe0e57::t_59fdcab81c0a49 3,58-59,75
+thirdparty/kosi/modules/kosi-graph/src/test/kotlin/io/cdxgen/kosi/graph/DispatchTest.kt
+  s_ba44fc66fe0e57::t_49bb84c4cae18f 187-204
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/Accessors.kt
+  s_ba44fc66fe0e57::t_627b96963e7339 1-34
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirConstFold.kt
+  s_ba44fc66fe0e57::t_e09a04f2f31564 198-200,763,841,848-849,869-871
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/RegisterTypes.kt
+  s_ba44fc66fe0e57::t_96d76b4d87deb6 1-84
+thirdparty/kosi/modules/kosi-kir/src/test/kotlin/io/cdxgen/kosi/kir/AccessorsTest.kt
+  s_ba44fc66fe0e57::t_e1bda89156f142 1-25
+thirdparty/kosi/modules/kosi-kir/src/test/kotlin/io/cdxgen/kosi/kir/KirValueFolderWorkspaceCallTest.kt
+  s_ba44fc66fe0e57::t_8e925f27df97b4 36,49,63-64,155,162-180
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/GradleDiscovery.kt
+  s_ba44fc66fe0e57::t_6c44479644e3fe 44,48-49,54,56-60,67,70-73,75-80
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/MavenDiscovery.kt
+  s_ba44fc66fe0e57::t_eca1bcd77fb267 161
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/Model.kt
+  s_ba44fc66fe0e57::t_957d5fb6583c88 19-20
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/ProjectDiscovery.kt
+  s_ba44fc66fe0e57::t_ebc3f1b6538505 4,7-8,94-98,106-122,147,156-194,229-230
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/Publication.kt
+  s_ba44fc66fe0e57::t_e0232a56e1e2e1 1-64
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/UnreadFiles.kt
+  s_ba44fc66fe0e57::t_2155f670470397 5,24-25,34,36,41,47-51,57-58,61-66,70-96,99-101,103-108,111,114-116,122
+thirdparty/kosi/modules/kosi-project/src/test/kotlin/io/cdxgen/kosi/project/GradleDiscoveryTest.kt
+  s_ba44fc66fe0e57::t_e5c5e49bfa159a 1-61
+thirdparty/kosi/modules/kosi-project/src/test/kotlin/io/cdxgen/kosi/project/UnreadFilesTest.kt
+  s_ba44fc66fe0e57::t_c980891ca91c3e 23-29
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Diagnostics.kt
+  s_ba44fc66fe0e57::t_e36680022cbc67 272-274,324
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Evidence.kt
+  s_ba44fc66fe0e57::t_32b131292517c9 15-16,27,138-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "130555a6dde012914c7bb7357959529d2457153c",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
