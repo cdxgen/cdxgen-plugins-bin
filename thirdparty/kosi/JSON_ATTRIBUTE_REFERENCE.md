@@ -148,7 +148,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `name` | string | imported FQN, backtick-free (`kotlin.io.println`); `star` marks wildcard |
 | `alias` | string? | `import ... as x` |
 | `star` | boolean | wildcard import |
-| `purl` | string? | resolved tier: `pkg:maven/<group>/<artifact>@<version>` of the one resolved jar whose class files hold the imported class or function, or the package of a wildcard import. It is exact or null, never a guess: null when no resolved jar holds the name, when several do and nothing decides between them, when the workspace declares the name itself, when the jar's own coordinate or version is not known (`classpath-version-unknown`), and always at the syntax tier |
+| `purl` | string? | resolved tier: `pkg:maven/<group>/<artifact>@<version>` of the library whose class files hold the imported class or function, or the package of a wildcard import. The version is left out (`pkg:maven/<group>/<artifact>`) when the build files do not state it (`classpath-version-unknown`) or when several versions of the library hold the name. The group and the artifact are never a guess: the purl is null when no resolved jar holds the name, when jars of different libraries do and nothing decides between them, when the workspace declares the name itself, when the jar's own coordinate is not known, and always at the syntax tier |
 | `filePath`, `position` | | occurrence |
 
 ## declarations — Declaration
@@ -202,11 +202,13 @@ by equality across two versions of a file.
 | `modulePath`, `purl`, `filePath`, `position` | | occurrence |
 | `enclosingFunctionId` | string? | the `id` in `callGraph.nodes[]` of the innermost function, method or lambda around the usage. A lambda inlined into its function has no node, so the function around it is named. Absent when it is not known, see below |
 
-`enclosingFunctionId` is absent when the usage is outside every function, as
-in the initializer of a top-level property or of a class property, when the
-run built no call graph, and when the enclosing function has no node. It is
+`enclosingFunctionId` is absent when the usage is outside every function, when the
+run built no call graph, and when the enclosing function has no node. An
+initializer or `init` block counts as a function. The field is
 also absent when the function is not reached but may run all the same, because
-a caller is invisible to the graph: constructors, initializers, accessors and
+a caller is invisible to the graph: the constructors and initializers of a
+class that nothing in the source creates or that has an annotation a framework
+may act on, the accessors of a property that nothing in the source uses,
 operator functions, overrides of library functions, functions with an
 annotation that a framework may act on, functions with the name of an
 unresolved call, Java methods, and everything that only these call. When no
@@ -247,7 +249,7 @@ rather than a negative expectation that passes vacuously.
 | `stack-overflow-skipped` | error | analysing this file (or, in the dataflow tier, this function) threw `StackOverflowError`; the unit was skipped, the run completed for every other file, and the message names it. Previously, the same error took the whole report down |
 | `java-source-not-parsed` | warning | Java sources are in `files[]` but not parsed at the syntax tier; `count` is how many. Never emitted by the resolved tier, which parses Java PSI through the same symbols |
 | `classpath-partial` | warning | the resolved tier could not build a complete classpath: offline resolution names every missing `group:artifact:version` coordinate (`count` is how many), and a missing JDK home is reported the same way |
-| `classpath-version-unknown` | warning | the build files state no single version for a dependency (a property kosi cannot read, a range, a dynamic or rich version, or none at all). The highest cached version is analysed in its place and gets no purl anywhere in the report; the message names each `group:artifact` with the version that was analysed, and `count` is how many |
+| `classpath-version-unknown` | warning | the build files state no single version for a dependency (a property kosi cannot read, a range, a dynamic or rich version, or none at all). The highest cached version is analysed in its place and its purl carries no version anywhere in the report; the message names each `group:artifact` with the version that was analysed, and `count` is how many |
 | `resolution-errors` | warning | frontend resolution reported ERROR-severity diagnostics in a file; `message` summarises per-checker counts, `count` is the total. only ERROR-severity factories count (warning-severity ones like DEPRECATION used to be included, drowning the signal), and the bundled corpus entries ratchet their fixtures' error classes via corpus.toml `tolerated_resolution_errors` — an undeclared class fails the row (a stub that stopped typechecking passed every want) |
 | `symbol-resolution-failed` | warning | symbol operations threw during resolution (`count` is how many); the affected declarations carry text-derived evidence only, so a wholesale resolution breakage cannot look like a clean report |
 | `version-override` | info | an explicit `--language-version`/`--jvm-target` flag overrides a module's declared value; the message names both |
@@ -398,17 +400,31 @@ definition of the option).
 | `qualifiedName` | string | `<relativePath>:<canonicalName>` |
 | `canonicalName` | string | the join key (`pkg.Class.method`, `kotlin.io.println`) |
 | `jvmDescriptor` | string? | erased descriptor when the resolved tier computed one; null never guessed |
-| `kind` | string | `function`, `method`, `getter`, `setter`, `constructor` |
+| `kind` | string | `function`, `method`, `getter`, `setter`, `constructor`, `initializer`. See below for the synthetic nodes of kind `constructor` and `initializer` |
 | `modulePath`, `filePath` | string | attribution (empty for external nodes) |
-| `purl` | string | the module's purl for a workspace node. For a library node, `pkg:maven/<group>/<artifact>@<version>` of the resolved jar that holds the function's class, under the same rule as `imports[].purl`: exact, or empty when it is not certain |
+| `purl` | string | the module's purl for a workspace node. For a library node, `pkg:maven/<group>/<artifact>@<version>` of the library that holds the function's class, under the same rule as `imports[].purl`: without a version when that is not stated or not single, and empty when the library is not certain |
+| `receiverPurl` | string? | only on a library function that extends a type of another library, such as `readValue` of jackson-module-kotlin on an `ObjectMapper` of jackson-databind: the purl of that other library, under the same rule as `purl`. The caller holds a value of the type, so it uses both libraries |
 | `local` | boolean | workspace function (every lowered function is a node, edges or not) |
 | `stdlib` | boolean | `kotlin.*` / JDK callee; a `javax.*` class that a library jar holds and the JDK does not is a dependency |
 | `external` | boolean | not workspace (stdlib or dependency) |
-| `synthetic` | boolean | synthesized member (`copy`, `componentN`), attributed via the lowering |
+| `synthetic` | boolean | synthesized member (`copy`, `componentN`), attributed via the lowering, or the initialization of a class or file (see below) |
 | `suspend` | boolean | `suspend` function |
 | `visibility` | string | `public`, `protected`, `internal`, `private`, `package-private`, `local`; `unknown` for external nodes |
 | `ownerVisibility` | string? | enclosing class visibility; null for top-level functions and external nodes — a public member of an internal class is not public API, and `--roots exported` gates on this, so the field is on the node |
 | `position` | Position? | declaration site; null for external nodes |
+
+Creating an instance runs its constructors, its property initializers and its
+`init` blocks. The first use of an object, a companion object, an enum, a file
+with top-level properties or a static member of a Java class initializes it. Each of these pieces of code is a local node: a
+property initializer or delegate is named after the property, an `init` block
+`<init>` or `<clinit>`, a primary constructor `<init>` when it stores
+parameters and `<primary>` otherwise. When a class, object or file runs more
+than one of them, a synthetic node stands between the user and the pieces. It
+has the name of the class or object and the kind `constructor`, or the kind
+`initializer` and the name of the JVM class of the file (`demo.MainKt`) or of
+the class with `.<clinit>` after it. The computed default value of a parameter
+runs in the function that has it; a function without a body, as in an
+interface, has a node `send$default$text` for it.
 
 ### callGraph.edges[] — CallGraphEdge
 
@@ -416,7 +432,7 @@ definition of the option).
 | --- | --- | --- |
 | `id` | string | `edge-000001...` |
 | `sourceId`, `targetId` | string | caller -> callee; both always present in `nodes[]` |
-| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
+| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `initializer` (from code that creates an instance or uses an object, a file or a static member to what that initializes, and from there to each constructor and initializer it runs), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
 | `line` | int | the call site's line (0 for synthesized and collapsed edges) |
 | `method` | string? | callee simple name |
 | `candidateCount` | int? | dispatch target count when the site had more than one |

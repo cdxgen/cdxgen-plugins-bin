@@ -55,7 +55,7 @@ object DiagnosticCodes {
     const val VERSION_OVERRIDE = "version-override"
     const val CLASSPATH_PARTIAL = "classpath-partial"
 
-    /** A dependency's version is not stated; the highest cached one was analysed and has no purl. */
+    /** A dependency's version is not stated; the highest cached one was analysed and its purl has no version. */
     const val CLASSPATH_VERSION_UNKNOWN = "classpath-version-unknown"
     const val RESOLUTION_ERRORS = "resolution-errors"
     const val SYMBOL_RESOLUTION_FAILED = "symbol-resolution-failed"

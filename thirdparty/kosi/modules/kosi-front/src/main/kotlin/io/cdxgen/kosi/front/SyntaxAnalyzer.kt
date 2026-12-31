@@ -468,7 +468,8 @@ class SyntaxAnalyzer(
         private fun enclosingFunctions(element: PsiElement): List<EnclosingFunction> =
             generateSequence(element.parent) { it.parent }
                 .filter {
-                    it is KtNamedFunction || it is KtPropertyAccessor || it is KtSecondaryConstructor || it is KtLambdaExpression
+                    it is KtNamedFunction || it is KtPropertyAccessor || it is KtSecondaryConstructor || it is KtLambdaExpression ||
+                        it is org.jetbrains.kotlin.psi.KtClassInitializer || (it is KtProperty && !it.isLocal)
                 }
                 .map { EnclosingFunction(pos(it), it is KtLambdaExpression) }
                 .toList()

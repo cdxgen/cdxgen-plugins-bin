@@ -503,8 +503,8 @@ object Analyzer {
                         code = DiagnosticCodes.CLASSPATH_VERSION_UNKNOWN,
                         severity = Severity.WARNING,
                         message = "the build files state no single version for ${resolution.unknownVersions.size} " +
-                            "dependency(ies), so the highest cached version was analysed and is published without " +
-                            "a purl: ${resolution.unknownVersions.joinToString(", ")}",
+                            "dependency(ies), so the highest cached version was analysed and the purl is published " +
+                            "without a version: ${resolution.unknownVersions.joinToString(", ")}",
                         position = Position(".", 1, 1),
                         count = resolution.unknownVersions.size,
                     ),
@@ -631,6 +631,7 @@ object Analyzer {
                 functionCount = kir.functionCount + javaKir.functionCount,
                 symbolFactFailures = kir.symbolFactFailures,
                 topLevelOwners = kir.topLevelOwners,
+                extensions = kir.extensions,
                 skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
                 algorithmArguments = kir.algorithmArguments + javaKir.algorithmArguments,
             )
@@ -699,6 +700,13 @@ object Analyzer {
                 byAbsoluteFilePath = fileRelPathByAbsolute,
                 purlByModulePath = purlByModulePath,
                 libraryPurl = { fqn -> libraryIndex.ofSymbol(fqn, lowered.topLevelOwners[fqn].orEmpty()) },
+                receiverPurl = { fqn, descriptor ->
+                    // The receiver of an extension is the first parameter on the JVM.
+                    descriptor?.takeIf { it.startsWith("(L") && (fqn to it) in lowered.extensions }
+                        ?.let { it.drop(2).substringBefore(';').replace('/', '.').replace('$', '.') }
+                        ?.takeUnless { io.cdxgen.kosi.graph.Classification.isStdlib(it) }
+                        ?.let { libraryIndex.ofSymbol(it) }
+                },
                 workspaceNames = facts.flatMapTo(HashSet()) { fact -> fact.declarations.map { it.canonicalName } }.apply {
                     for (function in lowered.functions) {
                         add(function.canonicalName)

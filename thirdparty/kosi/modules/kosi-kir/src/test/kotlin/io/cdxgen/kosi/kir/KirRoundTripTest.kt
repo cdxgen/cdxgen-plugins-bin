@@ -36,6 +36,11 @@ class KirRoundTripTest {
                     overriddenBy = listOf(),
                     annotations = listOf("Deprecated"),
                     syntheticCause = null,
+                    initializes = "fixtures.kir/Repo",
+                    implicitCalls = listOf(
+                        KirImplicitCall("fixtures.kir/Repo", null, CallKind.CONSTRUCTOR, 4),
+                        KirImplicitCall("okhttp3.Response.code", "()I", CallKind.VIRTUAL, 5),
+                    ),
                     body = KirBody(
                         listOf(
                             KirBlock(

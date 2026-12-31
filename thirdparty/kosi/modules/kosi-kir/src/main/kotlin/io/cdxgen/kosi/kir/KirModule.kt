@@ -46,6 +46,33 @@ data class KirFunction(
      * internal class is not public API, and `--roots exported` reads this.
      */
     val ownerVisibility: String? = null,
+
+    /**
+     * The class whose initialization runs this function: the class a property
+     * initializer, an `init` block or a primary constructor belongs to, for an
+     * instance of a class as for an object. For a file's top-level properties
+     * it is the JVM class of the file (`demo.MainKt`), and for the static
+     * initializers of a Java class and the entries of an enum the class name
+     * with `.<clinit>` after it. Null for a function that is called by name.
+     */
+    val initializes: String? = null,
+    /** What running this function also runs without a call instruction in its body. */
+    val implicitCalls: List<KirImplicitCall> = emptyList(),
+)
+
+/**
+ * A call the source implies and does not write as one: the accessor behind a
+ * property read or write, or the initialization ([KirFunction.initializes])
+ * of the object, file or class a name belongs to. The latter has the kind
+ * [CallKind.CONSTRUCTOR] and names the class in [fqn]; it may name one that
+ * has nothing to initialize. The call graph reads these calls. The data flow
+ * does not, because the reads and writes are instructions of the body already.
+ */
+data class KirImplicitCall(
+    val fqn: String,
+    val descriptor: String?,
+    val kind: CallKind,
+    val line: Int = KIR_NO_LINE,
 )
 
 /**

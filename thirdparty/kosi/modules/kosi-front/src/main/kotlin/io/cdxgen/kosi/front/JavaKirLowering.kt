@@ -87,6 +87,7 @@ import io.cdxgen.kosi.kir.KirDynamicCall
 import io.cdxgen.kosi.kir.KirFieldGet
 import io.cdxgen.kosi.kir.KirFieldSet
 import io.cdxgen.kosi.kir.KirFunction
+import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirIndexGet
 import io.cdxgen.kosi.kir.KirIndexSet
 import io.cdxgen.kosi.kir.KirIns
@@ -327,6 +328,7 @@ object JavaKirLowering {
             // numerator would let them stand in for a member nobody read.
             if (countsAsMember && ctx.failureTotal() == before) ctx.counters.cleanCallables++
         }
+        lowerDefaultConstructor(klass, classChain, owner, ctx, functions)
         // Instance initializers and field initializers lower as functions of
         // their own, the way the Kotlin lowering keeps init blocks and
         // property initializers, and are not copied into each constructor
@@ -407,9 +409,18 @@ object JavaKirLowering {
         val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0, classBody = true)
         val params = signatureParams(method, classChain)
         lower.bindParameters(params)
+        val delegation = constructorCallIn(bodyPsi)
+        if (method.isConstructor && delegation == null) lower.callSuperclassConstructor(klass, lineOf(method))
         lower.lowerStatements(bodyPsi)
         lower.returnIfOpen()
         val body = lower.finish()
+        val initialization = qualify(ctx.packageName, classChain)
+        val runsFirst = when {
+            method.isConstructor && delegation != "this" &&
+                hasInitializers(klass, static = false) -> initialization
+            method.hasModifierProperty("static") && hasInitializers(klass, static = true) -> "$initialization.<clinit>"
+            else -> null
+        }
         functions.addAll(lower.functions)
         functions.add(
             KirFunction(
@@ -431,9 +442,70 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                implicitCalls = listOfNotNull(runsFirst?.let { initialization(it, lineOf(method)) }) + lower.implicitCalls,
             ),
         )
     }
+
+    private fun initialization(name: String, line: Int) = KirImplicitCall(name, null, CallKind.CONSTRUCTOR, line)
+
+    /**
+     * The constructor the compiler adds to a class without one. It calls the
+     * superclass, so it matters only when there is one besides `Object`.
+     */
+    private fun lowerDefaultConstructor(
+        klass: PsiClass,
+        classChain: String,
+        owner: OwnerFacts,
+        ctx: FileContext,
+        functions: MutableList<KirFunction>,
+    ) {
+        if (klass.constructors.isNotEmpty() || klass.isInterface || superclassToConstruct(klass) == null) return
+        val canonical = qualify(ctx.packageName, classChain, "<init>")
+        val lower = BodyLower(ctx, canonical, classChain, klass, null, emptySet(), 0)
+        val params = receiverParams(false, classChain)
+        lower.bindParameters(params)
+        lower.callSuperclassConstructor(klass, lineOf(klass))
+        lower.returnIfOpen()
+        functions.add(
+            KirFunction(
+                canonicalName = canonical,
+                jvmDescriptor = "()V",
+                purl = "",
+                file = ctx.file.virtualFile?.path ?: "<memory>",
+                line = lineOf(klass),
+                column = columnOf(klass),
+                params = params,
+                returnType = null,
+                modifiers = emptySet(),
+                visibility = visibilityOf(klass),
+                enclosingClass = classChain.ifEmpty { null },
+                overrides = emptyList(),
+                overriddenBy = emptyList(),
+                annotations = emptyList(),
+                syntheticCause = "default-constructor",
+                body = lower.finish(),
+                supertypes = owner.supertypes,
+                ownerFlags = owner.flags,
+                initializes = qualify(ctx.packageName, classChain),
+            ),
+        )
+    }
+
+    /** `this` or `super` when the constructor body starts with a call to another constructor. */
+    private fun constructorCallIn(body: PsiCodeBlock): String? {
+        val call = (body.statements.firstOrNull() as? PsiExpressionStatement)?.expression as? PsiMethodCallExpression
+        return call?.methodExpression?.referenceName?.takeIf { it == "this" || it == "super" }
+    }
+
+    /** The superclass whose constructor every constructor of [klass] runs, or null for `Object`, an enum or a record. */
+    private fun superclassToConstruct(klass: PsiClass): PsiClass? =
+        klass.superClass?.takeIf { it.qualifiedName !in setOf("java.lang.Object", "java.lang.Enum", "java.lang.Record") }
+
+    /** True when the class body has code of its own for one kind of initialization. */
+    private fun hasInitializers(klass: PsiClass, static: Boolean): Boolean =
+        klass.initializers.any { it.hasModifierProperty("static") == static } ||
+            klass.fields.any { (it is PsiEnumConstant && static) || (it.initializer != null && it.hasModifierProperty("static") == static) }
 
     private fun lowerInitializer(
         initializer: com.intellij.psi.PsiClassInitializer,
@@ -472,6 +544,8 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                initializes = initializationOf(initializer, classChain, ctx),
+                implicitCalls = lower.implicitCalls.toList(),
             ),
         )
     }
@@ -513,6 +587,8 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                initializes = initializationOf(field, classChain, ctx),
+                implicitCalls = lower.implicitCalls.toList(),
             ),
         )
     }
@@ -560,9 +636,15 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                initializes = qualify(ctx.packageName, classChain, "<clinit>"),
+                implicitCalls = lower.implicitCalls.toList(),
             ),
         )
     }
+
+    /** The initialization that runs a field initializer or an initializer block. */
+    private fun initializationOf(member: PsiModifierListOwner, classChain: String, ctx: FileContext): String =
+        qualify(ctx.packageName, classChain, if (member.hasModifierProperty("static")) "<clinit>" else "")
 
     /** The dispatch receiver an initializer takes: `this` unless it is static, as a method's is. */
     private fun receiverParams(isStatic: Boolean, classChain: String): List<KirParam> =
@@ -757,6 +839,9 @@ object JavaKirLowering {
         private val definedRegisters = mutableSetOf<String>()
         private var scope = Scope(parentScope, if (classBody && parentScope != null) ownerClass else null)
         val functions = mutableListOf<KirFunction>()
+
+        /** The initializations of the classes whose static fields the body uses. */
+        val implicitCalls = LinkedHashSet<KirImplicitCall>()
 
         // ---- jump targets ------------------------------------------------------------
 
@@ -1696,8 +1781,24 @@ object JavaKirLowering {
         }
 
         /** The `vstatic:<owner>` base of a static field, the owner spelled with slashes as the Kotlin lowering does. */
-        private fun staticOwner(field: PsiField): String =
-            "vstatic:${(field.containingClass?.let { classFqn(it) } ?: classChain).replace('.', '/')}"
+        private fun staticOwner(field: PsiField, use: PsiElement): String {
+            val owner = field.containingClass?.let { classFqn(it) } ?: classChain
+            val initialization = "$owner.<clinit>"
+            val declaring = field.containingClass
+            if (declaring?.containingFile is PsiJavaFile && declaring !is com.intellij.psi.PsiCompiledElement &&
+                hasInitializers(declaring, static = true) && implicitCalls.none { it.fqn == initialization }
+            ) {
+                implicitCalls.add(initialization(initialization, lineOf(use)))
+            }
+            return "vstatic:${owner.replace('.', '/')}"
+        }
+
+        /** A constructor that does not name a superclass constructor runs the one without parameters. */
+        fun callSuperclassConstructor(klass: PsiClass, line: Int) {
+            val superclass = superclassToConstruct(klass) ?: return
+            val name = classFqn(superclass) ?: return
+            emit(KirCall(t(), KirCallee("$name.<init>", "()V", CallKind.VIRTUAL), "vthis", emptyList(), line = line))
+        }
 
         private fun reference(expression: PsiReferenceExpression): String {
             val name = expression.referenceName ?: return unknown(expression)
@@ -1710,7 +1811,7 @@ object JavaKirLowering {
                     // below binds.
                     val resolved = resolveQuietly(expression)
                     if (resolved is PsiField && resolved.hasModifierProperty("static")) {
-                        val base = staticOwner(resolved)
+                        val base = staticOwner(resolved, expression)
                         val register = t()
                         emit(KirFieldGet(register, base, AccessPath.field(base, name)))
                         return register
@@ -1726,7 +1827,7 @@ object JavaKirLowering {
             scope.lookup(name)?.let { return it }
             val resolved = resolveQuietly(expression)
             val field = fieldOnThis(name) ?: (resolved as? PsiField)
-            if (field != null) return fieldRead(field, name) ?: unknown(expression)
+            if (field != null) return fieldRead(field, name, expression) ?: unknown(expression)
             // A record component named in a method of the record reads the
             // field the JVM stores it in.
             recordComponentOwner(name, resolved)?.let { record ->
@@ -1746,10 +1847,10 @@ object JavaKirLowering {
         }
 
         /** Reads [field] named without a qualifier: a static one by owner, an own or inherited one on `this`. */
-        private fun fieldRead(field: PsiField, name: String): String? {
+        private fun fieldRead(field: PsiField, name: String, use: PsiElement): String? {
             val register = t()
             if (field.hasModifierProperty("static")) {
-                val base = staticOwner(field)
+                val base = staticOwner(field, use)
                 emit(KirFieldGet(register, base, AccessPath.field(base, name)))
                 return register
             }
@@ -2036,7 +2137,7 @@ object JavaKirLowering {
                             return instanceOf(record)?.let { fieldPlace(it, name) }
                         }
                         val field = fieldOnThis(name) ?: (resolvedPlace as? PsiField) ?: return null
-                        if (field.hasModifierProperty("static")) return fieldPlace(staticOwner(field), name)
+                        if (field.hasModifierProperty("static")) return fieldPlace(staticOwner(field, place), name)
                         val base = instanceOf(field.containingClass) ?: run {
                             fail("outer-instance-field")
                             return null
@@ -2045,7 +2146,7 @@ object JavaKirLowering {
                     }
                     if (qualifierReferenceKind(qualifier) == QualifierKind.TYPE) {
                         val field = resolveQuietly(place) as? PsiField ?: return null
-                        return if (field.hasModifierProperty("static")) fieldPlace(staticOwner(field), name) else null
+                        return if (field.hasModifierProperty("static")) fieldPlace(staticOwner(field, place), name) else null
                     }
                     return fieldPlace(lowerExpr(qualifier), name)
                 }
@@ -2359,6 +2460,7 @@ object JavaKirLowering {
                     annotations = emptyList(),
                     syntheticCause = null,
                     body = KirBody(rewritten),
+                    implicitCalls = inner.implicitCalls.toList(),
                 ),
             )
             functions.addAll(inner.functions)

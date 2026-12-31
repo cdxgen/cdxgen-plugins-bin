@@ -894,7 +894,7 @@ class ClasspathResolverTest {
 
     /** The jar of an unstated version is analysed, but the report must not name a version it guessed. */
     @Test
-    fun aJarOfAnUnstatedVersionIsReportedAndHasNoPurl() {
+    fun aJarOfAnUnstatedVersionIsReportedAndItsPurlHasNoVersion() {
         val root = Files.createTempDirectory("kosi-cp-unknown")
         root.resolve("build.gradle.kts").writeText(
             """
@@ -913,7 +913,7 @@ class ClasspathResolverTest {
 
         val result = ClasspathResolver.resolve(root, emptyList(), null, listOf(root))
         assertEquals(
-            mapOf("guessed-2.0.jar" to "", "stated-1.0.jar" to "pkg:maven/io.example/stated@1.0"),
+            mapOf("guessed-2.0.jar" to "pkg:maven/io.example/guessed", "stated-1.0.jar" to "pkg:maven/io.example/stated@1.0"),
             result.jars.associate { it.jar.fileName.toString() to it.purl },
         )
         assertEquals(listOf("io.example:guessed (analysed 2.0)"), result.unknownVersions)

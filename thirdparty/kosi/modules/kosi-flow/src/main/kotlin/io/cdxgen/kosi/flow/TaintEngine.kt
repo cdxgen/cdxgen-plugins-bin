@@ -1932,6 +1932,8 @@ object TaintEngine {
             val samReceiver = ins.receiver
             val noWorkspaceTarget = ins.callee.kind == CallKind.VIRTUAL &&
                 samReceiver != null &&
+                // The constructor of a superclass runs on `this`, which is no function value.
+                !ins.callee.fqn.endsWith(".<init>") &&
                 context.callIndex.targets(ins.callee.fqn, ins.callee.descriptor, ins.callee.kind).isEmpty()
             if (noWorkspaceTarget && lambdaTargets(samReceiver!!).isNotEmpty()) {
                 if (applyLambdaInvoke(ins, site, state, chain, collect)) return true

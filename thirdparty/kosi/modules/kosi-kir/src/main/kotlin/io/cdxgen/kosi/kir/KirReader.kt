@@ -39,6 +39,8 @@ object KirReader {
         var ownerVisibility: String? = null
         var synthetic: String? = null
         var returnType: String? = null
+        var initializes: String? = null
+        val implicitCalls = mutableListOf<KirImplicitCall>()
         val params = mutableListOf<KirParam>()
         var blocks = mutableListOf<KirBlock>()
         var current: MutableList<KirIns>? = null
@@ -69,6 +71,12 @@ object KirReader {
                 text.startsWith("  ownervisibility ") -> ownerVisibility = unqn(text.removePrefix("  ownervisibility "))
                 text.startsWith("  synthetic ") -> synthetic = unqn(text.removePrefix("  synthetic "))
                 text.startsWith("  returns ") -> returnType = unqn(text.removePrefix("  returns "))
+                text.startsWith("  initializes ") -> initializes = unq(text.removePrefix("  initializes "))
+                text.startsWith("  implicit ") -> {
+                    val call = readIns("%0 = call " + text.removePrefix("  implicit ")) as? KirCall
+                        ?: throw KirFormatException("cannot parse implicit call '${text.take(60)}'", cursor.lineNo)
+                    implicitCalls.add(KirImplicitCall(call.callee.fqn, call.callee.descriptor, call.callee.kind, call.line))
+                }
                 text.startsWith("  param ") -> {
                     val rest = text.removePrefix("  param ")
                     params.add(
@@ -127,6 +135,8 @@ object KirReader {
             ownerFlags = ownerFlags,
             ownerAnnotations = ownerAnnotations,
             ownerVisibility = ownerVisibility,
+            initializes = initializes,
+            implicitCalls = implicitCalls,
         )
     }
 

@@ -613,6 +613,7 @@ internal class CallIndex(
     private val registerTypesByFunction: Map<String, Map<String, Set<String>>> = compiled.associate { cf ->
         val body = cf.blocks
         val types = HashMap<String, MutableSet<String>>()
+        val parameters = cf.function.params.mapTo(HashSet()) { it.register }
         fun learn(reg: String, type: String): Boolean = types.getOrPut(reg) { sortedSetOf() }.add(type)
         fun propagate(target: String, source: String?): Boolean {
             if (source == null) return false
@@ -639,7 +640,8 @@ internal class CallIndex(
                         is io.cdxgen.kosi.kir.KirAssign -> changed = propagate(ins.result, ins.source) || changed
                         is KirStore -> changed = propagate(ins.target, ins.value) || changed
                         is io.cdxgen.kosi.kir.KirPhi -> for ((_, source) in ins.inputs) changed = propagate(ins.result, source) || changed
-                        is io.cdxgen.kosi.kir.KirElvis -> {
+                        // A parameter with a default value holds what the caller passes, so the default does not narrow it.
+                        is io.cdxgen.kosi.kir.KirElvis -> if (ins.value !in parameters) {
                             changed = propagate(ins.result, ins.value) || changed
                             changed = propagate(ins.result, ins.fallback) || changed
                         }

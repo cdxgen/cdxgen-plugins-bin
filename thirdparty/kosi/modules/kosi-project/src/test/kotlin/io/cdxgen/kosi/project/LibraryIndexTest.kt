@@ -57,7 +57,21 @@ class LibraryIndexTest {
     }
 
     @Test
-    fun thereIsNoPurlWhenTwoJarsHoldTheClassOrTheJarHasNone() {
+    fun severalVersionsOfOneLibraryGiveAPurlWithoutAVersion() {
+        val index = LibraryIndex.of(
+            listOf(
+                jar("old", "a/Api.class", purl = "pkg:maven/g/lib@1"),
+                jar("new", "a/Api.class", "a/Added.class", purl = "pkg:maven/g/lib@2"),
+                jar("unstated", "a/Api.class", purl = "pkg:maven/g/lib"),
+                jar("vendored", "a/Added.class", purl = ""),
+            ),
+        )
+        assertEquals("pkg:maven/g/lib", index.ofSymbol("a.Api.call"))
+        assertEquals("", index.ofSymbol("a.Added"), "a jar of unknown origin holds the class too")
+    }
+
+    @Test
+    fun thereIsNoPurlWhenTwoLibrariesHoldTheClassOrTheJarHasNone() {
         val index = LibraryIndex.of(
             listOf(
                 jar("original", "a/Shared.class"),

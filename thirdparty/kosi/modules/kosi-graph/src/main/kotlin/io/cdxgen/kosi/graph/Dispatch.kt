@@ -25,6 +25,14 @@ internal class DispatchIndex(functions: List<KirFunction>) {
     val byCanonical: Map<String, List<KirFunction>> =
         functions.groupBy { it.canonicalName }.mapValues { (_, fs) -> fs.sortedBy { it.jvmDescriptor ?: "" } }
 
+    /** What each initialization runs, by the name [KirFunction.initializes] gives it. */
+    val initializers: Map<String, List<KirFunction>> =
+        functions.filter { it.initializes != null }.groupBy { it.initializes!! }
+
+    /** The computed default values of a function without a body, by the name of that function. */
+    val defaultValues: Map<String, List<KirFunction>> =
+        functions.filter { DEFAULT_VALUE in it.canonicalName }.groupBy { it.canonicalName.substringBefore(DEFAULT_VALUE) }
+
     /** Workspace class fqn -> transitive supertype closure (workspace edges only). */
     private val supertypeClosure: Map<String, Set<String>> = run {
         val direct = functions
@@ -163,6 +171,20 @@ internal class DispatchIndex(functions: List<KirFunction>) {
     fun overridingCanonical(canonical: String): List<KirFunction> = overriders[canonical].orEmpty()
 
     /**
+     * The constructors written in the source that a construction of [klass]
+     * runs. A primary constructor is part of the class initialization
+     * instead. The parameters of the call name the one that runs. Those of a
+     * Java constructor may differ in a generic type, and then every
+     * constructor of the class is a candidate.
+     */
+    fun constructors(klass: String, descriptor: String?): List<KirFunction> {
+        val declared = byCanonical["$klass.<init>"].orEmpty().filter { it.initializes == null }
+        // The result of a call is the new object, that of a declaration is void.
+        val exact = declared.filter { it.jvmDescriptor?.substringBefore(')') == descriptor?.substringBefore(')') }
+        return exact.ifEmpty { declared.filter { it.file.endsWith(".java") } }
+    }
+
+    /**
      * The declared callee as a workspace function, when it is one. Prefer the
      * descriptor match (overloads); a null descriptor falls back to the
      * first candidate in canonical order, deterministically.
@@ -171,5 +193,10 @@ internal class DispatchIndex(functions: List<KirFunction>) {
         val candidates = byCanonical[fqn] ?: return null
         if (descriptor == null) return candidates.first()
         return candidates.firstOrNull { it.jvmDescriptor == descriptor } ?: candidates.first()
+    }
+
+    private companion object {
+        /** Between the name of a function and of its parameter in the name of a computed default value. */
+        const val DEFAULT_VALUE = "\$default\$"
     }
 }

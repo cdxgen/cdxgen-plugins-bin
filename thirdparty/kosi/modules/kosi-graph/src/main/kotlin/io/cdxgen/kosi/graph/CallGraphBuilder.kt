@@ -2,6 +2,7 @@ package io.cdxgen.kosi.graph
 
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirFunction
+import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirModule
 import io.cdxgen.kosi.schema.CallGraph
 import io.cdxgen.kosi.schema.CallGraphMode
@@ -32,6 +33,8 @@ object CallGraphBuilder {
          * holds it but its purl is not certain, null when no library does.
          */
         val libraryPurl: (String) -> String? = { null },
+        /** The same for the type that a library function with this name and descriptor extends, null when it is no extension. */
+        val receiverPurl: (String, String?) -> String? = { _, _ -> null },
         /** Canonical names the workspace declares: classes, functions and properties. */
         val workspaceNames: Set<String> = emptySet(),
         /** The properties and fields among them. */
@@ -75,6 +78,7 @@ object CallGraphBuilder {
         val unresolvedNames = HashSet<String>()
         for (f in functions) {
             val sourceKey = nodes.keyOf(f) ?: continue
+            for (call in f.implicitCalls) sites.add(Site.implicit(sourceKey, call))
             val body = f.body ?: continue
             for (block in body.blocks) {
                 for (ins in block.instructions) {
@@ -119,8 +123,11 @@ object CallGraphBuilder {
                         }
 
                         is io.cdxgen.kosi.kir.KirCall ->
-                            if (ins.callee.kind == CallKind.CONSTRUCTOR) {
-                                sites.add(Site.constructor(sourceKey, ins.callee.fqn, ins.line))
+                            if (ins.callee.kind == CallKind.CONSTRUCTOR || ins.callee.fqn.endsWith(".<init>")) {
+                                // `this(...)` and a superclass constructor
+                                // call name the constructor on `this`.
+                                val type = ins.callee.fqn.removeSuffix(".<init>")
+                                sites.add(Site.constructor(sourceKey, type, ins.line, ins.callee.descriptor))
                             } else {
                                 sites.add(
                                     Site.call(
@@ -149,7 +156,7 @@ object CallGraphBuilder {
         for (key in flatRoots) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
 
         // ---- dispatch ---------------------------------------------------------
-        val dispatch = Dispatch(index, nodes, sites, rootClasses, flatRoots, options)
+        val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, flatRoots, options)
         val edges = dispatch.edges
 
         // ---- reachability on the COMPLETE graph -------------------------------
@@ -202,9 +209,11 @@ object CallGraphBuilder {
             stats = view.breakdown(),
             diagnostics = diagnostics,
         )
-        val possiblyLive = UnseenCallers.possiblyLive(flatRoots, distance, nodes, index, attribution, unresolvedNames) { entries ->
+        val unseen = UnseenCallers(index, attribution, unresolvedNames, usedNames(sites, nodes))
+        val possiblyLive = unseen.possiblyLive(flatRoots, distance, nodes) { entries ->
             for (key in entries) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
-            Dispatch(index, nodes, sites, rootClasses, flatRoots + entries, options).edges
+            val roots = flatRoots + entries
+            Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses, roots, options).edges
         }
         val idByKey = view.keyToId()
         return Result(
@@ -215,6 +224,31 @@ object CallGraphBuilder {
             possiblyLiveNodeIds = possiblyLive.mapNotNullTo(HashSet()) { idByKey[it] },
         )
     }
+
+    /**
+     * A root that is a member of a class runs on an instance, so whoever
+     * calls the root has constructed the class before.
+     */
+    private fun constructionOfRoots(roots: Set<String>, nodes: GraphNodes): List<Site> = roots.sorted().mapNotNull { key ->
+        val function = nodes.functionOf(key)
+        val klass = nodes.node(key)?.let { ownerOf(it) }
+        if (function == null || klass == null || function.initializes != null || "static" in function.modifiers) {
+            null
+        } else {
+            Site.implicit(key, KirImplicitCall(klass, null, CallKind.CONSTRUCTOR, function.line))
+        }
+    }
+
+    private fun ownerOf(node: GraphNodes.GNode): String? =
+        node.canonicalName.removeSuffix(".${node.name}").takeIf { node.enclosingClass != null }
+
+    /**
+     * Every function, class and property the source calls, constructs or
+     * reads. A class that only its own members construct is not among them.
+     */
+    private fun usedNames(sites: List<Site>, nodes: GraphNodes): Set<String> =
+        sites.filterNot { site -> site.isConstructor && nodes.node(site.sourceKey)?.let { ownerOf(it) } == site.calleeFqn }
+            .mapTo(HashSet()) { it.calleeFqn }
 
     /** The retained scope-function evidence edges (§4's inlined lambda bodies). */
     val SCOPE_FUNCTION_EDGES = setOf(
@@ -242,10 +276,24 @@ internal data class Site(
      * run) under its own `callType`, never `static`.
      */
     val isLambdaValue: Boolean = false,
+    /**
+     * A [KirImplicitCall]: the name may turn out to stand for no function, as
+     * for a property that only stores its value, and then there is no edge.
+     */
+    val isImplicit: Boolean = false,
 ) {
     companion object {
-        fun constructor(sourceKey: String, type: String, line: Int) =
-            Site(sourceKey, type, null, CallKind.CONSTRUCTOR, line, null, true, false, null)
+        fun constructor(sourceKey: String, type: String, line: Int, descriptor: String? = null) =
+            Site(sourceKey, type, descriptor, CallKind.CONSTRUCTOR, line, null, true, false, null)
+
+        fun implicit(sourceKey: String, call: KirImplicitCall): Site {
+            val initializes = call.kind == CallKind.CONSTRUCTOR
+            val method = if (initializes) null else call.fqn.substringAfterLast('.')
+            return Site(
+                sourceKey, call.fqn, call.descriptor, call.kind, call.line, null, initializes, false, method,
+                isImplicit = true,
+            )
+        }
 
         fun call(
             sourceKey: String,
@@ -345,6 +393,9 @@ private class Dispatch(
     private var work = 0L
     private var currentBudget = Long.MAX_VALUE
 
+    /** The initializations whose node has its edges already. */
+    private val connectedInitializations = HashSet<String>()
+
     private val usesRta: Boolean
         get() = algorithmUsed == "rta" || algorithmUsed == "vta"
 
@@ -400,7 +451,7 @@ private class Dispatch(
      */
     private fun connectLibraryCalls() {
         for (site in sitesBySource.values.flatten()) {
-            if (index.workspaceCallee(site.calleeFqn, site.descriptor) != null) continue
+            if (index.workspaceCallee(site.calleeFqn, site.descriptor) != null || namesNoCall(site)) continue
             val target = libraryLeaf(site) ?: continue
             val callType = when {
                 site.isLambdaValue -> "lambda-value"
@@ -412,6 +463,52 @@ private class Dispatch(
                 .putIfAbsent(target, InternalEdge(site.sourceKey, target, callType, site.line, site.method, null))
         }
     }
+
+    /** True for an implicit call that is no call into a library: an initialization, or a stored workspace property. */
+    private fun namesNoCall(site: Site): Boolean =
+        site.isImplicit && (site.isConstructor || nodes.isWorkspaceName(site.calleeFqn))
+
+    /**
+     * The edges of a construction or of the use of an object, file or static
+     * member: to the constructor the source calls, and to what the
+     * initialization of the class runs. [emit] adds an edge from a node to
+     * another with its call type.
+     */
+    private fun connectInitialization(site: Site, emit: (String, String, String) -> Unit) {
+        if (!site.isImplicit) {
+            for (constructor in index.constructors(site.calleeFqn, site.descriptor)) {
+                nodes.keyOf(constructor)?.let { emit(site.sourceKey, it, "static") }
+            }
+        }
+        if (nodes.functionOf(site.sourceKey)?.initializes == site.calleeFqn) return
+        initialization(site.calleeFqn, emit)?.let { emit(site.sourceKey, it, "initializer") }
+    }
+
+    /**
+     * The node that stands for the initialization [name]: the function it
+     * runs when there is only one, otherwise a node of its own with an edge
+     * to each. The first instance of a class also runs its static members and
+     * its companion object. Null when there is nothing to run.
+     */
+    private fun initialization(name: String, emit: (String, String, String) -> Unit): String? {
+        val members = index.initializers[name].orEmpty()
+        val static = listOf("$name.<clinit>", "$name.Companion").filter { part ->
+            // The entries of an enum are its instances, so nothing is left to run before one is created.
+            index.initializers[part].orEmpty().let { runs -> runs.isNotEmpty() && runs.none { "enum" in it.ownerFlags } }
+        }
+        if (members.isEmpty() && static.size <= 1) return static.firstOrNull()?.let { initialization(it, emit) }
+        if (members.size == 1 && static.isEmpty()) return nodes.keyOf(members.single())
+        val node = nodes.initializationNode(name, members)
+        if (connectedInitializations.add(name)) {
+            for (target in members.mapNotNull { nodes.keyOf(it) } + static.mapNotNull { initialization(it, emit) }) {
+                emit(node, target, "initializer")
+            }
+        }
+        return node
+    }
+
+    /** The default values a call of a function without a body may evaluate. */
+    private fun defaultValues(site: Site): List<String> = index.defaultValues[site.calleeFqn].orEmpty().mapNotNull { nodes.keyOf(it) }
 
     /**
      * The external node a site's callee names. A function value whose target
@@ -445,6 +542,7 @@ private class Dispatch(
 
     private fun reset() {
         out.clear()
+        connectedInitializations.clear()
         work = 0
     }
 
@@ -501,8 +599,13 @@ private class Dispatch(
          */
         fun connect(site: Site): Pair<Boolean, Set<String>>? {
             if (!spend()) return null
+            for (target in defaultValues(site)) emitCallEdge(site, target, "static", null)
             return when {
                 site.isConstructor -> {
+                    connectInitialization(site) { source, target, callType ->
+                        emitCallEdge(site.copy(sourceKey = source), target, callType, null)
+                    }
+                    if (site.isImplicit) return Pair(true, emptySet())
                     val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
                     addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
                     instantiate(site.calleeFqn)
@@ -514,6 +617,7 @@ private class Dispatch(
                     val (targets, callType, waitingOn, libraryLeaf) = virtualTargets(site)
                     if (!spend(1 + targets.size)) return null
                     if (libraryLeaf) {
+                        if (namesNoCall(site)) return Pair(true, emptySet())
                         // Dispatch into code with no workspace declaration and
                         // no workspace implementation: one receiver-typed edge
                         // to the resolved callee, an external leaf.
@@ -543,6 +647,7 @@ private class Dispatch(
                         // put a fictional node in the graph.
                         return Pair(true, emptySet())
                     } else {
+                        if (namesNoCall(site)) return Pair(true, emptySet())
                         nodes.externalNode(site.calleeFqn, site.descriptor)
                     }
                     emitCallEdge(site, target, callType, null)
@@ -590,8 +695,15 @@ private class Dispatch(
     /** Non-dispatched sites, used by the complete-graph algorithms. */
     private fun connectSimple(site: Site): Boolean {
         if (!spend()) return false
+        for (target in defaultValues(site)) {
+            addEdge(InternalEdge(site.sourceKey, target, "static", site.line, site.method, null))
+        }
         when {
             site.isConstructor -> {
+                connectInitialization(site) { source, target, callType ->
+                    addEdge(InternalEdge(source, target, callType, site.line, null, null))
+                }
+                if (site.isImplicit) return true
                 val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
                 addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
             }
@@ -599,6 +711,7 @@ private class Dispatch(
             site.kind == CallKind.VIRTUAL -> {
                 val (targets, callType, _, libraryLeaf) = virtualTargets(site)
                 if (libraryLeaf) {
+                    if (namesNoCall(site)) return true
                     // A call into code with no workspace declaration is still
                     // direct evidence: one receiver-typed edge to the callee.
                     val target = nodes.externalNode(site.calleeFqn, site.descriptor)
@@ -617,6 +730,7 @@ private class Dispatch(
                 val target = if (workspace != null) {
                     nodes.keyOf(workspace) ?: nodes.externalNode(site.calleeFqn, site.descriptor)
                 } else {
+                    if (namesNoCall(site)) return true
                     nodes.externalNode(site.calleeFqn, site.descriptor)
                 }
                 addEdge(InternalEdge(site.sourceKey, target, callType, site.line, site.method, null))
@@ -745,6 +859,7 @@ internal object RegisterTypes {
     fun of(function: KirFunction?, index: DispatchIndex): Map<String, Set<String>> {
         val body = function?.body ?: return emptyMap()
         val types = HashMap<String, MutableSet<String>>()
+        val parameters = function.params.mapTo(HashSet()) { it.register }
 
         fun learn(reg: String, type: String): Boolean =
             types.getOrPut(reg) { sortedSetOf() }.add(type)
@@ -777,7 +892,8 @@ internal object RegisterTypes {
                                 changed = propagate(ins.result, source) || changed
                             }
 
-                        is io.cdxgen.kosi.kir.KirElvis -> {
+                        // A parameter with a default value holds what the caller passes, so the default does not narrow it.
+                        is io.cdxgen.kosi.kir.KirElvis -> if (ins.value !in parameters) {
                             changed = propagate(ins.result, ins.value) || changed
                             changed = propagate(ins.result, ins.fallback) || changed
                         }

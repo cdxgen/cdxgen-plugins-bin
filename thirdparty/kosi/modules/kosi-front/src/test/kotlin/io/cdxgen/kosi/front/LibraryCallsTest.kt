@@ -1,17 +1,13 @@
 package io.cdxgen.kosi.front
 
+import io.cdxgen.kosi.front.LibraryProjects.analyze
+import io.cdxgen.kosi.front.LibraryProjects.kotlinLibrary
+import io.cdxgen.kosi.front.LibraryProjects.library
+import io.cdxgen.kosi.front.LibraryProjects.libraryEdges
+import io.cdxgen.kosi.front.LibraryProjects.project
 import io.cdxgen.kosi.schema.AnalyzeOptions
 import io.cdxgen.kosi.schema.Backend
-import io.cdxgen.kosi.schema.KosiReport
-import java.net.URI
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.jar.JarEntry
-import java.util.jar.JarOutputStream
-import javax.tools.JavaFileObject
-import javax.tools.SimpleJavaFileObject
-import javax.tools.ToolProvider
-import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -24,52 +20,6 @@ import kotlin.test.assertTrue
  * build files, and the default options.
  */
 class LibraryCallsTest {
-
-    private fun project(vararg files: Pair<String, String>): Path {
-        val root = Files.createTempDirectory("kosi-library-calls")
-        for ((path, text) in files) {
-            val file = root.resolve(path)
-            Files.createDirectories(file.parent)
-            file.writeText(text.trimIndent())
-        }
-        return root
-    }
-
-    /** Compiles [sources] (class name to Java source) into the jar the Gradle cache would hold. */
-    private fun library(root: Path, group: String, artifact: String, version: String, vararg sources: Pair<String, String>) {
-        val classes = Files.createTempDirectory("kosi-library-classes")
-        val units = sources.map { (name, text) ->
-            object : SimpleJavaFileObject(URI.create("string:///${name.replace('.', '/')}.java"), JavaFileObject.Kind.SOURCE) {
-                override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = text
-            }
-        }
-        val compiler = ToolProvider.getSystemJavaCompiler()
-        assertTrue(compiler.getTask(null, null, null, listOf("-d", classes.toString()), null, units).call())
-        val dir = Files.createDirectories(root.resolve(".gradle/$group/$artifact/$version/abc"))
-        JarOutputStream(Files.newOutputStream(dir.resolve("$artifact-$version.jar"))).use { jar ->
-            // The shape of a multi-release jar.
-            jar.putNextEntry(JarEntry("META-INF/versions/9/module-info.class"))
-            Files.walk(classes).use { walk ->
-                for (file in walk.filter { Files.isRegularFile(it) }.sorted()) {
-                    jar.putNextEntry(JarEntry(classes.relativize(file).toString().replace('\\', '/')))
-                    Files.copy(file, jar)
-                }
-            }
-        }
-    }
-
-    private fun analyze(root: Path, options: AnalyzeOptions = AnalyzeOptions(backend = Backend.RESOLVED)): KosiReport =
-        Analyzer.analyze(root, options, commit = "test")
-
-    /** `caller -> callee [purl]` for every edge out of the workspace. */
-    private fun libraryEdges(report: KosiReport): List<String> {
-        val graph = assertNotNull(report.callGraph)
-        val nodes = graph.nodes.associateBy { it.id }
-        return graph.edges.filter { nodes.getValue(it.targetId).external }.map {
-            val callee = nodes.getValue(it.targetId)
-            "${nodes.getValue(it.sourceId).canonicalName} -> ${callee.canonicalName} [${callee.purl}]"
-        }.sorted()
-    }
 
     private fun projectWithLibraries(): Path {
         val root = project(
@@ -191,7 +141,7 @@ class LibraryCallsTest {
             listOf(
                 "Alias@17 in demo.App.main",
                 "Json.parse@20 in demo.App.main\$lambda0",
-                "Json@11 in null",
+                "Json@11 in demo.atLoad",
                 "Json@20 in demo.App.main\$lambda0",
                 "Json@21 in demo.App.main",
                 "json.parse@27 in demo.neverCalled",
@@ -204,9 +154,9 @@ class LibraryCallsTest {
     }
 
     /**
-     * A function that only an initializer, a constructor, an accessor or a
-     * framework calls is not reached, and must not look like one that nothing
-     * calls.
+     * A function that only a framework calls, or an accessor that nothing in
+     * the source reads, is not reached, and must not look like one that
+     * nothing calls.
      */
     @Test
     fun aUsageThatMayRunUnseenNamesNoFunction() {
@@ -235,7 +185,7 @@ class LibraryCallsTest {
         val report = analyze(root)
         val nodes = assertNotNull(report.callGraph).nodes.associateBy { it.id }
         assertEquals(
-            listOf("demo.dead"),
+            listOf("demo.helper", "demo.viaConstructor", "demo.dead"),
             report.usages.filter { it.simpleName == "maxOf" }.mapNotNull { nodes[it.enclosingFunctionId]?.canonicalName },
         )
         assertNull(report.usages.single { it.position.line == 9 }.enclosingFunctionId)
@@ -244,8 +194,35 @@ class LibraryCallsTest {
         assertTrue(noRoot.usages.all { it.enclosingFunctionId == null })
     }
 
+    /** The project holds a value of the core library and only calls the library that extends it. */
     @Test
-    fun aGuessedVersionIsReportedAndNamesNoPurl() {
+    fun anExtensionOfATypeOfAnotherLibraryNamesBothLibraries() {
+        val root = project(
+            "build.gradle.kts" to """
+                dependencies { implementation("sample:sample-core:1.0"); implementation("sample:sample-extensions:2.0") }
+            """,
+            "src/main/kotlin/App.kt" to """
+                package demo
+                import samples.extensions.*
+                fun main() { println(newMapper().readAll("x") + newMapper().size + "x".own()) }
+            """,
+        )
+        kotlinLibrary(root, "sample", "sample-core", "1.0", "samples.core")
+        kotlinLibrary(root, "sample", "sample-extensions", "2.0", "samples.extensions")
+        val nodes = assertNotNull(analyze(root).callGraph).nodes.filter { it.external && !it.stdlib }
+        assertEquals(
+            listOf(
+                "samples.extensions.newMapper [pkg:maven/sample/sample-extensions@2.0] null",
+                "samples.extensions.own [pkg:maven/sample/sample-extensions@2.0] null",
+                "samples.extensions.readAll [pkg:maven/sample/sample-extensions@2.0] pkg:maven/sample/sample-core@1.0",
+                "samples.extensions.size [pkg:maven/sample/sample-extensions@2.0] pkg:maven/sample/sample-core@1.0",
+            ),
+            nodes.map { "${it.canonicalName} [${it.purl}] ${it.receiverPurl}" }.sorted(),
+        )
+    }
+
+    @Test
+    fun aGuessedVersionIsReportedAndNotNamedInThePurl() {
         val root = project(
             "build.gradle.kts" to """
                 val v = "1.0"
@@ -264,8 +241,11 @@ class LibraryCallsTest {
             )
         }
         val report = analyze(root)
-        assertEquals(listOf("demo.main -> com.lib.base.Tool []", "demo.main -> com.lib.base.Tool.run []"), libraryEdges(report))
-        assertNull(report.imports.single().purl)
+        assertEquals(
+            listOf("demo.main -> com.lib.base.Tool [pkg:maven/com.lib/base]", "demo.main -> com.lib.base.Tool.run [pkg:maven/com.lib/base]"),
+            libraryEdges(report),
+        )
+        assertEquals("pkg:maven/com.lib/base", report.imports.single().purl)
         assertEquals(1, report.stats.classpath.versionUnknown)
         val diagnostic = report.diagnostics.single { it.code == "classpath-version-unknown" }
         assertTrue("com.lib:base (analysed 2.0)" in diagnostic.message, diagnostic.message)

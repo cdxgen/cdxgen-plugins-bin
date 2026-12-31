@@ -6,9 +6,9 @@ import java.util.zip.ZipFile
 /**
  * Which jar of the resolved classpath holds a symbol, read from the class
  * files each jar really contains. Every lookup answers with the purl of the
- * one jar that holds the symbol, with an empty string when a jar holds it but
- * which one, or the purl of that one, is not certain, and with null when no
- * jar does.
+ * one library that holds the symbol, without a version when several versions
+ * of it do. It answers with an empty string when a jar holds the symbol but
+ * which library that is, is not certain, and with null when no jar does.
  */
 class LibraryIndex private constructor(
     /** Class name in source notation (`a.b.Outer.Inner`) -> purls of the jars holding it. */
@@ -42,7 +42,11 @@ class LibraryIndex private constructor(
         return null
     }
 
-    private fun decide(purls: Set<String>?): String? = purls?.let { it.singleOrNull().orEmpty() }
+    private fun decide(purls: Set<String>?): String? = when (purls?.size) {
+        null -> null
+        1 -> purls.single()
+        else -> purls.mapTo(HashSet()) { it.substringBefore('@') }.singleOrNull().orEmpty()
+    }
 
     companion object {
         /**

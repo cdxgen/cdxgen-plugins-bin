@@ -1,6 +1,7 @@
 package io.cdxgen.kosi.front
 
 import org.jetbrains.kotlin.idea.references.mainReference
+import io.cdxgen.kosi.graph.Classification
 import io.cdxgen.kosi.kir.AccessPath
 import java.util.TreeSet
 import io.cdxgen.kosi.kir.CallKind
@@ -48,7 +49,9 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
+import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtContinueExpression
 import org.jetbrains.kotlin.psi.KtDoWhileExpression
@@ -134,6 +137,8 @@ object KirLowering {
          * alone does not say which of them a function is from.
          */
         val topLevelOwners: Map<String, Set<String>> = emptyMap(),
+        /** The library functions among them that extend a type, by canonical name and JVM descriptor. */
+        val extensions: Set<Pair<String, String?>> = emptySet(),
         /**
          * Files whose lowering was skipped whole — past the walk budget
          * (`psi-depth`), or after a `StackOverflowError` (`stack-overflow`)
@@ -157,6 +162,9 @@ object KirLowering {
 
     /** A file the lowering did not walk, and the reason it was not. */
     data class SkippedFile(val file: String, val reason: String, val depth: Int? = null)
+
+    /** The functions of a property's delegate that the property runs. */
+    data class DelegateCalls(val provide: KirCallee?, val get: KirCallee?, val set: KirCallee?)
 
     /** What the analyze-scoped resolver hands the lowering per call site. */
     data class CallInfo(
@@ -337,6 +345,7 @@ object KirLowering {
         var functionCount = 0
         var symbolFactFailures = 0
         val topLevelOwners = HashMap<String, MutableSet<String>>()
+        val extensions = HashSet<Pair<String, String?>>()
         var readArguments = emptyMap<io.cdxgen.kosi.crypto.AlgorithmCallSite, io.cdxgen.kosi.crypto.AlgorithmArgument>()
         analyze(module) {
             // resolveCall and the JVM-descriptor mapping are Analysis API
@@ -361,8 +370,11 @@ object KirLowering {
             fun recordOwner(symbol: KaCallableSymbol) {
                 val id = symbol.callableId ?: return
                 if (id.classId != null || symbol.psi?.containingFile is org.jetbrains.kotlin.psi.KtFile) return
-                val owner = symbol.containingJvmClassName ?: return
-                topLevelOwners.getOrPut(id.asSingleFqName().asString()) { HashSet(1) }.add(owner)
+                val name = id.asSingleFqName().asString()
+                symbol.containingJvmClassName?.let { topLevelOwners.getOrPut(name) { HashSet(1) }.add(it) }
+                if (symbol.receiverParameter != null && !Classification.isStdlib(name)) {
+                    extensions.add(name to descriptorOf((symbol as? KaPropertySymbol)?.getter ?: symbol))
+                }
             }
 
             /**
@@ -535,8 +547,8 @@ object KirLowering {
                 return (type?.classId ?: symbol.containingClassId)?.asSingleFqName()?.asString()
             }
 
-            fun resolve(psi: KtCallExpression): CallInfo? = try {
-                val call = psi.resolveCall() ?: return null
+            fun resolve(psi: KtCallElement): CallInfo? = try {
+                val call = (if (psi is KtCallExpression) psi.resolveCall() else psi.resolveCall()) ?: return null
                 val symbol = call.symbol as? KaCallableSymbol ?: return null
                 recordOwner(symbol)
                 val descriptor = (symbol as? KaFunctionSymbol)?.let {
@@ -603,6 +615,37 @@ object KirLowering {
                 null
             }
 
+            /**
+             * The function one of the calls of a delegated property names. A
+             * call that does not fit in every type still names it when all
+             * candidates agree, as for a library whose own dependency is not
+             * on the classpath.
+             */
+            fun calleeOf(attempt: org.jetbrains.kotlin.analysis.api.resolution.KaSingleCallResolutionAttempt?): KirCallee? {
+                val calls = when (attempt) {
+                    is org.jetbrains.kotlin.analysis.api.resolution.KaCallResolutionSuccess -> listOf(attempt.call)
+                    is org.jetbrains.kotlin.analysis.api.resolution.KaCallResolutionError -> attempt.candidateCalls
+                    else -> emptyList()
+                }
+                val symbols = calls.map { it.signature.symbol }
+                val fqn = symbols.map { it.callableId?.asSingleFqName()?.asString() }.distinct().singleOrNull() ?: return null
+                val symbol = symbols.first()
+                recordOwner(symbol)
+                return KirCallee(fqn, descriptorOf(symbol), if (symbol.receiverParameter != null) CallKind.EXTENSION else CallKind.VIRTUAL)
+            }
+
+            fun resolveDelegate(psi: org.jetbrains.kotlin.psi.KtPropertyDelegate): DelegateCalls? = try {
+                psi.tryResolveCall()?.let {
+                    DelegateCalls(
+                        provide = calleeOf(it.provideDelegateCallAttempt),
+                        get = calleeOf(it.valueGetterCallAttempt),
+                        set = calleeOf(it.valueSetterCallAttempt),
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+
             // The dispatch facts for one declaration, computed once per run
             // through the same session (the enclosing class's facts are
             // cached — every member of one class reads them).
@@ -658,9 +701,17 @@ object KirLowering {
                 val symbol = psi.symbol
                 val callable = symbol as? KaCallableSymbol
                 val visibility = symbol?.let { visibilityName(it) } ?: "unknown"
-                val overrides = callable
+                // An accessor overrides what its property overrides. A getter
+                // carries the name of the property too, which is how a read
+                // of a property without a stored value names its callee.
+                val overrides = (if (psi is KtPropertyAccessor) psi.property.symbol else callable)
                     ?.allOverriddenSymbols
                     ?.mapNotNull { it.callableId?.asSingleFqName()?.asString() }
+                    ?.flatMap { overridden ->
+                        if (psi !is KtPropertyAccessor) return@flatMap sequenceOf(overridden)
+                        val accessor = accessorName(if (psi.isGetter) "get" else "set", overridden.substringAfterLast('.'))
+                        sequenceOf("${overridden.substringBeforeLast('.')}.$accessor", overridden.takeIf { psi.isGetter }).filterNotNull()
+                    }
                     ?.toList()
                     ?.distinct()
                     ?: emptyList()
@@ -848,9 +899,11 @@ object KirLowering {
                     ::resolveProperty,
                     ::resolveReference,
                     ::lambdaHasReceiver,
+                    ::resolveDelegate,
                     ::resolveQualifier,
                     ::resolveStaticOwner,
                 )
+            val implicitCalls = ImplicitCalls(::descriptorOf, ::recordOwner)
             for (file in files) {
                 // The walk budget and the per-file boundary, exactly as
                 // in ResolvedAnalyzer — the same PSI trees are walked here,
@@ -864,9 +917,11 @@ object KirLowering {
                 }
                 try {
                 algorithmArguments.read(file)
+                val lowered = mutableListOf<LoweredFunction>()
                 for (functionLike in collectFunctionLikes(file)) {
                     functionCount++
-                    lowerFunction(functionLike, failures, ::resolve, ::resolveProperty, ::factsFor, lambdaContext)?.let { functions.add(it) }
+                    lowerFunction(functionLike, failures, ::resolve, ::resolveProperty, ::factsFor, lambdaContext)
+                        ?.let { lowered.add(LoweredFunction(functionLike, it)) }
                 }
                 for (klass in dataClasses(file)) {
                     functions.addAll(synthesizeDataClassMembers(klass, failures))
@@ -880,7 +935,19 @@ object KirLowering {
                 // summarise. Secondary constructors were already lowered;
                 // this is the primary's turn.
                 for (klass in classesWithPrimaryConstructor(file)) {
-                    synthesizePrimaryConstructor(klass)?.let { functions.add(it) }
+                    if (Initialization.hasConstructorCode(klass)) {
+                        functionCount++
+                        lowered.add(LoweredFunction(klass, lowerPrimaryConstructor(klass, ownerFacts(klass), ::factsFor, lambdaContext)))
+                    } else {
+                        synthesizePrimaryConstructor(klass)?.let { functions.add(it) }
+                    }
+                }
+                lowered.addAll(lambdaContext.functions)
+                lambdaContext.functions.clear()
+                val implicit = with(implicitCalls) { of(file, lowered.mapTo(HashSet()) { it.origin }) }
+                for ((origin, function) in lowered.map { it.origin to it.function }) {
+                    val calls = implicit[origin].orEmpty().filter { it.fqn != function.initializes }
+                    functions.add(if (calls.isEmpty()) function else function.copy(implicitCalls = calls))
                 }
                 // The forwarders `by`-delegation generates. They have
                 // no PSI, so nothing above this line can see them.
@@ -892,10 +959,9 @@ object KirLowering {
                     skippedFiles.add(SkippedFile(file.virtualFile?.path ?: file.name, "stack-overflow"))
                 }
             }
-            functions.addAll(lambdaContext.functions)
             readArguments = algorithmArguments.result()
         }
-        return Result(functions, failures, functionCount, symbolFactFailures, topLevelOwners, skippedFiles, algorithmArguments = readArguments)
+        return Result(functions, failures, functionCount, symbolFactFailures, topLevelOwners, extensions, skippedFiles, algorithmArguments = readArguments)
     }
 
     /**
@@ -1056,17 +1122,81 @@ object KirLowering {
     /** Members every type has; forwarding them carries no data fact. */
     private val ANY_MEMBERS = setOf("equals", "hashCode", "toString")
 
-    /** Classes declaring a primary constructor with at least one stored (`val`/`var`) parameter. */
-    private fun classesWithPrimaryConstructor(file: org.jetbrains.kotlin.psi.KtFile): List<org.jetbrains.kotlin.psi.KtClass> {
-        val out = mutableListOf<org.jetbrains.kotlin.psi.KtClass>()
+    /** The classes and objects whose primary constructor stores a parameter or evaluates an expression. */
+    private fun classesWithPrimaryConstructor(file: org.jetbrains.kotlin.psi.KtFile): List<KtClassOrObject> {
+        val out = mutableListOf<KtClassOrObject>()
         file.accept(object : KtTreeVisitorVoid() {
-            override fun visitClass(klass: org.jetbrains.kotlin.psi.KtClass) {
-                val primary = klass.primaryConstructor
-                if (primary != null && primary.valueParameters.any { it.hasValOrVar() }) out.add(klass)
-                super.visitClass(klass)
+            override fun visitClassOrObject(classOrObject: KtClassOrObject) {
+                if (classOrObject.primaryConstructorParameters.any { it.hasValOrVar() } ||
+                    Initialization.hasConstructorCode(classOrObject)
+                ) {
+                    out.add(classOrObject)
+                }
+                super.visitClassOrObject(classOrObject)
             }
         })
         return out
+    }
+
+    /**
+     * The primary constructor of a class that calls a superclass constructor,
+     * evaluates a delegate or computes a default value. It is named `<init>`
+     * when it stores parameters, like the one [synthesizePrimaryConstructor]
+     * builds, and `<primary>` otherwise. A constructor call finds the former
+     * by its name and so learns that the other parameters are dropped, which
+     * a class that keeps nothing itself must not claim: the superclass may
+     * keep them.
+     */
+    private fun lowerPrimaryConstructor(
+        klass: KtClassOrObject,
+        owner: OwnerFacts,
+        factsFor: (org.jetbrains.kotlin.psi.KtDeclaration) -> Facts,
+        lambdaContext: LambdaContext,
+    ): KirFunction {
+        val parameters = klass.primaryConstructorParameters
+        val stored = parameters.filter { it.hasValOrVar() }
+        val base = classNameOf(klass)
+        val canonical = if (stored.isEmpty()) "$base.<primary>" else "$base.<init>"
+        val params = listOf(KirParam("%0", "this", null, receiver = true)) +
+            parameters.mapIndexed { index, it -> KirParam("%${index + 1}", it.name, it.typeReference?.text, receiver = false) }
+        val lower = BodyLower(
+            lambdaContext.failures, lambdaContext.resolve, lambdaContext.resolveProperty, klass, lambdaContext, enclosingCanonical = canonical,
+        )
+        lower.bindParameters(params)
+        lower.bindDefaultValues(parameters, params)
+        for (entry in klass.superTypeListEntries) {
+            if (entry is org.jetbrains.kotlin.psi.KtSuperTypeCallEntry) {
+                lower.callConstructor(entry)
+            } else if (Initialization.delegates(klass, entry)) {
+                (entry as org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry).delegateExpression
+                    ?.let { lower.lowerExpr(it, BodyLower.Pos.NESTED) }
+            }
+        }
+        for (parameter in stored) parameter.name?.let { lower.storeField(it) }
+        lower.returnIfOpen()
+        return KirFunction(
+            canonicalName = canonical,
+            jvmDescriptor = null,
+            purl = "",
+            file = klass.containingFile?.virtualFile?.path ?: "<memory>",
+            line = klass.line(),
+            column = klass.column(),
+            params = params,
+            returnType = null,
+            modifiers = emptySet(),
+            visibility = klass.primaryConstructor?.let { factsFor(it).visibility } ?: "public",
+            enclosingClass = listOf(containerChain(klass), classSegment(klass)).filter { it.isNotEmpty() }.joinToString("."),
+            overrides = emptyList(),
+            overriddenBy = emptyList(),
+            annotations = emptyList(),
+            syntheticCause = null,
+            body = lower.finish(),
+            supertypes = owner.supertypes,
+            ownerFlags = owner.flags,
+            ownerAnnotations = owner.annotations,
+            ownerVisibility = owner.visibility,
+            initializes = base,
+        )
     }
 
     /**
@@ -1076,7 +1206,7 @@ object KirLowering {
      * function's `%0`/`this`, so the summary's `paramFieldWrites` reach the
      * caller's NEW OBJECT through the same channel every member uses.
      */
-    private fun synthesizePrimaryConstructor(klass: org.jetbrains.kotlin.psi.KtClass): KirFunction? {
+    private fun synthesizePrimaryConstructor(klass: KtClassOrObject): KirFunction? {
         val primary = klass.primaryConstructor ?: return null
         val stored = primary.valueParameters.filter { it.hasValOrVar() }
         if (stored.isEmpty()) return null
@@ -1087,9 +1217,11 @@ object KirLowering {
         val file = klass.containingFile?.virtualFile?.path ?: "<memory>"
         val params = mutableListOf(io.cdxgen.kosi.kir.KirParam("%0", "this", null, receiver = true))
         val writes = mutableListOf<io.cdxgen.kosi.kir.KirIns>()
-        stored.forEachIndexed { position, parameter ->
+        // A parameter that is not stored keeps its place, which is the one its argument has at a call.
+        primary.valueParameters.forEachIndexed { position, parameter ->
             val name = parameter.name ?: return@forEachIndexed
             params.add(io.cdxgen.kosi.kir.KirParam("%${position + 1}", name, parameter.typeReference?.text, receiver = false))
+            if (!parameter.hasValOrVar()) return@forEachIndexed
             writes.add(
                 io.cdxgen.kosi.kir.KirFieldSet(
                     "%0",
@@ -1115,6 +1247,7 @@ object KirLowering {
             overriddenBy = emptyList(),
             annotations = emptyList(),
             syntheticCause = "primary-constructor",
+            initializes = base,
             body = io.cdxgen.kosi.kir.KirBody(
                 listOf(io.cdxgen.kosi.kir.KirBlock("b0", entry = true, instructions = writes)),
             ),
@@ -1185,8 +1318,10 @@ object KirLowering {
                 // construction, no binding. Only declarations and members
                 // are lowered; a LOCAL's initializer is a statement of the
                 // enclosing function and lowering it again would duplicate
-                // every local.
-                if (property.initializer != null && property.getter == null) {
+                // every local. The delegate of a property is evaluated at
+                // the same moment, and its functions run when the property
+                // is read or written.
+                if (property.initializer != null || property.delegateExpression != null) {
                     val parent = property.parent
                     if (parent is org.jetbrains.kotlin.psi.KtFile || parent is org.jetbrains.kotlin.psi.KtClassBody) {
                         out.add(property)
@@ -1211,6 +1346,23 @@ object KirLowering {
             override fun visitClassInitializer(initializer: org.jetbrains.kotlin.psi.KtClassInitializer) {
                 out.add(initializer)
                 super.visitClassInitializer(initializer)
+            }
+
+            override fun visitEnumEntry(enumEntry: org.jetbrains.kotlin.psi.KtEnumEntry) {
+                val enumClass = enumEntry.parent?.parent as? KtClassOrObject
+                if (enumEntry.initializerList != null || enumEntry.body != null || enumClass?.let { Initialization.of(it) } != null) {
+                    out.add(enumEntry)
+                }
+                super.visitEnumEntry(enumEntry)
+            }
+
+            // The default value of a parameter runs in the function that has
+            // it. A function without a body has no place for it, so the value
+            // is a function of its own, as it is on the JVM.
+            override fun visitParameter(parameter: org.jetbrains.kotlin.psi.KtParameter) {
+                val function = parameter.ownerFunction as? KtNamedFunction
+                if (function != null && !function.hasBody() && Initialization.isComputed(parameter.defaultValue)) out.add(parameter)
+                super.visitParameter(parameter)
             }
         })
         return out
@@ -1391,25 +1543,30 @@ object KirLowering {
      */
     internal class LambdaContext(
         val failures: MutableMap<String, Int>,
-        val resolve: (KtCallExpression) -> CallInfo?,
+        val resolve: (KtCallElement) -> CallInfo?,
         val resolveProperty: (KtNameReferenceExpression) -> CallInfo?,
         /** The canonical name a `::reference` names; null when it does not resolve. */
         val resolveReference: (org.jetbrains.kotlin.psi.KtCallableReferenceExpression) -> String? = { null },
         /** True when the lambda's EXPECTED type carries an extension receiver. */
         val lambdaHasReceiver: (KtLambdaExpression) -> Boolean = { false },
+        /** What a delegated property calls on its delegate, or null when it does not resolve. */
+        val resolveDelegate: (org.jetbrains.kotlin.psi.KtPropertyDelegate) -> DelegateCalls? = { null },
         /** The class, object or package FQN a bare name resolves to, or null (see [BodyLower.reference]). */
         val resolveQualifier: (KtNameReferenceExpression) -> String? = { null },
         /** The owner FQN of the static field a name reads, or null (see [BodyLower.staticField]). */
         val resolveStaticOwner: (KtNameReferenceExpression) -> String? = { null },
     ) {
         var ordinal = 0
-        val functions = mutableListOf<KirFunction>()
+        val functions = mutableListOf<LoweredFunction>()
     }
+
+    /** A lowered function and the element it was lowered from. */
+    internal class LoweredFunction(val origin: PsiElement, val function: KirFunction)
 
     private fun lowerFunction(
         psi: org.jetbrains.kotlin.psi.KtDeclaration,
         failures: MutableMap<String, Int>,
-        resolve: (KtCallExpression) -> CallInfo?,
+        resolve: (KtCallElement) -> CallInfo?,
         resolveProperty: (KtNameReferenceExpression) -> CallInfo?,
         factsFor: (org.jetbrains.kotlin.psi.KtDeclaration) -> Facts,
         lambdaContext: LambdaContext,
@@ -1438,35 +1595,68 @@ object KirLowering {
             // descriptor), so that one case falls back to `<clinit>` as the
             // canonical handle.
             is org.jetbrains.kotlin.psi.KtClassInitializer -> initBlockName(psi)
+            // An enum entry is the construction of the enum with the
+            // entry's arguments, named for the entry.
+            is org.jetbrains.kotlin.psi.KtEnumEntry -> psi.name ?: return null
+            is org.jetbrains.kotlin.psi.KtParameter -> "${psi.ownerFunction?.name}\$default\$${psi.name}"
             else -> return null
         }
-        val pkg = (psi.containingFile as? org.jetbrains.kotlin.psi.KtFile)?.packageFqName?.asString() ?: ""
         val chain = containerChain(psi)
-        val canonical = listOf(pkg, chain, name).filter { it.isNotEmpty() }.joinToString(".")
+        val canonical = qualify(psi, chain, name)
 
-        val facts = factsFor(psi)
+        val facts = if (psi is org.jetbrains.kotlin.psi.KtParameter) {
+            // Only the descriptor of the function tells the overloads apart;
+            // the value overrides nothing and no framework calls it.
+            factsFor(psi.ownerFunction as KtNamedFunction).copy(overrides = emptyList(), annotations = emptyList())
+        } else {
+            factsFor(psi)
+        }
         val lower = BodyLower(failures, resolve, resolveProperty, psi, lambdaContext, enclosingCanonical = canonical)
         val bodyPsi: KtExpression? = when (psi) {
             is KtNamedFunction -> psi.bodyExpression
             is KtProperty -> psi.initializer
+            is org.jetbrains.kotlin.psi.KtParameter -> psi.defaultValue
             is KtPropertyAccessor -> psi.bodyExpression
-            is KtSecondaryConstructor -> psi.bodyExpression
             is org.jetbrains.kotlin.psi.KtClassInitializer -> psi.body
             else -> null
         }
+        val valueParameters = (psi as? org.jetbrains.kotlin.psi.KtFunction)?.valueParameters.orEmpty()
         val body: KirBody? = when {
+            psi is KtProperty && psi.hasDelegate() -> {
+                lower.bindParameters(signatureParams(psi))
+                lower.returnValue(lower.lowerDelegate(psi))
+                lower.finish()
+            }
+            psi is org.jetbrains.kotlin.psi.KtEnumEntry -> {
+                lower.bindParameters(signatureParams(psi))
+                lower.returnValue(lower.constructEntry(psi))
+                lower.finish()
+            }
+            psi is KtSecondaryConstructor -> {
+                val params = signatureParams(psi)
+                lower.bindParameters(params)
+                lower.bindDefaultValues(valueParameters, params)
+                lower.callConstructor(psi.getDelegationCall())
+                for (statement in psi.bodyExpression?.statements.orEmpty()) lower.lowerStatement(statement)
+                lower.returnIfOpen()
+                lower.finish()
+            }
             bodyPsi == null -> null // abstract/external/expect
             bodyPsi is KtBlockExpression -> {
                 // Bind each parameter register to its named local so body
                 // references (%0 vs v<name>) meet in the store.
-                lower.bindParameters(signatureParams(psi))
+                val params = signatureParams(psi)
+                lower.bindParameters(params)
+                lower.bindDefaultValues(valueParameters, params)
                 for (statement in bodyPsi.statements) lower.lowerStatement(statement)
                 lower.returnIfOpen()
                 lower.finish()
             }
             else -> {
                 // Expression body: the value is the return value.
-                lower.bindParameters(signatureParams(psi))
+                val params = signatureParams(psi)
+                lower.bindParameters(params)
+                lower.bindDefaultValues(valueParameters, params)
                 val value = lower.lowerExpr(bodyPsi, BodyLower.Pos.STATEMENT)
                 lower.returnValue(value)
                 lower.finish()
@@ -1493,6 +1683,7 @@ object KirLowering {
             ownerFlags = facts.ownerFlags,
             ownerAnnotations = facts.ownerAnnotations,
             ownerVisibility = facts.ownerVisibility,
+            initializes = Initialization.running(psi),
         )
     }
 
@@ -1511,19 +1702,23 @@ object KirLowering {
         if (hasDispatch) {
             params.add(KirParam("%${index++}", "this", null, receiver = true))
         }
-        if (psi is KtNamedFunction) {
-            for ((position, p) in psi.valueParameters.withIndex()) {
-                params.add(
-                    KirParam(
-                        "%${index++}",
-                        p.name,
-                        p.typeReference?.text,
-                        receiver = false,
-                        resolvedType = facts.paramTypes.getOrNull(position),
-                        annotations = facts.paramAnnotations.getOrElse(position) { emptyList() },
-                    ),
-                )
-            }
+        val valueParameters = when (psi) {
+            is org.jetbrains.kotlin.psi.KtFunction -> psi.valueParameters
+            is KtPropertyAccessor -> listOfNotNull(psi.parameter)
+            is org.jetbrains.kotlin.psi.KtParameter -> psi.ownerFunction?.valueParameters.orEmpty()
+            else -> emptyList()
+        }
+        for ((position, p) in valueParameters.withIndex()) {
+            params.add(
+                KirParam(
+                    "%${index++}",
+                    p.name,
+                    p.typeReference?.text,
+                    receiver = false,
+                    resolvedType = facts.paramTypes.getOrNull(position),
+                    annotations = facts.paramAnnotations.getOrElse(position) { emptyList() },
+                ),
+            )
         }
         return params
     }
@@ -1535,14 +1730,22 @@ object KirLowering {
      * parts `lowerFunction` joins — kept here so a USE of a function as a
      * value can name it the way its DECLARATION is named.
      */
-    private fun canonicalNameOfDeclaration(psi: KtNamedFunction): String {
+    private fun canonicalNameOfDeclaration(psi: KtNamedFunction): String =
+        qualify(psi, containerChain(psi), psi.name ?: "<anonymous>")
+
+    /** The canonical name of a member or top-level property, which its initializer or delegate is lowered under. */
+    internal fun qualifiedName(property: KtProperty): String = qualify(property, containerChain(property), property.name ?: "property")
+
+    /** The fully qualified name of a class, with [classSegment]'s name for an object literal. */
+    internal fun classNameOf(klass: KtClassOrObject): String = qualify(klass, containerChain(klass), classSegment(klass))
+
+    /** Package, enclosing class chain and name of something in the file of [psi]. */
+    internal fun qualify(psi: PsiElement, chain: String, name: String): String {
         val pkg = (psi.containingFile as? org.jetbrains.kotlin.psi.KtFile)?.packageFqName?.asString() ?: ""
-        val chain = containerChain(psi)
-        val name = psi.name ?: "<anonymous>"
         return listOf(pkg, chain, name).filter { it.isNotEmpty() }.joinToString(".")
     }
 
-    private fun containerChain(psi: com.intellij.psi.PsiElement): String =
+    internal fun containerChain(psi: com.intellij.psi.PsiElement): String =
         generateSequence(psi.parent) { it.parent }
             .filterIsInstance<org.jetbrains.kotlin.psi.KtClassOrObject>()
             .toList()
@@ -1605,11 +1808,7 @@ object KirLowering {
      * The literal's SITE and its MEMBERS must agree on it, or a call on the
      * literal names a class no function belongs to.
      */
-    private fun objectLiteralType(declaration: org.jetbrains.kotlin.psi.KtObjectDeclaration): String {
-        val pkg = (declaration.containingFile as? org.jetbrains.kotlin.psi.KtFile)?.packageFqName?.asString() ?: ""
-        val chain = containerChain(declaration)
-        return listOf(pkg, chain, classSegment(declaration)).filter { it.isNotEmpty() }.joinToString(".")
-    }
+    private fun objectLiteralType(declaration: org.jetbrains.kotlin.psi.KtObjectDeclaration): String = classNameOf(declaration)
 
     /**
      * The JVM name of a property accessor: `getData` / `setData` after the
@@ -1619,10 +1818,12 @@ object KirLowering {
      * lowered six `Prefs.<accessor>` functions).
      */
     private fun accessorName(accessor: org.jetbrains.kotlin.psi.KtPropertyAccessor): String {
-        val property = accessor.property.name ?: "property"
-        val prefix = if (accessor.isGetter) "get" else "set"
-        return prefix + property.replaceFirstChar { it.uppercaseChar() }
+        return accessorName(if (accessor.isGetter) "get" else "set", accessor.property.name ?: "property")
     }
+
+    internal fun accessorName(prefix: String, property: String): String = prefix + property.replaceFirstChar { it.uppercaseChar() }
+
+    internal fun lineOf(psi: PsiElement): Int = psi.line()
 
     private fun com.intellij.psi.PsiElement.line(): Int {
         val file = containingFile ?: return 1
@@ -1639,7 +1840,7 @@ object KirLowering {
 
     private class BodyLower(
         private val failures: MutableMap<String, Int>,
-        private val resolveCallInfo: (KtCallExpression) -> CallInfo?,
+        private val resolveCallInfo: (KtCallElement) -> CallInfo?,
         /** Resolves a plain `a.b` selector; non-null only for synthetic Java properties. */
         private val resolvePropertyInfo: (KtNameReferenceExpression) -> CallInfo?,
         /** The lowered function's PSI: the fallback position for synthesized calls. */
@@ -1811,6 +2012,90 @@ object KirLowering {
         }
 
         /**
+         * A parameter may hold its default value, so the local holds either.
+         * A literal is left out: it runs nothing and carries no taint.
+         */
+        fun bindDefaultValues(declared: List<org.jetbrains.kotlin.psi.KtParameter>, params: List<KirParam>) {
+            for (parameter in declared) {
+                val value = parameter.defaultValue?.takeIf { Initialization.isComputed(it) } ?: continue
+                val default = lowerExpr(value, Pos.NESTED)
+                val register = params.firstOrNull { it.name == parameter.name && !it.receiver }?.register ?: continue
+                val either = t()
+                emit(KirElvis(either, register, default))
+                emit(KirStore("v${parameter.name}", either))
+            }
+        }
+
+        /** `this.<name> = <name>`, the store a `val` or `var` constructor parameter stands for. */
+        fun storeField(name: String) {
+            emit(KirFieldSet("vthis", AccessPath.field("vthis", name), "v$name"))
+        }
+
+        /**
+         * A superclass constructor call or `this(...)`: the constructor runs
+         * on the object under construction, so it is a call on `this` that
+         * names the constructor and not a second allocation.
+         */
+        fun callConstructor(psi: KtCallElement) {
+            val info = resolveCallInfo(psi)
+            val owner = info?.constructedClass
+            if (owner == "kotlin.Any" || owner == "java.lang.Object") return
+            val args = arguments(psi, info)
+            if (owner != null) {
+                emit(KirCall(t(), KirCallee("$owner.<init>", info.descriptor, CallKind.VIRTUAL), "vthis", args, line = psi.line()))
+                return
+            }
+            val name = (psi as? org.jetbrains.kotlin.psi.KtSuperTypeCallEntry)?.typeAsUserType?.referencedName ?: return
+            val imported = importedClassNames(psi.containingKtFile, name)
+            emit(KirDynamicCall(t(), name, null, args, line = psi.line(), importedCallees = imported))
+        }
+
+        /** The construction of an enum entry with the arguments the entry has. */
+        fun constructEntry(psi: org.jetbrains.kotlin.psi.KtEnumEntry): String {
+            val call = psi.initializerList?.initializers?.firstNotNullOfOrNull { it as? KtCallElement }
+            val info = call?.let { resolveCallInfo(it) }
+            val args = call?.let { arguments(it, info) }.orEmpty()
+            val enumClass = (psi.parent?.parent as? KtClassOrObject)?.let { classNameOf(it) } ?: "<constructor>"
+            val entry = t()
+            emit(KirCall(entry, KirCallee(enumClass, info?.descriptor, CallKind.CONSTRUCTOR), null, args, line = psi.line()))
+            // An entry with a body is an instance of a class of its own.
+            if (psi.body != null) emit(KirNew(entry, classNameOf(psi), args, line = psi.line()))
+            return entry
+        }
+
+        /** Written arguments lowered in source order and placed in parameter order. */
+        private fun arguments(psi: KtCallElement, info: CallInfo?, leading: Int = 0): List<String> {
+            val written = psi.valueArguments.mapNotNull { arg ->
+                arg.getArgumentExpression()?.let { it to lowerExpr(it, Pos.NESTED) }
+            }
+            return placeArguments(written, info, leading)
+        }
+
+        /**
+         * The value a property gets from its delegate: `provideDelegate` runs
+         * once, then `getValue` for a read and `setValue` for a write.
+         */
+        fun lowerDelegate(psi: KtProperty): String {
+            val calls = psi.delegate?.let { lambdaContext?.resolveDelegate?.invoke(it) }
+            fun call(callee: KirCallee?, receiver: String): String {
+                val result = t()
+                emit(
+                    if (callee != null) {
+                        KirCall(result, callee, receiver, emptyList(), line = psi.line())
+                    } else {
+                        KirDynamicCall(result, "getValue", receiver, emptyList(), line = psi.line())
+                    },
+                )
+                return result
+            }
+            val written = psi.delegateExpression?.let { lowerExpr(it, Pos.NESTED) } ?: unknown(psi)
+            val delegate = calls?.provide?.let { call(it, written) } ?: written
+            val value = call(calls?.get, delegate)
+            calls?.set?.let { call(it, delegate) }
+            return value
+        }
+
+        /**
          * A DESTRUCTURED lambda parameter — `{ (key, value) -> ... }` — binds
          * no name of its own, so [bindParameters] had nothing to store and
          * every read of `key` or `value` in the body became a register
@@ -1970,22 +2255,7 @@ object KirLowering {
         private fun lowerPropertyDeclaration(psi: KtProperty) {
             val register = "v${psi.name ?: "local$temp"}"
             when {
-                psi.delegateExpression != null -> {
-                    // Delegated property -> getValue call (§4).
-                    val delegate = psi.delegateExpression ?: return
-                    val receiver = lowerExpr(delegate, Pos.NESTED)
-                    val result = t()
-                    emit(
-                        KirCall(
-                            result,
-                            KirCallee("kotlin.properties.getValue", null, CallKind.EXTENSION),
-                            receiver,
-                            emptyList(),
-                            line = psi.line(),
-                        ),
-                    )
-                    emit(KirStore(register, result))
-                }
+                psi.hasDelegate() -> emit(KirStore(register, lowerDelegate(psi)))
                 psi.initializer != null -> {
                     // A property declaration is a statement: `?:` and `?.` in
                     // the initializer join through the CFG like any other.
@@ -2666,11 +2936,22 @@ object KirLowering {
             // binds it as a plain local (`v it` <- receiver), so a read of it
             // must be a local read, not a member access on `this`.
             if (name == "it") return true
+            var inside: PsiElement = psi
             var cursor: com.intellij.psi.PsiElement? = psi.parent
             while (cursor != null) {
                 when (cursor) {
-                    is KtNamedFunction -> {
-                        if (cursor.valueParameters.any { it.name == name }) return true
+                    is KtNamedFunction, is KtSecondaryConstructor -> {
+                        if ((cursor as org.jetbrains.kotlin.psi.KtFunction).valueParameters.any { it.name == name }) return true
+                    }
+
+                    is KtPropertyAccessor -> if (cursor.parameter?.name == name) return true
+
+                    // A constructor parameter in an argument of the
+                    // superclass, a delegate or another default value. The
+                    // members of the class read what the constructor stored.
+                    is KtClassOrObject -> {
+                        val inConstructor = inside is org.jetbrains.kotlin.psi.KtSuperTypeList || inside is org.jetbrains.kotlin.psi.KtPrimaryConstructor
+                        if (inConstructor && cursor.primaryConstructorParameters.any { it.name == name }) return true
                     }
 
                     // A NAMED lambda parameter (`collect { value -> .. }`):
@@ -2724,6 +3005,7 @@ object KirLowering {
 
                     else -> {}
                 }
+                inside = cursor
                 cursor = cursor.parent
             }
             return false
@@ -3423,10 +3705,7 @@ object KirLowering {
             // instructions would move a side effect — and then PLACED in
             // PARAMETER order, which is the order every consumer of the KIR
             // reads them in.
-            val written = psi.valueArguments.mapNotNull { arg ->
-                arg.getArgumentExpression()?.let { it to lowerExpr(it, Pos.NESTED) }
-            }
-            val argRegs = leadingArgs + placeArguments(written, info, leading = leadingArgs.size)
+            val argRegs = leadingArgs + arguments(psi, info, leading = leadingArgs.size)
             // A bare call on an enclosing lambda's implicit receiver is a call
             // ON that receiver.
             val boundReceiver = receiver ?: info?.implicitLambdaReceiver?.let { lambdaReceivers[it] }
@@ -4083,7 +4362,7 @@ object KirLowering {
             val rewritten = body.blocks.map { block ->
                 block.copy(instructions = block.instructions.map { ins -> ins.mapRegisters({ rename[it] ?: it }, defsToo = false) })
             }
-            context.functions.add(
+            val function =
                 KirFunction(
                     canonicalName = canonical,
                     jvmDescriptor = null,
@@ -4106,8 +4385,8 @@ object KirLowering {
                     ownerFlags = emptySet(),
                     ownerAnnotations = emptyList(),
                     ownerVisibility = null,
-                ),
-            )
+                )
+            context.functions.add(LoweredFunction(psi, function))
             return canonical to captureRegs
         }
     }

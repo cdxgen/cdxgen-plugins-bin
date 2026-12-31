@@ -58,9 +58,9 @@ object ClasspathResolver {
     }
 
     /**
-     * One attached jar. [purl] is the component the jar is, and it is empty
-     * when that is not known for certain: a jar with no coordinate, or one
-     * attached for a dependency whose version the build files do not state.
+     * One attached jar. [purl] is the component the jar is, without a version
+     * when the build files do not state one. It is empty when the group and
+     * the artifact are not known for certain, as for a jar with no coordinate.
      * [label] names the jar in every case. It orders the classpath and names
      * the session's library modules, and it is never published as a purl.
      */
@@ -147,13 +147,12 @@ object ClasspathResolver {
         }
     }
 
-    /** The purl of a component whose group, name and version are all known, else an empty string. */
-    private fun purlOf(component: Coordinate?): String =
-        if (component?.version.isNullOrBlank() || component.group.isBlank()) {
-            ""
-        } else {
-            GradleDiscovery.purl(component.group, component.artifact, component.version)
-        }
+    /** The purl of a component, without a version when none is stated, or an empty string when its group is not known. */
+    private fun purlOf(component: Coordinate?): String = when {
+        component == null || component.group.isBlank() -> ""
+        component.version.isNullOrBlank() -> "pkg:maven/${component.group}/${component.artifact}"
+        else -> GradleDiscovery.purl(component.group, component.artifact, component.version)
+    }
 
     /**
      * The coordinate a jar's place in a Gradle or Maven cache states:
@@ -766,9 +765,10 @@ object ClasspathResolver {
     ): Path? = find(coordinate, root, moduleDirs, environment)?.jar
 
     /**
-     * A located artifact. [component] is the coordinate its purl may name, or
-     * null when the version is not known. [cachedVersion] is the version the
-     * cache holds the file under, null for a project's own build output.
+     * A located artifact. [component] is the coordinate its purl names, with
+     * a version only when it is the stated one, or null when the file may be
+     * another artifact. [cachedVersion] is the version the cache holds the
+     * file under, null for a project's own build output.
      */
     private class Found(val jar: Path, val component: Coordinate?, val cachedVersion: String?)
 
@@ -796,7 +796,7 @@ object ClasspathResolver {
             // The sibling stands in for the declared variant, which is the
             // one the project uses, so the declared coordinate stays the
             // component.
-            return Found(found.jar, found.component?.let { coordinate }, found.cachedVersion)
+            return Found(found.jar, found.component?.let { coordinate.copy(version = it.version) }, found.cachedVersion)
         }
         return null
     }
@@ -843,7 +843,7 @@ object ClasspathResolver {
                     .maxWithOrNull { a, b -> compareVersions(a, b) }
                 if (best != null) {
                     for (candidate in gradleHashDirs(artifactDir.resolve(best), coordinate.artifact, best)) {
-                        if (Files.isRegularFile(candidate)) return Found(usableArtifact(candidate), null, best)
+                        if (Files.isRegularFile(candidate)) return Found(usableArtifact(candidate), coordinate, best)
                     }
                 }
             }
@@ -856,7 +856,7 @@ object ClasspathResolver {
                     .maxWithOrNull { a, b -> compareVersions(a, b) }
                 if (best != null) {
                     val jar = m2ArtifactDir.resolve(best).resolve("${coordinate.artifact}-$best.jar")
-                    if (Files.isRegularFile(jar)) return Found(jar, null, best)
+                    if (Files.isRegularFile(jar)) return Found(jar, coordinate, best)
                 }
             }
         }
@@ -871,7 +871,14 @@ object ClasspathResolver {
                 .sorted()
                 .firstOrNull()
             if (match != null) {
-                return Found(libs.resolve(match), coordinate.takeIf { match == "${it.artifact}-$version.jar" }, null)
+                val built = match.removePrefix("${coordinate.artifact}-").removeSuffix(".jar")
+                val component = when {
+                    built == version -> coordinate
+                    // `lib-extra-1.0.jar` is another artifact than `lib`.
+                    built.firstOrNull()?.isDigit() == true -> coordinate.copy(version = null)
+                    else -> null
+                }
+                return Found(libs.resolve(match), component, null)
             }
         }
         return null

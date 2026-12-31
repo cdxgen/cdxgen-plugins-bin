@@ -2177,6 +2177,9 @@ object EndpointDetector {
     ) {
         val supertypes = fn.supertypes
         if (supertypes.isEmpty() || fn.syntheticCause != null) return
+        // A constructor or an initializer handles no request.
+        val method = fn.canonicalName.substringAfterLast('.')
+        if (method.startsWith("<") || fn.initializes != null) return
         // EVERY supertype framework, not just the first one in the pack:
         // with gRPC alone in this kind the `firstOrNull` was invisible, and
         // the moment a second one (AWS Lambda's RequestHandler) was added it
@@ -2201,8 +2204,6 @@ object EndpointDetector {
             // URL) — never `/<Supertype>/<method>`, which this published and
             // which matches no traffic. A DSL mount found elsewhere
             // supersedes this candidate; an unmounted one says so.
-            val method = fn.canonicalName.substringAfterLast('.')
-            if (method == "<init>") return
             add(
                 Candidate(
                     framework = grpc.id,
@@ -2236,8 +2237,6 @@ object EndpointDetector {
         val service = simple.ifEmpty {
             base.substringBeforeLast('.').substringAfterLast('.').removeSuffix("GrpcKt").removeSuffix("Grpc")
         }
-        val method = fn.canonicalName.substringAfterLast('.')
-        if (method == "<init>") return
         // Only an OVERRIDE of the generated base is an RPC: a helper or a
         // `close()` on the service class is not in the service descriptor.
         if (fn.overrides.isEmpty() && "override" !in fn.modifiers) return

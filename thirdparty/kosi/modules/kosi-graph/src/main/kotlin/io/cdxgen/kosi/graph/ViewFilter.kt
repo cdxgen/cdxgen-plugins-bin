@@ -197,6 +197,7 @@ internal object ViewFilter {
                 kind = g.kind,
                 modulePath = g.modulePath,
                 purl = g.purl,
+                receiverPurl = g.receiverPurl,
                 filePath = g.relativePath,
                 local = g.local,
                 stdlib = bucketByKey.getValue(key) == Classification.Bucket.STDLIB,

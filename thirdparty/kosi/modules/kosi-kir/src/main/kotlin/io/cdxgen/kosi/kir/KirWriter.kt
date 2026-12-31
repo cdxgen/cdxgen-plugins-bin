@@ -49,6 +49,11 @@ object KirWriter {
         out.appendLine("  ownervisibility ${qn(f.ownerVisibility)}")
         out.appendLine("  synthetic ${qn(f.syntheticCause)}")
         out.appendLine("  returns ${qn(f.returnType)}")
+        // Emitted only when present, like the optional parts of a call.
+        f.initializes?.let { out.appendLine("  initializes ${q(it)}") }
+        for (call in f.implicitCalls) {
+            out.appendLine("  implicit ${writeCall(KirCallee(call.fqn, call.descriptor, call.kind), null, emptyList())}${lineSuffix(call.line)}")
+        }
         for (p in f.params) {
             out.appendLine(
                 "  param ${p.register} name=${qn(p.name)} type=${qn(p.type)} resolved=${qn(p.resolvedType)} receiver=${p.receiver}" +

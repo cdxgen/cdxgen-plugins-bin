@@ -38,6 +38,8 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
         val ownerAnnotations: List<String>,
         val ownerVisibility: String?,
         val positionKnown: Boolean,
+        /** The library of the type a library function extends, when it is another one than its own. */
+        val receiverPurl: String?,
         /** A library jar of the classpath holds this callee. */
         val library: Boolean,
         val function: KirFunction?,
@@ -75,6 +77,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             ownerAnnotations = f.ownerAnnotations,
             ownerVisibility = f.ownerVisibility,
             positionKnown = true,
+            receiverPurl = null,
             library = false,
             function = f,
         )
@@ -110,6 +113,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             ownerAnnotations = emptyList(),
             ownerVisibility = null,
             positionKnown = false,
+            receiverPurl = attribution.receiverPurl(fqn, descriptor)?.takeIf { it.isNotEmpty() && it != purl },
             library = purl != null,
             function = null,
         )
@@ -117,10 +121,52 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
         return key
     }
 
+    /**
+     * The node of a class, object or file initialization that runs more than
+     * one function: the constructor of a class or object, or the initializer
+     * of a file or of the static members of a class.
+     */
+    fun initializationNode(name: String, members: List<KirFunction>): String {
+        val key = name + "\u0000I"
+        if (byKey.containsKey(key)) return key
+        val first = members.firstOrNull()
+        val (relativePath, modulePath) = first?.let { attribution.byAbsoluteFilePath[it.file] } ?: Pair(first?.file.orEmpty(), "")
+        byKey[key] = GNode(
+            key = key,
+            canonicalName = name,
+            name = name.substringAfterLast('.'),
+            jvmDescriptor = null,
+            kind = if (name.endsWith(".<clinit>") || members.any { it.enclosingClass == null }) "initializer" else "constructor",
+            local = true,
+            synthetic = true,
+            suspend = false,
+            visibility = "unknown",
+            filePath = first?.file.orEmpty(),
+            relativePath = relativePath,
+            line = 0,
+            column = 0,
+            modulePath = modulePath,
+            purl = attribution.purlByModulePath[modulePath].orEmpty(),
+            ownerless = false,
+            enclosingClass = null,
+            supertypes = emptyList(),
+            annotations = emptyList(),
+            ownerAnnotations = emptyList(),
+            ownerVisibility = null,
+            positionKnown = false,
+            receiverPurl = null,
+            library = false,
+            function = null,
+        )
+        return key
+    }
+
     fun isLibrary(fqn: String): Boolean = attribution.libraryPurl(fqn) != null
 
     /** True for an external node that names workspace code, such as a workspace class for its constructor. */
-    fun isWorkspaceName(node: GNode): Boolean = attribution.isWorkspace(node.canonicalName)
+    fun isWorkspaceName(node: GNode): Boolean = isWorkspaceName(node.canonicalName)
+
+    fun isWorkspaceName(fqn: String): Boolean = attribution.isWorkspace(fqn)
 
     fun keyOf(f: KirFunction): String? = localByKey[localKey(f)]
 

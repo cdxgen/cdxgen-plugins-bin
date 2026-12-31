@@ -79,12 +79,13 @@ catalog `version` or `version.ref`, or a pom `<version>` with its `${...}`
 properties and `<dependencyManagement>` read from the pom and its parents in
 the tree. When none states one, the highest cached version is analysed, the
 report says so with `classpath-version-unknown` and
-`stats.classpath.versionUnknown`, and nothing in the report carries a purl for
-that jar.
+`stats.classpath.versionUnknown`, and the purl of that jar has no version
+(`pkg:maven/<group>/<artifact>`).
 
-A library purl is always the coordinate of the jar that was attached. It is
-left out when that coordinate is not certain, for example for a jar passed by a
-path outside a Gradle or Maven cache, or for a class that two jars hold. A
+A library purl is always the coordinate of the jar that was attached. It has no
+version when several versions of the library hold the class. It is left out when
+the group and the artifact are not certain, for example for a jar passed by a
+path outside a Gradle or Maven cache, or for a class that two libraries hold. A
 multiplatform library resolves to its JVM artifact, so the purl names that one
 (`ktor-client-core-jvm`).
 
@@ -124,7 +125,7 @@ opposite facts, and the report is where you tell them apart. Three numbers
 tell you how well the attached classpath did:
 
 - `stats.classpath.entries` / `missing` / `versionUnknown` — how much of it
-  attached, and how much of that has an exact version.
+  attached, and how much of that has no stated version.
 - `stats.resolvedCallRatio` — the share of call sites whose callee kosi
   resolved. Below roughly 0.9 the call graph is partial, and everything
   downstream of it (reachability, interprocedural taint) is partial with it.
@@ -159,7 +160,7 @@ comparable, and a measured finding floor belongs to the warm one.
 **Call graph and reachability.** `--callgraph none|static|cha|sealed|rta|vta|auto`
 builds dispatch-resolved edges typed by how they were resolved (`static`,
 `receiver-typed`, `interface-cha`, `sealed-exact`, `sealed-bounded`,
-`lambda-inlined`, `framework-registered`, `override`, `collapsed`), with
+`lambda-inlined`, `initializer`, `framework-registered`, `override`, `collapsed`), with
 reachability from `--roots` (`main`, `exported`, `handlers`, `tests`,
 `android`, `all`, `symbol:<regex>`). Reachability is always computed on the
 complete graph; `--include-stdlib` and `--dependency-detail` shape only the
@@ -168,6 +169,16 @@ hop count and packages traversed. The default view keeps every library function
 that project code calls, with the purl of its jar, and omits what the library
 does inside. `auto` tries vta and falls back down the
 chain on a deterministic work budget, recorded as `callgraph-timeout`.
+
+The graph also has the calls that the source does not write as calls. Creating
+an instance runs constructors, superclass constructors, property initializers
+and `init` blocks. The first use of an object, a file or a static member runs its
+initializers. Reading or writing a property runs its accessor or its delegate
+with the block given to `lazy`, and a computed default value runs in the
+function that has it. These edges say what may run: a property read counts as
+running the delegate every time, and a default value counts even when every
+caller passes the argument. Operators, `for` loops and destructuring are the
+calls that still name no function of the project or a library.
 
 **Taint.** `--dataflow none|security|crypto|reachable|all` runs a
 field-sensitive engine over kosi's own IR and publishes `dataFlow.slices[]`:

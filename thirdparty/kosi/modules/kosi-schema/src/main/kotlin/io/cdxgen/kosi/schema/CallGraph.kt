@@ -38,6 +38,12 @@ data class CallGraphNode(
     val ownerVisibility: String?,
     val receiver: String?,
     val position: Position?,
+    /**
+     * For a library function that extends a type of another library, the purl
+     * of that other library: the caller holds a value of its type, although
+     * the project may name no function of it.
+     */
+    val receiverPurl: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -55,6 +61,7 @@ data class CallGraphNode(
         w.str("purl", purl)
         w.str("qualifiedName", qualifiedName)
         w.str("receiver", receiver)
+        if (receiverPurl != null) w.str("receiverPurl", receiverPurl)
         w.bool("stdlib", stdlib)
         w.bool("suspend", suspend)
         w.bool("synthetic", synthetic)

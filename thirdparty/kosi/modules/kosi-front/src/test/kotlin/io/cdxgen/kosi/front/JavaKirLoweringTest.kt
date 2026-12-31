@@ -493,7 +493,7 @@ class JavaKirLoweringTest {
             ),
         )
         assertEquals(
-            listOf("dev.t.Base.m", "dev.t.Derived.n"),
+            listOf("dev.t.Base.m", "dev.t.Derived.<init>", "dev.t.Derived.n"),
             lowered.functions.map { it.canonicalName }.filter { it.startsWith("dev.t.") }.sorted(),
         )
     }
