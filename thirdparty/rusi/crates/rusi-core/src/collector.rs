@@ -395,6 +395,8 @@ pub(crate) struct FunctionFrame {
     pub(crate) runs: Option<Runs>,
     /// Where the body mentions a path as a value.
     pub(crate) values: Vec<(usize, usize)>,
+    /// The paths that an expansion mentions as values.
+    pub(crate) expanded_values: Vec<ExpandedValue>,
 }
 
 /// A closure bound to a local, and where in its frame the binding took effect.
@@ -436,6 +438,7 @@ impl FunctionFrame {
             global_writes: Vec::new(),
             runs: None,
             values: Vec::new(),
+            expanded_values: Vec::new(),
         }
     }
     /// Rewrites calls through a closure binding to the closure record itself.
@@ -1948,6 +1951,7 @@ impl SourceCollector {
             global_writes: Vec::new(),
             runs: None,
             values: Vec::new(),
+            expanded_values: Vec::new(),
         });
         match &*closure.body {
             // An assignment body (`|c| *c.borrow_mut() = v`) is a statement
@@ -2001,6 +2005,7 @@ impl SourceCollector {
             runs: None,
             is_provided: false,
             values: finished.values.clone(),
+            expanded_values: finished.expanded_values.clone(),
             expanded_from: self.current_expanded_from(),
         });
         self.current_function = previous;
@@ -2112,6 +2117,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             global_writes: Vec::new(),
             runs: None,
             values: Vec::new(),
+            expanded_values: Vec::new(),
         });
         self.visit_constants_of_types(|found| found.visit_signature(&node.sig));
         self.prescan_expression_macros(&node.block);
@@ -2157,6 +2163,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             runs: None,
             is_provided: false,
             values: finished.values.clone(),
+            expanded_values: finished.expanded_values.clone(),
             expanded_from: self.current_expanded_from(),
         });
         self.current_function = previous;
@@ -2310,6 +2317,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     global_writes: Vec::new(),
                     runs: None,
                     values: Vec::new(),
+                    expanded_values: Vec::new(),
                 });
                 self.visit_constants_of_types(|found| found.visit_signature(&method.sig));
                 self.prescan_expression_macros(&method.block);
@@ -2362,6 +2370,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     runs: None,
                     is_provided: false,
                     values: finished.values.clone(),
+                    expanded_values: finished.expanded_values.clone(),
                     expanded_from: self.current_expanded_from(),
                 });
                 self.current_function = previous;
@@ -2637,7 +2646,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
             frame.record_operation(Operation::Expr(expr));
             frame.record_call(call);
         }
-        syn::visit::visit_expr(self, &node.func);
+        match &*node.func {
+            // The function that is called is no value.
+            Expr::Path(path) => syn::visit::visit_expr_path(self, path),
+            function => syn::visit::visit_expr(self, function),
+        }
         for (index, arg) in node.args.iter().enumerate() {
             if let Expr::Closure(closure) = arg {
                 self.collect_inline_closure(
@@ -2831,14 +2844,21 @@ impl<'ast> Visit<'ast> for SourceCollector {
     }
 
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-        // The code of an expansion has the place of the invocation, which
-        // does not tell its paths apart.
-        if self.expansion_stack.is_empty()
-            && self.is_workspace_file()
-            && let Some(frame) = self.current_function.as_mut()
-        {
-            let start = node.span().start();
-            frame.values.push((start.line, start.column + 1));
+        if self.is_workspace_file() && self.current_function.is_some() {
+            let expanded = self
+                .current_expanded_from()
+                .map(|expanded_from| ExpandedValue {
+                    position: self.evidence_position(node.span()),
+                    path: callee_text_from_expr(&Expr::Path(node.clone())),
+                    expanded_from,
+                });
+            if let Some(frame) = self.current_function.as_mut() {
+                let start = node.span().start();
+                match expanded {
+                    Some(value) => frame.expanded_values.push(value),
+                    None => frame.values.push((start.line, start.column + 1)),
+                }
+            }
         }
         syn::visit::visit_expr_path(self, node);
     }

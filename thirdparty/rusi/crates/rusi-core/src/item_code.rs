@@ -110,7 +110,8 @@ impl SourceCollector {
             .iter()
             .any(|usage| usage.enclosing_declaration.as_deref() == Some(&*declaration.id));
         // The names in the types of a `struct` are lengths, never functions.
-        let has_values = is_new && !finished.values.is_empty();
+        let has_values =
+            is_new && !(finished.values.is_empty() && finished.expanded_values.is_empty());
         if finished.direct_calls.is_empty() && !has_values && !has_usage {
             if is_new {
                 self.declarations.remove(at);
@@ -286,6 +287,7 @@ impl SourceCollector {
             runs: frame.runs,
             is_provided: false,
             values: frame.values,
+            expanded_values: frame.expanded_values,
             expanded_from: self.current_expanded_from(),
         }
     }

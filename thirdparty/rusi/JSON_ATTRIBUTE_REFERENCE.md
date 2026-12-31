@@ -498,7 +498,11 @@ backend gives one to each item of the workspace whose code calls something:
   writes have the nodes.
 - The body that a trait provides for a method is a `method` node
   (`app::Trait::name`) without `runs`. A call has an edge to it when the types
-  show that the type does not have a method of its own.
+  show that the type does not have a method of its own, also for a type of
+  another crate or of the standard library. A call on a trait object, an
+  `impl Trait` or a type parameter has an edge to it next to those to the `impl`
+  blocks, unless each `impl` block of the workspace writes the method. An `impl`
+  that a procedural macro writes is not seen.
 
 **The purl of an external node** names the crate the calling package means. The
 first segment of the name is looked up in the resolve graph of `cargo metadata`
@@ -607,8 +611,10 @@ A function that is given as a value (`items.map(dep::parse)`,
 `criterion_group!(benches, bench_a)`, `[check_a, check_b]`) has a `higher-order`
 edge from the code that names it, at the place of the path. The edge says that the
 function is handed on, and most often something calls it later. It is there when
-the sources show that the path means a function, and not for a path in the
-expansion of a macro of the workspace. The edge to a function of a dependency is
+the sources show that the path means a function. In the expansion of a macro of
+the workspace the edge has the place of the invocation and `expanded_from`. It is
+left out when the expansion has the same path for something else than a function,
+or when the expansion could not be read in full. The edge to a function of a dependency is
 `higher-order` as well, and its target is an external node.
 
 `call_type` values: `static`, `receiver-typed`, `trait-impl`, `static-overapprox`,
@@ -650,7 +656,8 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 > `trait-overapprox`) are capped; `static`, `receiver-typed`, `trait-impl`,
 > `higher-order`, and `external` edges are always emitted in full. Surviving
 > candidates are ordered targets-in-the-caller's-crate first, then by
-> qualified name, so the sample is deterministic. Pass
+> qualified name, so the sample is deterministic. The body that a trait
+> provides is kept in addition to them. Pass
 > `--max-call-candidates 0` for the full candidate set, and see the aggregate
 > `resolution` diagnostic in `call_graph.diagnostics` for how many sites were
 > truncated.

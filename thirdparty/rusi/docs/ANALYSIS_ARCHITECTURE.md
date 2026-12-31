@@ -143,7 +143,15 @@ and when it does not the resolver over-approximates to all implementations of th
 rather than dropping the call. Calls to closures passed into common combinators such as
 `map`, `and_then`, and the spawning functions are connected to the closure body with a
 dedicated higher order edge kind. So are the functions given as a value
-(`map(dep::parse)`), when the type walk finds that the path means a function.
+(`map(dep::parse)`), when the type walk finds that the path means a function. The paths
+of an expansion all have the place of the invocation, so they are told apart by their
+text. A text counts when each path with it means a function, and when the walk saw as
+many of them as the body has.
+
+A function that is reached through a module which a crate passes on, as in
+`pub mod prop { pub use crate::collection; }`, or through a glob import, is named by the
+path that the code uses. The name resolution follows the `use` items of the dependency
+and says which crate the function belongs to.
 
 Code also runs outside of functions: in the initializer of a `static` or a `const`, in
 an array length or a discriminant, and in what an item macro is given. The collector
@@ -153,7 +161,10 @@ call it, and its node carries `runs`, which says whether the code runs during
 compilation, on the first use, or when the macro says so. An item that calls nothing has
 no record. The body that a trait provides for a method has a record too. It is not in
 the name index either: a call reaches it only when the types say that the receiver's
-type does not have a method of its own.
+type does not have a method of its own, or when the receiver is a trait object or has a
+generic type. In the second case the targets are the methods of the `impl` blocks and the
+provided body. The body is left out when every `impl` block of the workspace writes the
+method, which is worked out once for each method (`Names::may_use_provided`).
 
 What a call can name depends on how it is written. `value.name(..)` can only name a
 method that takes `self`: a free function or an associated function of the same name

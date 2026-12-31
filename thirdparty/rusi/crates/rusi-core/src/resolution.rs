@@ -443,6 +443,9 @@ pub(crate) struct ResolvedCall {
     /// type to confirm it. Such a target in a dependency is possible only
     /// when the reached code can hold a value of that crate.
     pub(crate) by_name: bool,
+    /// Whether the target is the body that a trait provides, which is one more
+    /// target beside the `impl` blocks and takes no place of theirs.
+    pub(crate) is_provided: bool,
 }
 
 /// The candidates of one method name: what the local index and the trait
@@ -1319,6 +1322,7 @@ pub(crate) fn resolutions(ids: &[u32], provenance: CallProvenance) -> Vec<Resolv
             provenance,
             dispatch_trait: None,
             by_name: false,
+            is_provided: false,
         })
         .collect()
 }
@@ -1331,6 +1335,7 @@ pub(crate) fn resolutions_by_name(ids: &[u32], provenance: CallProvenance) -> Ve
             provenance,
             dispatch_trait: None,
             by_name: true,
+            is_provided: false,
         })
         .collect()
 }
@@ -1349,6 +1354,7 @@ pub(crate) fn resolutions_via_trait(
             provenance,
             dispatch_trait: Some(dispatch_trait.to_string()),
             by_name: true,
+            is_provided: false,
         })
         .collect()
 }

@@ -67,6 +67,8 @@ pub(crate) struct FunctionItem {
     pub(crate) other_platform: bool,
     /// The line and the column of its name in the file.
     pub(crate) at: (u32, u32),
+    /// Whether it is a function of a trait that has a body.
+    pub(crate) is_provided: bool,
 }
 
 impl FunctionItem {
@@ -1012,7 +1014,10 @@ impl Reader<'_> {
             match member {
                 syn::TraitItem::Fn(function) => {
                     if let Some(other_platform) = self.conditions.read(&function.attrs) {
-                        let item = read_function(&function.sig, true, other_platform);
+                        let item = FunctionItem {
+                            is_provided: function.default.is_some(),
+                            ..read_function(&function.sig, true, other_platform)
+                        };
                         read.functions.insert(function.sig.ident.to_string(), item);
                     }
                 }
@@ -1503,6 +1508,7 @@ pub(crate) fn read_function(
         is_async: signature.asyncness.is_some(),
         is_public,
         other_platform,
+        is_provided: false,
     }
 }
 

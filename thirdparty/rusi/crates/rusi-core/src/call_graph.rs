@@ -136,6 +136,79 @@ impl<'a> CallResolutionTables<'a> {
         resolutions(&handles, provenance)
     }
 
+    /// The targets of a call of a trait's function, on a trait object or a
+    /// generic type: the functions of the `impl` blocks, and the body that the
+    /// trait provides for the types that do not write the function.
+    fn with_provided(
+        &self,
+        functions: &[FunctionRecord],
+        body: &ProvidedBody,
+        mut candidates: Vec<ResolvedCall>,
+    ) -> Vec<ResolvedCall> {
+        let (line, column) = body.at;
+        let place = (&*body.file, line as usize, column as usize);
+        let Some(&handle) = self.places.get(&place) else {
+            return candidates;
+        };
+        if !body.is_certain {
+            if candidates.iter().any(|found| !found.by_name) {
+                return candidates;
+            }
+            candidates.push(ResolvedCall {
+                target_id: handle,
+                provenance: CallProvenance::TraitOverapprox,
+                dispatch_trait: None,
+                by_name: true,
+                is_provided: true,
+            });
+            return candidates;
+        }
+        let of = body.of;
+        let provided = &functions[handle as usize].declaration;
+        // Where the trait of an `impl` block is not known, its name counts.
+        candidates.retain_mut(|found| {
+            let implements = self.interner.position(found.target_id).is_some_and(|at| {
+                let function = &functions[at];
+                match function.implemented_trait {
+                    Some(implemented) => implemented == of,
+                    None => {
+                        implemented_trait(&function.declaration.qualified_name)
+                            == provided.receiver.as_deref()
+                    }
+                }
+            });
+            let is_kept = !found.by_name || implements;
+            found.by_name = false;
+            is_kept
+        });
+        // An `impl` block that knows the trait by another name is not among
+        // those found by the name.
+        let has_none = candidates.is_empty();
+        let written = self.trait_functions.get(&(of, provided.name.as_str()));
+        for &other in written.into_iter().flatten() {
+            let qualified = &functions[other as usize].declaration.qualified_name;
+            if has_none || implemented_trait(qualified) != provided.receiver.as_deref() {
+                candidates.extend(resolutions(&[other], CallProvenance::TraitImpl));
+            }
+        }
+        let dispatch_trait = candidates
+            .first()
+            .and_then(|found| found.dispatch_trait.clone());
+        candidates.push(ResolvedCall {
+            target_id: handle,
+            provenance: CallProvenance::TraitImpl,
+            dispatch_trait,
+            by_name: false,
+            is_provided: true,
+        });
+        if candidates.len() > 1 {
+            for found in &mut candidates {
+                found.provenance = CallProvenance::TraitOverapprox;
+            }
+        }
+        candidates
+    }
+
     pub(crate) fn build(functions: &'a [FunctionRecord], trait_index: &'a TraitImplIndex) -> Self {
         let local_index = build_local_position_index(functions);
         let return_types = ReturnTypeIndex::build(functions);
@@ -366,9 +439,11 @@ impl PendingSite {
         id_to_qualified: &HashMap<&str, &str>,
     ) {
         self.admitted += candidates.len();
+        let chosen = self.chosen.iter().filter(|found| !found.is_provided);
+        let chosen = chosen.count();
         let room = match self.site.max_call_candidates {
             0 => 0,
-            cap if self.chosen.len() < cap => cap - self.chosen.len(),
+            cap if chosen < cap => cap - chosen,
             _ => return,
         };
         let emitted = truncate_candidates(
@@ -679,7 +754,7 @@ impl<'a> CallGraphBuilder<'a> {
                         })
                     };
                     match &call.local_targets {
-                        LocalTargets::None => candidates.clear(),
+                        LocalTargets::None | LocalTargets::Provided(..) => candidates.clear(),
                         LocalTargets::OfTrait(of) => {
                             candidates.retain(|found| !found.by_name || implements(found, *of));
                             // An `impl` block that knows the trait by another
@@ -715,6 +790,23 @@ impl<'a> CallGraphBuilder<'a> {
                 None => match &call.local_targets {
                     LocalTargets::None => Vec::new(),
                     LocalTargets::One(file, at) => tables.only(file, *at, call, candidates),
+                    // Nothing can be behind an object of a trait that has none.
+                    LocalTargets::Provided(..)
+                        if candidates.is_empty()
+                            && object_safety_violation(
+                                call,
+                                &context,
+                                bindings,
+                                element_bindings,
+                                dyn_bindings,
+                            )
+                            .is_some() =>
+                    {
+                        candidates
+                    }
+                    LocalTargets::Provided(body) => {
+                        tables.with_provided(functions, body, candidates)
+                    }
                     LocalTargets::Resolved | LocalTargets::OfTrait(_) => candidates,
                 },
             };
@@ -1103,6 +1195,8 @@ pub(crate) fn build_call_graph(
 /// 2. then by qualified name, so the surviving sample is stable across runs and
 ///    independent of file iteration order.
 ///
+/// The body that a trait provides is always kept, and is not counted.
+///
 /// The caller is identified by its own qualified name rather than its package
 /// path, because qualified names are rooted at the crate (target) a file
 /// belongs to: inside a `bin` or `example` target the package path is not a
@@ -1114,7 +1208,8 @@ pub(crate) fn truncate_candidates<'a>(
     interner: &FunctionIdInterner<'a>,
     id_to_qualified: &HashMap<&str, &str>,
 ) -> Vec<&'a ResolvedCall> {
-    let uncapped = max_call_candidates == 0 || candidates.len() <= max_call_candidates;
+    let provided = candidates.iter().filter(|found| found.is_provided).count();
+    let uncapped = max_call_candidates == 0 || candidates.len() - provided <= max_call_candidates;
     let over_approximated = candidates.iter().any(|candidate| {
         matches!(
             candidate.provenance,
@@ -1142,7 +1237,12 @@ pub(crate) fn truncate_candidates<'a>(
         let other_crate = !qualified.starts_with(&crate_prefix);
         (other_crate, qualified.to_string())
     });
-    ordered.truncate(max_call_candidates);
+    let mut room = max_call_candidates;
+    ordered.retain(|candidate| {
+        let is_kept = candidate.is_provided || room > 0;
+        room -= usize::from(is_kept && !candidate.is_provided);
+        is_kept
+    });
     ordered
 }
 

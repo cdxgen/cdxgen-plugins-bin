@@ -23,7 +23,6 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 
 use crate::HashMap;
-use crate::MacroCode;
 use crate::cfg::{CfgEvaluator, CfgExpr};
 use crate::item_attrs;
 use crate::item_model::{
@@ -36,6 +35,7 @@ use crate::type_names::{Def, Found, ImplEntry, Item, Names, Namespace, Place, ST
 use crate::typed_receivers::{
     STD_METHODS, STD_TRAIT_FUNCTIONS, has_std_list, may_have_std_function,
 };
+use crate::{MacroCode, ProvidedBody};
 
 /// How often a type is dereferenced to find a method or a field.
 const MAX_DEREFS: usize = 8;
@@ -162,7 +162,8 @@ struct Members<'w> {
 /// What a function belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Owner {
-    Module,
+    /// A module. The path names it when it is one of another crate.
+    Module(Option<Via>),
     /// The type, by its own `impl` block or by one of a trait. `written_by` is
     /// the crate with the block.
     Type {
@@ -171,10 +172,7 @@ enum Owner {
         of_trait: Option<(Def, Option<Via>)>,
     },
     /// A trait that provides the function.
-    Trait {
-        def: Def,
-        via: Option<Via>,
-    },
+    Trait { def: Def, via: Option<Via> },
 }
 
 impl Callee<'_> {
@@ -186,7 +184,7 @@ impl Callee<'_> {
         match &self.owner {
             Owner::Trait { def, .. } => Some(*def),
             Owner::Type { of_trait, .. } => of_trait.as_ref().map(|(def, _)| *def),
-            Owner::Module => None,
+            Owner::Module(_) => None,
         }
     }
 }
@@ -217,6 +215,11 @@ pub(crate) enum Use {
     Guess(Target, bool),
     /// A function of the workspace: its file, and the place of its name there.
     Ours(String, (u32, u32)),
+    /// The function of a trait of the workspace, on a value whose type may use the
+    /// body that the trait provides.
+    Provided(ProvidedBody),
+    /// A function that stands in a module of another crate.
+    Foreign(Target),
     /// A function that is not one of the workspace, and whose crate is not
     /// named: mostly one of the standard library.
     Elsewhere,
@@ -258,6 +261,10 @@ pub(crate) struct MacroUse {
     pub(crate) position: rusi_schema::Position,
 }
 
+/// What stands for the receiver of a function that is given as a value. It is
+/// no expression, so no call has it.
+pub(crate) const VALUE: &str = "fn";
+
 /// The calls and macros of a file that belong to a dependency.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileUses {
@@ -269,6 +276,9 @@ pub(crate) struct FileUses {
     /// The functions that are given as values: the line and the column of the
     /// path, and the path.
     pub(crate) values: Vec<((usize, usize), String)>,
+    /// The paths that an expansion mentions as values: the place of the
+    /// invocation, the path, and whether it means a function.
+    pub(crate) expanded_values: Vec<((usize, usize), String, bool)>,
 }
 
 /// Walks over a file of the workspace.
@@ -1878,19 +1888,34 @@ impl<'w> Types<'_, 'w> {
             .map_or(Lookup::Unknown, Lookup::Undeclared)
     }
 
-    /// The function of the workspace that a call certainly runs.
-    fn our_function(&self, callee: &Callee<'_>) -> Option<Use> {
-        // Any type with the trait may be behind a parameter or a trait object.
-        let is_dispatched = matches!(callee.owner, Owner::Trait { .. })
-            && !matches!(referent(&callee.self_type), Ty::Adt(_));
-        if !callee.is_certain || !callee.is_one || is_dispatched {
-            return None;
-        }
+    /// The function of the workspace that a call certainly runs, or the one
+    /// that a trait provides when the call may run it.
+    fn our_function(&self, callee: &Callee<'_>, name: &str) -> Option<Use> {
         if !self.is_ours(callee.place.krate) {
             return None;
         }
-        let file = self.names.world.file_of(callee.place)?;
-        Some(Use::Ours(file.to_string(), callee.function.at))
+        let file = self.names.world.file_of(callee.place)?.to_string();
+        let at = callee.function.at;
+        let is_certain = callee.is_certain && callee.is_one;
+        let is_dispatched = matches!(
+            referent(&callee.self_type),
+            Ty::Traits(_) | Ty::Param(_) | Ty::Unknown | Ty::Never | Ty::Var(_)
+        );
+        match &callee.owner {
+            // Any type with the trait may be behind a parameter or a trait
+            // object.
+            Owner::Trait { def, .. } if is_dispatched || !is_certain => {
+                let may_run =
+                    callee.function.is_provided && self.names.may_use_provided(*def, name);
+                may_run.then_some(Use::Provided(ProvidedBody {
+                    of: *def,
+                    file,
+                    at,
+                    is_certain: is_dispatched || is_certain,
+                }))
+            }
+            _ => is_certain.then_some(Use::Ours(file, at)),
+        }
     }
 
     /// Whether no type of the workspace is a part of a type, so that all of its
@@ -2033,7 +2058,7 @@ impl<'w> Types<'_, 'w> {
             _ => None,
         };
         match &callee.owner {
-            Owner::Module => None,
+            Owner::Module(_) => None,
             // A trait of the workspace can add methods to a foreign type.
             Owner::Type { written_by, .. } if self.is_ours(*written_by) => None,
             Owner::Type {
@@ -3316,7 +3341,7 @@ impl<'w> Walker<'_, 'w, '_> {
         };
         let target = target.or_else(|| {
             if let Lookup::Found(callee) = &found
-                && let Some(ours) = self.types.our_function(callee)
+                && let Some(ours) = self.types.our_function(callee, &name)
             {
                 return Some(ours);
             }
@@ -3341,7 +3366,7 @@ impl<'w> Walker<'_, 'w, '_> {
         let item =
             (name == "collect").then(|| self.types.projection(&callee.self_type, "Item", None, 0));
         let had_unknown = has_unknown(&callee.self_type);
-        let (mut result, self_type) = self.call_function(&callee, &args, &turbofish, expected);
+        let (mut result, self_type, _) = self.call_function(&callee, &args, &turbofish, expected);
         if had_unknown && let Ty::Adt(_) = &callee.self_type {
             self.refine(&call.receiver, self_type);
         }
@@ -3425,15 +3450,17 @@ impl<'w> Walker<'_, 'w, '_> {
             .collect()
     }
 
-    /// Walks over the arguments of a call, and gives the type of its result and
-    /// that of the value or the type it is made on.
+    /// Walks over the arguments of a call, and gives the type of its result, that
+    /// of the value or the type it is made on, and that of an argument that
+    /// stands for `self`.
     fn call_function(
         &mut self,
         callee: &Callee<'w>,
         args: &[&syn::Expr],
         turbofish: &[Ty],
         expected: &Ty,
-    ) -> (Ty, Ty) {
+    ) -> (Ty, Ty, Ty) {
+        let mut itself = Ty::Unknown;
         let function = callee.function;
         let mut subst: Subst = callee
             .subst
@@ -3463,7 +3490,10 @@ impl<'w> Walker<'_, 'w, '_> {
                     continue;
                 }
                 let Some(input) = inputs.get(at).copied().flatten() else {
-                    self.expr(argument, &Ty::Unknown);
+                    let actual = self.expr(argument, &Ty::Unknown);
+                    if at == 0 && function.has_self() {
+                        itself = actual;
+                    }
                     continue;
                 };
                 let pattern = self.instance(callee, input, &subst);
@@ -3483,7 +3513,7 @@ impl<'w> Walker<'_, 'w, '_> {
             }
         }
         if callee.is_opaque {
-            return (Ty::Unknown, callee.self_type.clone());
+            return (Ty::Unknown, callee.self_type.clone(), itself);
         }
         let output = self.instance(callee, &function.output, &subst);
         // A result that nothing else tells is what the code around needs.
@@ -3514,7 +3544,7 @@ impl<'w> Walker<'_, 'w, '_> {
         } else {
             output
         };
-        (output, self_type)
+        (output, self_type, itself)
     }
 
     /// The type of the `impl` block with what the arguments told.
@@ -3642,15 +3672,21 @@ impl<'w> Walker<'_, 'w, '_> {
             };
         };
         let value = self.value(path);
-        let target = self.target_of_value(&value);
-        if let Some(name) = path.path.segments.last() {
-            let start = crate::lowering::start_of_call(&call.attrs, &call.func);
-            self.record(start, &name.ident, String::new(), target);
+        let Some(name) = path.path.segments.last() else {
+            return Ty::Unknown;
+        };
+        let start = crate::lowering::start_of_call(&call.attrs, &call.func);
+        let function = name.ident.to_string();
+        let target = self.target_of_value(&value, &function);
+        if let Value::Function(callee, turbofish) = value {
+            let (result, _, itself) = self.call_function(&callee, &args, &turbofish, expected);
+            let of_value = self.by_first_argument(&callee, &itself, &function);
+            self.record(start, &name.ident, String::new(), of_value.or(target));
+            return result;
         }
+        self.record(start, &name.ident, String::new(), target);
         match value {
-            Value::Function(callee, turbofish) => {
-                self.call_function(&callee, &args, &turbofish, expected).0
-            }
+            Value::Function(..) => Ty::Unknown,
             Value::Constructor(def, variant, ty) => {
                 let params = &self.types.names.world.entry(def).item.generics.params;
                 let known = match expected {
@@ -3676,10 +3712,29 @@ impl<'w> Walker<'_, 'w, '_> {
         }
     }
 
+    /// Which function of the workspace `Trait::function(&value)` runs, when the
+    /// type of the value is known.
+    fn by_first_argument(&self, callee: &Callee<'w>, itself: &Ty, name: &str) -> Option<Use> {
+        let Owner::Trait { def, .. } = &callee.owner else {
+            return None;
+        };
+        let ty = referent(itself);
+        // Behind an object or a parameter there can be any type with the trait.
+        let is_open = matches!(ty, Ty::Unknown | Ty::Traits(_) | Ty::Param(_));
+        if callee.self_type != Ty::Unknown || is_open || !self.types.is_ours(def.krate) {
+            return None;
+        }
+        let found = self.types.function_by_trait(ty, (*def, None), &[], name)?;
+        self.types.our_function(&found, name)
+    }
+
     /// What of a dependency, or which function of the workspace, a path means.
-    fn target_of_value(&self, value: &Value<'w>) -> Option<Use> {
+    fn target_of_value(&self, value: &Value<'w>, name: &str) -> Option<Use> {
         let target = match value {
-            Value::Function(callee, _) if !matches!(callee.owner, Owner::Module) => {
+            Value::Function(callee, _) if matches!(callee.owner, Owner::Module(_)) => {
+                self.module_of(callee).map(Use::Foreign)
+            }
+            Value::Function(callee, _) => {
                 self.types.owner(callee).map(|target| match &callee.owner {
                     // `Trait::function(value)` may run the function of any
                     // type with the trait.
@@ -3693,8 +3748,27 @@ impl<'w> Walker<'_, 'w, '_> {
             _ => None,
         };
         target.or_else(|| match &value {
-            Value::Function(callee, _) => self.types.our_function(callee),
+            Value::Function(callee, _) => self.types.our_function(callee, name),
             _ => None,
+        })
+    }
+
+    /// The module that a function of another crate stands in, by the path that
+    /// the code reaches it with. A name that a glob import brings, and a module
+    /// that a crate passes on under another name, have one too.
+    fn module_of(&self, callee: &Callee<'_>) -> Option<Target> {
+        let Owner::Module(Some(via)) = &callee.owner else {
+            return None;
+        };
+        let krate = callee.place.krate;
+        if krate == STD || self.types.is_ours(krate) {
+            return None;
+        }
+        let target = self.types.target_of(via, krate)?;
+        let (path, _) = target.path.rsplit_once("::")?;
+        Some(Target {
+            path: path.to_string(),
+            ..target
         })
     }
 
@@ -3711,21 +3785,27 @@ impl<'w> Walker<'_, 'w, '_> {
         Ty::Unknown
     }
 
-    /// Notes a function that is given as a value. The code of an expansion has
-    /// the place of the invocation, which does not tell its paths apart.
+    /// Notes a function that is given as a value. All paths of an expansion
+    /// have the place of the invocation, so what the others mean counts too.
     fn function_value(&mut self, path: &syn::ExprPath, value: &Value<'w>) {
-        if self.expansion.is_some() || !matches!(value, Value::Function(..)) {
+        let is_function = matches!(value, Value::Function(..));
+        if !is_function && self.expansion.is_none() {
             return;
         }
-        let Some(name) = path.path.segments.last() else {
-            return;
-        };
-        let start = path.span().start();
         let written = crate::callee_text_from_expr(&syn::Expr::Path(path.clone()));
-        let at = (start.line, start.column + 1);
-        self.found.values.push((at, written));
-        let target = self.target_of_value(value);
-        self.record(path.span(), &name.ident, String::new(), target);
+        if let Some(site) = self.expansion {
+            let found = (site, written, is_function);
+            self.found.expanded_values.push(found);
+        } else {
+            let start = path.span().start();
+            self.found
+                .values
+                .push(((start.line, start.column + 1), written));
+        }
+        if let Some(name) = path.path.segments.last().filter(|_| is_function) {
+            let target = self.target_of_value(value, &name.ident.to_string());
+            self.record(path.span(), &name.ident, VALUE.to_string(), target);
+        }
     }
 
     fn type_of_value(&mut self, value: Value<'w>) -> Ty {
@@ -3874,7 +3954,7 @@ impl<'w> Walker<'_, 'w, '_> {
         let [
             Found {
                 item: Item::Value(place, name),
-                ..
+                via,
             },
         ] = found.as_slice()
         else {
@@ -3888,7 +3968,7 @@ impl<'w> Walker<'_, 'w, '_> {
                     outer: &NO_GENERICS,
                     subst: Subst::new(),
                     self_type: Ty::Unknown,
-                    owner: Owner::Module,
+                    owner: Owner::Module(via.clone()),
                     is_certain: true,
                     is_opaque: false,
                     is_one: true,

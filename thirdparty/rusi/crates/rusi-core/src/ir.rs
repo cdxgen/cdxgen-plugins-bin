@@ -108,11 +108,27 @@ pub(crate) enum LocalTargets {
     /// Also the `impl` blocks of the trait: the receiver is a trait object or
     /// of a generic type.
     OfTrait(crate::type_names::Def),
+    /// The functions of the `impl` blocks of a trait, and the body that the trait
+    /// provides.
+    Provided(ProvidedBody),
     /// One: the function whose name is at this line and column of a file.
     One(String, (u32, u32)),
     /// None. The type of the receiver has the function from another crate or from
     /// the standard library.
     None,
+}
+
+/// The body that a trait of the workspace provides for a function, as a target
+/// of a call that may run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvidedBody {
+    pub(crate) of: crate::type_names::Def,
+    /// The file, and the line and the column of the name in it.
+    pub(crate) file: String,
+    pub(crate) at: (u32, u32),
+    /// Whether the call means the function of the trait. Otherwise the type may
+    /// have another function of the name.
+    pub(crate) is_certain: bool,
 }
 
 /// The parts of a fully qualified call, as written at the call site.
@@ -136,6 +152,15 @@ pub(crate) struct StaticInitializer {
     pub(crate) value: SimpleExpr,
     pub(crate) position: Position,
     pub(crate) package_path: String,
+}
+
+/// A path that the expansion of a macro mentions as a value. It has the place
+/// of the invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpandedValue {
+    pub(crate) position: Position,
+    pub(crate) path: String,
+    pub(crate) expanded_from: rusi_schema::ExpandedFrom,
 }
 
 /// When the code of an item outside of functions runs.
@@ -237,6 +262,9 @@ pub(crate) struct FunctionRecord {
     /// Emptied when the paths that mean a function became calls.
     #[serde(skip)]
     pub(crate) values: Vec<(usize, usize)>,
+    /// The paths that an expansion mentions as values, emptied likewise.
+    #[serde(skip)]
+    pub(crate) expanded_values: Vec<ExpandedValue>,
     /// Present when the whole function was produced by a macro expansion;
     /// stamped onto the record's data-flow nodes.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,

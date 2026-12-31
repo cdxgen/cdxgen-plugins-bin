@@ -1110,6 +1110,8 @@ pub(crate) struct Names<'w> {
     globs: RefCell<HashMap<Place, Rc<Vec<Vec<Found>>>>>,
     open_globs: OpenGlobs,
     lineages: RefCell<HashMap<Def, Rc<Lineage>>>,
+    /// The answers of [`Self::may_use_provided`].
+    provided: RefCell<HashMap<(Def, String), bool>>,
     /// The traits of `impl` blocks, by the address of the block.
     traits_of: RefCell<HashMap<*const ImplEntry, Option<Def>>>,
     type_names: RefCell<HashMap<Def, Rc<BTreeSet<String>>>>,
@@ -1191,6 +1193,7 @@ impl<'w> Names<'w> {
                 has_changed: Cell::new(false),
             },
             lineages: RefCell::default(),
+            provided: RefCell::default(),
             traits_of: RefCell::default(),
             type_names: RefCell::default(),
         }
@@ -1927,6 +1930,35 @@ impl<'w> Names<'w> {
         let mut macros = items.hidden.macros_with("trait");
         items.hidden.has_both("trait", name)
             || macros.any(|by| self.may_write(items.importer_of(krate, by), by, name))
+    }
+
+    /// Whether a type that has a trait of the workspace may use the body that
+    /// the trait provides for a function. It may not when each `impl` block of
+    /// the trait writes the function.
+    pub(crate) fn may_use_provided(&self, of: Def, name: &str) -> bool {
+        let key = (of, name.to_string());
+        if let Some(&known) = self.provided.borrow().get(&key) {
+            return known;
+        }
+        let named = self.names_of(of);
+        let mut has_any = false;
+        let mut has_all = true;
+        for krate in self.world.workspace_crates() {
+            for entry in &self.world.items(krate).impls {
+                let last = entry.item.of_trait.as_ref();
+                let last = last.and_then(|path| path.segments.last());
+                if last.is_some_and(|last| named.contains(last))
+                    && self.trait_of(krate, entry) == Some(of)
+                {
+                    has_any = true;
+                    has_all &= entry.item.functions.contains_key(name);
+                }
+            }
+        }
+        // A derive of the workspace that has the name of the trait implements it.
+        let may_use = !has_any || !has_all || self.world.has_own_macro(&self.world.entry(of).name);
+        self.provided.borrow_mut().insert(key, may_use);
+        may_use
     }
 
     /// The trait of an `impl` block, whatever name the block has for it.

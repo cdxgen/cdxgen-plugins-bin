@@ -743,6 +743,7 @@ mod tests {
             runs: None,
             is_provided: false,
             values: Vec::new(),
+            expanded_values: Vec::new(),
             expanded_from: None,
         };
         let analyzed = AnalyzedFile {

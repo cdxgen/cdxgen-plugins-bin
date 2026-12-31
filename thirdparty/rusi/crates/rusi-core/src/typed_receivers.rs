@@ -25,11 +25,11 @@ use crate::crate_purls::CratePurls;
 use crate::item_model::{Conditions, Expansions, FileModel, TypeKind, read_file, types_used};
 use crate::module_tree::DiscoveryPool;
 use crate::planning::FileAnalysisTask;
-use crate::type_inference::{CallUse, FileUses, Target, Use, file_uses};
+use crate::type_inference::{CallUse, FileUses, Target, Use, VALUE, file_uses};
 use crate::type_names::{CrateItems, Names, Place, WorkspaceCrate, World};
 use crate::{
-    AnalyzedFile, HashMap, HashSet, LocalTargets, NameStyle, Position, SimplifiedCall,
-    relative_display_path, stable_id,
+    AnalyzedFile, HashMap, HashSet, LocalTargets, NameStyle, Position, ProvidedBody,
+    SimplifiedCall, relative_display_path, stable_id,
 };
 
 /// The methods of the standard library's types and traits, by name only. The
@@ -208,30 +208,47 @@ fn add_function_values(analyzed: &mut AnalyzedFile) {
     let found: HashMap<(usize, usize), String> = std::mem::take(&mut analyzed.crate_uses.values)
         .into_iter()
         .collect();
+    // Of the paths of an expansion that look the same, all have to mean a
+    // function, and the walk has to have seen as many as the body has.
+    let mut expanded: HashMap<((usize, usize), String), (usize, bool)> = HashMap::default();
+    for (at, path, is_function) in std::mem::take(&mut analyzed.crate_uses.expanded_values) {
+        let (count, are_functions) = expanded.entry((at, path)).or_insert((0, true));
+        *count += 1;
+        *are_functions &= is_function;
+    }
+    let mut left: HashMap<((usize, usize), String), usize> = HashMap::default();
+    for value in analyzed
+        .functions
+        .iter()
+        .flat_map(|function| &function.expanded_values)
+    {
+        let at = (value.position.line, value.position.column);
+        *left.entry((at, value.path.clone())).or_default() += 1;
+    }
+    expanded.retain(|key, (count, are_functions)| *are_functions && left.get(key) == Some(count));
     let file = &analyzed.file.path;
     let mut empty: HashSet<String> = HashSet::default();
     for function in &mut analyzed.functions {
         for at in std::mem::take(&mut function.values) {
             if let Some(path) = found.get(&at) {
-                function.direct_calls.push(SimplifiedCall {
-                    callee_text: path.clone(),
-                    position: Position {
-                        filename: file.clone(),
-                        line: at.0,
-                        column: at.1,
-                    },
-                    receiver_text: None,
-                    receiver_expr: None,
-                    method_name: None,
-                    is_higher_order: false,
-                    closure_id: None,
-                    is_macro_call: false,
-                    qualified_trait_call: None,
-                    expanded_from: None,
-                    is_value: true,
-                    receiver_crate_type: None,
-                    local_targets: Default::default(),
-                });
+                let position = Position {
+                    filename: file.clone(),
+                    line: at.0,
+                    column: at.1,
+                };
+                function
+                    .direct_calls
+                    .push(value_call(path.clone(), position, None));
+            }
+        }
+        for value in std::mem::take(&mut function.expanded_values) {
+            let key = ((value.position.line, value.position.column), value.path);
+            if expanded.contains_key(&key) {
+                function.direct_calls.push(value_call(
+                    key.1,
+                    value.position,
+                    Some(value.expanded_from),
+                ));
             }
         }
         if function.runs.is_some() && function.direct_calls.is_empty() {
@@ -252,6 +269,29 @@ fn add_function_values(analyzed: &mut AnalyzedFile) {
     analyzed
         .declarations
         .retain(|declaration| !empty.contains(&declaration.id));
+}
+
+/// The record of a function that is given as a value.
+fn value_call(
+    path: String,
+    position: Position,
+    expanded_from: Option<rusi_schema::ExpandedFrom>,
+) -> SimplifiedCall {
+    SimplifiedCall {
+        callee_text: path,
+        position,
+        receiver_text: None,
+        receiver_expr: None,
+        method_name: None,
+        is_higher_order: false,
+        closure_id: None,
+        is_macro_call: false,
+        qualified_trait_call: None,
+        expanded_from,
+        is_value: true,
+        receiver_crate_type: None,
+        local_targets: Default::default(),
+    }
 }
 
 /// The derives and attribute macros of a file as usages, for those that a
@@ -306,9 +346,10 @@ pub(crate) fn add_reached_crates(files: &[AnalyzedFile], world: &World, purls: &
             .filter_map(|call| match &call.target {
                 Use::Inherited(target)
                 | Use::Dispatched(target, _)
+                | Use::Foreign(target)
                 | Use::Known(target)
                 | Use::Guess(target, _) => Some(target),
-                Use::Ours(..) | Use::Elsewhere | Use::Unknown => None,
+                Use::Ours(..) | Use::Provided(..) | Use::Elsewhere | Use::Unknown => None,
             })
             .chain(uses.macros.iter().map(|used| &used.target));
         for target in targets {
@@ -328,6 +369,9 @@ enum Known<'c> {
     Path(&'c str),
     /// The function of the workspace, by its file and its place there.
     Ours(&'c str, (u32, u32)),
+    /// The body that a trait of the workspace provides, or the function of an
+    /// `impl` block of the trait.
+    Provided(&'c ProvidedBody),
     /// That no function of the workspace is meant.
     Elsewhere,
 }
@@ -361,9 +405,10 @@ pub(crate) fn attribute_typed_receivers(
         let mut expanded: HashMap<CallKey<'_>, (usize, Option<Known<'_>>)> = HashMap::default();
         for call in &analyzed.crate_uses.calls {
             let known = match &call.target {
-                Use::Inherited(target) | Use::Dispatched(target, _) | Use::Known(target) => {
-                    Some(Known::Path(&target.path))
-                }
+                Use::Inherited(target)
+                | Use::Dispatched(target, _)
+                | Use::Foreign(target)
+                | Use::Known(target) => Some(Known::Path(&target.path)),
                 Use::Guess(target, may_be_ours) => {
                     if attribution.is_certain(file, &call.method, target) {
                         Some(Known::Path(&target.path))
@@ -372,11 +417,15 @@ pub(crate) fn attribute_typed_receivers(
                     }
                 }
                 Use::Ours(file, at) => Some(Known::Ours(file, *at)),
+                Use::Provided(body) => Some(Known::Provided(body)),
                 Use::Elsewhere => Some(Known::Elsewhere),
                 Use::Unknown => None,
             };
             let key = (call.line, call.column, &*call.method, &*call.receiver);
             match &call.target {
+                Use::Foreign(_) if !call.is_expanded => {
+                    local.insert(key, LocalTargets::None);
+                }
                 Use::Inherited(_) if !call.is_expanded => {
                     local.insert(key, LocalTargets::None);
                 }
@@ -441,6 +490,7 @@ pub(crate) fn attribute_typed_receivers(
             let known = confirmed.get(&key).copied();
             call.local_targets = match known {
                 Some(Known::Ours(file, at)) => LocalTargets::One(file.to_string(), at),
+                Some(Known::Provided(body)) => LocalTargets::Provided(body.clone()),
                 Some(Known::Elsewhere) => LocalTargets::None,
                 _ => local.get(&key).cloned().unwrap_or_default(),
             };
@@ -456,7 +506,13 @@ pub(crate) fn attribute_typed_receivers(
 fn called(call: &SimplifiedCall) -> (&str, &str) {
     match &call.method_name {
         Some(method) => (method, call.receiver_text.as_deref().unwrap_or_default()),
-        None => (call.callee_text.rsplit("::").next().unwrap_or_default(), ""),
+        None => {
+            let receiver = if call.is_value { VALUE } else { "" };
+            (
+                call.callee_text.rsplit("::").next().unwrap_or_default(),
+                receiver,
+            )
+        }
     }
 }
 
@@ -493,6 +549,8 @@ impl<'w> Attribution<'w> {
                 | Use::Dispatched(..)
                 | Use::Known(_)
                 | Use::Ours(..)
+                | Use::Provided(..)
+                | Use::Foreign(_)
                 | Use::Elsewhere
                 | Use::Unknown => None,
             })

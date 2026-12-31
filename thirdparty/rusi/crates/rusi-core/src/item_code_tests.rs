@@ -307,6 +307,7 @@ fn any(step: &dyn Step) { step.name(); }
         report.calls("::name"),
         [
             "app::any -> app::<impl Step for app::Two>::name pkg:cargo/app@1.0.0",
+            "app::any -> app::Step::name pkg:cargo/app@1.0.0",
             "app::known -> app::Step::name pkg:cargo/app@1.0.0",
         ]
     );
@@ -343,4 +344,199 @@ impl S { #[cfg(any())] const OWN: usize = depa::size(); }
 "#);
     assert_eq!(report.calls("depa::size"), [""; 0]);
     assert_eq!(report.calls("depa::make"), [""; 0]);
+}
+
+const STEPS: &str = r#"
+trait Step { fn name(&self) -> u32 { depa::make() } fn made() -> u32 where Self: Sized { depa::make() } }
+struct One; struct Two;
+impl Step for One {}
+impl Step for Two { fn name(&self) -> u32 { 2 } }
+"#;
+
+#[test]
+fn a_provided_method_may_be_behind_an_object_and_a_generic_type() {
+    let report = app(&format!(
+        "{STEPS}
+fn object(step: &dyn Step) {{ step.name(); }}
+fn boxed(steps: Vec<Box<dyn Step>>) {{ for step in &steps {{ step.name(); }} }}
+fn argument(step: impl Step) {{ step.name(); }}
+fn generic<T: Step>(step: T) {{ step.name(); }}
+fn bounded<T>(step: &T) where T: Step {{ Step::name(step); }}
+fn known() {{ Two.name(); Step::name(&Two); }}
+fn inherits() {{ Step::name(&One); }}
+fn path<T: Step>() {{ T::made(); <T as Step>::made(); }}
+"
+    ));
+    let mut wanted = Vec::new();
+    for caller in ["argument", "boxed", "bounded", "generic", "object"] {
+        for target in ["<impl Step for app::Two>::name", "Step::name"] {
+            wanted.push(format!(
+                "app::{caller} -> app::{target} pkg:cargo/app@1.0.0"
+            ));
+        }
+    }
+    for (caller, target) in [
+        ("inherits", "Step"),
+        ("known", "<impl Step for app::Two>"),
+        ("known", "<impl Step for app::Two>"),
+    ] {
+        wanted.push(format!(
+            "app::{caller} -> app::{target}::name pkg:cargo/app@1.0.0"
+        ));
+    }
+    wanted.sort();
+    assert_eq!(report.calls("::name"), wanted);
+    assert_eq!(
+        report.calls("::made"),
+        ["app::path -> app::Step::made pkg:cargo/app@1.0.0"; 2]
+    );
+}
+
+#[test]
+fn a_provided_method_that_every_type_writes_has_no_caller() {
+    let report = app(r#"
+mod steps { pub trait Step { fn name(&self) -> u32 { 1 } } }
+use steps::Step as Other;
+struct One; struct Two;
+impl Other for One { fn name(&self) -> u32 { 1 } }
+impl steps::Step for Two { fn name(&self) -> u32 { 2 } }
+fn object(step: &dyn steps::Step) { step.name(); }
+"#);
+    assert!(report.calls("steps::Step::name").is_empty());
+}
+
+#[test]
+fn a_provided_method_runs_on_types_of_other_crates() {
+    let report = app(r#"
+trait Ext { fn ext(&self) -> u32 { depa::make() } }
+impl Ext for depa::T {}
+impl Ext for u8 {}
+impl Ext for str {}
+impl<A> Ext for Vec<A> {}
+impl Ext for [u8] {}
+impl Ext for (u8, u8) {}
+trait All { fn shaped(&self) -> u32 { depa::make() } }
+impl<A> All for A {}
+fn of_crate(value: depa::T) { value.ext(); }
+fn of_number(value: u8) { value.ext(); }
+fn of_text(value: &str) { value.ext(); }
+fn of_list(value: Vec<u16>) { value.ext(); }
+fn of_slice(value: &[u8]) { value.ext(); }
+fn of_pair(value: (u8, u8)) { value.ext(); }
+fn of_any(value: depa::T) { value.shaped(); }
+"#);
+    let calls = |target: &str| -> Vec<String> {
+        let calls = report.calls(target);
+        let callers = calls.iter().filter_map(|call| call.split(" ->").next());
+        callers.map(str::to_string).collect()
+    };
+    assert_eq!(
+        calls("app::Ext::ext"),
+        [
+            "app::of_crate",
+            "app::of_list",
+            "app::of_number",
+            "app::of_pair",
+            "app::of_slice",
+            "app::of_text",
+        ]
+    );
+    assert_eq!(calls("app::All::shaped"), ["app::of_any"]);
+}
+
+#[test]
+fn functions_in_the_expansion_of_a_macro_are_values_too() {
+    let report = app(r#"
+fn own(_: &[u8]) {}
+macro_rules! run { ($f:path, $x:expr) => { $f($x); depa::pick($f, $x) }; }
+macro_rules! table { ($name:ident, $($f:path),*) => { static $name: &[fn(&[u8])] = &[$($f),*]; }; }
+table!(TABLE, own, depa::feed);
+fn local(feed: fn(&[u8])) { run!(depa::feed, &[]); depa::pick(feed, &[]); }
+macro_rules! shadow { ($x:expr) => { { depa::pick(own, $x); let own = 1; drop(own); } }; }
+fn hidden() { shadow!(&[]); }
+fn mixed(_: &[u8]) {}
+macro_rules! both { ($f:ident, $x:expr) => { { depa::pick($f, $x); let $f = 1; drop($f); } }; }
+fn unclear() { both!(mixed, &[]); }
+"#);
+    let graph = &report.0["call_graph"];
+    let values = |target: &str| {
+        let edges = graph["edges"].as_array().expect("edges").iter();
+        let edges = edges.filter(|edge| edge["call_type"] == "higher-order");
+        let names = edges.map(|edge| {
+            let nodes = graph["nodes"].as_array().expect("nodes");
+            let name = |id| {
+                let node = nodes.iter().find(|node| node["id"] == edge[id]);
+                node.expect("a node")["qualified_name"].to_string()
+            };
+            (name("source_id"), name("target_id"))
+        });
+        let mut found: Vec<String> = names
+            .filter(|(_, to)| to.trim_matches('"') == target)
+            .map(|(from, _)| from.trim_matches('"').to_string())
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(values("depa::feed"), ["app::TABLE", "app::local"]);
+    // The local that `shadow!` binds has a name of its own.
+    assert_eq!(values("app::own"), ["app::TABLE", "app::hidden"]);
+    // In `both!` one path means a function and a local.
+    assert!(values("app::mixed").is_empty());
+}
+
+#[test]
+fn a_module_can_be_passed_on_under_another_name() {
+    let report = Project::new()
+        .package("depa", "depa", "1.0.0", "")
+        .file(
+            "depa/src/lib.rs",
+            "pub mod tools { pub fn make() {} pub fn bare() {} pub struct Just(pub u8); }
+             pub mod prelude {
+                 pub use crate as all;
+                 pub use crate::tools as short;
+                 pub use crate::tools::{bare, Just};
+                 pub mod inner { pub use crate::tools; }
+             }",
+        )
+        .app(
+            "[dependencies]\ndepa = { path = \"../depa\" }\n",
+            "use depa::prelude::*;
+             mod other { pub fn bare() {} }
+             fn main() { all::tools::make(); short::make(); inner::tools::make(); bare(); other::bare(); }",
+        )
+        .report();
+    let make: Vec<String> = report.calls("::make");
+    assert_eq!(
+        make,
+        [
+            "app::main -> depa::prelude::all::tools::make pkg:cargo/depa@1.0.0",
+            "app::main -> depa::prelude::inner::tools::make pkg:cargo/depa@1.0.0",
+            "app::main -> depa::prelude::short::make pkg:cargo/depa@1.0.0",
+        ]
+    );
+    assert_eq!(
+        report.calls("bare"),
+        [
+            "app::main -> app::other::bare pkg:cargo/app@1.0.0",
+            "app::main -> depa::prelude::bare pkg:cargo/depa@1.0.0",
+        ]
+    );
+}
+
+#[test]
+fn a_provided_method_takes_no_place_of_the_written_ones() {
+    let mut code = String::from(
+        "trait Step { fn name(&self) -> u32 { 0 } }\nstruct Bare;\nimpl Step for Bare {}\n",
+    );
+    for at in 0..12 {
+        code +=
+            &format!("struct S{at};\nimpl Step for S{at} {{ fn name(&self) -> u32 {{ {at} }} }}\n");
+    }
+    let report = app(&format!(
+        "{code}fn object(step: &dyn Step) {{ step.name(); }}"
+    ));
+    let calls = report.calls("::name");
+    let is_provided = |call: &&String| call.contains("-> app::Step::name ");
+    assert_eq!(calls.iter().filter(is_provided).count(), 1);
+    assert_eq!(calls.len(), crate::DEFAULT_MAX_CALL_CANDIDATES + 1);
 }
