@@ -163,10 +163,9 @@ import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
  * What is deliberately NOT lowered, and what that holds back:
  *  - a method reference (`Foo::bar`) whose target does not resolve is a
  *    counted `method-reference` failure.
- *  - a `case` guard (`when`) and a record deconstruction pattern are
- *    counted (`switch-guard`, `pattern:*`): the arm is entered whenever its
- *    label matches, which widens the paths, and the record's components
- *    stay unbound.
+ *  - a `case` pattern of a kind this lowering does not know is counted
+ *    (`pattern:*`): the arm may always be entered, and the variables of the
+ *    pattern stay unbound.
  *  - an exception edge is one synthetic may-throw fork per try region, not
  *    one per throwing call, and a catch dispatch does not test the
  *    exception's type: provenance inside the handler is sound, the edge
@@ -1639,8 +1638,11 @@ object JavaKirLowering {
                 }
                 matched = matched?.let { binaryOf(operatorName(JavaTokenType.OROR), it, test, element) } ?: test
             }
-            if (label.guardExpression != null) fail("switch-guard")
-            return matched ?: unknown(null)
+            val test = matched ?: unknown(null)
+            val guard = label.guardExpression ?: return test
+            // The guard reads the variables of the pattern.
+            bindLabelPatterns(label, subject)
+            return binaryOf(operatorName(JavaTokenType.ANDAND), test, lowerExpr(guard), guard)
         }
 
         private fun bindLabelPatterns(label: PsiSwitchLabelStatementBase, subject: String) {
@@ -1906,6 +1908,11 @@ object JavaKirLowering {
             is PsiClassObjectAccessExpression -> {
                 val register = t()
                 emit(KirLoad(register, KirConstant.Str("class ${expression.operand.type.canonicalText}")))
+                // `EnumSet.allOf(Kind.class)`: a method that is given the class of an enum creates its constants.
+                val enum = (expression.operand.type as? com.intellij.psi.PsiClassType)?.resolve()
+                if (enum?.isEnum == true && enum !is com.intellij.psi.PsiCompiledElement && expression.parent is com.intellij.psi.PsiExpressionList) {
+                    classFqn(enum)?.let { implicitCalls.add(initialization("$it.<clinit>", lineOf(expression))) }
+                }
                 register
             }
             else -> {
@@ -1987,6 +1994,7 @@ object JavaKirLowering {
             }
             (target as? PsiMethod)?.takeIf { !it.isConstructor && it.hasModifierProperty("static") }?.let { initialize(it, expression) }
             val register = t()
+            makeInstance(expression)
             emit(KirLambda(register, name, emptyList()))
             return register
         }
@@ -2686,8 +2694,20 @@ object JavaKirLowering {
             )
             functions.addAll(inner.functions)
             val register = t()
+            makeInstance(expression)
             emit(KirLambda(register, canonical, captureRegs))
             return register
+        }
+
+        /** Records that [value], a lambda or method reference, is an instance of an interface of the project. */
+        private fun makeInstance(value: com.intellij.psi.PsiFunctionalExpression) {
+            val type = value.functionalInterfaceType
+            val types = (type as? com.intellij.psi.PsiIntersectionType)?.conjuncts?.asList() ?: listOfNotNull(type)
+            for (klass in types.mapNotNull { (it as? com.intellij.psi.PsiClassType)?.resolve() }) {
+                if (klass is com.intellij.psi.PsiCompiledElement) continue
+                val name = classFqn(klass) ?: continue
+                implicitCalls.add(KirImplicitCall(name, null, CallKind.CONSTRUCTOR, lineOf(value), receiverType = name))
+            }
         }
     }
 }

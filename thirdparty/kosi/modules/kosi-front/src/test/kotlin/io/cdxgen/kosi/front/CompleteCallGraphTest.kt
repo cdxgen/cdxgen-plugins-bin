@@ -118,7 +118,7 @@ class CompleteCallGraphTest {
 
     @Test
     fun theFirstUseOfAnEnumRunsItsEntries() {
-        val uses = listOf("Kind.entries", "Kind.values()", "Kind.valueOf(\"ONE\")", "enumValues<Kind>()", "enumValueOf<Kind>(\"ONE\")", "Kind.ONE")
+        val uses = listOf("Kind.entries", "Kind.values()", "Kind.valueOf(\"ONE\")", "enumValues<Kind>()", "enumValueOf<Kind>(\"ONE\")", "Kind.ONE", "java.util.EnumSet.allOf(Kind::class.java)")
         for (use in uses) {
             val report = report(kotlin("enum class Kind(val n: Int) { ONE(first()) { override fun go() = body() }; abstract fun go(): Int }\nprivate fun first() = 1\nprivate fun body() = 2\nprivate fun any(k: Kind) = k.go()\nfun main() { println($use); any(Kind.ONE) }"))
             assertReached(report, "first", "body")
@@ -296,5 +296,248 @@ class CompleteCallGraphTest {
             ),
             "build.go", "out.go",
         )
+    }
+
+    @Test
+    fun anObjectRunsTheFunctionsItsInterfacesHave() {
+        assertReached(
+            report(
+                kotlin(
+                    """
+                    interface Logs { fun info() { written() } }
+                    private fun written() {}
+                    class Service { fun go() { info() }; companion object : Logs }
+                    interface Repository { fun all(): List<String>; fun first() = picked(all()) }
+                    private fun picked(l: List<String>) = l.first()
+                    object Memory : Repository { override fun all() = listOf("a") }
+                    class Server(private val r: Repository) { fun serve() = r.first() }
+                    interface Labelled { fun label() = labelled() }
+                    private fun labelled() = "l"
+                    enum class Kind : Labelled { ONE }
+                    private fun show(l: Labelled) = l.label()
+                    fun main() { Service().go(); Server(Memory).serve(); show(Kind.ONE) }
+                    """,
+                ),
+            ),
+            "Logs.info", "written", "Repository.first", "picked", "Labelled.label", "labelled",
+        )
+    }
+
+    @Test
+    fun aLambdaRunsTheFunctionsOfItsInterface() {
+        assertReached(
+            report(
+                kotlin(
+                    """
+                    fun interface Step { fun apply(x: Int): Int; fun twice(x: Int) = apply(once(x)); fun once(x: Int) = counted(x) }
+                    private fun counted(x: Int) = x
+                    private val step = Step { it }
+                    fun interface Rule { fun ok(): Boolean; fun not() = negated(ok()) }
+                    private fun negated(b: Boolean) = !b
+                    private fun yes() = true
+                    fun interface Named { fun name(): String; fun long() = lengthened() }
+                    private fun lengthened() = "long"
+                    private fun check(n: Named) = n.long()
+                    fun main() { step.twice(1); Rule(::yes).not(); check { "a" }; Gate.pass { 1 }; Event.show(); val f = { 1 }; Port.pass(f) }
+                    """,
+                ),
+                java("Gate", "interface Gate { int id(); default int opened() { return Helper.open(); } static int pass(Gate g) { return g.opened(); } }\nclass Helper { static int open() { return 1; } static int port() { return 1; } static int event() { return 1; } static int rule() { return 1; } }"),
+                java("Port", "interface Port { int id(); default int opened() { return Helper.port(); } static int pass(Port g) { return g.opened(); } }"),
+                java(
+                    "Event",
+                    """
+                    interface Event {
+                        int id();
+                        default int shown() { return Helper.event(); }
+                        interface Rule { boolean ok(String s); default int both() { return Helper.rule(); } }
+                        static void show() { Event e = () -> 3; e.shown(); Rule r = String::isEmpty; r.both(); }
+                    }
+                    """,
+                ),
+            ),
+            "Step.twice", "Step.once", "counted", "negated", "lengthened", "Gate.opened", "Helper.open", "Helper.port", "Event.shown", "Helper.event", "Helper.rule",
+        )
+    }
+
+    @Test
+    fun theDefaultValueOfAnOverriddenFunctionRuns() {
+        val report = report(
+            kotlin(
+                """
+                open class Base { open fun draw(x: Int = given()) = x; fun fixed(x: Int = plain()) = x }
+                class Child : Base() { override fun draw(x: Int) = x }
+                private fun given() = 1
+                private fun plain() = 1
+                fun main() { val b: Base = Child(); b.draw(); b.fixed() }
+                """,
+            ),
+        )
+        assertReached(report, "given", "plain")
+    }
+
+    @Test
+    fun ordinaryDeclarationsAllHaveASymbol() {
+        val forms = listOf(
+            "fun a(f: (Int) -> Unit) {}", "fun a(f: (x: Int, String) -> Unit) {}", "fun a(f: Int.(String) -> Unit) {}", "class A(val f: (List<Int>) -> Unit)",
+            "val a: (Int) -> Unit = {}", "typealias A = (Int) -> (Int) -> Unit", "fun <T> a(f: suspend (T) -> Unit) {}", "fun a(l: List<(Int) -> Unit>) {}",
+            "fun a() { val (x, y) = 1 to 2; for ((k, v) in mapOf(1 to 2)) println(x + y + k + v); try { a() } catch (e: Exception) { throw e } }",
+            "val a = fun(x: Int): Int { return x }\nvar b = 1\n    set(value) { field = value }", "fun a() { val f = { (x, y): Pair<Int, Int>, _: Int -> x + y }; f(1 to 2, 3) }",
+            "enum class A(val f: (Int) -> Int) { ONE({ it }) { override fun g() = 1 }; abstract fun g(): Int }", "context(s: String) fun a() = s.length",
+            "class A { init { println() }; constructor(x: Int); operator fun invoke(vararg s: String) {}; companion object }", "inline fun <reified T : Any> a(noinline f: (T) -> Unit) {}",
+            "fun interface A { fun a(f: (Int) -> Unit) }", "annotation class A(val names: Array<String>)", "@JvmInline value class A(val f: (Int) -> Unit)",
+        )
+        for (form in forms) {
+            val report = report(kotlin("$form\nfun main() {}"))
+            assertEquals(emptyList(), report.diagnostics.filter { it.code in setOf(DiagnosticCodes.SYMBOL_RESOLUTION_FAILED, DiagnosticCodes.LOWERING_FAILED) }.map { it.message }, form)
+        }
+    }
+
+    @Test
+    fun onlyTheCodeThatRunsInitializesAClass() {
+        val callers = callers(
+            report(
+                kotlin(
+                    """
+                    private class Dead { init { created() }; companion object { val z = loaded() } }
+                    private fun created() {}
+                    private fun loaded() = 1
+                    private fun user() { Dead() }
+                    open class Base { init { based() }; companion object { val shared = shared() } }
+                    class Entity : Base(), java.io.Serializable
+                    private fun based() {}
+                    private fun shared() = 1
+                    fun open() = called()
+                    private fun called() = 1
+                    fun main() {}
+                    """,
+                ),
+            ),
+        )
+        assertEquals(listOf(emptyList<String>(), emptyList()), listOf(callers["created"], callers["loaded"]))
+        assertEquals(List(2) { listOf("framework", "public-api") }, listOf(callers["based"], callers["shared"]))
+        assertEquals(listOf("public-api"), callers["called"])
+    }
+
+    @Test
+    fun javaCallsTheStaticMethodsOfAnInterfaceAndTheGuardOfACase() {
+        assertReached(
+            report(
+                java(
+                    "App",
+                    """
+                    public class App {
+                        interface Event {
+                            int id();
+                            Object KIND = made();
+                            static Object made() { return new Object(); }
+                            private static int hidden() { return 1; }
+                            static String render(int i) { return "" + i + hidden(); }
+                            default String show() { return render(id()); }
+                        }
+                        record Pair(int a, int b) {}
+                        static boolean isLarge(int n) { return n > limit(); }
+                        static int limit() { return 1; }
+                        static int pick(Object o) {
+                            return switch (o) { case Pair(int a, int b) when isLarge(a) -> large(); case Pair p -> 0; default -> 1; };
+                        }
+                        static int large() { return 1; }
+                        public static void main(String[] args) { Event e = () -> 3; e.show(); Object k = Event.KIND; pick(new Pair(2, 3)); }
+                    }
+                    """,
+                ),
+            ),
+            "App.Event.render", "App.Event.hidden", "App.Event.made", "App.isLarge", "App.limit", "App.large",
+        )
+    }
+
+    @Test
+    fun aContainerThatMakesAnObjectLoadsItsClass() {
+        val files = arrayOf(
+            "src/main/kotlin/di.kt" to "package org.springframework.stereotype\nannotation class Component",
+            kotlin(
+                """
+                import org.springframework.stereotype.Component
+                @Component class Billing(private val dep: Any) { companion object { private val log = logger() } }
+                private fun logger() = "l"
+                fun main() {}
+                """,
+            ),
+            java("Mail", "@org.springframework.stereotype.Component class Mail { static final Object LOG = made(); static Object made() { return 1; } }"),
+        )
+        val report = LibraryProjects.analyze(project("build.gradle.kts" to "", *files), AnalyzeOptions(backend = Backend.RESOLVED, roots = listOf("main", "handlers")))
+        assertReached(report, "logger", "Mail.made")
+    }
+
+    @Test
+    fun aGraphOverTheWorkBudgetSaysWhatIsMissing() {
+        val files = arrayOf("build.gradle.kts" to "", kotlin("fun main() { used() }\nprivate fun used() = 1\nprivate fun dead() = used()"))
+        val options = AnalyzeOptions(backend = Backend.RESOLVED, roots = listOf("main"), callgraphTimeoutSeconds = 0)
+        val report = LibraryProjects.analyze(project(*files), options)
+        val messages = report.callGraph!!.diagnostics.filter { it.code == DiagnosticCodes.CALLGRAPH_TIMEOUT }.map { it.message }
+        assertEquals(emptyMap(), callers(report))
+        assertTrue(messages.any { "possibleCallers is left out" in it } && messages.any { "calls are missing" in it }, messages.toString())
+    }
+
+    @Test
+    fun codeThatLeavesABlockRunsWhatFollowsIt() {
+        val names = ('a'..'v').map { "$it$it" }
+        assertReached(
+            report(
+                kotlin(
+                    """
+                    private inline fun <T> measured(block: () -> T): T { try { return block() } finally { aa() } }
+                    private class Door : AutoCloseable { override fun close() { bb() } }
+                    private fun leaves(): Int { Door().use { return 1 } }
+                    private fun loops() { for (i in 1..2) { try { if (i == 1) continue else break } finally { cc() } } }
+                    private fun fails() { try { try { throw IllegalStateException() } finally { dd() } } catch (e: Exception) { ee() } }
+                    private fun handles(): Int { try { ff() } catch (e: Exception) { return 1 } finally { gg() }; return 2 }
+                    private fun labels() { run { return@run hh() }; ii(); 1.let named@{ if (it > 0) return@named 1; jj() }; kk() }
+                    private fun nested(): Int { try { try { return ll() } finally { mm() } } finally { nn() } }
+                    private class Bus { val all = mutableMapOf<String, MutableList<Int>>(); var rest: List<Int>? = null
+                        fun add(k: String) { all.getOrPut(k) { fresh() } += 1; (all[k]!!) += oo(); this.items() += pp(); val b: Bus? = this; b?.items()?.plusAssign(qq()) } 
+                        private fun fresh() = mutableListOf<Int>().also { rr() }
+                        private fun items() = mutableListOf<Int>().also { ss() } }
+                    private fun returnsInside(): Int = listOf(1).run { forEach { if (it == 1) return tt() }; uu() }
+                    private fun last(): Int { try { return 1 } finally { return vv() } }
+                    ${names.joinToString("; ") { "private fun $it() = 1" }}
+                    fun main() { measured { 1 }; leaves(); loops(); runCatching { fails() }; handles(); labels(); nested(); Bus().add("a"); returnsInside(); last() }
+                    """,
+                ),
+            ),
+            *names.toTypedArray(), "Bus.fresh", "Bus.items", "Door.close",
+        )
+    }
+
+    @Test
+    fun aLocalClassInJavaRunsTheMethodsItInherits() {
+        val source = """
+            class App {
+                public static void main(String[] a) {
+                    interface Local { default int own() { return ofLocal(); } private int ofLocal() { return 1; } }
+                    abstract class Base { int based() { return ofBase(); } private int ofBase() { return 1; } }
+                    class Heir extends Base { }
+                    new Local() { }.own(); new Heir().based(); new Base() { };
+                }
+            }
+        """
+        val found = reached(report(java("App", source))).map { it.substringAfterLast('.') }
+        assertEquals(emptyList(), listOf("own", "ofLocal", "based", "ofBase") - found.toSet())
+    }
+
+    @Test
+    fun codeThatRunsInSeveralPlacesIsReportedOnce() {
+        val weak = """java.security.MessageDigest.getInstance("MD5")"""
+        val report = report(
+            kotlin(
+                """
+                open class Base { open fun digest(d: java.security.MessageDigest = $weak) = d }
+                class Heir : Base() { override fun digest(d: java.security.MessageDigest) = d }
+                fun last(n: Int): Int { try { if (n == 1) return 1; println(n) } finally { $weak; listOf(1).forEach { println(it) } }; return 2 }
+                fun main() { Heir().digest(); last(1) }
+                """,
+            ),
+        )
+        assertEquals(listOf(2, 4), assertNotNull(report.crypto).findings.map { it.position.line }.sorted())
+        assertEquals(1, assertNotNull(report.callGraph).nodes.count { it.local && it.canonicalName.startsWith("demo.last\$") })
     }
 }

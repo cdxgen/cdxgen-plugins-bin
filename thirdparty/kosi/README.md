@@ -90,7 +90,8 @@ vanishes. The default, `collapse`, keeps every library function that project
 code calls, with the purl of its jar. `auto` runs vta, falling back down the chain (rta, then sealed) on
 a deterministic work budget recorded as `callgraph-timeout`. An unreached
 function has `possibleCallers`, the reasons why something outside the graph may
-still run it; the list is empty when nothing can.
+still run it; an empty list means that kosi found
+none, which is no proof.
 
 ### Taint analysis (resolved tier)
 

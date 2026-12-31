@@ -132,9 +132,9 @@ data class ReachabilityEntry(
     val distance: Int,
     val roots: List<String>,
     /**
-     * For a function of the workspace that no root reaches: what may run it
-     * all the same, of [CallerReasons]. Empty when nothing can, and null when
-     * that is not known.
+     * For a function of the workspace that no root reaches: the reasons of
+     * [CallerReasons] that were found why it may run all the same. An empty
+     * list is no proof that nothing runs it. Null when there is no answer.
      */
     val possibleCallers: List<String>? = null,
 ) {

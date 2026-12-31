@@ -143,7 +143,9 @@ class ApplicationShapesTest {
             ),
             "main", "handlers",
         )
-        assertEquals(springRoots, roots(report))
+        assertEquals(springRoots, roots(report).filter { "<init>" !in it })
+        // Spring makes the objects, and these constructors store their parameters.
+        assertEquals(listOf("shop.OrderController.<init>", "shop.OrderService.<init>"), roots(report).filter { "<init>" in it })
         assertEquals(springEdges, libraryEdges(report))
         assertEquals(listOf("GET /home", "GET /orders/price", "POST /orders"), report.apiEndpoints.filter { it.httpMethods.isNotEmpty() }.map { "${it.httpMethods.joinToString()} ${it.pathTemplate}" }.sorted())
         assertTrue(reached(report).none { it in setOf("shop.OrderService.unused", "shop.Jobs.never") })

@@ -5,6 +5,7 @@ import io.cdxgen.kosi.front.LibraryProjects.library
 import io.cdxgen.kosi.front.LibraryProjects.project
 import io.cdxgen.kosi.schema.AnalyzeOptions
 import io.cdxgen.kosi.schema.Backend
+import io.cdxgen.kosi.schema.DiagnosticCodes
 import io.cdxgen.kosi.schema.KosiReport
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -272,5 +273,80 @@ class PossibleCallersTest {
         val report = report(kotlin("private fun dead() = 1\ninternal class Never { fun f() = 1 }"))
         assertEquals(emptyMap(), callers(report))
         assertTrue("possibleCallers" !in report.toJson(pretty = false))
+    }
+
+    @Test
+    fun aWayFromCodeThatRunsLeavesNoReasonToGive() {
+        val callers = callers(
+            report(
+                kotlin(
+                    """
+                    interface Step { fun go(): Int }
+                    private class Known : Step { override fun go() = 1 }
+                    private class Other : Step { override fun go() = helped() }
+                    fun helped() = 1
+                    private fun pick(step: Step) { if (step is Known) (step as Step).go() }
+                    fun main() { val step: Step = Known(); step.go(); Other() }
+                    fun open() = alsoOpen()
+                    fun alsoOpen() = 1
+                    """,
+                ),
+            ),
+        )
+        assertEquals(null, callers["helped"])
+        assertEquals(listOf("public-api"), callers["alsoOpen"])
+    }
+
+    @Test
+    fun aClassThatIsLoadedRunsItsStaticParts() {
+        val callers = callers(
+            report(
+                kotlin(
+                    """
+                    @Inject class Service { companion object { val log = ofService() } }
+                    private fun ofService() = 1
+                    internal open class Base { val own = ofBase(); companion object { val shared = ofCompanion() } }
+                    private fun ofBase() = 1
+                    private fun ofCompanion() = 1
+                    @Inject internal class Child : Base()
+                    internal class Message { var kind: Kind? = null }
+                    internal enum class Kind(val n: Int) { ONE(ofKind()) }
+                    private fun ofKind() = 1
+                    internal enum class Never(val n: Int) { ONE(ofNever()) }
+                    private fun ofNever() = 1
+                    fun main() { println(Message::class) }
+                    """,
+                ),
+            ),
+        )
+        for (name in listOf("ofService", "ofBase", "ofCompanion")) assertTrue("framework" in callers.getValue(name), "$name ${callers[name]}")
+        assertEquals(listOf("reflection"), callers["ofKind"])
+        assertEquals(emptyList(), callers["ofNever"])
+    }
+
+    @Test
+    fun aLibraryThatRunsScriptsOrLooksIntoAnObjectIsAReason() {
+        val dead = "internal class Tool { fun render() = 1 }\n"
+        fun of(use: String, vararg files: Pair<String, String>) = callers(report(kotlin(dead + use), *files)).getValue("Tool.render")
+        assertEquals(listOf("reflection"), of("fun main() { java.beans.XMLDecoder(System.`in`).readObject() }"))
+        assertEquals(listOf("reflection"), of("fun main() { Unknown.openCatalog(Tool()) }"))
+        assertEquals(listOf("reflection"), of("fun main() { Unknown.catalogOf(Tool().javaClass) }"))
+        val shell = "src/main/java/groovy/lang/GroovyShell.java" to "package groovy.lang; public class GroovyShell { public Object evaluate(java.io.File f) { return f; } }"
+        assertEquals(emptyList(), of("fun main() { Tool(); groovy.lang.GroovyShell().evaluate(java.io.File(\"a\")) }", shell), "code of the workspace is read")
+        assertEquals(emptyList(), of("fun main() { Tool(); Unknown.getLogger(Any().javaClass) }"))
+    }
+
+    @Test
+    fun aModuleDeclarationNamesItsProviders() {
+        val report = report(
+            "src/main/java/module-info.java" to "import demo.Second;\nmodule demo { exports demo; uses demo.Service; provides demo.Service with demo.First, Second; }",
+            "src/main/java/demo/Service.java" to "package demo; public interface Service { int go(); }",
+            "src/main/java/demo/First.java" to "package demo; public class First { public static Service provider() { return made(); } private static Service made() { return () -> 1; } }",
+            "src/main/java/demo/Second.java" to "package demo; public class Second implements Service { public int go() { return 1; } }",
+            "src/main/java/demo/App.java" to "package demo; public class App { public static void main(String[] a) {} }",
+        )
+        assertEquals(emptyList(), report.diagnostics.filter { it.code == DiagnosticCodes.FILE_SKIPPED }.map { it.message })
+        val callers = callers(report)
+        for (name in listOf("First.provider", "First.made", "Second.go")) assertEquals(listOf("framework", "public-api"), callers[name], name)
     }
 }

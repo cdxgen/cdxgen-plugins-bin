@@ -38,7 +38,7 @@ internal class DispatchIndex(
     val companions: Map<String, String> =
         initializers.filterValues { runs -> runs.any { "companion" in it.ownerFlags } }.keys.associateBy { it.substringBeforeLast('.') }
 
-    /** The computed default values of a function without a body, by the name of that function. */
+    /** The computed default values of a function that another one may override or implement, by the name of that function. */
     val defaultValues: Map<String, List<KirFunction>> =
         functions.filter { DEFAULT_VALUE in it.canonicalName }.groupBy { it.canonicalName.substringBefore(DEFAULT_VALUE) }
 
@@ -284,6 +284,6 @@ internal class DispatchIndex(
 
     private companion object {
         /** Between the name of a function and of its parameter in the name of a computed default value. */
-        const val DEFAULT_VALUE = "\$default\$"
+        const val DEFAULT_VALUE = io.cdxgen.kosi.kir.KirModule.DEFAULT_VALUE
     }
 }

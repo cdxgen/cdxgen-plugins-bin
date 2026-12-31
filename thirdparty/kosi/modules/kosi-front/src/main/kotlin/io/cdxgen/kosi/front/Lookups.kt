@@ -45,24 +45,35 @@ internal object Lookups {
 
     /** Functions that run code which is not in the source. */
     private val RUN_ANYTHING = setOf(
-        "java.lang.System.load", "java.lang.System.loadLibrary", "java.lang.Runtime.load", "java.lang.Runtime.loadLibrary", "javax.script.ScriptEngine.eval",
+        "java.lang.System.load", "java.lang.System.loadLibrary", "java.lang.Runtime.load", "java.lang.Runtime.loadLibrary", "java.beans.XMLDecoder.readObject",
     )
 
     /** Classes above a class do not lead to code that the class itself does not lead to. */
     private val UPWARD = Regex("[sS]uper|[iI]nterfaces|ParameterTypes|ExceptionTypes")
 
     /** Libraries that read and call members by name. */
-    private val BY_NAME_LIBRARIES = listOf("groovy.lang.", "ognl.", "org.mvel2.", "javassist.", "net.bytebuddy.", "org.joor.", "org.springframework.expression.")
+    private val BY_NAME_LIBRARIES = listOf("javassist.", "net.bytebuddy.", "org.joor.")
+
+    /** Libraries that run a script, an expression or a template, or create the classes that a document names. */
+    private val SCRIPT_LIBRARIES = listOf(
+        "javax.script.", "groovy.lang.", "groovy.text.", "groovy.util.GroovyScriptEngine.", "ognl.", "org.mvel2.", "org.springframework.expression.",
+        "javax.el.", "jakarta.el.", "org.apache.commons.jexl", "org.apache.commons.jxpath.", "bsh.", "org.mozilla.javascript.", "org.graalvm.polyglot.",
+        "org.codehaus.janino.", "org.python.", "org.jruby.", "org.luaj.", "kotlin.script.", "org.apache.velocity.", "freemarker.", "org.thymeleaf.", "org.stringtemplate.",
+        "com.github.jknack.handlebars.", "com.github.mustachejava.", "com.samskivert.mustache.", "io.pebbletemplates.", "com.hubspot.jinjava.", "org.beetl.",
+        "com.thoughtworks.xstream.", "org.yaml.snakeyaml.", "com.esotericsoftware.kryo.",
+    )
+    /** `getLogger` and `logFor`, but not `openCatalog`. */
+    private val LOGS = Regex("^log(?![a-z])|Log(?![a-z])|[lL]ogger")
     private val BY_NAME_PACKAGES = setOf("reflect", "reflection", "reflections", "beanutils")
     private val BEANS = listOf("java.beans.Introspector.", "java.beans.Beans.", "java.beans.Statement.", "java.beans.Expression.", "java.beans.EventHandler.", "java.beans.XMLDecoder.")
 
     /** False for a function that is no lookup, whatever its arguments are. */
     fun mayFind(function: String, returns: Set<String>): Boolean =
-        returns.any { it in FUNCTIONS || it in CLASSES } || function in CREATE || function in RUN_ANYTHING || function in BY_NAME || usesNames(function)
+        returns.any { it in FUNCTIONS || it in CLASSES } || function in CREATE || function in RUN_ANYTHING || function in BY_NAME || runsScripts(function) || usesNames(function)
 
     fun isUnknown(use: Use): Boolean {
         // Without the library, a class that is given to it may be searched. A logger only reads its name.
-        val function = use.function ?: return use.hasOpenClass && !use.name.contains("log", ignoreCase = true)
+        val function = use.function ?: return use.hasOpenClass && !LOGS.containsMatchIn(use.name)
         return when {
             function in RUN_ANYTHING -> true
             function in CREATE -> use.hasOpenClass || use.values.none { it in CLASSES }
@@ -74,11 +85,15 @@ internal object Lookups {
                 else -> !use.isNamed
             }
             function in BY_NAME -> !use.isNamed
+            // The words of a constant text are known, and an object made without one runs nothing yet.
+            runsScripts(function) -> !use.isNamed && !function.endsWith(".<init>")
             usesNames(function) -> !use.isNamed && (use.hasText || use.hasOpenClass)
             // `nestedClasses` and the like.
             else -> isCollection(use.returns) && use.returns.any { it in CLASSES } && use.values.any { it in CLASSES } && !UPWARD.containsMatchIn(use.name)
         }
     }
+
+    private fun runsScripts(function: String): Boolean = SCRIPT_LIBRARIES.any { function.startsWith(it) }
 
     private fun isCollection(classes: Set<String>): Boolean = classes.any { it.startsWith("kotlin.Array") || it.startsWith("kotlin.collections.") || it.startsWith("java.util.") }
 

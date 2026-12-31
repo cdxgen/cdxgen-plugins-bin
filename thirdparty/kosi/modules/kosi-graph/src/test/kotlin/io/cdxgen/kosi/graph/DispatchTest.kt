@@ -197,7 +197,7 @@ class DispatchTest {
         val nodes = GraphNodes(CallGraphBuilder.Attribution.NONE)
         functions.forEach { nodes.localNode(it) }
         val sites = callers.map { Site.call(nodes.keyOf(it)!!, "t.Job.run", null, CallKind.VIRTUAL, 1, "%0", scopeFunction = false, method = "run") }
-        val all = Dispatch(DispatchIndex(functions), nodes, sites, emptySet(), emptySet(), GraphFixtures.options(), isUpperBound = true)
+        val all = Dispatch(DispatchIndex(functions), nodes, sites, emptySet(), emptySet(), emptySet(), GraphFixtures.options(), isUpperBound = true)
         assertTrue(jobs.all { target -> all.edges.any { it.targetKey == nodes.keyOf(target) } })
         // One edge for each caller and for each implementation, not one for each pair.
         assertTrue(all.edges.size <= 3 * count, "${all.edges.size} edges")

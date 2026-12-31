@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.front
 
+import com.intellij.mock.MockProject
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -7,6 +8,8 @@ import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiRecursiveElementWalkingVisitor
 import com.intellij.psi.PsiElementFinder
 import com.intellij.psi.PsiManager
+import com.intellij.psi.PsiNameHelper
+import com.intellij.psi.impl.PsiNameHelperImpl
 import com.intellij.psi.augment.PsiAugmentProvider
 import org.jetbrains.kotlin.analysis.api.standalone.StandaloneAnalysisAPISession
 import org.jetbrains.kotlin.analysis.api.standalone.buildStandaloneAnalysisAPISession
@@ -110,6 +113,8 @@ class AnalysisEnvironment private constructor(
          */
         fun createForResolved(plan: ResolvedPlan): AnalysisEnvironment =
             create { builder -> ModuleProviderFactory.populate(builder, plan) }.also { environment ->
+                // The Java resolver needs it for the static methods of an interface.
+                (environment.project as MockProject).apply { registerService(PsiNameHelper::class.java, PsiNameHelperImpl(this)) }
                 PsiElementFinder.EP.getPoint(environment.project).registerExtension(
                     KotlinLibraryClasses(PsiManager.getInstance(environment.project), plan.libraries.map { it.jar.toAbsolutePath() }.distinct().sorted()),
                     environment.disposable,

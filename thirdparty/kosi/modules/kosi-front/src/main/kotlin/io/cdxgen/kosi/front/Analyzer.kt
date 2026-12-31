@@ -731,6 +731,7 @@ object Analyzer {
                 supertypes = facts.mapNotNull { it.callerFacts }
                     .flatMap { found -> found.classes.map { it.key to it.value.supertypes } + found.anonymousClasses.toList() }
                     .groupBy({ it.first }) { it.second }.mapValues { (_, found) -> found.flatten().toSortedSet() },
+                objects = facts.flatMapTo(HashSet()) { it.callerFacts?.objects.orEmpty() },
                 callers = callerEvidence(root, collected, facts, lowered, fileRelPathByAbsolute),
             )
             val workspacePackages = facts.mapTo(HashSet()) { it.packageName }
@@ -844,7 +845,7 @@ object Analyzer {
             // resolved from the lowered module plus the declaration
             // annotations' values; and the crypto/CBOM evidence. Both live
             // in their own modules; the pipeline only wires them.
-            val kirModule = io.cdxgen.kosi.kir.KirModule(lowered.functions)
+            val kirModule = io.cdxgen.kosi.kir.KirModule(lowered.functions).withoutRepeatedDefaults()
             val sourceTexts = collected.associate { source ->
                 source.relativePath to (io.cdxgen.kosi.schema.SafeFiles.readString(source.absolutePath) ?: "")
             }
@@ -1946,6 +1947,7 @@ object Analyzer {
             hasUnreadableFiles = unread.hasUnreadable,
             mentionedClasses = known.flatMapTo(HashSet()) { it.mentionedClasses },
             reflectedClasses = known.flatMapTo(HashSet()) { it.reflectedClasses },
+            providers = known.flatMapTo(HashSet()) { it.providers },
             looksUpUnknownNames = known.any { it.looksUpUnknownNames },
             references = references,
             topLevel = files.mapValues { it.value.topLevel },

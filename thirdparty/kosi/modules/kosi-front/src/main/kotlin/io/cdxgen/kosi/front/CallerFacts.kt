@@ -82,14 +82,23 @@ class CallerFacts {
     val classes = LinkedHashMap<String, ClassFacts>()
     val annotated = HashSet<String>()
 
-    /** The supertypes of the anonymous classes by the name the lowering gives them. */
+    /** The objects, companion objects and enums among [classes]. */
+    val objects = HashSet<String>()
+
+    /** The supertypes of the anonymous classes, and of the local ones in Java, by the name the lowering gives them. */
     val anonymousClasses = HashMap<String, Set<String>>()
     val unresolvedNames = HashSet<String>()
 
     /** The words in the strings of the file. */
     val words = HashSet<String>()
     val mentionedClasses = HashSet<String>()
+
+    /** Classes a library may look into: written as a class literal, or given to a function that did not resolve. */
     val reflectedClasses = HashSet<String>()
+
+    /** The classes that `provides ... with ...` names in a module declaration. */
+    val providers = HashSet<String>()
+
     var looksUpUnknownNames = false
     val topLevel = HashMap<String, Boolean>()
 
@@ -149,6 +158,7 @@ internal class KotlinCallerFacts(private val session: KaSession, private val fac
             return
         }
         val isKind = { keyword: org.jetbrains.kotlin.lexer.KtModifierKeywordToken -> classOrObject.hasModifier(keyword) }
+        if (classOrObject is KtObjectDeclaration || isKind(KtTokens.ENUM_KEYWORD)) facts.objects.add(KirLowering.classNameOf(classOrObject))
         add(
             KirLowering.classNameOf(classOrObject),
             ClassFacts(
@@ -249,6 +259,7 @@ internal class KotlinCallerFacts(private val session: KaSession, private val fac
         val parameters = (called as? KaFunctionSymbol)?.valueParameters.orEmpty().map { parameter -> ask { parameter.returnType.isAnyType || (parameter.returnType as? KaFlexibleType)?.lowerBound?.isAnyType == true } }
         val words = arguments.filterIndexed { at, argument -> parameters.getOrNull(at) != true && ask { argument.expressionType?.let { type -> type.isStringType || (type as? KaFlexibleType)?.lowerBound?.isStringType == true || type is KaErrorType } } != false }.map { constantOf(it) }
         words.filterNotNull().forEach { facts.words.addAll(CallerFacts.wordsOf(it)) }
+        if (called == null) for (argument in arguments) facts.reflectedClasses.addAll(ask { argument.expressionType?.let { classesIn(it) } }.orEmpty())
         val receiver = place?.receiverExpression
         val use = Lookups.Use(
             function = called?.let { nameOf(it) },
@@ -321,6 +332,15 @@ internal object JavaCallerFacts {
         for (child in element.children) read(child, facts)
     }
 
+    /** The facts of a `module-info.java`, whose names the resolver cannot read. */
+    fun ofModule(file: PsiJavaFile): CallerFacts = CallerFacts().apply {
+        val imported = file.importList?.importStatements.orEmpty().mapNotNull { it.qualifiedName }.associateBy { it.substringAfterLast('.') }
+        for (statement in file.moduleDeclaration?.provides?.toList().orEmpty()) for (provider in statement.implementationList?.referenceElements.orEmpty()) {
+            val name = provider.text.filterNot { it.isWhitespace() }
+            providers.add(imported[name] ?: name)
+        }
+    }
+
     private fun readOne(element: PsiElement, facts: CallerFacts) {
         when (element) {
             is PsiClass -> readClass(element, facts)
@@ -364,6 +384,7 @@ internal object JavaCallerFacts {
         val texts = arguments.filterIndexed { at, argument -> parameters.getOrNull(at) != true && argument.type.let { it == null || it.equalsToText("java.lang.String") } }
             .map { JavaPsiFacade.getInstance(it.project).constantEvaluationHelper.computeConstantExpression(it) as? String }
         texts.filterNotNull().forEach { facts.words.addAll(CallerFacts.wordsOf(it)) }
+        if (function == null) for (argument in arguments) facts.reflectedClasses.addAll(classesIn(argument.type))
         val values = listOfNotNull(receiver) + arguments
         val use = Lookups.Use(
             function, name, returns,
@@ -383,12 +404,12 @@ internal object JavaCallerFacts {
     }
 
     private fun readClass(klass: PsiClass, facts: CallerFacts) {
-        if (klass is PsiAnonymousClass) {
-            facts.anonymousClasses[JavaKirLowering.classFqn(klass) ?: return] = setOfNotNull(klass.baseClassType.resolve()?.qualifiedName)
+        val supertypes = (if (klass is PsiAnonymousClass) arrayOf(klass.baseClassType) else klass.extendsListTypes + klass.implementsListTypes).map { it.resolve() }
+        val name = klass.qualifiedName
+        if (name == null) {
+            facts.anonymousClasses[JavaKirLowering.classFqn(klass) ?: return] = supertypes.mapNotNullTo(HashSet()) { parent -> parent?.let { JavaKirLowering.classFqn(it) } }
             return
         }
-        val name = klass.qualifiedName ?: return
-        val supertypes = (klass.extendsListTypes + klass.implementsListTypes).map { it.resolve() }
         val isAnnotated = { owner: com.intellij.psi.PsiModifierListOwner -> owner.annotations.any { !CallerFacts.isPlainAnnotation(it.resolvedName()) } }
         val members = (klass.methods.asList<com.intellij.psi.PsiMember>() + klass.fields).filter { it !is SyntheticElement }
             .filter { member -> isAnnotated(member) || (member is PsiMethod && member.parameterList.parameters.any { isAnnotated(it) }) }
@@ -401,6 +422,7 @@ internal object JavaCallerFacts {
             supertypes = supertypes.mapNotNull { it?.qualifiedName }.toSet(),
         )
         facts.classes.merge(name, found, ::merged)
+        if (klass.isEnum) facts.objects.add(name)
     }
 
     private fun PsiAnnotation.resolvedName(): String? = (nameReferenceElement?.resolve() as? PsiClass)?.qualifiedName

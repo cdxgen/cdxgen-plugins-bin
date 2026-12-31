@@ -171,9 +171,9 @@ does inside. `auto` tries vta and falls back down the
 chain on a deterministic work budget, recorded as `callgraph-timeout`. For a
 workspace function that no root reaches, `possibleCallers` lists what may run it
 all the same (code outside the workspace, a framework, an unresolved name,
-reflection, a file that was not analysed), and an empty list says that nothing
-can. `possibleCreators` on a class says the same about its instances. This is
-decided over every override that the class hierarchy allows, whichever algorithm
+reflection, a file that was not analysed). It explains the function to a reader:
+an empty list says that kosi found no reason, which is no proof.
+`possibleCreators` on a class says the same about its instances. This is decided over every override that the class hierarchy allows, whichever algorithm
 built the graph. `published` on a module says whether the build files make it for
 other projects to use, which decides whether code outside the workspace matters.
 
@@ -184,7 +184,10 @@ initializers. Reading or writing a property runs its accessor or its delegate
 with the block given to `lazy`, and a computed default value runs in the
 function that has it. These edges say what may run: a property read counts as
 running the delegate every time, and a default value counts even when every
-caller passes the argument. Operators, index access, `for` loops, destructuring
+caller passes the argument. A `return`, `break` or `throw` runs the `finally`
+blocks around it and the `close` of `use`. A lambda is an instance of the
+interface it is given for, so the functions which that interface has with a body
+run on it. Operators, index access, `for` loops, destructuring
 and the conditions of a `when` call the functions that the project or a library
 declares for them, and so do `for` loops, try-with-resources and record patterns
 in Java code. A text template, a `+` with a text and a `==` call the `toString` or

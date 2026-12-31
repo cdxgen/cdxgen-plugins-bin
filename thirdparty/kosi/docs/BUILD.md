@@ -636,11 +636,20 @@ shipped EMPTY summaries under `origin=recursive-approx`. Capping it at
 
 `ExecutedFunctionsTest` in `kosi-front` compiles the small programs below
 `modules/kosi-front/src/test/resources/executed`, runs them, and records every
-method that executes. It then analyses their sources and fails when a function
-that ran has an empty `possibleCallers`, or only `public-api`, because the
-samples are applications. Each sample is analysed with and without its jars. To
-cover another language construct, add a sample with a `main` that uses it; there
-is nothing else to declare.
+method that executes. It then analyses their sources and compares each executed
+method with the node of the same class. The test fails when
+
+- the method has no node, unless the source has no code for it: a constructor
+  that only stores its parameters, an accessor of a field, `values` of an enum;
+- the node is not `reached`, unless `possibleCallers` names `framework`,
+  `reflection` or `unread-file`. `unresolved-call` explains it only when the jars
+  are left out, and `public-api` never does, because the samples are applications;
+- a sample does not compile, throws, or does not end within a minute.
+
+Each sample is analysed with and without its jars, and a second time with
+`private` and `internal` removed. The output of the test counts the methods by
+result and reason. To cover another language construct, add a sample with a `main`
+that uses it; there is nothing else to declare.
 
 `KOSI_SAMPLES` names another directory of samples and `KOSI_SAMPLES_CP` the jars
 they need, which is how programs with frameworks are checked without adding

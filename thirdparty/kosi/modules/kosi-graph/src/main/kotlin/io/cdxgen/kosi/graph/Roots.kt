@@ -143,9 +143,12 @@ internal object Roots {
     /** What the creation of an object runs, in a class that a container creates the objects of. */
     fun isContainerCreation(node: GraphNodes.GNode): Boolean {
         val function = node.function ?: return false
-        return (node.name == "<init>" || (function.initializes != null && !function.initializes!!.endsWith("<clinit>"))) &&
-            node.ownerAnnotations.any { DiStereotypes.isStereotype(it) }
+        return (node.name == "<init>" || function.initializes != null) && node.ownerAnnotations.any { DiStereotypes.isStereotype(it) }
     }
+
+    /** The class around a companion object that [node] initializes: the first object of that class runs it. */
+    private fun classWithCompanion(node: GraphNodes.GNode): String? =
+        node.function?.takeIf { "companion" in it.ownerFlags }?.initializes?.substringBeforeLast('.')
 
     /** A class that extends a component of Android, or that the manifest names as one. */
     fun isAndroidComponent(node: GraphNodes.GNode, manifestClasses: Set<String>): Boolean =
@@ -166,6 +169,8 @@ internal object Roots {
     ): Pair<Map<RootScope, Set<String>>, List<Diagnostic>> {
         val out = linkedMapOf<RootScope, MutableSet<String>>()
         val diagnostics = mutableListOf<Diagnostic>()
+        val managed = nodes.filter { node -> node.enclosingClass != null && node.ownerAnnotations.any { DiStereotypes.isStereotype(it) } }
+            .mapTo(HashSet()) { it.canonicalName.removeSuffix(".${it.name}") }
         for ((scope, arg) in requested) {
             val matched = sortedSetOf<String>()
             for (node in nodes) {
@@ -183,7 +188,7 @@ internal object Roots {
 
                     RootScope.HANDLERS -> node.local &&
                         (isFrameworkAnnotated(node.annotations) || isFrameworkAnnotated(node.ownerAnnotations) ||
-                            isHandlerImplementation(node) || isContainerCreation(node))
+                            isHandlerImplementation(node) || isContainerCreation(node) || classWithCompanion(node) in managed)
 
                     RootScope.TESTS -> node.local && isTestSource(node.filePath)
                     RootScope.ANDROID -> node.local && isAndroidComponent(node, manifestClasses)

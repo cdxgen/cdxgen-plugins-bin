@@ -76,7 +76,9 @@ data class KirImplicitCall(
     /**
      * For a function every class inherits, such as `kotlin.Any.toString`: the
      * class of the value it is called on. The call then means that function
-     * of the class and of those that extend it.
+     * of the class and of those that extend it. For an initialization: the
+     * same name again when a lambda or a function reference becomes an
+     * instance of this interface.
      */
     val receiverType: String? = null,
 )
@@ -131,7 +133,24 @@ data class KirBlock(
 
 /** A whole lowered module: functions in canonical-name order. */
 data class KirModule(val functions: List<KirFunction>) {
+
+    /**
+     * The module without the functions for computed default values
+     * ([DEFAULT_VALUE]) whose code is also in the body of the function that has
+     * them. Only the call graph needs both, because a call of an override runs
+     * the value and not that body. Any other reader would see the code twice.
+     */
+    fun withoutRepeatedDefaults(): KirModule {
+        val withBody = functions.filter { it.body != null }.mapTo(HashSet()) { it.canonicalName to it.jvmDescriptor }
+        val repeated = functions.filter { DEFAULT_VALUE in it.canonicalName && (it.canonicalName.substringBefore(DEFAULT_VALUE) to it.jvmDescriptor) in withBody }
+            .mapTo(HashSet()) { it.canonicalName }
+        return KirModule(functions.filter { it.canonicalName.substringBefore("\$lambda") !in repeated })
+    }
+
     companion object {
+        /** Between the name of a function and that of the parameter in the name of the function for a computed default value. */
+        const val DEFAULT_VALUE = "\$default\$"
+
         /**
          * `kir 2` adds the dispatch facts ([KirFunction.supertypes],
          * [KirFunction.ownerFlags]) and call-site lines. The reader accepts

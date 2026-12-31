@@ -117,7 +117,7 @@ digest would tolerate.
 | `name` | string | `app`, or `meta:commonMain` for KMP source sets |
 | `modulePath` | string | module directory relative to the analysis root (`.` for root) |
 | `platform` | string | `jvm`/`android`/`js`/`native`/`common` |
-| `published` | boolean? | true when the build files make the module for other projects to use: a publishing plugin or block, `java-library`, `com.android.library`, or `distributionManagement` in a POM. False for an application: the `application` or `war` plugin, `com.android.application`, `war` packaging, or a POM that skips the deployment. Absent when the build files say neither. For a module with `false`, the reason `public-api` of [`possibleCallers`](#what-may-run-an-unreached-function) names no real caller |
+| `published` | boolean? | true when the build files make the module for other projects to use: a publishing plugin or block, `java-library`, `com.android.library`, or `distributionManagement` in a POM. False for an application (the `application` or `war` plugin, `com.android.application`, `war` packaging, or a POM that skips the deployment) when nothing can publish it all the same: every plugin that the module, the builds around it and the settings apply is known, no script is applied, and no other build file configures the module. Otherwise absent, for example with a convention plugin of `buildSrc` or a parent POM that is not in the workspace, or when a build file that names a publishing plugin also configures other modules, because the plugin may be for them alone. With `false`, the reason `public-api` of [`possibleCallers`](#what-may-run-an-unreached-function) names no real caller |
 | `workspaceMember` | string | Gradle path (`:app`) or Maven module path |
 | `purl` | string | `pkg:maven/<group>/<name>@<version>` or `pkg:generic/...` |
 | `sourceRoots` | string[] | source roots relative to the analysis root |
@@ -171,7 +171,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `overrides` | string[] | resolved tier: canonical names of every symbol this declaration overrides (empty at the syntax tier) |
 | `supertypes` | string[] | resolved tier: canonical names of direct supertypes of class-like declarations, `kotlin.Any` elided (empty otherwise) |
 | `position` | Position | 1-based line/column |
-| `possibleCreators` | string[]? | only on a class that no code of the workspace creates an instance of and that no class of the workspace extends: what may create one all the same, in the words of [`possibleCallers`](#what-may-run-an-unreached-function). An empty list means that nothing can. Absent means that the workspace creates one, that the declaration is no such class, or that there is no call graph |
+| `possibleCreators` | string[]? | only on a class that no code of the workspace creates an instance of and that no class of the workspace extends: what may create one all the same, in the words of [`possibleCallers`](#what-may-run-an-unreached-function). An empty list means that no reason was found, which is no proof. Absent means that the workspace creates one, that the declaration is no such class, or that there is no call graph |
 | `generated` | boolean? | null at the syntax tier |
 
 ### Canonical names a consumer will meet
@@ -288,7 +288,7 @@ rather than a negative expectation that passes vacuously.
 | `symbol-resolution-failed` | warning | symbol operations threw during resolution (`count` is how many); the affected declarations carry text-derived evidence only, so a wholesale resolution breakage cannot look like a clean report |
 | `version-override` | info | an explicit `--language-version`/`--jvm-target` flag overrides a module's declared value; the message names both |
 | `lowering-failed` | warning | the lowering could not perform a construct (`count` is how many functions were affected); the message itemises the failures by construct next to the function count they were computed over, matching `stats.loweringFailures{}` and `stats.functionsLowered` |
-| `callgraph-timeout` | warning | an `auto` callgraph fell back down the chain (vta -> rta -> sealed) after exceeding the deterministic work budget derived from `--callgraph-timeout`; the message names both the algorithm that gave up and the one that produced the graph |
+| `callgraph-timeout` | warning | an `auto` callgraph fell back down the chain (vta -> rta -> sealed) after exceeding the deterministic work budget derived from `--callgraph-timeout`; the message names both the algorithm that gave up and the one that produced the graph. When the last algorithm exceeds the budget as well, the message says that calls are missing from the graph, so that a function without `reached` may run. A third message says that `possibleCallers` and `possibleCreators` are left out because the wider graph they need exceeds the budget |
 | `callgraph-unresolved-calls` | warning | call sites that resolved to no callee and emit no edge (`count` is how many) |
 | `callgraph-root-not-found` | warning | a declared root scope matched no function, so reachability starts nowhere for it |
 | `fixpoint-cap` | warning | the taint worklist hit its per-function iteration budget before converging (`count` is how many functions, out of `stats.functionsAnalysed`); the affected functions' slices are best-effort and flows a further round would have added are absent |
@@ -481,7 +481,7 @@ interface, has a node `send$default$text` for it.
 | `reached` | boolean | reachable from any declared root |
 | `distance` | int | BFS distance on the complete graph; -1 when unreached |
 | `roots` | string[] | the root SCOPES (`main`, `exported`, `handlers`, `symbol:...`) from which the node is reachable |
-| `possibleCallers` | string[]? | only on a function of the workspace that no root reaches: what may run it all the same, see below. An empty list means that nothing can. Absent means that it is not known |
+| `possibleCallers` | string[]? | only on a function of the workspace that no root reaches: the reasons kosi found why it may run all the same, see below. An empty list means that kosi found none, which is no proof that nothing runs it. Absent means that there is no answer |
 
 Root scopes: `main` (a top-level `main`, a `main` of a Java class that is not
 private, which from Java 25 on needs neither `public` nor `static` nor a
@@ -489,15 +489,19 @@ parameter, or a `@JvmStatic fun main` in an object or companion object), `export
 non-synthetic, visibility public/protected, in a class that is itself
 public/protected), `handlers` (RESOLVED framework annotation FQNs on the
 function or its class, and overrides of Ratpack's `Handler.handle` —
-type-resolved, never name-matched), `tests`
+type-resolved, never name-matched; for a class that a container creates, its
+constructor and its static initialization count too), `tests`
 (test-source-set files), `android` (Android component supertypes), `all`,
 `symbol:<regex>`. A scope that matches nothing emits
 `callgraph-root-not-found`.
 
 #### What may run an unreached function
 
-`possibleCallers` collects every reason why an unreached function may run
-although the graph has no path to it. A reason applies to the function itself or
+`possibleCallers` explains to a reader why an unreached function may run although
+the graph has no path to it. It is a list of the reasons that kosi found. An
+empty list means that it found none. That is no proof: no analysis of the source
+can be certain that nothing runs a function, so a tool should not lower the
+severity of a finding because of this field. A reason applies to the function itself or
 to one that leads to it, so it can be passed on through calls. A method is only
 at risk when its class can have an instance. The answer does not depend on the
 algorithm of the graph: for this question, a call through a supertype can run
@@ -510,8 +514,9 @@ call. The reasons are:
   application, a consumer can leave it out.
 - `framework`: a library or framework may call it or create its class. It or its
   class has an annotation that is not of Kotlin or Java itself, it overrides a
-  function of a library, its class extends a type of one, or it is an accessor
-  of an object that a library may read.
+  function of a library, its class extends a type of one, a `module-info.java`
+  names its class as a provider, or it is an accessor of an object that a library
+  may read.
 - `unresolved-call`: a name that did not resolve is the name of the function or
   class. An argument whose type is not known counts as an unresolved call of
   every function with that name. For a private function only its own file counts,
@@ -520,7 +525,8 @@ call. The reasons are:
 - `reflection`: its name is in the text of a string, the class is passed on as a
   type or class literal, or the workspace looks up functions or classes without
   giving a constant name, or loads native code. The last two apply to every
-  unreached function. A lookup is a call or reference that returns something of
+  unreached function. Running a script or an expression from a string (Groovy,
+  Velocity, SpEL and the like) and `XMLDecoder` count as such a lookup. A lookup is a call or reference that returns something of
   `java.lang.reflect`, `java.lang.invoke` or `kotlin.reflect` through which a
   function can be called, that lists the classes of a class, or that belongs to
   a library made for this, such as `java.beans`.
@@ -536,10 +542,13 @@ A name in a text or in a file that was not analysed can be the one of the source
 or the one of the bytecode: `Outer$Inner`, the class of a file (`UtilKt`), the
 name an annotation such as `@JvmName` gives, or the property of an accessor.
 
-With an empty list, or with `public-api` alone in an application, the function
-does not run, whatever else in the workspace is unresolved. The field is absent
-when no root was found, when the graph is `static`, when the graph or the wider
-one that this field needs ran into the work budget (`callgraph-timeout`), for a function without a body, and for synthetic nodes.
+A class that is loaded runs its static parts, so its companion object, its enum
+entries and its static initializers have the reasons of the class, of the classes
+that extend it, and of what creates it.
+
+The field is also absent when no root was found, when the graph is `static`, when
+the graph or the wider one that this field needs ran into the work budget
+(`callgraph-timeout`), for a function without a body, and for synthetic nodes.
 
 No analysis of the source can exclude a name that arrives from outside while the
 program runs, for example a class name in a document that a library such as

@@ -36,6 +36,7 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtTypeAlias
@@ -241,7 +242,8 @@ object ResolvedAnalyzer {
                 val callExpressions = mutableListOf<KtCallExpression>()
                 ktFile.accept(object : KtTreeVisitorVoid() {
                     override fun visitDeclaration(declaration: KtDeclaration) {
-                        walked.add(declaration)
+                        // A parameter of a function type such as `(Int) -> Unit` declares nothing and has no symbol.
+                        if (declaration !is KtParameter || !declaration.isFunctionTypeParameter) walked.add(declaration)
                         super.visitDeclaration(declaration)
                     }
 
@@ -584,6 +586,15 @@ object ResolvedAnalyzer {
             // Java source: same evidence through the same symbols, same pattern —
             // resolve up front in the loop, emit from the maps.
             val javaFile = psi as PsiJavaFile
+            if (javaFile.moduleDeclaration != null) {
+                out.add(
+                    ResolvedFileFacts(
+                        relativePath, modulePath, packageName = "", imports = emptyList(), declarations = emptyList(), usages = emptyList(), diagnostics = diagnostics,
+                        callsTotal = 0, callsResolved = 0, resolutionErrorCodes = emptyMap(), symbolFailures = 0, callerFacts = JavaCallerFacts.ofModule(javaFile),
+                    ),
+                )
+                continue@fileLoop
+            }
             val positionOf = { element: PsiElement -> positionAt(lines, relativePath, element.textOffset) }
             val javaUsages = JavaUsages(positionOf)
             usages.addAll(javaUsages.usagesOf(javaFile))

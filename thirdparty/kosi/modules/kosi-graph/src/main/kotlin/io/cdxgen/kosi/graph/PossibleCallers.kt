@@ -22,7 +22,7 @@ data class CallerEvidence(
     val hasUnreadableFiles: Boolean,
     /** Classes written as a type, a class literal or a value outside themselves. */
     val mentionedClasses: Set<String>,
-    /** Classes written as a class literal or as the type argument of a call. */
+    /** Classes written as a class literal or as the type argument of a call, or given to a function that did not resolve. */
     val reflectedClasses: Set<String>,
     /** True when code looks up functions or classes whose names are not in the source, or loads native code. */
     val looksUpUnknownNames: Boolean,
@@ -35,6 +35,8 @@ data class CallerEvidence(
      * files, by the full name the graph gives them. `@JvmName` sets one.
      */
     val jvmNames: Map<String, Set<String>> = emptyMap(),
+    /** The classes a module declaration names as providers of a service. */
+    val providers: Set<String> = emptySet(),
 ) {
     data class ClassFacts(
         /** A class whose instances come from its constructor alone, unlike an object, an enum or an interface. */
@@ -51,9 +53,9 @@ data class CallerEvidence(
 /**
  * Finds what may run the functions that no root reaches, for each of them.
  * [UnseenCallers] answers the narrower question which of them to leave
- * without an id. The answer here is a list of [CallerReasons], and an empty
- * list means that no code of the workspace runs the function and nothing
- * else can. Every doubt adds a reason.
+ * without an id. The answer here is a list of [CallerReasons] that explains
+ * the function to a reader. An empty list means that no reason was found. It
+ * is no proof that nothing runs the function.
  */
 internal class PossibleCallers(
     private val index: DispatchIndex,
@@ -109,7 +111,8 @@ internal class PossibleCallers(
         val own = functions.associate { it.key to reasonsToCall(it) }.filterValues { it.isNotEmpty() }
         val outgoing = (edges + missedEdges(edges, unreached)).groupBy { it.sourceKey }
 
-        // Every function that may run, with the reasons collected on all ways to it.
+        // Every function that may run, with the reasons collected on all ways to it. RUNS is among them when one of the
+        // ways starts in code that runs and needs no other reason.
         val reasons = HashMap<String, MutableSet<String>>()
         val queue = ArrayDeque<String>()
         fun add(key: String, more: Set<String>) {
@@ -131,16 +134,17 @@ internal class PossibleCallers(
                     instanceReasons(target, reasons) ?: return
                 }
             }
-            add(edge.targetKey, reasons.getValue(edge.sourceKey) + more)
+            val before = reasons.getValue(edge.sourceKey)
+            add(edge.targetKey, if (more.isEmpty() || RUNS in more) before else before - RUNS + more)
         }
-        for (node in nodes.list()) if (node.local && node.key !in unreached) add(node.key, emptySet())
+        for (node in nodes.list()) if (node.local && node.key !in unreached) add(node.key, setOf(RUNS))
         do {
             while (queue.isNotEmpty()) outgoing[queue.removeFirst()].orEmpty().forEach(::follow)
             for ((key, why) in own) instanceReasons(nodes.node(key)!!, reasons)?.let { add(key, why + it) }
             dispatched.toList().forEach(::follow)
         } while (queue.isNotEmpty())
 
-        return functions.filter { it.function!!.body != null && !it.synthetic && isTraceable(it) && reasons[it.key]?.isEmpty() != true }
+        return functions.filter { it.function!!.body != null && !it.synthetic && isTraceable(it) && RUNS !in reasons[it.key].orEmpty() }
             .associate { it.key to reasons[it.key].orEmpty().toList() }
     }
 
@@ -159,7 +163,7 @@ internal class PossibleCallers(
         if (!isInstanceMember || !isConstructed) return emptySet()
         val classes = family[owner] ?: setOf(owner)
         val running = classes.flatMap { creators[it].orEmpty() }.mapNotNull { active[it] }
-        if (running.any { it.isEmpty() }) return emptySet()
+        if (running.any { RUNS in it }) return emptySet()
         val elsewhere = classes.filter { isCreatedElsewhere(it) }
         if (running.isEmpty() && elsewhere.isEmpty()) return null
         return elsewhere.flatMapTo(sortedSetOf()) { reasonsToCreate(it) } + running.flatten()
@@ -175,14 +179,24 @@ internal class PossibleCallers(
         buildSet {
             if (facts.isVisible) add(CallerReasons.PUBLIC_API)
             if (parents.any { it in evidence.annotated || evidence.classes[it]?.extendsLibrary == true } || name in index.diManagedClasses ||
-                parents.any { it in frameworkClasses } || name in attribution.manifestClasses
+                parents.any { it in frameworkClasses } || name in attribution.manifestClasses || name in evidence.providers
             ) add(CallerReasons.FRAMEWORK)
             if (names.any { it in evidence.unresolvedNames }) add(CallerReasons.UNRESOLVED_CALL)
-            if (evidence.looksUpUnknownNames || names.any { it in evidence.namedInText } || (facts.isConstructed && name in evidence.mentionedClasses) ||
+            if (evidence.looksUpUnknownNames || names.any { it in evidence.namedInText } || name in evidence.mentionedClasses ||
                 parents.any { it in evidence.reflectedClasses }
             ) add(CallerReasons.REFLECTION)
             if (isNamedInUnreadFile(names)) add(CallerReasons.UNREAD_FILE)
         }
+    }
+
+    /**
+     * Why the initialization of [name] may run without a call that the source
+     * writes. An instance of a class initializes the classes it extends, and
+     * the first use of a class its companion object.
+     */
+    private fun reasonsToInitialize(name: String): Set<String> {
+        val outer = name.substringBeforeLast('.').takeIf { index.companions[it] == name }
+        return listOfNotNull(name, outer).flatMap { family[it] ?: setOf(it) }.flatMapTo(sortedSetOf()) { reasonsToCreate(it) }
     }
 
     private fun isNamedInUnreadFile(names: Collection<String>): Boolean = evidence.hasUnreadableFiles || names.any { it in evidence.namedInUnreadFiles }
@@ -193,7 +207,7 @@ internal class PossibleCallers(
         val owner = ownerOf(function)
         val initialized = function.initializes?.removeSuffix(".<clinit>") ?: owner?.takeIf { node.name == "<init>" }
         if (initialized != null) return when {
-            initialized in evidence.classes -> reasonsToCreate(initialized)
+            initialized in evidence.classes -> reasonsToInitialize(initialized)
             owner == null -> reasonsToLoad(node)
             // A local or anonymous class: only the code around it can name it.
             evidence.looksUpUnknownNames -> setOf(CallerReasons.REFLECTION)
@@ -235,7 +249,7 @@ internal class PossibleCallers(
         val isAccessor = Accessors.isAccessor(node.name)
         return UnseenCallers.isCalledByLibrary(node, function, index, attribution) || isFrameworkRoot(node) ||
             Accessors.allNames(node.name).any { node.canonicalName.removeSuffix(node.name) + it in evidence.annotated } ||
-            node.name in CALLED_BY_THE_PLATFORM || (!isPrivate && owner != null && isInheritedForLibrary(owner)) ||
+            node.name in CALLED_BY_THE_PLATFORM || (node.name == "provider" && owner in evidence.providers) || (!isPrivate && owner != null && isInheritedForLibrary(owner)) ||
             // A library that gets an object may read its properties, and it may call what it finds in a class made for it.
             (!isPrivate && owner != null && (isAccessor || facts == null && "<object@" !in owner || ancestors(owner).any { isMadeForLibrary(it) }))
     }
@@ -297,6 +311,9 @@ internal class PossibleCallers(
         val ALGORITHMS = setOf("cha", "sealed", "rta", "vta")
 
         private const val MISSED = "missed"
+
+        /** Stands for a way from code that runs. No report has it, because a function with it has no entry. */
+        private const val RUNS = ""
         private val VISIBLE = setOf("public", "protected", "unknown")
 
         /** The kinds of a call that names the function it runs. */

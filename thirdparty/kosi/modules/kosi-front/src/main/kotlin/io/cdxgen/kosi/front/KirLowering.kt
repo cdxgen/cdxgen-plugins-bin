@@ -52,6 +52,7 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
 import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtContinueExpression
@@ -73,6 +74,7 @@ import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
@@ -950,7 +952,7 @@ object KirLowering {
                         functionCount++
                         lowered.add(LoweredFunction(klass, lowerPrimaryConstructor(klass, ownerFacts(klass), ::factsFor, lambdaContext)))
                     } else {
-                        synthesizePrimaryConstructor(klass)?.let { functions.add(it) }
+                        synthesizePrimaryConstructor(klass, ownerFacts(klass))?.let { functions.add(it) }
                     }
                 }
                 lowered.addAll(lambdaContext.functions)
@@ -1222,7 +1224,7 @@ object KirLowering {
      * function's `%0`/`this`, so the summary's `paramFieldWrites` reach the
      * caller's NEW OBJECT through the same channel every member uses.
      */
-    private fun synthesizePrimaryConstructor(klass: KtClassOrObject): KirFunction? {
+    private fun synthesizePrimaryConstructor(klass: KtClassOrObject, owner: OwnerFacts): KirFunction? {
         val primary = klass.primaryConstructor ?: return null
         val stored = primary.valueParameters.filter { it.hasValOrVar() }
         if (stored.isEmpty()) return null
@@ -1263,6 +1265,7 @@ object KirLowering {
             overriddenBy = emptyList(),
             annotations = emptyList(),
             syntheticCause = "primary-constructor",
+            ownerAnnotations = owner.annotations,
             initializes = base,
             body = io.cdxgen.kosi.kir.KirBody(
                 listOf(io.cdxgen.kosi.kir.KirBlock("b0", entry = true, instructions = writes)),
@@ -1373,15 +1376,23 @@ object KirLowering {
             }
 
             // The default value of a parameter runs in the function that has
-            // it. A function without a body has no place for it, so the value
-            // is a function of its own, as it is on the JVM.
+            // it. When the function has no body or another one can override
+            // it, the value also runs without that function, so it is a
+            // function of its own, as it is on the JVM.
             override fun visitParameter(parameter: org.jetbrains.kotlin.psi.KtParameter) {
                 val function = parameter.ownerFunction as? KtNamedFunction
-                if (function != null && !function.hasBody() && Initialization.isComputed(parameter.defaultValue)) out.add(parameter)
+                if (function != null && (!function.hasBody() || isOverridable(function)) && Initialization.isComputed(parameter.defaultValue)) out.add(parameter)
                 super.visitParameter(parameter)
             }
         })
         return out
+    }
+
+    /** True when the source allows another class to override [function]. */
+    private fun isOverridable(function: KtNamedFunction): Boolean {
+        val owner = function.containingClassOrObject as? KtClass ?: return false
+        if (function.isLocal || function.hasModifier(KtTokens.PRIVATE_KEYWORD) || function.hasModifier(KtTokens.FINAL_KEYWORD)) return false
+        return owner.isInterface() || function.hasModifier(KtTokens.OPEN_KEYWORD) || function.hasModifier(KtTokens.ABSTRACT_KEYWORD)
     }
 
     /** Classes with at least one `by`-delegated supertype. */
@@ -1979,12 +1990,78 @@ object KirLowering {
          * completes with no visible `throw` seeds the parameters at the
          * dispatch edge instead, from the body's live registers.
          */
-        private class TryFrame(val dispatchId: String, val catchParams: List<String>) {
+        private class TryFrame(val dispatchId: String, val catchParams: List<String>, val exitDepth: Int) {
             val bodyRegs = sortedSetOf<String>()
             var visibleThrow = false
         }
 
         private val tryFrames = ArrayDeque<TryFrame>()
+
+        /** Code that runs however the code before it is left: a `finally` block, or the `close` of `use`. */
+        private class Exit(val id: String) {
+            /** Where the ways through this code go on, by the block for it. */
+            val ways = LinkedHashMap<String, () -> Unit>()
+        }
+
+        /** The exits around the current position, innermost last. */
+        private val exits = ArrayDeque<Exit>()
+
+        /** Runs the [exits] down to [depth], and [then] what leaves the code. */
+        private fun leave(depth: Int, then: () -> Unit) {
+            if (exits.size <= depth) return then()
+            val exit = exits.last()
+            val id = newId()
+            exit.ways[id] = { leave(depth, then) }
+            goto(exit.id)
+        }
+
+        /** Lowers [code] of the innermost of the [exits] once, and goes on with every way that leads through it. */
+        private fun lowerExit(completes: Boolean, code: () -> Unit) {
+            val exit = exits.removeLast()
+            startBlock(exit.id)
+            code()
+            if (exit.ways.isEmpty()) return
+            if (terminates()) {
+                startBlock()
+                return
+            }
+            val endId = newId()
+            for (id in exit.ways.keys + listOfNotNull(endId.takeIf { completes })) {
+                val cond = t()
+                val otherId = newId()
+                emit(KirLoad(cond, KirConstant.Bool(true)))
+                emit(KirBranch(cond, id, otherId))
+                startBlock(otherId)
+            }
+            goto(if (completes) endId else exit.ways.keys.last())
+            for ((id, goOn) in exit.ways) {
+                startBlock(id)
+                goOn()
+            }
+            startBlock(endId)
+        }
+
+        /** A lambda whose body is lowered in the function around it: `return@label` goes to its end. */
+        private class InlinedLambda(val labels: Set<String>, val exitDepth: Int) {
+            var endId: String? = null
+
+            /** The value of the lambda by the block that gives it. */
+            val values = LinkedHashMap<String, String>()
+        }
+
+        private val inlinedLambdas = ArrayDeque<InlinedLambda>()
+
+        private fun endLambda(lambda: InlinedLambda, value: String?) {
+            lambda.values[currentId] = value ?: "null-reg"
+            goto(lambda.endId ?: newId().also { lambda.endId = it })
+        }
+
+        /** The names a `return` can give [lambda]: its own label, or the function it is an argument of. */
+        private fun labelsOf(lambda: KtLambdaExpression): Set<String> {
+            val label = (lambda.parent as? org.jetbrains.kotlin.psi.KtLabeledExpression)?.getLabelName()
+            val call = com.intellij.psi.util.PsiTreeUtil.getParentOfType(lambda, KtCallExpression::class.java)
+            return setOfNotNull(label, (call?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName())
+        }
 
         /** Registers defined by the throw expression currently lowering, or null. */
         private var throwArgRegs: MutableSet<String>? = null
@@ -2311,7 +2388,8 @@ object KirLowering {
                 is org.jetbrains.kotlin.psi.KtDestructuringDeclaration -> lowerDestructuring(psi)
                 is KtReturnExpression -> {
                     val value = psi.returnedExpression?.let { lowerExpr(it, Pos.NESTED) }
-                    emit(KirReturn(value))
+                    val lambda = psi.getLabelName()?.let { label -> inlinedLambdas.lastOrNull { label in it.labels } }
+                    leave(lambda?.exitDepth ?: 0) { if (lambda != null) endLambda(lambda, value) else emit(KirReturn(value)) }
                 }
                 is KtThrowExpression -> {
                     throwArgRegs = sortedSetOf()
@@ -2349,25 +2427,19 @@ object KirLowering {
                         // the freshly bound parameters; a fresh block absorbs
                         // any (source-dead) trailing statements, and the
                         // dead-block elimination drops it when empty.
-                        val cond = t()
-                        emit(KirLoad(cond, KirConstant.Bool(true)))
-                        emit(KirBranch(cond, innermost.dispatchId, innermost.dispatchId))
+                        leave(innermost.exitDepth) { goto(innermost.dispatchId) }
                         startBlock()
                     } else {
-                        emit(KirThrow(value))
+                        leave(0) { emit(KirThrow(value)) }
                     }
                 }
                 is KtBreakExpression -> {
                     val target = loopExits.lastOrNull() ?: run { fail("break"); return }
-                    val cond = t()
-                    emit(KirLoad(cond, KirConstant.Bool(true)))
-                    emit(KirBranch(cond, target, target))
+                    leave(target.exitDepth) { goto(target.id) }
                 }
                 is KtContinueExpression -> {
                     val target = loopContinues.lastOrNull() ?: run { fail("continue"); return }
-                    val cond = t()
-                    emit(KirLoad(cond, KirConstant.Bool(true)))
-                    emit(KirBranch(cond, target, target))
+                    leave(target.exitDepth) { goto(target.id) }
                 }
                 is KtForExpression -> lowerFor(psi)
                 is KtWhileExpression -> lowerWhile(psi)
@@ -2379,8 +2451,11 @@ object KirLowering {
             }
         }
 
-        private val loopExits = ArrayDeque<String>()
-        private val loopContinues = ArrayDeque<String>()
+        /** A block that `break` or `continue` leads to, and how many of the [exits] are around the loop. */
+        private class LoopTarget(val id: String, val exitDepth: Int)
+
+        private val loopExits = ArrayDeque<LoopTarget>()
+        private val loopContinues = ArrayDeque<LoopTarget>()
 
         /**
          * Inlined bodies of `apply`/`run`/`with` run with the scope
@@ -2470,8 +2545,8 @@ object KirLowering {
             } else if (loopParameter?.name != null) {
                 emit(KirStore("v${loopParameter.name}", next))
             }
-            loopExits.addLast(exitId)
-            loopContinues.addLast(headerId)
+            loopExits.addLast(LoopTarget(exitId, exits.size))
+            loopContinues.addLast(LoopTarget(headerId, exits.size))
             psi.body?.let { lowerStatement(it) }
             loopContinues.removeLast()
             loopExits.removeLast()
@@ -2488,8 +2563,8 @@ object KirLowering {
             val exitId = newId()
             emit(KirBranch(cond, bodyId, exitId))
             startBlock(bodyId)
-            loopExits.addLast(exitId)
-            loopContinues.addLast(headerId)
+            loopExits.addLast(LoopTarget(exitId, exits.size))
+            loopContinues.addLast(LoopTarget(headerId, exits.size))
             psi.body?.let { lowerStatement(it) }
             loopContinues.removeLast()
             loopExits.removeLast()
@@ -2503,8 +2578,8 @@ object KirLowering {
             val exitId = newId()
             goto(bodyId)
             startBlock(bodyId)
-            loopExits.addLast(exitId)
-            loopContinues.addLast(condId)
+            loopExits.addLast(LoopTarget(exitId, exits.size))
+            loopContinues.addLast(LoopTarget(condId, exits.size))
             psi.body?.let { lowerStatement(it) }
             loopContinues.removeLast()
             loopExits.removeLast()
@@ -2674,8 +2749,13 @@ object KirLowering {
             // true-condition branch is exactly this may-edge.
             val finallyId = newId()
             val catches = psi.catchClauses
+            val finally = psi.finallyBlock?.finalExpression
+            if (finally != null) exits.addLast(Exit(finallyId))
+            // False when the body and the handlers all return or throw.
+            var completes = false
             if (catches.isEmpty()) {
                 psi.tryBlock?.let { lowerStatement(it) }
+                completes = !terminates()
                 goto(finallyId)
             } else {
                 val dispatchId = newId()
@@ -2701,12 +2781,13 @@ object KirLowering {
                 // report). A visible CLEAN throw suppresses the seed: the thrown
                 // value is then known, and blanket body-taint would report flows
                 // the guarded code cannot produce.
-                val frame = TryFrame(dispatchId, catches.mapNotNull { it.catchParameter?.name }.distinct())
+                val frame = TryFrame(dispatchId, catches.mapNotNull { it.catchParameter?.name }.distinct(), exits.size)
                 tryFrames.addLast(frame)
                 psi.tryBlock?.let { lowerStatement(it) }
                 tryFrames.removeLast()
                 // END fork, only when the body's last block is still open.
                 if (!terminates()) {
+                    completes = true
                     val endCond = t()
                     emit(KirLoad(endCond, KirConstant.Bool(true)))
                     emit(KirBranch(endCond, finallyId, dispatchId))
@@ -2747,11 +2828,11 @@ object KirLowering {
                     }
                     startBlock(handlerId)
                     catch.catchBody?.let { lowerStatement(it) }
+                    if (!terminates()) completes = true
                     goto(finallyId)
                 }
             }
-            startBlock(finallyId)
-            psi.finallyBlock?.finalExpression?.let { lowerStatement(it) }
+            if (finally != null) lowerExit(completes) { lowerStatement(finally) } else startBlock(finallyId)
         }
 
         // ---- expressions ----
@@ -3304,7 +3385,8 @@ object KirLowering {
                 is KtDotQualifiedExpression -> {
                     val name = (target.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
                     if (name == null) {
-                        fail("assignment-target:${target.selectorExpression?.javaClass?.simpleName}")
+                        // `items() += x` calls `plusAssign` on what the call returns.
+                        call(lowerExpr(target, Pos.NESTED))
                     } else {
                         val (base, path) = fieldAccess(target.receiverExpression, name)
                         val read = t()
@@ -3318,9 +3400,20 @@ object KirLowering {
                     val read = readIndex(receiver, indexes, calls[OperatorRole.GET], target.line())
                     writeIndex(receiver, indexes, call(read), calls[OperatorRole.SET], target.line())
                 }
-                else -> {
-                    fail("assignment-target:${target?.javaClass?.simpleName}:${target?.text?.take(60)}")
+                is KtSafeQualifiedExpression -> {
+                    val name = (target.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+                    if (name == null) {
+                        call(lowerExpr(target, Pos.NESTED))
+                    } else {
+                        val receiver = lowerExpr(target.receiverExpression, Pos.NESTED)
+                        val path = AccessPath.field(receiver, name)
+                        val read = t()
+                        emit(KirFieldGet(read, receiver, path))
+                        emit(KirFieldSet(receiver, path, call(read)))
+                    }
                 }
+                null -> fail("assignment-target:${psi.text.take(60)}")
+                else -> call(lowerExpr(target, Pos.NESTED))
             }
             return value
         }
@@ -4114,18 +4207,16 @@ object KirLowering {
                 val finallyId = newId()
                 goto(tryId)
                 startBlock(tryId)
+                // `kotlin.io.use` closes a Closeable, and `kotlin.use` any other AutoCloseable.
+                val isAutoCloseable = resolveCallInfo(psi)?.symbol?.callableId?.asSingleFqName()?.asString() == "kotlin.use"
+                val closed = if (isAutoCloseable) "java.lang.AutoCloseable.close" else "java.io.Closeable.close"
+                exits.addLast(Exit(finallyId))
                 val result = lowerLambdaBody(lambdaPsi)
+                val completes = !terminates()
                 goto(finallyId)
-                startBlock(finallyId)
-                emit(
-                    KirCall(
-                        t(),
-                        KirCallee("java.io.Closeable.close", null, CallKind.EXTENSION),
-                        receiver,
-                        emptyList(),
-                        line = psi.line(),
-                    ),
-                )
+                lowerExit(completes) {
+                    emit(KirCall(t(), KirCallee(closed, "()V", CallKind.VIRTUAL), receiver, emptyList(), line = psi.line()))
+                }
                 result
             } else {
                 lowerLambdaBody(lambdaPsi)
@@ -4323,6 +4414,8 @@ object KirLowering {
         private fun lowerLambdaBody(lambdaPsi: KtLambdaExpression): String {
             val statements = lambdaPsi.bodyExpression?.statements ?: return unknown(lambdaPsi)
             var result = unknown(lambdaPsi)
+            val inlined = InlinedLambda(labelsOf(lambdaPsi), exits.size)
+            inlinedLambdas.addLast(inlined)
             statements.forEachIndexed { index, statement ->
                 if (index == statements.lastIndex) {
                     // The last statement carries the lambda's value WHEN it is
@@ -4342,7 +4435,11 @@ object KirLowering {
                     lowerStatement(statement)
                 }
             }
-            return result
+            inlinedLambdas.removeLast()
+            val end = inlined.endId ?: return result
+            if (!terminates()) endLambda(inlined, result)
+            startBlock(end)
+            return t().also { emit(KirPhi(it, inlined.values.toMap())) }
         }
         private fun lambda(psi: KtLambdaExpression): String {
             // A standalone lambda value (an argument to a higher-order call,

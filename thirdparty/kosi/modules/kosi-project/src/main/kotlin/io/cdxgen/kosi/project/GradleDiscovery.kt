@@ -41,11 +41,11 @@ object GradleDiscovery {
             m.buildFile?.let { bf -> TextScan.assignment(readText(bf) ?: "", "version") }
         } ?: versionFromProperties(root)
 
-        val publication = Publication(root, findBuildFile(root)?.let { readText(it) }.orEmpty())
+        val publication = Publication(root, settingsText.orEmpty(), members.associate { member -> member.gradlePath to member.buildFile?.let { readText(it) }.orEmpty() })
         val modules = mutableListOf<DiscoveredModule>()
         for (member in members) {
             val buildText = member.buildFile?.let { readText(it) } ?: ""
-            val published = publication.ofGradle(buildText)
+            val published = publication.ofGradle(member.gradlePath)
             modules.addAll(memberModules(root, member, buildText, group, version).map { it.copy(published = published) })
         }
         return DiscoveryResult(modules, buildSystem = "gradle")

@@ -181,8 +181,8 @@ data class Declaration(
     val generated: Boolean?,
     /**
      * For a class that no code of the workspace creates an instance of: what
-     * may do so all the same, of [CallerReasons]. Null for every other
-     * declaration.
+     * may do so all the same, of [CallerReasons]. An empty list is no proof
+     * that nothing does. Null for every other declaration.
      */
     val possibleCreators: List<String>? = null,
 ) {

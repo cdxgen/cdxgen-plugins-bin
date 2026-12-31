@@ -8,12 +8,14 @@ import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirImplicitCall
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaKotlinPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSamConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
@@ -26,6 +28,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassInitializer
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
@@ -50,8 +53,10 @@ import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUnaryExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtWhenConditionWithExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
 
 /**
  * Which code runs when a class, an object or a file is initialized, by the
@@ -171,6 +176,17 @@ internal class ImplicitCalls(
                 for (part in expression.entries.mapNotNull { it.expression }) find(part) { listOfNotNull(objectCall(part, "toString", part)) }
             }
 
+            override fun visitArgument(argument: KtValueArgument) {
+                super.visitArgument(argument)
+                val value = argument.getArgumentExpression() ?: return
+                find(value) { listOfNotNull(ofFunctionValue(value)) }
+            }
+
+            override fun visitClassLiteralExpression(expression: KtClassLiteralExpression) {
+                super.visitClassLiteralExpression(expression)
+                find(expression) { listOfNotNull(ofEnumLiteral(expression)) }
+            }
+
             override fun visitBinaryExpression(expression: KtBinaryExpression) {
                 super.visitBinaryExpression(expression)
                 find(expression) { listOfNotNull(ofBinary(expression)) }
@@ -185,6 +201,27 @@ internal class ImplicitCalls(
             }
         })
         return calls.mapValues { (_, found) -> found.values.toList() }
+    }
+
+    /** A lambda or function value given where a functional interface of the project is expected, or to the constructor of one. */
+    @OptIn(KaExperimentalApi::class)
+    private fun KaSession.ofFunctionValue(value: KtExpression): KirImplicitCall? {
+        val call = value.getParentOfType<KtCallExpression>(true)?.takeIf { call -> call.valueArguments.any { it.getArgumentExpression() == value } }
+        val constructed = call?.resolveCall()?.symbol as? KaSamConstructorSymbol
+        val type = constructed?.returnType ?: value.expectedType?.takeIf { it.isFunctionalInterface && value.expressionType?.isFunctionType != false } ?: return null
+        val symbol = (type.fullyExpandedType as? KaClassType)?.symbol as? KaClassSymbol ?: return null
+        if (symbol.origin != KaSymbolOrigin.SOURCE && symbol.origin != KaSymbolOrigin.JAVA_SOURCE) return null
+        val name = KirLowering.nameOf(symbol) ?: return null
+        return KirImplicitCall(name, null, CallKind.CONSTRUCTOR, KirLowering.lineOf(value), receiverType = name)
+    }
+
+    /** `EnumSet.allOf(Kind::class.java)`: a function that is given the class of an enum creates its entries. */
+    private fun KaSession.ofEnumLiteral(literal: KtClassLiteralExpression): KirImplicitCall? {
+        val value = generateSequence<PsiElement>(literal) { it.parent }.first { it.parent !is KtQualifiedExpression }
+        if (value.parent !is KtValueArgument) return null
+        val enum = (literal.receiverType as? KaClassType)?.symbol as? KaClassSymbol ?: return null
+        if (enum.classKind != KaClassKind.ENUM_CLASS || enum.origin != KaSymbolOrigin.SOURCE && enum.origin != KaSymbolOrigin.JAVA_SOURCE) return null
+        return KirLowering.nameOf(enum)?.let { initialization("$it.<clinit>", KirLowering.lineOf(literal)) }
     }
 
     /** What the text of [value], or a comparison with it, runs. The instructions of the body have the calls the lowering can name. */

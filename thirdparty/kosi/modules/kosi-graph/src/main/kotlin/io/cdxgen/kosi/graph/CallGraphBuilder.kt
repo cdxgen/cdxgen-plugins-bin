@@ -46,6 +46,8 @@ object CallGraphBuilder {
         val workspaceProperties: Set<String> = emptySet(),
         /** The direct supertypes of the workspace classes by full name. */
         val supertypes: Map<String, Set<String>> = emptyMap(),
+        /** The objects, companion objects and enums of the workspace by full name: their instances exist without a constructor call. */
+        val objects: Set<String> = emptySet(),
         /** Without it, the graph does not say what may run the functions that no root reaches. */
         val callers: CallerEvidence? = null,
     ) {
@@ -171,7 +173,7 @@ object CallGraphBuilder {
         for (key in flatRoots) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
 
         // ---- dispatch ---------------------------------------------------------
-        val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, flatRoots, options)
+        val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, attribution.objects, flatRoots, options)
         val edges = dispatch.edges
 
         // ---- reachability on the COMPLETE graph -------------------------------
@@ -185,6 +187,26 @@ object CallGraphBuilder {
 
         // ---- the view ----------------------------------------------------------
         val view = ViewFilter.apply(nodes, edges, options, distance)
+        val scopeNames: (String) -> List<String> = { key ->
+            scopeMembership.entries.filter { key in it.value }.map { it.key }.sorted()
+        }
+        fun dispatchWith(entries: Set<String>): Dispatch {
+            val roots = flatRoots + entries
+            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, attribution.objects, roots, options)
+        }
+        val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
+        var isOverBudget = false
+        val possibleCallers = if (possible == null || flatRoots.isEmpty() || nodes.list().none { it.local && (distance[it.key] ?: -1) < 0 } || dispatch.algorithmUsed !in PossibleCallers.ALGORITHMS) {
+            emptyMap()
+        } else {
+            // The graph may leave out a target that the type of a value rules out. Whether nothing runs a function is
+            // decided over every target the class hierarchy allows.
+            val all = Dispatch(index, nodes, sites, rootClasses, attribution.objects, flatRoots, options, isUpperBound = true)
+            isOverBudget = dispatch.fallbackMessages.isNotEmpty() || all.fallbackMessages.isNotEmpty()
+            // Code that no root reaches may be all that constructs a class, and then the initialization has its node only now.
+            val unreached = nodes.list().filter { it.local && (distance[it.key] ?: -1) < 0 }.mapTo(HashSet()) { it.key }
+            if (isOverBudget) emptyMap() else possible.ofFunctions(unreached, edges + all.edges)
+        }
         val diagnostics = buildList {
             addAll(rootDiagnostics)
             if (unresolvedCalls > 0) {
@@ -199,7 +221,8 @@ object CallGraphBuilder {
                     ),
                 )
             }
-            for (message in dispatch.fallbackMessages) {
+            val omitted = "possibleCallers is left out: the call graph it needs exceeds the work budget from --callgraph-timeout=${options.timeoutSeconds}s"
+            for (message in dispatch.fallbackMessages + listOf(omitted).filter { isOverBudget }) {
                 add(
                     Diagnostic(
                         code = DiagnosticCodes.CALLGRAPH_TIMEOUT,
@@ -212,23 +235,6 @@ object CallGraphBuilder {
             }
         }.sortedWith(Diagnostic.COMPARATOR)
 
-        val scopeNames: (String) -> List<String> = { key ->
-            scopeMembership.entries.filter { key in it.value }.map { it.key }.sorted()
-        }
-        fun dispatchWith(entries: Set<String>): Dispatch {
-            val roots = flatRoots + entries
-            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, roots, options)
-        }
-        val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
-        val unreached = nodes.list().filter { it.local && (distance[it.key] ?: -1) < 0 }.mapTo(HashSet()) { it.key }
-        val possibleCallers = if (possible == null || flatRoots.isEmpty() || unreached.isEmpty() || dispatch.algorithmUsed !in PossibleCallers.ALGORITHMS) {
-            emptyMap()
-        } else {
-            // The graph may leave out a target that the type of a value rules out. Whether nothing runs a function is
-            // decided over every target the class hierarchy allows.
-            val all = Dispatch(index, nodes, sites, rootClasses, flatRoots, options, isUpperBound = true)
-            if (dispatch.fallbackMessages.isEmpty() && all.fallbackMessages.isEmpty()) possible.ofFunctions(unreached, edges + all.edges) else emptyMap()
-        }
         val callGraph = CallGraph(
             mode = options.mode.id,
             algorithmUsed = dispatch.algorithmUsed,
@@ -406,6 +412,7 @@ internal class Dispatch(
     private val nodes: GraphNodes,
     sites: List<Site>,
     private val rootSeeds: Set<String>,
+    private val objects: Set<String>,
     private val roots: Set<String>,
     private val options: GraphOptions,
     /**
@@ -465,10 +472,11 @@ internal class Dispatch(
                 algorithmUsed = algorithm
                 reset()
                 if (!run(budget)) break
+                val next = chain.getOrNull(i + 1)
                 messages.add(
                     "callgraph algorithm $algorithm exceeded the deterministic work budget " +
                         "($budget units from --callgraph-timeout=${options.timeoutSeconds}s); " +
-                        "fell back to ${chain.getOrElse(i + 1) { "sealed" }}",
+                        if (next == null) "calls are missing from the graph, so a function without reached may run" else "fell back to $next",
                 )
             }
             fallbackMessages = messages.takeLast(1)
@@ -558,7 +566,7 @@ internal class Dispatch(
     private fun constructorLeaf(site: Site): InternalEdge? =
         libraryLeaf(site)?.let { InternalEdge(site.sourceKey, it, if (site.isLambdaValue) "lambda-value" else "static", site.line, null, null) }
 
-    /** The default values a call of a function without a body may evaluate. */
+    /** The default values a call may evaluate that are not part of the function which runs. */
     private fun defaultValues(site: Site): List<String> = index.defaultValues[site.calleeFqn].orEmpty().mapNotNull { nodes.keyOf(it) }
 
     /**
@@ -576,8 +584,10 @@ internal class Dispatch(
     /** Classes alive without user code constructing them, plus root receivers. */
     private fun seedRta() {
         for ((klass, flags) in index.classFlags) {
-            if (flags.any { it == "object" || it == "companion" || it == "enum" }) rtaInstantiated.add(klass)
+            if (flags.any { it == "object" || it == "companion" || it == "enum" }) rtaInstantiated.addAll(index.superclassesOf(klass))
         }
+        // An object that only inherits functions has none that says what it is.
+        for (name in objects) index.canonicalize(name)?.let { rtaInstantiated.addAll(index.superclassesOf(it)) }
         for (klass in rootSeeds) rtaInstantiated.addAll(index.superclassesOf(klass))
         // A DI stereotype is a construction site the FRAMEWORK
         // performs. Without this, the implementation behind an injected
@@ -609,7 +619,7 @@ internal class Dispatch(
                     if (!connectSimple(site)) return true
                 }
             }
-            return false
+            return work > currentBudget
         }
         // Reachability-driven fixpoint: bodies to process, and classes whose
         // instantiation re-opens deferred virtual sites.
@@ -654,6 +664,8 @@ internal class Dispatch(
                     }
                     if (site.isImplicit) {
                         libraryObject(site)?.let { emitCallEdge(site, it, "initializer", null) }
+                        // A lambda has no class of its own, and still the functions its interface has with a body run on it.
+                        site.receiverType?.let { type -> (index.canonicalize(type) ?: type).let(::instantiate) }
                         return Pair(true, emptySet())
                     }
                     constructorLeaf(site)?.let { addEdge(it) }
@@ -722,7 +734,7 @@ internal class Dispatch(
                 enqueueBody(sourceKey)
             }
         }
-        return false
+        return work > currentBudget
     }
 
     /** Non-dispatched sites, used by the complete-graph algorithms. */
