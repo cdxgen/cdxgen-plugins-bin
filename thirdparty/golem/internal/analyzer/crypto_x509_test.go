@@ -25,17 +25,17 @@ func x509UsesReport(t *testing.T) *model.Report {
 }
 
 // TestX509Uses holds the operation and the material of every line of the
-// fixture. A line states them after "//=" as operation, algorithm, material
-// and, where the call proves one, the algorithm constant. A line without a
+// fixture. A line states them after "//=" as operation, algorithm, the
+// materials of the line and, where the call proves one, the algorithm
+// constant, with " / " between two operations. A line without a
 // statement must give no record at all.
 func TestX509Uses(t *testing.T) {
 	report := x509UsesReport(t)
 	assets := map[string]model.CryptoAsset{}
 	for _, asset := range report.Crypto.Assets {
-		if asset.AssetType != "certificate" {
-			t.Errorf("%s: unexpected %s asset %s", at(asset.Range), asset.AssetType, asset.Name)
+		if asset.AssetType == "certificate" {
+			assets[asset.ID] = asset
 		}
-		assets[asset.ID] = asset
 	}
 	materials := map[string][]string{}
 	for _, material := range report.Crypto.Materials {
@@ -75,16 +75,16 @@ func TestX509Uses(t *testing.T) {
 		for i, line := range strings.Split(string(data), "\n") {
 			var want []string
 			if _, text, ok := strings.Cut(line, "//= "); ok {
-				want = []string{text}
-				checked++
+				want = strings.Split(text, " / ")
+				checked += len(want)
 			}
-			if key := at(rangeAt(file, i+1)); !slices.Equal(got[key], want) {
+			if key := at(rangeAt(file, i+1)); !slices.Equal(uniqueSorted(got[key]), uniqueSorted(want)) {
 				t.Errorf("%s %s\n\tgot  %q\n\twant %q", key, strings.TrimSpace(line), got[key], want)
 			}
 		}
 	}
 	if checked != len(report.Crypto.Operations) {
-		t.Errorf("%d annotated lines, %d operations", checked, len(report.Crypto.Operations))
+		t.Errorf("%d operations annotated, %d reported", checked, len(report.Crypto.Operations))
 	}
 }
 
@@ -100,11 +100,16 @@ func TestX509AssetSymbols(t *testing.T) {
 		"parseAll ParseCertificates",
 		"pools AppendCertsFromPEM",
 		"requests CreateCertificateRequest",
+		"revocation CheckSignatureFrom",
+		"revocationKeys CreateRevocationList",
 		"verify Verify",
 	}
 	report := x509UsesReport(t)
 	var got []string
 	for _, asset := range report.Crypto.Assets {
+		if asset.AssetType != "certificate" {
+			continue
+		}
 		got = append(got, strings.TrimPrefix(asset.Function, "example.com/x509uses.")+" "+strings.TrimPrefix(asset.Symbol, "crypto/x509."))
 	}
 	slices.Sort(got)

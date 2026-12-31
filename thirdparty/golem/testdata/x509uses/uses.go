@@ -3,6 +3,7 @@ package main
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -59,20 +60,27 @@ func issue(parent *x509.Certificate, signer any) {
 func requests(der []byte, signer any) {
 	template := x509.CertificateRequest{SignatureAlgorithm: x509.ECDSAWithSHA1}
 	_, _ = x509.CreateCertificateRequest(rand.Reader, &template, signer) //= request-certificate, X.509 certificate, public-key, ECDSAWithSHA1
-	request, _ := x509.ParseCertificateRequest(der)                      //= parse, X.509 certificate request, public-key
-	_ = request.CheckSignature()                                         //= verify, X.509 certificate request, public-key
+	request, _ := x509.ParseCertificateRequest(der)                      //= parse, X.509 certificate, public-key
+	_ = request.CheckSignature()                                         //= verify, X.509 certificate, public-key
 }
 
 func revocation(der []byte, issuer *x509.Certificate, signer crypto.Signer) {
 	list, _ := x509.ParseRevocationList(der) //= parse, X.509 revocation list, -
-	_ = list.CheckSignatureFrom(issuer)      //= verify, X.509 revocation list, public-key
+	_ = list.CheckSignatureFrom(issuer)      //= use, X.509 certificate, public-key / verify, X.509 revocation list, public-key
 	template := &x509.RevocationList{SignatureAlgorithm: x509.SHA384WithRSA}
-	_, _ = x509.CreateRevocationList(rand.Reader, template, issuer, signer)                    //= sign, X.509 revocation list, private-key, SHA384WithRSA
+	_, _ = x509.CreateRevocationList(rand.Reader, template, issuer, signer)                    //= sign, X.509 revocation list, private-key+public-key, SHA384WithRSA / use, X.509 certificate, private-key+public-key
 	old, _ := x509.ParseCRL(der)                                                               //= parse, X.509 revocation list, -
 	_, _ = x509.ParseDERCRL(der)                                                               //= parse, X.509 revocation list, -
-	_ = issuer.CheckCRLSignature(old)                                                          //= verify, X.509 revocation list, public-key
-	_, _ = issuer.CreateCRL(rand.Reader, signer, nil, time.Time{}, old.TBSCertList.NextUpdate) //= sign, X.509 revocation list, private-key
+	_ = issuer.CheckCRLSignature(old)                                                          //= use, X.509 certificate, public-key / verify, X.509 revocation list, public-key
+	_, _ = issuer.CreateCRL(rand.Reader, signer, nil, time.Time{}, old.TBSCertList.NextUpdate) //= sign, X.509 revocation list, private-key+public-key / use, X.509 certificate, private-key+public-key
 	_ = old.HasExpired(time.Time{})
+}
+
+// The key that signs a list names the algorithm, as it does for a certificate.
+func revocationKeys(issuer *x509.Certificate, key *ecdsa.PrivateKey) {
+	generated, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)                          //= key-generation, ECDSA-P384, private-key
+	_, _ = x509.CreateRevocationList(rand.Reader, &x509.RevocationList{}, issuer, generated) //= sign, ECDSA-P384, private-key+public-key / use, X.509 certificate, private-key+public-key
+	_, _ = issuer.CreateCRL(rand.Reader, key, nil, time.Time{}, time.Time{})                 //= sign, ecdsa, private-key+public-key / use, X.509 certificate, private-key+public-key
 }
 
 func keys(der []byte, ec *ecdsa.PrivateKey, key *rsa.PrivateKey) {

@@ -193,13 +193,36 @@ func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *as
 			if family != want || param == "" {
 				return class
 			}
-			if want == "ecdsa" {
+			switch want {
+			case "rsa":
+				return rsaClass(class, param)
+			case "ecdsa":
 				return ecClass(class, "ECDSA", param)
 			}
 			return ecClass(class, "ECDH", param)
 		})
 	}
+	receiver := func() ssa.Value {
+		if instruction == nil || len(instruction.Common().Args) == 0 {
+			return nil
+		}
+		return instruction.Common().Args[0]
+	}
 	switch symbol {
+	case "crypto/rsa.SignPKCS1v15", "crypto/rsa.SignPSS", "crypto/rsa.DecryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15SessionKey":
+		return eachKey(cryptoArgument(instruction, 1), "rsa")
+	case "crypto/rsa.DecryptOAEP":
+		return eachKey(cryptoArgument(instruction, 2), "rsa")
+	case "crypto/rsa.Sign", "crypto/rsa.Decrypt":
+		return eachKey(receiver(), "rsa")
+	case "crypto/ecdsa.Sign":
+		if isMethodCall(instruction) {
+			return eachKey(receiver(), "ecdsa")
+		}
+		return eachKey(cryptoArgument(instruction, 1), "ecdsa")
+	case "crypto/ecdsa.ParseRawPrivateKey", "crypto/ecdsa.ParseUncompressedPublicKey":
+		curves, ok := a.curvesOf(cryptoArgument(instruction, 0))
+		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDSA", curve) })
 	case "crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey":
 		if len(call.Args) == 0 {
 			return single
@@ -213,21 +236,17 @@ func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *as
 	case "crypto/ecdsa.SignASN1":
 		return eachKey(cryptoArgument(instruction, 1), "ecdsa")
 	case "crypto/ecdh.GenerateKey", "crypto/ecdh.NewPrivateKey", "crypto/ecdh.NewPublicKey":
-		var receiver ssa.Value
+		var curve ssa.Value
 		if instruction != nil && instruction.Common().IsInvoke() {
-			receiver = instruction.Common().Value
+			curve = instruction.Common().Value
 		}
-		curves, ok := a.curvesOf(receiver)
+		curves, ok := a.curvesOf(curve)
 		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
 	case "crypto/hpke.DHKEM":
 		curves, ok := a.curvesOf(cryptoArgument(instruction, 0))
 		return each(curves, ok, func(curve string) cryptoClassification { return ecClass(class, "ECDH", curve) })
 	case "crypto/ecdh.ECDH":
-		var receiver ssa.Value
-		if instruction != nil && len(instruction.Common().Args) > 0 {
-			receiver = instruction.Common().Args[0]
-		}
-		return eachKey(receiver, "ecdh")
+		return eachKey(receiver(), "ecdh")
 	case "crypto/mldsa.GenerateKey", "crypto/mldsa.NewPrivateKey", "crypto/mldsa.NewPublicKey":
 		// The parameter set may be named at the call; otherwise it may be
 		// proven through a variable.
@@ -245,10 +264,64 @@ func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *as
 		})
 	case "crypto/x509.CreateCertificate", "crypto/x509.CreateCertificateRequest":
 		return a.issuingVariants(pkg, symbol, call, instruction, a.withX509Algorithm(symbol, instruction, class))
-	case "crypto/x509.CheckSignature", "crypto/x509.CreateRevocationList", "crypto/x509.EncryptPEMBlock":
+	case "crypto/x509.CheckSignature", "crypto/x509.EncryptPEMBlock":
 		return []cryptoClassification{a.withX509Algorithm(symbol, instruction, class)}
+	case "crypto/x509.CreateRevocationList":
+		return a.revocationVariants(pkg, call, instruction, 3, a.withX509Algorithm(symbol, instruction, class))
+	case "crypto/x509.CreateCRL":
+		return a.revocationVariants(pkg, call, instruction, 1, class)
+	case "crypto/x509.CheckSignatureFrom", "crypto/x509.CheckCRLSignature":
+		if class.assetType != "certificate" {
+			return []cryptoClassification{issuerUse, class}
+		}
+	case "crypto/tls.LoadX509KeyPair", "crypto/tls.X509KeyPair":
+		return []cryptoClassification{class, cryptoSymbolCatalog["crypto/x509.ParseCertificate"]}
 	}
 	return single
+}
+
+func isMethodCall(call ssa.CallInstruction) bool {
+	if call == nil {
+		return false
+	}
+	callee := call.Common().StaticCallee()
+	return callee != nil && callee.Signature.Recv() != nil
+}
+
+// issuerUse is the certificate a revocation list is signed or checked with.
+var issuerUse = cryptoClassification{assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"}
+
+// revocationVariants describes a call that signs a revocation list: the use
+// of the issuer's certificate and the signature, which names its algorithm
+// for each key that is proven.
+func (a *Analyzer) revocationVariants(pkg *packages.Package, call *ast.CallExpr, instruction ssa.CallInstruction, signer int, class cryptoClassification) []cryptoClassification {
+	out := []cryptoClassification{issuerUse}
+	if len(call.Args) > signer {
+		for _, key := range a.signingKeys(pkg, call.Args[signer], cryptoArgument(instruction, signer)) {
+			variant, ok := keyClass(class, key)
+			if !ok {
+				return []cryptoClassification{issuerUse, class}
+			}
+			family, _, _ := strings.Cut(key, keySeparator)
+			out = append(out, variant.with("signerKeyType", family))
+		}
+	}
+	if len(out) == 1 {
+		out = append(out, class)
+	}
+	return out
+}
+
+// signingKeys describes the keys that can sign: those proven to reach the
+// call, or the family the type of the argument names.
+func (a *Analyzer) signingKeys(pkg *packages.Package, argument ast.Expr, value ssa.Value) []string {
+	if keys, ok := a.keysOf(value); ok {
+		return keys
+	}
+	if family := keyFamilyOfType(pkg.TypesInfo.TypeOf(argument)); family != "" {
+		return []string{family + keySeparator}
+	}
+	return nil
 }
 
 // x509AlgorithmArguments are the crypto/x509 calls that take an algorithm as
@@ -340,13 +413,9 @@ func (a *Analyzer) issuingVariants(pkg *packages.Package, symbol string, call *a
 			}
 		}
 	}
-	keys, ok := a.keysOf(cryptoArgument(instruction, signer))
-	if !ok {
-		family := keyFamilyOfType(pkg.TypesInfo.TypeOf(call.Args[signer]))
-		if family == "" {
-			return []cryptoClassification{class}
-		}
-		keys = []string{family + keySeparator}
+	keys := a.signingKeys(pkg, call.Args[signer], cryptoArgument(instruction, signer))
+	if len(keys) == 0 {
+		return []cryptoClassification{class}
 	}
 	// The certificate stays an asset of its own, used here; each proven
 	// signing key adds its algorithm, which carries the issuing operation.

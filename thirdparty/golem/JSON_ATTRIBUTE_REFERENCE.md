@@ -45,7 +45,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `runtime.cgoOnlyImports`                                 | string[], optional         | For a load without cgo: import paths outside the standard library that the same build contains when cgo is on and that are not loaded, dependencies included. Absent when empty. | A release built with cgo can contain the modules of these packages although they are absent from `modules`. |
 | `options.*`                                              | object                     | Effective analysis options persisted in report. | Auditing and replay of analysis behavior.        |
 | `packages`, `files`, `imports`, `declarations`, `usages` | arrays                     | Core source and symbol evidence.                | Occurrence evidence and code ownership mapping.  |
-| `securitySignals`                                        | array                      | Security API pattern observations.              | Lightweight risk surfacing before taint review.  |
+| `securitySignals`                                        | array                      | Uses of security-relevant APIs: calls, and values built, converted (`template.HTML(text)`) or written. A type in a signature, a constant or an error of such a package is none; every name of `unsafe` is one. | Lightweight risk surfacing before taint review.  |
 | `memorySafetyFindings`                                   | array, optional            | Memory-safety findings when `--memory-safety` ran. | Unsafe, cgo and mmap rule findings with evidence flows; see the memory-safety reference below. |
 | `crypto`                                                 | object, optional           | Crypto-focused evidence extracted from source.  | CBOM-like enrichment and crypto policy checks.   |
 | `callGraph`                                              | object, optional           | Call graph section when enabled.                | Reachability and blast radius analysis.          |
@@ -457,11 +457,11 @@ A function that names its algorithm (`sha256.New`, `md5.Sum`, `ecdh.P256`, `mlke
 | Call | Argument described |
 | ---- | ------------------ |
 | `rsa.GenerateKey`, `rsa.GenerateMultiPrimeKey` | the modulus length |
-| `ecdsa.GenerateKey`, `hpke.DHKEM` | the curve |
+| `ecdsa.GenerateKey`, `ParseRawPrivateKey` and `ParseUncompressedPublicKey`, `hpke.DHKEM` | the curve |
 | `GenerateKey`, `NewPrivateKey`, `NewPublicKey` of an `ecdh.Curve` | the receiver |
 | `mldsa.GenerateKey`, `NewPrivateKey`, `NewPublicKey` | the parameter set |
 | `hmac.New` | the hash |
-| `ecdsa.SignASN1`, `(*ecdh.PrivateKey).ECDH`, `mldsa.Sign`, `SignDeterministic` and `Verify`, the signer of `x509.CreateCertificate` and `CreateCertificateRequest` | the key: a key parameter, or the size, curve or parameter set argument of the call that generated it |
+| the functions and methods of `rsa` and `ecdsa` that sign, verify, encrypt or decrypt, `(*ecdh.PrivateKey).ECDH`, `mldsa.Sign`, `SignDeterministic` and `Verify`, the signer of `x509.CreateCertificate`, `CreateCertificateRequest`, `CreateRevocationList` and `Certificate.CreateCRL` | the key: a key parameter, or the size, curve or parameter set argument of the call that generated it |
 
 PBKDF2, HKDF and HPKE records name no hash or suite, so their use is `literal`; each HPKE suite constructor has a record of its own.
 
@@ -499,19 +499,43 @@ A `certificate` asset is made only by calls that work on a certificate, and its 
 | `Certificate.Verify`, `CheckSignature`, `CheckSignatureFrom` | `certificate` | `verify` | `public-key` |
 | `Certificate.VerifyHostname` | `certificate` | `verify` | none |
 | `CertPool.AddCert`, `AddCertWithConstraint`, `SystemCertPool`, `SetFallbackRoots` | `certificate` | `use` | `public-key` |
-| `ParseCertificateRequest`, `CertificateRequest.CheckSignature` | none | `parse`, `verify` | `public-key` |
+| `ParseCertificateRequest`, `CertificateRequest.CheckSignature` | `certificate` | `parse`, `verify` | `public-key` |
 | `ParseRevocationList`, `ParseCRL`, `ParseDERCRL` | none | `parse` | none |
-| `RevocationList.CheckSignatureFrom`, `Certificate.CheckCRLSignature` | none | `verify` | `public-key` |
-| `CreateRevocationList`, `Certificate.CreateCRL` | none | `sign` | `private-key` |
+| `RevocationList.CheckSignatureFrom`, `Certificate.CheckCRLSignature` | `certificate`, of the issuer | `use`, and `verify` of the list | `public-key` |
+| `CreateRevocationList`, `Certificate.CreateCRL` | `certificate`, of the issuer | `use`, and `sign` of the list | `public-key`, `private-key` |
 | `ParsePKCS1PrivateKey`, `ParsePKCS8PrivateKey`, `ParseECPrivateKey` | none | `parse` | `private-key` |
 | `ParsePKCS1PublicKey`, `ParsePKIXPublicKey` | none | `parse` | `public-key` |
 | `MarshalPKCS1PrivateKey`, `MarshalPKCS8PrivateKey`, `MarshalECPrivateKey` | none | `use` | `private-key` |
 | `MarshalPKCS1PublicKey`, `MarshalPKIXPublicKey` | none | `use` | `public-key` |
 | `EncryptPEMBlock`, `DecryptPEMBlock` | none | `encrypt`, `decrypt` | `password` |
 
-The `algorithm` of an operation without an asset names the object: `X.509 certificate request`, `X.509 revocation list`, `PKCS#8 private key`, `encrypted PEM block` and so on.
+A call makes a `certificate` asset when it takes, returns or checks with a certificate, or with a request for one: the request states the subject and the public key of the certificate it asks for, and `CreateCertificateRequest` was always reported this way. A revocation list alone is no certificate, so parsing one makes no asset. The key that signs a list names the algorithm of the `sign` operation when its type is known, as it does for a certificate, and the operation then belongs to the asset of that algorithm.
 
-A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm and holds no key.
+The `algorithm` of an operation without an asset names the object: `X.509 revocation list`, `PKCS#8 private key`, `encrypted PEM block` and so on.
+
+### Uses of TLS
+
+A use of TLS is an operation with the algorithm `TLS`, and one protocol record without properties stands for all of them. Types in signatures, constants, errors, fields that are only read, and functions that name or list something (`VersionName`, `CipherSuites`, `String`) give no record. Neither do the methods of a connection that read its state or addresses, set deadlines or close it.
+
+| Code | Operation | Properties |
+| ---- | --------- | ---------- |
+| `tls.Dial`, `DialWithDialer`, `Dialer.Dial`, `Dialer.DialContext`, `Client`, `QUICClient` | `use` | `role` is `client` |
+| `tls.Listen`, `NewListener`, `Server`, `QUICServer`, and `ListenAndServeTLS` and `ServeTLS` of `net/http` | `use` | `role` is `server` |
+| `Conn.Handshake`, `HandshakeContext`, `Read`, `Write`; `QUICConn.Start`, `HandleData`, `NextEvent`, `SetTransportParameters`, `SendSessionTicket`, `StoreSession`; `SessionState.Bytes`, `NewResumptionState`, `ClientSessionState.ResumptionState` | `use` | |
+| `Conn.VerifyHostname` | `verify` | |
+| `ParseSessionState`; `Config.EncryptTicket`; `Config.DecryptTicket` | `parse`; `encrypt`; `decrypt` | |
+| `ConnectionState.ExportKeyingMaterial` | `key-derivation`, with a `key` | |
+| `LoadX509KeyPair`, `X509KeyPair` | `load-certificate-key-pair` with a `private-key`, and `parse` of a `certificate` with its `public-key` | |
+| `Config.SetSessionTicketKeys` | `configure`, with a `key` | |
+| `Config.Clone`, `Config.BuildNameToCertificate`, `NewLRUClientSessionCache` | `configure` | |
+| a literal, `new` or a declared variable of `tls.Config`, `tls.Dialer` or `tls.QUICConfig`, also with no field set | `configure` | `settings`, `clientAuth` |
+| a literal of `tls.Certificate` or `tls.EncryptedClientHelloKey` that sets a field | `configure` | `settings` |
+| an assignment to a field of one of these types | `configure` | `settings`, `clientAuth` |
+| a `*tls.Config` given to a field or function of a library, such as `http.Server{TLSConfig: cfg}` or `credentials.NewTLS(cfg)` | `configure`; `symbol` names the field or function | |
+
+`settings` lists the fields that are set, sorted and comma separated. `clientAuth` is the Go name of the `tls.ClientAuthType` constant. Versions, groups and cipher suites have their values in the `crypto/tls.Config` record of the same place, described under `CryptoProtocol`. A field that a literal sets to `nil`, or that is overwritten before anything reads it, is left out.
+
+A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm, with the operation `parameter-set`, and holds no key. Reading bytes from `crypto/rand.Reader` through `io.ReadFull`, `io.ReadAtLeast`, `io.CopyN` or its `Read` method is a `random` operation like `rand.Read`; the reader given to a function that generates a key or signs is part of that use.
 
 ### `CryptoProtocol` fields
 
