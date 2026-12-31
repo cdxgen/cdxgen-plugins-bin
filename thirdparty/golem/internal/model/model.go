@@ -777,10 +777,14 @@ type DataFlowSliceReachability struct {
 	// value the program later dispatches to — a database/sql driver — shows
 	// up through that dispatch. This lets a consumer gate call-graph usage
 	// evidence on the same sound graph without depending on --callgraph.
-	ReachablePackages  []string `json:"reachablePackages,omitempty"`
-	RootCount          int      `json:"rootCount"`
-	RootedSliceCount   int      `json:"rootedSliceCount"`
-	UnrootedSliceCount int      `json:"unrootedSliceCount"`
+	ReachablePackages []string `json:"reachablePackages,omitempty"`
+	// ReachableStandardPackages lists the packages of the standard library by
+	// the same rule. They are listed only when standard-library evidence was
+	// requested.
+	ReachableStandardPackages []string `json:"reachableStandardPackages,omitempty"`
+	RootCount                 int      `json:"rootCount"`
+	RootedSliceCount          int      `json:"rootedSliceCount"`
+	UnrootedSliceCount        int      `json:"unrootedSliceCount"`
 }
 type Stats struct {
 	PackageCount            int `json:"packageCount"`

@@ -268,6 +268,7 @@ type libraryCaller struct {
 
 	reachable map[string]bool
 	packages  []string
+	standard  []string
 	algorithm string
 }
 
@@ -600,7 +601,7 @@ func (l *libraryCaller) solve(ctx *ssaContext) {
 		for _, fn := range functions {
 			l.reachable[fn.String()] = true
 		}
-		l.packages = l.analyzer.packagesOf(functions)
+		l.packages, l.standard = l.analyzer.packagesOf(functions)
 		return
 	}
 }
