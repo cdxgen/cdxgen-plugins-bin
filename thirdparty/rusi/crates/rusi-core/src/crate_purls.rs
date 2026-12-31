@@ -69,6 +69,8 @@ struct PackageNames {
     package_names: BTreeMap<String, String>,
     /// `extern crate name as alias`, by alias.
     aliases: HashMap<String, String>,
+    /// The crates that the code uses through another one, by library name.
+    reached: BTreeMap<String, BTreeSet<PackageId>>,
     /// The libraries the package can reach, by library name. Filled for a
     /// compiler call graph only.
     reachable: BTreeMap<String, String>,
@@ -85,6 +87,8 @@ pub(crate) struct CratePurls {
     /// there is no resolve graph.
     analyzed: HashMap<String, String>,
     has_graph: bool,
+    /// Every package of the graph.
+    purls: HashMap<PackageId, String>,
 }
 
 impl CratePurls {
@@ -111,6 +115,15 @@ impl CratePurls {
         let mut purls = Self {
             has_graph: metadata.resolve.is_some(),
             libraries: library_purls(metadata.packages.iter(), true),
+            purls: metadata
+                .packages
+                .iter()
+                .map(|package| {
+                    let version = package.version.to_string();
+                    let purl = build_cargo_purl(&package.name, Some(&version));
+                    (package.id.clone(), purl)
+                })
+                .collect(),
             ..Self::default()
         };
         for (index, context) in contexts.iter().enumerate() {
@@ -166,6 +179,18 @@ impl CratePurls {
         }
     }
 
+    /// Records that the code of `file` uses a type of `package`, which is
+    /// named `name` and may be no dependency of its own.
+    pub(crate) fn add_reached(&mut self, file: &str, name: &str, package: &PackageId) {
+        if let Some(&index) = self.by_file.get(file) {
+            self.packages[index]
+                .reached
+                .entry(name.to_string())
+                .or_default()
+                .insert(package.clone());
+        }
+    }
+
     /// The analyzed package that owns `file`.
     pub(crate) fn package_of(&self, file: &str) -> Option<usize> {
         self.by_file.get(file).copied()
@@ -195,13 +220,6 @@ impl CratePurls {
             .as_ref()?
             .get(name)
             .and_then(|dependency| dependency.package.as_ref())
-    }
-
-    /// Whether `name` is a crate of the package that owns `file`.
-    pub(crate) fn is_own_crate(&self, file: &str, name: &str) -> bool {
-        self.by_file
-            .get(file)
-            .is_some_and(|&index| self.packages[index].targets.contains(name))
     }
 
     /// The packages the owner of `file` depends on, as far as each name stands
@@ -266,7 +284,14 @@ impl CratePurls {
         if own {
             return names.purl.clone();
         }
-        names.package_names.get(head).cloned().unwrap_or_default()
+        if let Some(purl) = names.package_names.get(head) {
+            return purl.clone();
+        }
+        let mut reached = names.reached.get(head).into_iter().flatten();
+        match (reached.next(), reached.next()) {
+            (Some(package), None) => self.purls.get(package).cloned().unwrap_or_default(),
+            _ => String::new(),
+        }
     }
 }
 

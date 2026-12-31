@@ -33,7 +33,7 @@ The default `stable` backend:
 - runs `cargo metadata`
 - reads `Cargo.toml` and workspace metadata
 - reads and parses local Rust source files with `syn`
-- reads and parses, also without `--deps`, the library sources of the direct dependencies, and of the crates they re-export names from, when a call graph is made and a method call may belong to one of them; files over 4 MiB are left out, and a planted source can at most give a call the wrong crate or none
+- reads and parses, also without `--deps`, the library sources of the dependencies that the code of the workspace names, and of the crates that their types lead to, such as `serde_core` for `serde`; files over 4 MiB are left out, and a planted source can at most give a call or a derive the wrong crate or none
 - skips symlinked source directories/files during Rust file discovery and only analyzes canonicalized files that remain under the package root
 - does **not** intentionally execute the analyzed crate's Rust code, tests, examples, or binaries
 - does **not** intentionally run `build.rs`, procedural macros, or `cargo check`

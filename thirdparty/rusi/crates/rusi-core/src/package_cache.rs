@@ -716,6 +716,7 @@ mod tests {
                 }),
                 expanded_from: None,
                 receiver_crate_type: None,
+                local_targets: Default::default(),
             }],
             receiver_type: Some("Handler".to_string()),
             channel_pairs: vec![("tx".to_string(), "rx".to_string())],
@@ -841,6 +842,8 @@ mod tests {
                 }),
             }],
             hygiene_renamed: true,
+            model: Default::default(),
+            expansions: Default::default(),
             crate_uses: Default::default(),
             crate_names: FileNames {
                 items: BTreeSet::from(["util::".to_string(), "util".to_string()]),

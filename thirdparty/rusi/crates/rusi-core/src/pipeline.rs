@@ -127,7 +127,12 @@ pub(crate) fn analyze_files_in_path_order(
     precomputed: &HashMap<String, AnalyzedFile>,
     diagnostics: &mut Vec<Diagnostic>,
     api_facts_enabled: bool,
-) -> (Vec<AnalyzedFile>, ExpansionDecisions) {
+    metadata: &cargo_metadata::Metadata,
+) -> (
+    Vec<AnalyzedFile>,
+    ExpansionDecisions,
+    std::sync::Arc<crate::type_names::World>,
+) {
     let mut tasks: Vec<(String, &FileAnalysisTask)> = analysis_tasks
         .iter()
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
@@ -523,8 +528,11 @@ pub(crate) fn analyze_files_in_path_order(
         analysis_root,
         api_facts_enabled,
     );
+    let world = stats::time_phase("typed_receivers", || {
+        typed_receivers::find_uses(&mut parsed, analysis_tasks, analysis_root, metadata, pool)
+    });
     pool.release_parsed();
-    (parsed, decisions)
+    (parsed, decisions, world)
 }
 
 /// The macro table state each file was analysed with, so a file read again
@@ -688,10 +696,10 @@ pub(crate) fn analyze_parsed(
     // finalizer clears these anyway. Populating them held a second copy of all
     // per-file evidence for the whole run. The compiler backend still fills them
     // on its own path, which merges into the same top-level arrays.
-    let crate_uses = if package_ctx.workspace_member {
-        typed_receivers::crate_uses(syntax, &relative_file_path, evaluator)
+    let model = if package_ctx.workspace_member {
+        typed_receivers::read_model(syntax, evaluator, &collector.expansions)
     } else {
-        typed_receivers::CrateUses::default()
+        Default::default()
     };
     let file = FileEvidence {
         path: relative_file_path,
@@ -734,6 +742,8 @@ pub(crate) fn analyze_parsed(
         api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
         crate_names,
-        crate_uses,
+        model,
+        expansions: collector.expansions,
+        crate_uses: Default::default(),
     })
 }

@@ -222,10 +222,11 @@ the path of the macro as the imports show it (`serde::Serialize` also for
 is on, and `targetPurl` names the crate the path starts with. `purl` is, as for
 every usage, the package whose code has the usage. The macro runs in the
 compiler, so there is no call graph edge for it. These usages are read from the
-source with either backend, for the workspace only. Nothing is recorded for the
-derives of the standard library, for an attribute that a derive reads
-(`#[serde(..)]`), and for a plain name whose import is not in the same file, such
-as one from a glob import or from `#[macro_use]`.
+source with either backend, for the workspace only. A name that comes in through
+a glob import, `#[macro_use]` or a `pub use` of another file is looked up in the
+sources, those of the dependencies included. Nothing is recorded for the derives
+of the standard library, for an attribute that a derive reads (`#[serde(..)]`),
+and for a name that two glob imports bring in from different crates.
 
 ### `SecuritySignal`
 
@@ -485,25 +486,36 @@ its own, with the same `qualified_name` and another `id` and `purl`.
 - Without a resolve graph the purl is made from the name alone, without a
   version.
 
-A method call names the type of its receiver (`toodee::TooDee::insert_row`) when
-the source writes the type down, in the signature, in a `let` with a type, as
-`Type::constructor(..)`, in a `static`, or in the field of a struct of the same
-module (`self.table.insert_row(..)`), and the source of the crate that declares
-the type confirms the method. References, `Box`, `Arc`, `Rc`, `LazyLock` and the
-guards of locks are looked through.
+A method call names the type of its receiver (`toodee::TooDee::insert_row`). The
+type comes from what the sources declare, those of the workspace and of its
+dependencies: the types of parameters, fields, constants and statics, and what a
+function returns. So it is known for the result of another call
+(`Table::open(path)?.rows()`, also with `await`), for a field of a struct of any
+module or crate of the workspace, and for the names that a loop, a pattern or the
+parameter list of a closure binds. A method reached through `Deref` belongs to
+the type that has it. A type keeps the crate it comes from when a library of the
+workspace passes it on: `romi_core::Bytes::slice` has the purl of `bytes`, also in
+a package that does not depend on `bytes`. The name starts with the path that the
+calling code uses, so a node of another package can have another name for the
+same purl.
 
 A call of a method that a dependency's trait declares names the trait by the path
-of its import (`unicode_segmentation::UnicodeSegmentation::graphemes`), when
-exactly one import in scope brings a trait with the method. That can be a named
-import, one `as _`, or a glob whose module shows the trait in its source. If the
-type of the receiver is not known, the call stays without a crate when the
-standard library, the workspace or the source of another direct dependency has a
-method of the same name. `Args::parse()` on a type of the workspace names
-`clap::Parser::parse` in the same way, when the type has no such function itself.
+of its import (`unicode_segmentation::UnicodeSegmentation::graphemes`). For a
+trait and a type of one crate it names the type. On a trait object and in
+generic code the `impl` blocks of the workspace are the targets, when there are
+any. If the type of the receiver is not known, the trait is named only when no
+other trait in scope, no type of the workspace and no other direct dependency has
+a method of the same name, and the standard library has none either.
+`Args::parse()` on a type of the workspace names `clap::Parser::parse` in the
+same way, when the type has no such function itself.
 
 In every other case the node has only the method's name and no purl. This is so
-for a method reached through the `Deref` of another crate's type, a field of a
-struct of another module, and the result of another call.
+when the type depends on code that a macro of a dependency writes, such as the
+fields of a type that `syn` declares with a macro of its own, or
+`jsonschema::Uri`, which a macro of `fluent_uri` declares. The method of such a
+type has a crate only when nothing else can have it. A type that depends on the
+output of a build script is not known either, and neither is one that two
+branches give a different type.
 
 ### `CallGraphEdge`
 

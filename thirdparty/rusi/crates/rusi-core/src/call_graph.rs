@@ -593,12 +593,30 @@ impl<'a> CallGraphBuilder<'a> {
 
             // A call that is known to leave the workspace rules out every local
             // function that merely has the same name.
-            let candidates = if call.receiver_crate_type.is_some()
-                && candidates.iter().all(|candidate| candidate.by_name)
-            {
-                Vec::new()
-            } else {
-                candidates
+            let candidates = match &call.receiver_crate_type {
+                Some(path) => {
+                    let mut candidates = candidates;
+                    let of_trait = |candidate: &ResolvedCall| {
+                        let position = interner.position(candidate.target_id);
+                        position.is_some_and(|position| {
+                            implemented_trait(&functions[position].declaration.qualified_name)
+                                == path.rsplit("::").next()
+                        })
+                    };
+                    match call.local_targets {
+                        LocalTargets::None => candidates.clear(),
+                        LocalTargets::OfTrait => {
+                            candidates.retain(|found| !found.by_name || of_trait(found));
+                        }
+                        LocalTargets::Resolved => {
+                            if candidates.iter().all(|found| found.by_name) {
+                                candidates.clear();
+                            }
+                        }
+                    }
+                    candidates
+                }
+                None => candidates,
             };
 
             // A call on a value of a dependency's type, of a trait's function,
@@ -609,27 +627,20 @@ impl<'a> CallGraphBuilder<'a> {
                 .method_name
                 .as_deref()
                 .or_else(|| call.callee_text.rsplit("::").next());
-            // For a trait and a type of one crate, the type says more.
-            let in_chain = qualified_receiver_crate_type(call, &function.package_path);
-            let external_name = match (&call.receiver_crate_type, in_chain) {
-                (Some(known), Some(built))
-                    if known.split("::").next() == built.split("::").next() =>
-                {
-                    Some(built)
-                }
-                (Some(known), _) => Some(known.clone()),
-                (None, built) => built,
-            }
-            .zip(function_name)
-            .map(|(path, name)| format!("{path}::{name}"))
-            .or_else(|| {
-                // A prelude function names its standard-library path.
-                (call.method_name.is_none())
-                    .then(|| prelude_function_path(&call.callee_text))
-                    .flatten()
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| call.callee_text.clone());
+            let external_name = call
+                .receiver_crate_type
+                .clone()
+                .or_else(|| qualified_receiver_crate_type(call, &function.package_path))
+                .zip(function_name)
+                .map(|(path, name)| format!("{path}::{name}"))
+                .or_else(|| {
+                    // A prelude function names its standard-library path.
+                    (call.method_name.is_none())
+                        .then(|| prelude_function_path(&call.callee_text))
+                        .flatten()
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| call.callee_text.clone());
             let site = CallSite {
                 source_id: function.declaration.id.clone(),
                 caller: function.declaration.qualified_name.clone(),
@@ -1029,4 +1040,11 @@ pub(crate) fn truncate_candidates<'a>(
     });
     ordered.truncate(max_call_candidates);
     ordered
+}
+
+/// The last name of the trait in `m::<impl a::Trait<T> for Type>::function`.
+fn implemented_trait(qualified_name: &str) -> Option<&str> {
+    let (_, written) = qualified_name.rsplit_once("<impl ")?;
+    let end = written.find(['<', ' '])?;
+    written[..end].rsplit("::").next()
 }

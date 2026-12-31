@@ -91,6 +91,9 @@ pub(crate) struct SourceCollector {
     /// invocation a value; the walk takes them instead of expanding again.
     pub(crate) expansion_cache:
         HashMap<(usize, usize, usize, u64), (macro_expand::Expansion, usize)>,
+    /// What the outermost invocations of workspace macros write. Collected for
+    /// the files of the workspace.
+    pub(crate) expansions: crate::item_model::Expansions,
     /// The `unsafe impl` facts of this file, the inventory the memory-safety
     /// SEND rule reads. Collected on every run; the report keeps them only
     /// in memory-safety mode.
@@ -775,6 +778,7 @@ impl SourceCollector {
             expansion_tokens: 0,
             file_work: 0,
             expansion_cache: HashMap::with_hasher(Default::default()),
+            expansions: Default::default(),
         }
     }
 
@@ -1306,6 +1310,15 @@ impl SourceCollector {
             .map(|frame| frame.operations.len())
             .unwrap_or(0);
         let in_function = self.current_function.is_some();
+        if self.expansion_stack.is_empty()
+            && matches!(
+                self.expansion_scope,
+                macro_expand::ExpansionScope::Workspace
+            )
+        {
+            self.expansions
+                .insert(crate::item_model::site_of(mac), expanded.to_string());
+        }
         self.expansion_stack.push(frame);
         self.sync_expansion_sequence();
         let as_block = || syn::parse2::<syn::Block>(quote::quote! { { #expanded } });
@@ -1404,6 +1417,7 @@ impl SourceCollector {
                 qualified_trait_call: None,
                 expanded_from: call_expanded_from,
                 receiver_crate_type: None,
+                local_targets: Default::default(),
             });
         }
     }
@@ -1885,6 +1899,7 @@ impl SourceCollector {
                 qualified_trait_call: None,
                 expanded_from: closure_expanded_from,
                 receiver_crate_type: None,
+                local_targets: Default::default(),
             });
         }
 
@@ -2543,6 +2558,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             qualified_trait_call: qualified_trait_call.clone(),
             expanded_from: expanded_from.clone(),
             receiver_crate_type: None,
+            local_targets: Default::default(),
         };
         let (position, site_key) = (
             call.position.clone(),
@@ -2633,6 +2649,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             qualified_trait_call: None,
             expanded_from: expanded_from.clone(),
             receiver_crate_type: None,
+            local_targets: Default::default(),
         };
         let site_key = self.evidence_span_key(node.method.span());
         self.record_memory_api_call(&simplified, method_position.clone(), site_key);

@@ -88,6 +88,23 @@ pub(crate) struct SimplifiedCall {
     /// not hold it.
     #[serde(skip)]
     pub(crate) receiver_crate_type: Option<String>,
+    /// Which functions of the analyzed code the call can still mean then.
+    #[serde(skip)]
+    pub(crate) local_targets: LocalTargets,
+}
+
+/// The functions of the analyzed code that a call of another crate's function
+/// can mean.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LocalTargets {
+    /// Those that more than the name speaks for.
+    #[default]
+    Resolved,
+    /// Also the `impl` blocks of the trait: the receiver is a trait object or
+    /// of a generic type.
+    OfTrait,
+    /// None. The trait's own function runs for the type of the receiver.
+    None,
 }
 
 /// The parts of a fully qualified call, as written at the call site.
@@ -1259,10 +1276,16 @@ pub(crate) struct AnalyzedFile {
     /// The names of the file that may stand for other crates.
     #[serde(default)]
     pub(crate) crate_names: crate::crate_reach::FileNames,
-    /// The calls and macros that may belong to a dependency. Collected for the
-    /// workspace's files only, which the package cache does not hold.
+    /// What a file of the workspace declares, until the uses of the
+    /// dependencies are known. The package cache holds no such file.
     #[serde(skip)]
-    pub(crate) crate_uses: crate::typed_receivers::CrateUses,
+    pub(crate) model: crate::item_model::FileModel,
+    /// What the macros of the workspace write in the file, until then.
+    #[serde(skip)]
+    pub(crate) expansions: crate::item_model::Expansions,
+    /// The calls and macros of a workspace file that belong to a dependency.
+    #[serde(skip)]
+    pub(crate) crate_uses: crate::type_inference::FileUses,
 }
 
 #[derive(Debug, Clone)]

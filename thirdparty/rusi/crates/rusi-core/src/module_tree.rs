@@ -972,11 +972,18 @@ enum ApiOutcome {
     Panicked(Box<dyn std::any::Any + Send>),
 }
 
+/// Reads the syntax tree of a file on the worker that holds it.
+struct ReadJob {
+    parse_id: u64,
+    read: Box<dyn FnOnce(&syn::File) + Send>,
+}
+
 enum PoolJob {
     Parse(Box<ParseJob>),
     Prepass(Box<PrepassJob>),
     Analyze(Box<AnalyzeJob>),
     Api(Box<ApiJob>),
+    Read(Box<ReadJob>),
     Clear(std::sync::mpsc::Sender<()>),
 }
 
@@ -1270,6 +1277,13 @@ impl DiscoveryPool {
                             WorkerJob::Pool(PoolJob::Prepass(job)) => job.run(&parsed_store),
                             WorkerJob::Pool(PoolJob::Analyze(job)) => job.run(&parsed_store),
                             WorkerJob::Pool(PoolJob::Api(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Read(job)) => {
+                                let entry = parsed_store.get(&job.parse_id);
+                                if let Some(syntax) = entry.and_then(|entry| entry.syntax.as_ref())
+                                {
+                                    (job.read)(syntax);
+                                }
+                            }
                             WorkerJob::Pool(PoolJob::Clear(reply)) => {
                                 parsed_store.clear();
                                 let _ = reply.send(());
@@ -1320,6 +1334,7 @@ impl DiscoveryPool {
                         PoolJob::Prepass(job) => Some(job.parse_id),
                         PoolJob::Analyze(job) => Some(job.parse_id),
                         PoolJob::Api(job) => Some(job.parse_id),
+                        PoolJob::Read(job) => Some(job.parse_id),
                         PoolJob::Parse(_) | PoolJob::Clear(_) => None,
                     };
                     match parse_id.and_then(|id| guard.owners.get(&id).copied()) {
@@ -1364,7 +1379,7 @@ impl DiscoveryPool {
                         )),
                     ));
                 }
-                PoolJob::Parse(_) | PoolJob::Clear(_) => {}
+                PoolJob::Read(_) | PoolJob::Parse(_) | PoolJob::Clear(_) => {}
             }
         }
     }
@@ -1717,6 +1732,20 @@ impl DiscoveryPool {
         );
     }
 
+    /// Has `read` run on the syntax tree of a parsed file, on the worker that
+    /// holds it. It does not run when no worker does.
+    pub(crate) fn with_syntax(
+        &self,
+        parse_id: u64,
+        read: impl FnOnce(&syn::File) + Send + 'static,
+    ) {
+        let read = Box::new(read);
+        self.send_to_owner(
+            parse_id,
+            PoolJob::Read(Box::new(ReadJob { parse_id, read })),
+        );
+    }
+
     pub(crate) fn release_parsed(&self) {
         let (reply, replies) = std::sync::mpsc::channel();
         let (lock, condvar) = &*self.state;
@@ -1979,6 +2008,13 @@ pub(crate) fn crate_path(package_ctx: &PackageContext, file: &DiscoveredFile) ->
         // belong to the package crate.
         _ => package_ctx.crate_name.clone(),
     }
+}
+
+/// The target of a file that is a crate of its own beside the library.
+pub(crate) fn own_crate(file: &DiscoveredFile) -> Option<String> {
+    let kind = file.target_kind.as_str();
+    matches!(kind, "bin" | "example" | "test" | "bench")
+        .then(|| format!("{kind} {}", file.target_name))
 }
 
 #[cfg(test)]

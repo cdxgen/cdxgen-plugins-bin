@@ -1,0 +1,755 @@
+// The types of the standard library as far as their methods pass a type on.
+// The adapters of iterators are one type here, and a method that is left out
+// has a result of an unknown type. The crate root has every module that code
+// names a type through.
+
+pub mod prelude {
+    pub use crate::borrow::ToOwned;
+    pub use crate::boxed::Box;
+    pub use crate::clone::Clone;
+    pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
+    pub use crate::convert::{AsMut, AsRef, From, Into, TryFrom, TryInto};
+    pub use crate::default::Default;
+    pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
+    pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
+    pub use crate::ops::{Drop, Fn, FnMut, FnOnce};
+    pub use crate::option::Option;
+    pub use crate::option::Option::{None, Some};
+    pub use crate::primitive::*;
+    pub use crate::result::Result;
+    pub use crate::result::Result::{Err, Ok};
+    pub use crate::string::{String, ToString};
+    pub use crate::vec::Vec;
+}
+
+pub mod primitive {
+    pub struct str;
+    pub struct bool;
+    pub struct char;
+    pub struct u8; pub struct u16; pub struct u32; pub struct u64; pub struct u128; pub struct usize;
+    pub struct i8; pub struct i16; pub struct i32; pub struct i64; pub struct i128; pub struct isize;
+    pub struct f32; pub struct f64;
+
+    impl str {
+        pub fn trim(&self) -> &str {}
+        pub fn trim_start(&self) -> &str {}
+        pub fn trim_end(&self) -> &str {}
+        pub fn trim_matches<P>(&self, p: P) -> &str {}
+        pub fn trim_start_matches<P>(&self, p: P) -> &str {}
+        pub fn trim_end_matches<P>(&self, p: P) -> &str {}
+        pub fn strip_prefix<P>(&self, p: P) -> Option<&str> {}
+        pub fn strip_suffix<P>(&self, p: P) -> Option<&str> {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn chars(&self) -> crate::iter::Iter<char> {}
+        pub fn char_indices(&self) -> crate::iter::Iter<(usize, char)> {}
+        pub fn bytes(&self) -> crate::iter::Iter<u8> {}
+        pub fn lines(&self) -> crate::iter::Iter<&str> {}
+        pub fn split<P>(&self, p: P) -> crate::iter::Iter<&str> {}
+        pub fn rsplit<P>(&self, p: P) -> crate::iter::Iter<&str> {}
+        pub fn splitn<P>(&self, n: usize, p: P) -> crate::iter::Iter<&str> {}
+        pub fn rsplitn<P>(&self, n: usize, p: P) -> crate::iter::Iter<&str> {}
+        pub fn split_terminator<P>(&self, p: P) -> crate::iter::Iter<&str> {}
+        pub fn split_inclusive<P>(&self, p: P) -> crate::iter::Iter<&str> {}
+        pub fn split_whitespace(&self) -> crate::iter::Iter<&str> {}
+        pub fn split_ascii_whitespace(&self) -> crate::iter::Iter<&str> {}
+        pub fn matches<P>(&self, p: P) -> crate::iter::Iter<&str> {}
+        pub fn match_indices<P>(&self, p: P) -> crate::iter::Iter<(usize, &str)> {}
+        pub fn split_once<P>(&self, p: P) -> Option<(&str, &str)> {}
+        pub fn rsplit_once<P>(&self, p: P) -> Option<(&str, &str)> {}
+        pub fn split_at(&self, n: usize) -> (&str, &str) {}
+        pub fn find<P>(&self, p: P) -> Option<usize> {}
+        pub fn rfind<P>(&self, p: P) -> Option<usize> {}
+        pub fn contains<P>(&self, p: P) -> bool {}
+        pub fn starts_with<P>(&self, p: P) -> bool {}
+        pub fn ends_with<P>(&self, p: P) -> bool {}
+        pub fn eq_ignore_ascii_case(&self, p: &str) -> bool {}
+        pub fn as_bytes(&self) -> &[u8] {}
+        pub fn as_str(&self) -> &str {}
+        pub fn to_lowercase(&self) -> String {}
+        pub fn to_uppercase(&self) -> String {}
+        pub fn to_ascii_lowercase(&self) -> String {}
+        pub fn to_ascii_uppercase(&self) -> String {}
+        pub fn replace<P>(&self, p: P, to: &str) -> String {}
+        pub fn replacen<P>(&self, p: P, to: &str, n: usize) -> String {}
+        pub fn repeat(&self, n: usize) -> String {}
+        pub fn into_string(self) -> String {}
+        pub fn get<I>(&self, i: I) -> Option<&str> {}
+        pub fn parse<F: crate::str::FromStr>(&self) -> Result<F, F::Err> {}
+        pub fn is_char_boundary(&self, n: usize) -> bool {}
+        pub fn is_ascii(&self) -> bool {}
+    }
+    impl<T> [T] {
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+        pub fn iter_mut(&mut self) -> crate::iter::Iter<&mut T> {}
+        pub fn first(&self) -> Option<&T> {}
+        pub fn first_mut(&mut self) -> Option<&mut T> {}
+        pub fn last(&self) -> Option<&T> {}
+        pub fn last_mut(&mut self) -> Option<&mut T> {}
+        pub fn split_first(&self) -> Option<(&T, &[T])> {}
+        pub fn split_last(&self) -> Option<(&T, &[T])> {}
+        pub fn get<I>(&self, i: I) -> Option<&T> {}
+        pub fn get_mut<I>(&mut self, i: I) -> Option<&mut T> {}
+        pub fn windows(&self, n: usize) -> crate::iter::Iter<&[T]> {}
+        pub fn chunks(&self, n: usize) -> crate::iter::Iter<&[T]> {}
+        pub fn chunks_exact(&self, n: usize) -> crate::iter::Iter<&[T]> {}
+        pub fn split_at(&self, n: usize) -> (&[T], &[T]) {}
+        pub fn split<F: FnMut(&T) -> bool>(&self, f: F) -> crate::iter::Iter<&[T]> {}
+        pub fn to_vec(&self) -> Vec<T> {}
+        pub fn into_vec(self) -> Vec<T> {}
+        pub fn contains(&self, t: &T) -> bool {}
+        pub fn starts_with(&self, t: &[T]) -> bool {}
+        pub fn ends_with(&self, t: &[T]) -> bool {}
+        pub fn as_slice(&self) -> &[T] {}
+        pub fn sort(&mut self) {}
+        pub fn sort_unstable(&mut self) {}
+        pub fn sort_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, f: F) {}
+        pub fn sort_unstable_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, f: F) {}
+        pub fn sort_by_key<K, F: FnMut(&T) -> K>(&mut self, f: F) {}
+        pub fn sort_by_cached_key<K, F: FnMut(&T) -> K>(&mut self, f: F) {}
+        pub fn sort_unstable_by_key<K, F: FnMut(&T) -> K>(&mut self, f: F) {}
+        pub fn binary_search_by<F: FnMut(&T) -> crate::cmp::Ordering>(&self, f: F) -> Result<usize, usize> {}
+        pub fn binary_search_by_key<B, F: FnMut(&T) -> B>(&self, b: &B, f: F) -> Result<usize, usize> {}
+        pub fn partition_point<F: FnMut(&T) -> bool>(&self, f: F) -> usize {}
+        pub fn concat(&self) -> T::Joined {}
+        pub fn join<S>(&self, s: S) -> T::Joined {}
+        pub fn copy_from_slice(&mut self, t: &[T]) {}
+        pub fn reverse(&mut self) {}
+        pub fn swap(&mut self, a: usize, b: usize) {}
+    }
+    impl<'a, T> crate::iter::IntoIterator for &'a [T] { type Item = &'a T; }
+    impl<T> crate::iter::IntoIterator for [T] { type Item = T; }
+    impl crate::str::Joins for str { type Joined = String; }
+    impl crate::str::Joins for String { type Joined = String; }
+    impl<T> crate::str::Joins for [T] { type Joined = Vec<T>; }
+    impl<T> crate::str::Joins for Vec<T> { type Joined = Vec<T>; }
+    impl<T: Clone> crate::borrow::ToOwned for [T] { fn to_owned(&self) -> Vec<T> {} }
+    impl crate::borrow::ToOwned for str { fn to_owned(&self) -> String {} }
+    impl crate::string::ToString for str { fn to_string(&self) -> String {} }
+}
+
+pub mod str {
+    pub trait FromStr { type Err; }
+    pub trait Joins { type Joined; }
+    pub struct Utf8Error;
+    pub fn from_utf8(b: &[u8]) -> Result<&str, Utf8Error> {}
+}
+pub mod string {
+    pub struct String;
+    pub struct FromUtf8Error;
+    pub trait ToString { fn to_string(&self) -> String {} }
+    impl crate::ops::Deref for String { type Target = str; }
+    impl String {
+        pub fn new() -> String {}
+        pub fn with_capacity(n: usize) -> String {}
+        pub fn from_utf8(b: Vec<u8>) -> Result<String, FromUtf8Error> {}
+        pub fn from_utf8_lossy(b: &[u8]) -> crate::borrow::Cow<'_, str> {}
+        pub fn as_str(&self) -> &str {}
+        pub fn as_mut_str(&mut self) -> &mut str {}
+        pub fn into_bytes(self) -> Vec<u8> {}
+        pub fn into_boxed_str(self) -> Box<str> {}
+        pub fn push(&mut self, c: char) {}
+        pub fn push_str(&mut self, c: &str) {}
+        pub fn pop(&mut self) -> Option<char> {}
+        pub fn clear(&mut self) {}
+        pub fn truncate(&mut self, n: usize) {}
+        pub fn insert(&mut self, n: usize, c: char) {}
+        pub fn insert_str(&mut self, n: usize, c: &str) {}
+        pub fn remove(&mut self, n: usize) -> char {}
+        pub fn reserve(&mut self, n: usize) {}
+        pub fn capacity(&self) -> usize {}
+        pub fn drain<R>(&mut self, r: R) -> crate::iter::Iter<char> {}
+        pub fn split_off(&mut self, n: usize) -> String {}
+        pub fn retain<F: FnMut(char) -> bool>(&mut self, f: F) {}
+    }
+    impl Clone for String { fn clone(&self) -> String {} }
+    impl<T> From<T> for String { fn from(t: T) -> String {} }
+}
+pub mod borrow {
+    pub enum Cow<'a, B> { Borrowed(&'a B), Owned(B) }
+    pub trait Borrow<T> { fn borrow(&self) -> &T {} }
+    pub trait BorrowMut<T> { fn borrow_mut(&mut self) -> &mut T {} }
+    pub trait ToOwned { fn to_owned(&self) -> Self {} }
+    impl<'a, B> crate::ops::Deref for Cow<'a, B> { type Target = B; }
+    impl<'a, B> Cow<'a, B> {
+        pub fn into_owned(self) -> B {}
+        pub fn to_mut(&mut self) -> &mut B {}
+    }
+}
+pub mod clone { pub trait Clone { fn clone(&self) -> Self {} fn clone_from(&mut self, o: &Self) {} } }
+pub mod default { pub trait Default { fn default() -> Self {} } }
+pub mod marker { pub struct PhantomData<T>; pub trait Send {} pub trait Sync {} pub trait Sized {} pub trait Copy {} pub trait Unpin {} }
+pub mod any { pub trait Any {} }
+pub mod hash { pub trait Hash {} pub trait Hasher {} pub trait BuildHasher {} }
+pub mod fmt {
+    pub trait Debug {} pub trait Display {} pub trait Write {}
+    pub struct Error; pub struct Formatter<'a>; pub struct Arguments<'a>;
+    pub type Result = crate::result::Result<(), Error>;
+}
+pub mod error { pub trait Error { fn source(&self) -> Option<&dyn Error> {} } }
+pub mod cmp {
+    pub trait PartialEq {} pub trait Eq {} pub trait PartialOrd {}
+    pub trait Ord { fn max(self, o: Self) -> Self {} fn min(self, o: Self) -> Self {} fn cmp(&self, o: &Self) -> Ordering {} }
+    pub enum Ordering { Less, Equal, Greater }
+    pub struct Reverse<T>(pub T);
+    impl Ordering {
+        pub fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering {}
+        pub fn then(self, o: Ordering) -> Ordering {}
+        pub fn reverse(self) -> Ordering {}
+    }
+    pub fn max<T>(a: T, b: T) -> T {}
+    pub fn min<T>(a: T, b: T) -> T {}
+}
+pub mod convert {
+    pub trait AsRef<T> { fn as_ref(&self) -> &T {} }
+    pub trait AsMut<T> { fn as_mut(&mut self) -> &mut T {} }
+    pub trait From<T> { fn from(t: T) -> Self {} }
+    pub trait Into<T> { fn into(self) -> T {} }
+    pub trait TryFrom<T> { type Error; fn try_from(t: T) -> Result<Self, Self::Error> {} }
+    pub trait TryInto<T> { type Error; fn try_into(self) -> Result<T, Self::Error> {} }
+    pub enum Infallible {}
+}
+pub mod ops { pub trait RangeBounds<T> {}
+    pub trait Drop {}
+    pub trait Fn<A> { type Output; } pub trait FnMut<A> { type Output; } pub trait FnOnce<A> { type Output; }
+    pub trait Deref { type Target; fn deref(&self) -> &Self::Target {} }
+    pub trait DerefMut { fn deref_mut(&mut self) -> &mut Self::Target {} }
+    pub trait Index<I> { type Output; fn index(&self, i: I) -> &Self::Output {} }
+    pub trait IndexMut<I> { fn index_mut(&mut self, i: I) -> &mut Self::Output {} }
+    pub trait Add<R> { type Output; } pub trait Sub<R> { type Output; }
+    pub trait BitAnd<R> { type Output; } pub trait BitOr<R> { type Output; }
+    pub struct Range<T> { pub start: T, pub end: T }
+    impl<T> crate::iter::Iterator for Range<T> { type Item = T; }
+    impl<T> Range<T> { pub fn contains(&self, t: &T) -> bool {} pub fn is_empty(&self) -> bool {} }
+    pub enum ControlFlow<B, C> { Continue(C), Break(B) }
+    pub enum Bound<T> { Included(T), Excluded(T), Unbounded }
+}
+pub mod option {
+    pub enum Option<T> { None, Some(T) }
+    impl<T> Option<T> {
+        pub fn is_some(&self) -> bool {}
+        pub fn is_none(&self) -> bool {}
+        pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {}
+        pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool {}
+        pub fn as_ref(&self) -> Option<&T> {}
+        pub fn as_mut(&mut self) -> Option<&mut T> {}
+        pub fn as_slice(&self) -> &[T] {}
+        pub fn as_deref(&self) -> Option<&T::Target> {}
+        pub fn as_deref_mut(&mut self) -> Option<&mut T::Target> {}
+        pub fn expect(self, m: &str) -> T {}
+        pub fn unwrap(self) -> T {}
+        pub fn unwrap_or(self, t: T) -> T {}
+        pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {}
+        pub fn unwrap_or_default(self) -> T {}
+        pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {}
+        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Option<T> {}
+        pub fn map_or<U, F: FnOnce(T) -> U>(self, u: U, f: F) -> U {}
+        pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, d: D, f: F) -> U {}
+        pub fn ok_or<E>(self, e: E) -> Result<T, E> {}
+        pub fn ok_or_else<E, F: FnOnce() -> E>(self, f: F) -> Result<T, E> {}
+        pub fn and<U>(self, u: Option<U>) -> Option<U> {}
+        pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {}
+        pub fn filter<P: FnOnce(&T) -> bool>(self, p: P) -> Option<T> {}
+        pub fn or(self, o: Option<T>) -> Option<T> {}
+        pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {}
+        pub fn xor(self, o: Option<T>) -> Option<T> {}
+        pub fn insert(&mut self, t: T) -> &mut T {}
+        pub fn get_or_insert(&mut self, t: T) -> &mut T {}
+        pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {}
+        pub fn take(&mut self) -> Option<T> {}
+        pub fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, p: P) -> Option<T> {}
+        pub fn replace(&mut self, t: T) -> Option<T> {}
+        pub fn zip<U>(self, o: Option<U>) -> Option<(T, U)> {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+        pub fn iter_mut(&mut self) -> crate::iter::Iter<&mut T> {}
+    }
+    impl<'a, T> Option<&'a T> {
+        pub fn copied(self) -> Option<T> {}
+        pub fn cloned(self) -> Option<T> {}
+    }
+    impl<T> Option<Option<T>> { pub fn flatten(self) -> Option<T> {} }
+    impl<T, E> Option<Result<T, E>> { pub fn transpose(self) -> Result<Option<T>, E> {} }
+    impl<T: Clone> Clone for Option<T> { fn clone(&self) -> Option<T> {} }
+    impl<T> IntoIterator for Option<T> { type Item = T; }
+    impl<'a, T> IntoIterator for &'a Option<T> { type Item = &'a T; }
+}
+pub mod result {
+    pub enum Result<T, E> { Ok(T), Err(E) }
+    impl<T, E> Result<T, E> {
+        pub fn is_ok(&self) -> bool {}
+        pub fn is_err(&self) -> bool {}
+        pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {}
+        pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {}
+        pub fn ok(self) -> Option<T> {}
+        pub fn err(self) -> Option<E> {}
+        pub fn as_ref(&self) -> Result<&T, &E> {}
+        pub fn as_mut(&mut self) -> Result<&mut T, &mut E> {}
+        pub fn as_deref(&self) -> Result<&T::Target, &E> {}
+        pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> {}
+        pub fn map_err<O, F: FnOnce(E) -> O>(self, f: F) -> Result<T, O> {}
+        pub fn map_or<U, F: FnOnce(T) -> U>(self, u: U, f: F) -> U {}
+        pub fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, d: D, f: F) -> U {}
+        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {}
+        pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {}
+        pub fn and<U>(self, u: Result<U, E>) -> Result<U, E> {}
+        pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> {}
+        pub fn or<O>(self, u: Result<T, O>) -> Result<T, O> {}
+        pub fn or_else<O, F: FnOnce(E) -> Result<T, O>>(self, f: F) -> Result<T, O> {}
+        pub fn expect(self, m: &str) -> T {}
+        pub fn expect_err(self, m: &str) -> E {}
+        pub fn unwrap(self) -> T {}
+        pub fn unwrap_err(self) -> E {}
+        pub fn unwrap_or(self, t: T) -> T {}
+        pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T {}
+        pub fn unwrap_or_default(self) -> T {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+    }
+    impl<'a, T, E> Result<&'a T, E> {
+        pub fn copied(self) -> Result<T, E> {}
+        pub fn cloned(self) -> Result<T, E> {}
+    }
+    impl<T, E> Result<Option<T>, E> { pub fn transpose(self) -> Option<Result<T, E>> {} }
+    impl<T, E> Clone for Result<T, E> { fn clone(&self) -> Result<T, E> {} }
+    impl<T, E> IntoIterator for Result<T, E> { type Item = T; }
+}
+pub mod iter {
+    pub struct Iter<T>;
+    impl<T> Iterator for Iter<T> { type Item = T; }
+    impl<T> DoubleEndedIterator for Iter<T> {}
+    impl<T> ExactSizeIterator for Iter<T> {}
+    impl<T> Clone for Iter<T> { fn clone(&self) -> Iter<T> {} }
+    impl<T> Iter<T> {
+        pub fn peek(&mut self) -> Option<&T> {}
+        pub fn peek_mut(&mut self) -> Option<&mut T> {}
+        pub fn next_if<F: FnOnce(&T) -> bool>(&mut self, f: F) -> Option<T> {}
+        pub fn next_if_eq<R>(&mut self, r: &R) -> Option<T> {}
+        pub fn as_str(&self) -> &str {}
+        pub fn remainder(&self) -> &[T] {}
+    }
+    pub type Peekable<I> = Iter<I::Item>;
+    pub type Rev<I> = Iter<I::Item>;
+    pub type Skip<I> = Iter<I::Item>;
+    pub type Take<I> = Iter<I::Item>;
+    pub type Chain<I, J> = Iter<I::Item>;
+    pub type Cloned<I> = Iter<<I::Item as crate::ops::Deref>::Target>;
+    pub type Enumerate<I> = Iter<(usize, I::Item)>;
+    pub trait IntoIterator { type Item; type IntoIter; fn into_iter(self) -> Iter<Self::Item> {} }
+    pub trait FromIterator<T> { fn from_iter<I: IntoIterator>(i: I) -> Self {} }
+    pub trait Extend<T> { fn extend<I: IntoIterator>(&mut self, i: I) {} }
+    pub trait ExactSizeIterator { fn len(&self) -> usize {} }
+    pub trait DoubleEndedIterator {
+        fn next_back(&mut self) -> Option<Self::Item> {}
+        fn rfind<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> {}
+        fn nth_back(&mut self, n: usize) -> Option<Self::Item> {}
+        fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, b: B, f: F) -> B {}
+    }
+    pub trait Iterator {
+        type Item;
+        fn next(&mut self) -> Option<Self::Item> {}
+        fn size_hint(&self) -> (usize, Option<usize>) {}
+        fn count(self) -> usize {}
+        fn last(self) -> Option<Self::Item> {}
+        fn nth(&mut self, n: usize) -> Option<Self::Item> {}
+        fn step_by(self, n: usize) -> Iter<Self::Item> {}
+        fn chain<U: IntoIterator>(self, u: U) -> Iter<Self::Item> {}
+        fn zip<U: IntoIterator>(self, u: U) -> Iter<(Self::Item, U::Item)> {}
+        fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Iter<B> {}
+        fn for_each<F: FnMut(Self::Item)>(self, f: F) {}
+        fn filter<P: FnMut(&Self::Item) -> bool>(self, p: P) -> Iter<Self::Item> {}
+        fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> Iter<B> {}
+        fn enumerate(self) -> Iter<(usize, Self::Item)> {}
+        fn peekable(self) -> Iter<Self::Item> {}
+        fn skip_while<P: FnMut(&Self::Item) -> bool>(self, p: P) -> Iter<Self::Item> {}
+        fn take_while<P: FnMut(&Self::Item) -> bool>(self, p: P) -> Iter<Self::Item> {}
+        fn map_while<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> Iter<B> {}
+        fn skip(self, n: usize) -> Iter<Self::Item> {}
+        fn take(self, n: usize) -> Iter<Self::Item> {}
+        fn scan<S, B, F: FnMut(&mut S, Self::Item) -> Option<B>>(self, s: S, f: F) -> Iter<B> {}
+        fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> Iter<U::Item> {}
+        fn flatten(self) -> Iter<<Self::Item as IntoIterator>::Item> {}
+        fn fuse(self) -> Iter<Self::Item> {}
+        fn inspect<F: FnMut(&Self::Item)>(self, f: F) -> Iter<Self::Item> {}
+        fn by_ref(&mut self) -> &mut Self {}
+        fn collect<B>(self) -> B {}
+        fn partition<B, F: FnMut(&Self::Item) -> bool>(self, f: F) -> (B, B) {}
+        fn try_fold<B, F: FnMut(B, Self::Item) -> R, R>(&mut self, b: B, f: F) -> R {}
+        fn try_for_each<F: FnMut(Self::Item) -> R, R>(&mut self, f: F) -> R {}
+        fn fold<B, F: FnMut(B, Self::Item) -> B>(self, b: B, f: F) -> B {}
+        fn reduce<F: FnMut(Self::Item, Self::Item) -> Self::Item>(self, f: F) -> Option<Self::Item> {}
+        fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool {}
+        fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool {}
+        fn find<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> {}
+        fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, f: F) -> Option<B> {}
+        fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> {}
+        fn rposition<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> {}
+        fn max(self) -> Option<Self::Item> {}
+        fn min(self) -> Option<Self::Item> {}
+        fn max_by_key<B, F: FnMut(&Self::Item) -> B>(self, f: F) -> Option<Self::Item> {}
+        fn min_by_key<B, F: FnMut(&Self::Item) -> B>(self, f: F) -> Option<Self::Item> {}
+        fn max_by<F: FnMut(&Self::Item, &Self::Item) -> crate::cmp::Ordering>(self, f: F) -> Option<Self::Item> {}
+        fn min_by<F: FnMut(&Self::Item, &Self::Item) -> crate::cmp::Ordering>(self, f: F) -> Option<Self::Item> {}
+        fn rev(self) -> Iter<Self::Item> {}
+        fn copied(self) -> Iter<<Self::Item as crate::ops::Deref>::Target> {}
+        fn cloned(self) -> Iter<<Self::Item as crate::ops::Deref>::Target> {}
+        fn cycle(self) -> Iter<Self::Item> {}
+        fn sum<S>(self) -> S {}
+        fn product<S>(self) -> S {}
+    }
+    pub fn once<T>(t: T) -> Iter<T> {}
+    pub fn empty<T>() -> Iter<T> {}
+    pub fn repeat<T>(t: T) -> Iter<T> {}
+    pub fn repeat_with<T, F: FnMut() -> T>(f: F) -> Iter<T> {}
+    pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> Iter<T> {}
+    pub fn successors<T, F: FnMut(&T) -> Option<T>>(t: Option<T>, f: F) -> Iter<T> {}
+    pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Iter<(A::Item, B::Item)> {}
+}
+pub mod vec {
+    pub struct Vec<T>;
+    pub type IntoIter<T> = crate::iter::Iter<T>;
+    impl<T> crate::ops::Deref for Vec<T> { type Target = [T]; }
+    impl<T> IntoIterator for Vec<T> { type Item = T; }
+    impl<'a, T> IntoIterator for &'a Vec<T> { type Item = &'a T; }
+    impl<T> Clone for Vec<T> { fn clone(&self) -> Vec<T> {} }
+    impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) {} }
+    impl<T> Vec<T> {
+        pub fn new() -> Vec<T> {}
+        pub fn with_capacity(n: usize) -> Vec<T> {}
+        pub fn push(&mut self, t: T) {}
+        pub fn pop(&mut self) -> Option<T> {}
+        pub fn insert(&mut self, n: usize, t: T) {}
+        pub fn remove(&mut self, n: usize) -> T {}
+        pub fn swap_remove(&mut self, n: usize) -> T {}
+        pub fn append(&mut self, o: &mut Vec<T>) {}
+        pub fn extend_from_slice(&mut self, o: &[T]) {}
+        pub fn truncate(&mut self, n: usize) {}
+        pub fn resize(&mut self, n: usize, t: T) {}
+        pub fn clear(&mut self) {}
+        pub fn reserve(&mut self, n: usize) {}
+        pub fn capacity(&self) -> usize {}
+        pub fn dedup(&mut self) {}
+        pub fn dedup_by_key<K, F: FnMut(&mut T) -> K>(&mut self, f: F) {}
+        pub fn retain<F: FnMut(&T) -> bool>(&mut self, f: F) {}
+        pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, f: F) {}
+        pub fn drain<R>(&mut self, r: R) -> crate::iter::Iter<T> {}
+        pub fn split_off(&mut self, n: usize) -> Vec<T> {}
+        pub fn as_slice(&self) -> &[T] {}
+        pub fn as_mut_slice(&mut self) -> &mut [T] {}
+        pub fn into_boxed_slice(self) -> Box<[T]> {}
+        pub fn leak(self) -> &mut [T] {}
+    }
+}
+pub mod slice { pub type Iter<'a, T> = crate::iter::Iter<&'a T>; pub type IterMut<'a, T> = crate::iter::Iter<&'a mut T>; }
+pub mod boxed {
+    pub struct Box<T>;
+    impl<T> Box<T> { pub fn new(t: T) -> Box<T> {} pub fn pin(t: T) -> crate::pin::Pin<Box<T>> {} }
+    impl<T> crate::ops::Deref for Box<T> { type Target = T; }
+    impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Box<T> {} }
+    impl<T: Iterator> Iterator for Box<T> { type Item = T::Item; }
+}
+pub mod pin {
+    pub struct Pin<P>;
+    impl<P> Pin<P> { pub fn as_mut(&mut self) -> Pin<&mut P::Target> {} pub fn new(p: P) -> Pin<P> {} }
+    impl<P> crate::ops::Deref for Pin<P> { type Target = P::Target; }
+    impl<P> crate::future::Future for Pin<P> { type Output = <P::Target as crate::future::Future>::Output; }
+}
+pub mod future { pub trait Future { type Output; } pub trait IntoFuture { type Output; type IntoFuture; } }
+pub mod task { pub struct Context<'a>; pub struct Waker; pub enum Poll<T> { Ready(T), Pending } }
+pub mod rc {
+    pub struct Rc<T>; pub struct Weak<T>;
+    impl<T> Rc<T> { pub fn new(t: T) -> Rc<T> {} pub fn clone(r: &Rc<T>) -> Rc<T> {} pub fn make_mut(r: &mut Rc<T>) -> &mut T {} pub fn get_mut(r: &mut Rc<T>) -> Option<&mut T> {} pub fn downgrade(r: &Rc<T>) -> Weak<T> {} pub fn try_unwrap(r: Rc<T>) -> Result<T, Rc<T>> {} }
+    impl<T> Weak<T> { pub fn upgrade(&self) -> Option<Rc<T>> {} }
+    impl<T> crate::ops::Deref for Rc<T> { type Target = T; }
+    impl<T> Clone for Rc<T> { fn clone(&self) -> Rc<T> {} }
+}
+pub mod sync {
+    pub mod atomic {
+        pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
+        pub struct AtomicBool; pub struct AtomicUsize; pub struct AtomicU64; pub struct AtomicU32; pub struct AtomicI64;
+    }
+    pub struct PoisonError<T>;
+    pub type LockResult<T> = Result<T, PoisonError<T>>;
+    pub struct Arc<T>; pub struct Weak<T>; pub struct Mutex<T>; pub struct RwLock<T>; pub struct Condvar;
+    pub struct MutexGuard<'a, T>; pub struct RwLockReadGuard<'a, T>; pub struct RwLockWriteGuard<'a, T>;
+    pub struct OnceLock<T>; pub struct LazyLock<T, F>;
+    impl<T> Arc<T> { pub fn new(t: T) -> Arc<T> {} pub fn clone(r: &Arc<T>) -> Arc<T> {} pub fn make_mut(r: &mut Arc<T>) -> &mut T {} pub fn get_mut(r: &mut Arc<T>) -> Option<&mut T> {} pub fn downgrade(r: &Arc<T>) -> Weak<T> {} pub fn try_unwrap(r: Arc<T>) -> Result<T, Arc<T>> {} }
+    impl<T> Weak<T> { pub fn upgrade(&self) -> Option<Arc<T>> {} }
+    impl<T> crate::ops::Deref for Arc<T> { type Target = T; }
+    impl<T> Clone for Arc<T> { fn clone(&self) -> Arc<T> {} }
+    impl<T> Mutex<T> { pub fn new(t: T) -> Mutex<T> {} pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {} pub fn try_lock(&self) -> LockResult<MutexGuard<'_, T>> {} pub fn into_inner(self) -> LockResult<T> {} pub fn get_mut(&mut self) -> LockResult<&mut T> {} }
+    impl<T> RwLock<T> { pub fn new(t: T) -> RwLock<T> {} pub fn read(&self) -> LockResult<RwLockReadGuard<'_, T>> {} pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {} pub fn into_inner(self) -> LockResult<T> {} }
+    impl<T> PoisonError<T> { pub fn into_inner(self) -> T {} }
+    impl<'a, T> crate::ops::Deref for MutexGuard<'a, T> { type Target = T; }
+    impl<'a, T> crate::ops::Deref for RwLockReadGuard<'a, T> { type Target = T; }
+    impl<'a, T> crate::ops::Deref for RwLockWriteGuard<'a, T> { type Target = T; }
+    impl<T, F> crate::ops::Deref for LazyLock<T, F> { type Target = T; }
+    impl<T, F: FnOnce() -> T> LazyLock<T, F> { pub fn new(f: F) -> LazyLock<T, F> {} }
+    impl<T> OnceLock<T> { pub fn new() -> OnceLock<T> {} pub fn get(&self) -> Option<&T> {} pub fn set(&self, t: T) -> Result<(), T> {} pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {} pub fn into_inner(self) -> Option<T> {} }
+}
+pub mod cell {
+    pub struct Cell<T>; pub struct RefCell<T>; pub struct Ref<'a, T>; pub struct RefMut<'a, T>; pub struct OnceCell<T>; pub struct LazyCell<T, F>; pub struct UnsafeCell<T>;
+    impl<T> Cell<T> { pub fn new(t: T) -> Cell<T> {} pub fn get(&self) -> T {} pub fn set(&self, t: T) {} pub fn take(&self) -> T {} pub fn replace(&self, t: T) -> T {} }
+    impl<T> RefCell<T> { pub fn new(t: T) -> RefCell<T> {} pub fn borrow(&self) -> Ref<'_, T> {} pub fn borrow_mut(&self) -> RefMut<'_, T> {} pub fn into_inner(self) -> T {} pub fn take(&self) -> T {} pub fn replace(&self, t: T) -> T {} }
+    impl<T> OnceCell<T> { pub fn new() -> OnceCell<T> {} pub fn get(&self) -> Option<&T> {} pub fn set(&self, t: T) -> Result<(), T> {} pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {} }
+    impl<'a, T> crate::ops::Deref for Ref<'a, T> { type Target = T; }
+    impl<'a, T> crate::ops::Deref for RefMut<'a, T> { type Target = T; }
+    impl<T, F> crate::ops::Deref for LazyCell<T, F> { type Target = T; }
+}
+pub mod thread {
+    pub struct LocalKey<T>; pub struct JoinHandle<T>;
+    impl<T> LocalKey<T> { pub fn with<R, F: FnOnce(&T) -> R>(&self, f: F) -> R {} }
+    impl<T> LocalKey<crate::cell::RefCell<T>> { pub fn with_borrow<R, F: FnOnce(&T) -> R>(&self, f: F) -> R {} pub fn with_borrow_mut<R, F: FnOnce(&mut T) -> R>(&self, f: F) -> R {} pub fn take(&self) -> T {} }
+    impl<T> JoinHandle<T> { pub fn join(self) -> Result<T, Box<dyn crate::any::Any>> {} }
+    pub fn spawn<T, F: FnOnce() -> T>(f: F) -> JoinHandle<T> {}
+}
+pub mod mem { pub fn take<T>(t: &mut T) -> T {} pub fn replace<T>(t: &mut T, u: T) -> T {} }
+pub mod collections {
+    pub mod hash_map { pub use super::{HashMap, Entry}; pub struct RandomState; }
+    pub mod btree_map { pub use super::{BTreeMap, Entry}; }
+    pub mod hash_set { pub use super::HashSet; }
+    pub mod btree_set { pub use super::BTreeSet; }
+    pub struct HashMap<K, V, S>; pub struct BTreeMap<K, V>; pub struct HashSet<T, S>; pub struct BTreeSet<T>; pub struct VecDeque<T>; pub struct BinaryHeap<T>; pub struct LinkedList<T>;
+    pub struct Entry<'a, K, V>;
+    impl<'a, K, V> Entry<'a, K, V> {
+        pub fn or_insert(self, v: V) -> &'a mut V {}
+        pub fn or_insert_with<F: FnOnce() -> V>(self, f: F) -> &'a mut V {}
+        pub fn or_default(self) -> &'a mut V {}
+        pub fn and_modify<F: FnOnce(&mut V)>(self, f: F) -> Entry<'a, K, V> {}
+        pub fn key(&self) -> &K {}
+    }
+    impl<K, V, S> HashMap<K, V, S> {
+        pub fn new() -> HashMap<K, V, S> {}
+        pub fn with_capacity(n: usize) -> HashMap<K, V, S> {}
+        pub fn with_hasher(s: S) -> HashMap<K, V, S> {}
+        pub fn get<Q>(&self, q: &Q) -> Option<&V> {}
+        pub fn get_mut<Q>(&mut self, q: &Q) -> Option<&mut V> {}
+        pub fn get_key_value<Q>(&self, q: &Q) -> Option<(&K, &V)> {}
+        pub fn insert(&mut self, k: K, v: V) -> Option<V> {}
+        pub fn remove<Q>(&mut self, q: &Q) -> Option<V> {}
+        pub fn remove_entry<Q>(&mut self, q: &Q) -> Option<(K, V)> {}
+        pub fn entry(&mut self, k: K) -> Entry<'_, K, V> {}
+        pub fn contains_key<Q>(&self, q: &Q) -> bool {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn clear(&mut self) {}
+        pub fn iter(&self) -> crate::iter::Iter<(&K, &V)> {}
+        pub fn iter_mut(&mut self) -> crate::iter::Iter<(&K, &mut V)> {}
+        pub fn keys(&self) -> crate::iter::Iter<&K> {}
+        pub fn into_keys(self) -> crate::iter::Iter<K> {}
+        pub fn values(&self) -> crate::iter::Iter<&V> {}
+        pub fn values_mut(&mut self) -> crate::iter::Iter<&mut V> {}
+        pub fn into_values(self) -> crate::iter::Iter<V> {}
+        pub fn drain(&mut self) -> crate::iter::Iter<(K, V)> {}
+        pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, f: F) {}
+    }
+    impl<K, V, S> IntoIterator for HashMap<K, V, S> { type Item = (K, V); }
+    impl<'a, K, V, S> IntoIterator for &'a HashMap<K, V, S> { type Item = (&'a K, &'a V); }
+    impl<K, V, S> Clone for HashMap<K, V, S> { fn clone(&self) -> HashMap<K, V, S> {} }
+    impl<K, V, S, Q> crate::ops::Index<&Q> for HashMap<K, V, S> { type Output = V; }
+    impl<K, V> BTreeMap<K, V> {
+        pub fn new() -> BTreeMap<K, V> {}
+        pub fn get<Q>(&self, q: &Q) -> Option<&V> {}
+        pub fn get_mut<Q>(&mut self, q: &Q) -> Option<&mut V> {}
+        pub fn insert(&mut self, k: K, v: V) -> Option<V> {}
+        pub fn remove<Q>(&mut self, q: &Q) -> Option<V> {}
+        pub fn entry(&mut self, k: K) -> Entry<'_, K, V> {}
+        pub fn contains_key<Q>(&self, q: &Q) -> bool {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn clear(&mut self) {}
+        pub fn first_key_value(&self) -> Option<(&K, &V)> {}
+        pub fn last_key_value(&self) -> Option<(&K, &V)> {}
+        pub fn pop_first(&mut self) -> Option<(K, V)> {}
+        pub fn pop_last(&mut self) -> Option<(K, V)> {}
+        pub fn range<R>(&self, r: R) -> crate::iter::Iter<(&K, &V)> {}
+        pub fn iter(&self) -> crate::iter::Iter<(&K, &V)> {}
+        pub fn iter_mut(&mut self) -> crate::iter::Iter<(&K, &mut V)> {}
+        pub fn keys(&self) -> crate::iter::Iter<&K> {}
+        pub fn into_keys(self) -> crate::iter::Iter<K> {}
+        pub fn values(&self) -> crate::iter::Iter<&V> {}
+        pub fn values_mut(&mut self) -> crate::iter::Iter<&mut V> {}
+        pub fn into_values(self) -> crate::iter::Iter<V> {}
+        pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, f: F) {}
+    }
+    impl<K, V> IntoIterator for BTreeMap<K, V> { type Item = (K, V); }
+    impl<'a, K, V> IntoIterator for &'a BTreeMap<K, V> { type Item = (&'a K, &'a V); }
+    impl<K, V> Clone for BTreeMap<K, V> { fn clone(&self) -> BTreeMap<K, V> {} }
+    impl<K, V, Q> crate::ops::Index<&Q> for BTreeMap<K, V> { type Output = V; }
+    impl<T, S> HashSet<T, S> {
+        pub fn new() -> HashSet<T, S> {}
+        pub fn with_capacity(n: usize) -> HashSet<T, S> {}
+        pub fn insert(&mut self, t: T) -> bool {}
+        pub fn get<Q>(&self, q: &Q) -> Option<&T> {}
+        pub fn contains<Q>(&self, q: &Q) -> bool {}
+        pub fn remove<Q>(&mut self, q: &Q) -> bool {}
+        pub fn take<Q>(&mut self, q: &Q) -> Option<T> {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn clear(&mut self) {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+        pub fn drain(&mut self) -> crate::iter::Iter<T> {}
+        pub fn retain<F: FnMut(&T) -> bool>(&mut self, f: F) {}
+        pub fn union(&self, o: &HashSet<T, S>) -> crate::iter::Iter<&T> {}
+        pub fn difference(&self, o: &HashSet<T, S>) -> crate::iter::Iter<&T> {}
+        pub fn intersection(&self, o: &HashSet<T, S>) -> crate::iter::Iter<&T> {}
+        pub fn is_disjoint(&self, o: &HashSet<T, S>) -> bool {}
+        pub fn is_subset(&self, o: &HashSet<T, S>) -> bool {}
+    }
+    impl<T, S> IntoIterator for HashSet<T, S> { type Item = T; }
+    impl<'a, T, S> IntoIterator for &'a HashSet<T, S> { type Item = &'a T; }
+    impl<T, S> Clone for HashSet<T, S> { fn clone(&self) -> HashSet<T, S> {} }
+    impl<T> BTreeSet<T> {
+        pub fn new() -> BTreeSet<T> {}
+        pub fn insert(&mut self, t: T) -> bool {}
+        pub fn get<Q>(&self, q: &Q) -> Option<&T> {}
+        pub fn contains<Q>(&self, q: &Q) -> bool {}
+        pub fn remove<Q>(&mut self, q: &Q) -> bool {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn clear(&mut self) {}
+        pub fn first(&self) -> Option<&T> {}
+        pub fn last(&self) -> Option<&T> {}
+        pub fn pop_first(&mut self) -> Option<T> {}
+        pub fn pop_last(&mut self) -> Option<T> {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+        pub fn range<R>(&self, r: R) -> crate::iter::Iter<&T> {}
+        pub fn retain<F: FnMut(&T) -> bool>(&mut self, f: F) {}
+        pub fn union(&self, o: &BTreeSet<T>) -> crate::iter::Iter<&T> {}
+        pub fn difference(&self, o: &BTreeSet<T>) -> crate::iter::Iter<&T> {}
+        pub fn intersection(&self, o: &BTreeSet<T>) -> crate::iter::Iter<&T> {}
+        pub fn is_disjoint(&self, o: &BTreeSet<T>) -> bool {}
+        pub fn is_subset(&self, o: &BTreeSet<T>) -> bool {}
+    }
+    impl<T> IntoIterator for BTreeSet<T> { type Item = T; }
+    impl<'a, T> IntoIterator for &'a BTreeSet<T> { type Item = &'a T; }
+    impl<T> Clone for BTreeSet<T> { fn clone(&self) -> BTreeSet<T> {} }
+    impl<T> VecDeque<T> {
+        pub fn new() -> VecDeque<T> {}
+        pub fn with_capacity(n: usize) -> VecDeque<T> {}
+        pub fn push_back(&mut self, t: T) {}
+        pub fn push_front(&mut self, t: T) {}
+        pub fn pop_front(&mut self) -> Option<T> {}
+        pub fn pop_back(&mut self) -> Option<T> {}
+        pub fn front(&self) -> Option<&T> {}
+        pub fn front_mut(&mut self) -> Option<&mut T> {}
+        pub fn back(&self) -> Option<&T> {}
+        pub fn back_mut(&mut self) -> Option<&mut T> {}
+        pub fn get(&self, n: usize) -> Option<&T> {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+        pub fn clear(&mut self) {}
+        pub fn iter(&self) -> crate::iter::Iter<&T> {}
+        pub fn iter_mut(&mut self) -> crate::iter::Iter<&mut T> {}
+        pub fn drain<R>(&mut self, r: R) -> crate::iter::Iter<T> {}
+    }
+    impl<T> IntoIterator for VecDeque<T> { type Item = T; }
+    impl<'a, T> IntoIterator for &'a VecDeque<T> { type Item = &'a T; }
+    impl<T> Clone for VecDeque<T> { fn clone(&self) -> VecDeque<T> {} }
+    impl<T> crate::ops::Index<usize> for VecDeque<T> { type Output = T; }
+    impl<T> BinaryHeap<T> {
+        pub fn new() -> BinaryHeap<T> {}
+        pub fn push(&mut self, t: T) {}
+        pub fn pop(&mut self) -> Option<T> {}
+        pub fn peek(&self) -> Option<&T> {}
+        pub fn len(&self) -> usize {}
+        pub fn is_empty(&self) -> bool {}
+    }
+    impl<T> IntoIterator for BinaryHeap<T> { type Item = T; }
+}
+pub mod path {
+    pub struct Path; pub struct PathBuf; pub enum Component<'a> { RootDir, CurDir, ParentDir, Normal(&'a crate::ffi::OsStr) } pub struct Display<'a>;
+    impl crate::ops::Deref for PathBuf { type Target = Path; }
+    impl Clone for PathBuf { fn clone(&self) -> PathBuf {} }
+    impl PathBuf { pub fn new() -> PathBuf {} pub fn push<P>(&mut self, p: P) {} pub fn pop(&mut self) -> bool {} pub fn as_path(&self) -> &Path {} pub fn into_os_string(self) -> crate::ffi::OsString {} }
+    impl<T> From<T> for PathBuf { fn from(t: T) -> PathBuf {} }
+    impl crate::borrow::ToOwned for Path { fn to_owned(&self) -> PathBuf {} }
+    impl Path {
+        pub fn new<S>(s: &S) -> &Path {}
+        pub fn join<P>(&self, p: P) -> PathBuf {}
+        pub fn parent(&self) -> Option<&Path> {}
+        pub fn file_name(&self) -> Option<&crate::ffi::OsStr> {}
+        pub fn file_stem(&self) -> Option<&crate::ffi::OsStr> {}
+        pub fn extension(&self) -> Option<&crate::ffi::OsStr> {}
+        pub fn with_extension<S>(&self, s: S) -> PathBuf {}
+        pub fn with_file_name<S>(&self, s: S) -> PathBuf {}
+        pub fn strip_prefix<P>(&self, p: P) -> Result<&Path, StripPrefixError> {}
+        pub fn components(&self) -> crate::iter::Iter<Component<'_>> {}
+        pub fn ancestors(&self) -> crate::iter::Iter<&Path> {}
+        pub fn iter(&self) -> crate::iter::Iter<&crate::ffi::OsStr> {}
+        pub fn to_path_buf(&self) -> PathBuf {}
+        pub fn to_str(&self) -> Option<&str> {}
+        pub fn to_string_lossy(&self) -> crate::borrow::Cow<'_, str> {}
+        pub fn display(&self) -> Display<'_> {}
+        pub fn as_os_str(&self) -> &crate::ffi::OsStr {}
+        pub fn canonicalize(&self) -> crate::io::Result<PathBuf> {}
+        pub fn metadata(&self) -> crate::io::Result<crate::fs::Metadata> {}
+        pub fn symlink_metadata(&self) -> crate::io::Result<crate::fs::Metadata> {}
+        pub fn exists(&self) -> bool {} pub fn is_dir(&self) -> bool {} pub fn is_file(&self) -> bool {} pub fn is_absolute(&self) -> bool {}
+        pub fn starts_with<P>(&self, p: P) -> bool {} pub fn ends_with<P>(&self, p: P) -> bool {}
+    }
+    pub struct StripPrefixError;
+}
+pub mod ffi {
+    pub struct OsStr; pub struct OsString; pub struct CStr; pub struct CString;
+    impl crate::ops::Deref for OsString { type Target = OsStr; }
+    impl OsStr { pub fn to_str(&self) -> Option<&str> {} pub fn to_string_lossy(&self) -> crate::borrow::Cow<'_, str> {} pub fn to_os_string(&self) -> OsString {} pub fn len(&self) -> usize {} pub fn is_empty(&self) -> bool {} }
+    impl OsString { pub fn into_string(self) -> Result<String, OsString> {} }
+}
+pub mod io {
+    pub mod prelude { pub use super::{BufRead, Read, Seek, Write}; }
+    pub struct Error; pub enum ErrorKind { NotFound, Other } pub type Result<T> = crate::result::Result<T, Error>;
+    impl Error { pub fn kind(&self) -> ErrorKind {} pub fn other<E>(e: E) -> Error {} pub fn new<E>(k: ErrorKind, e: E) -> Error {} }
+    pub struct Cursor<T>; pub struct BufReader<R>; pub struct BufWriter<W>; pub struct Stdin; pub struct Stdout; pub struct Stderr;
+    pub trait Read {} pub trait Write {} pub trait Seek {}
+    pub trait BufRead { fn lines(self) -> crate::iter::Iter<Result<String>> {} }
+    impl<T> Cursor<T> { pub fn new(t: T) -> Cursor<T> {} pub fn into_inner(self) -> T {} pub fn get_ref(&self) -> &T {} pub fn get_mut(&mut self) -> &mut T {} }
+    impl<R> BufReader<R> { pub fn new(r: R) -> BufReader<R> {} pub fn get_ref(&self) -> &R {} pub fn get_mut(&mut self) -> &mut R {} pub fn into_inner(self) -> R {} }
+    impl<R> BufRead for BufReader<R> {}
+    impl<W> BufWriter<W> { pub fn new(w: W) -> BufWriter<W> {} pub fn get_ref(&self) -> &W {} pub fn get_mut(&mut self) -> &mut W {} }
+}
+pub mod fs {
+    pub struct File; pub struct Metadata; pub struct DirEntry; pub struct ReadDir; pub struct FileType; pub struct OpenOptions;
+    impl Iterator for ReadDir { type Item = crate::io::Result<DirEntry>; }
+    impl DirEntry { pub fn path(&self) -> crate::path::PathBuf {} pub fn file_name(&self) -> crate::ffi::OsString {} pub fn metadata(&self) -> crate::io::Result<Metadata> {} pub fn file_type(&self) -> crate::io::Result<FileType> {} }
+    impl Metadata { pub fn len(&self) -> u64 {} pub fn is_dir(&self) -> bool {} pub fn is_file(&self) -> bool {} pub fn file_type(&self) -> FileType {} }
+    impl File { pub fn open<P>(p: P) -> crate::io::Result<File> {} pub fn create<P>(p: P) -> crate::io::Result<File> {} pub fn metadata(&self) -> crate::io::Result<Metadata> {} }
+    pub fn read<P>(p: P) -> crate::io::Result<Vec<u8>> {}
+    pub fn write<P, Q>(p: P, q: Q) -> crate::io::Result<()> {}
+    pub fn rename<P, Q>(p: P, q: Q) -> crate::io::Result<()> {}
+    pub fn copy<P, Q>(p: P, q: Q) -> crate::io::Result<u64> {}
+    pub fn hard_link<P, Q>(p: P, q: Q) -> crate::io::Result<()> {}
+    pub fn set_permissions<P, Q>(p: P, q: Q) -> crate::io::Result<()> {}
+    pub fn create_dir<P>(p: P) -> crate::io::Result<()> {}
+    pub fn create_dir_all<P>(p: P) -> crate::io::Result<()> {}
+    pub fn remove_dir<P>(p: P) -> crate::io::Result<()> {}
+    pub fn remove_dir_all<P>(p: P) -> crate::io::Result<()> {}
+    pub fn remove_file<P>(p: P) -> crate::io::Result<()> {}
+    pub fn exists<P>(p: P) -> crate::io::Result<bool> {}
+    pub fn read_link<P>(p: P) -> crate::io::Result<crate::path::PathBuf> {}
+    pub fn read_to_string<P>(p: P) -> crate::io::Result<String> {}
+    pub fn read_dir<P>(p: P) -> crate::io::Result<ReadDir> {}
+    pub fn metadata<P>(p: P) -> crate::io::Result<Metadata> {}
+    pub fn symlink_metadata<P>(p: P) -> crate::io::Result<Metadata> {}
+    pub fn canonicalize<P>(p: P) -> crate::io::Result<crate::path::PathBuf> {}
+}
+pub mod env {
+    pub struct VarError;
+    pub fn var<K>(k: K) -> Result<String, VarError> {}
+    pub fn var_os<K>(k: K) -> Option<crate::ffi::OsString> {}
+    pub fn args() -> crate::iter::Iter<String> {}
+    pub fn current_dir() -> crate::io::Result<crate::path::PathBuf> {}
+    pub fn temp_dir() -> crate::path::PathBuf {}
+}
+pub mod process {
+    pub struct Command; pub struct Child; pub struct ExitStatus; pub struct ExitCode; pub struct Stdio;
+    pub struct Output { pub status: ExitStatus, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
+    impl Command {
+        pub fn new<S>(s: S) -> Command {} pub fn arg<S>(&mut self, s: S) -> &mut Command {} pub fn args<S>(&mut self, s: S) -> &mut Command {}
+        pub fn env<K, V>(&mut self, k: K, v: V) -> &mut Command {} pub fn current_dir<P>(&mut self, p: P) -> &mut Command {}
+        pub fn output(&mut self) -> crate::io::Result<Output> {} pub fn status(&mut self) -> crate::io::Result<ExitStatus> {} pub fn spawn(&mut self) -> crate::io::Result<Child> {}
+    }
+}
+pub mod time { pub struct Duration; pub struct Instant; pub struct SystemTime; }
+pub mod num { pub struct ParseIntError; pub struct NonZeroUsize; }
+pub mod net { pub enum IpAddr { V4(Ipv4Addr), V6(Ipv6Addr) } pub struct Ipv4Addr; pub struct Ipv6Addr; pub struct SocketAddr; pub struct TcpStream; }

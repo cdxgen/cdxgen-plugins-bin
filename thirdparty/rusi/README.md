@@ -78,9 +78,9 @@ The default `stable` backend:
 - recovers the Rust inside macro invocations, so calls in `write!`/`println!`/`assert!`/`vec![]`/`lazy_static!` arguments are visible
 - constructs a deterministic source-level call graph, capping the edge fan-out of ambiguous call sites (see `--max-call-candidates`)
 - gives each call into a dependency the package URL of the crate the calling package resolved, with its exact name and version, also for a renamed dependency and for two versions side by side
-- names the crate of a method call when the source writes the type of the receiver down, or when a trait imported from a dependency is the only one that can have the method, and the source of the crate confirms it; it reads the sources of the direct dependencies in question, and of the crates they re-export names from, for this
+- gives the receivers of method calls in the workspace the types that the sources declare, through chains of calls, `?`, `await`, loops, patterns, closures, fields and `Deref`, and names the crate of the method; for this it reads the sources of the dependencies that the code names, and of the crates that their types lead to
 - marks the calls, usages and flows of files that a `#[cfg]` leaves out of the build on every target, such as a `#[cfg(test)] mod tests;` file, and of files that belong to no crate, with `cfgDisabled`; a file for another platform is not marked
-- reports the derives and attribute macros of dependencies as usages, with the purl of the crate that provides them
+- reports the derives and attribute macros of dependencies as usages, with the purl of the crate that provides them, also when the name comes in through a glob import or another file
 - emits a call graph whose edges are normalized against its nodes: an endpoint's name, purl, and file live on the node the edge references, not on every edge
 - performs a lightweight interprocedural data-flow analysis
 - emits heuristic crypto/CBOM evidence from imports, syntax-level API usage, and secret-looking identifiers

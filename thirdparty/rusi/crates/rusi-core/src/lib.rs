@@ -47,7 +47,6 @@ mod crate_reach;
 mod crypto_choice;
 mod crypto_collect;
 mod crypto_rules;
-mod dependency_traits;
 mod endpoint_auth;
 mod import_resolution;
 mod macro_expand;
@@ -61,7 +60,10 @@ mod package_cache;
 mod package_key;
 pub mod package_store;
 pub mod read_only;
+mod source_scan;
 pub mod stats;
+mod type_inference;
+mod type_names;
 mod typed_receivers;
 
 use api_discovery::discover_api_endpoints;
@@ -225,6 +227,7 @@ mod evidence;
 mod fast_hash;
 mod imports;
 mod ir;
+mod item_model;
 mod lowering;
 mod patterns;
 mod pipeline;
@@ -305,6 +308,8 @@ mod rust_1_101_tests;
 mod taint_bound_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_call_tests;
 
 /// Analyze a Cargo workspace or package directory and emit a deterministic report.
 pub fn analyze(options: AnalyzeOptionsInput) -> Result<Report> {
@@ -656,6 +661,7 @@ fn analyze_on_this_thread(
                 path: file.path.clone(),
                 module_path: file.module_path.clone(),
                 crate_path: module_tree::crate_path(package_ctx, file),
+                own_crate: module_tree::own_crate(file),
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
                 parse_id,
@@ -756,7 +762,7 @@ fn analyze_on_this_thread(
             );
         }
     }
-    let (mut analyzed_files, expansion_decisions) = stats::time_phase("parse", || {
+    let (mut analyzed_files, expansion_decisions, world) = stats::time_phase("parse", || {
         analyze_files_in_path_order(
             &analysis_tasks,
             package_count,
@@ -767,6 +773,7 @@ fn analyze_on_this_thread(
             &precomputed,
             &mut diagnostics,
             api_facts_enabled,
+            &metadata,
         )
     });
     if debug_roundtrip {
@@ -983,6 +990,7 @@ fn analyze_on_this_thread(
             crate_purls.add_extern_crate(&analyzed.file.path, alias, name);
         }
     }
+    typed_receivers::add_reached_crates(&analyzed_files, &world, &mut crate_purls);
     for analyzed in &mut analyzed_files {
         let usages = typed_receivers::macro_usages(
             &analyzed.crate_uses,
@@ -999,9 +1007,10 @@ fn analyze_on_this_thread(
     {
         debug_log(options.debug, format_args!("pass=typed-receivers"));
         stats::time_phase("typed_receivers", || {
-            typed_receivers::attribute_typed_receivers(&mut analyzed_files, &crate_purls, &metadata)
+            typed_receivers::attribute_typed_receivers(&mut analyzed_files, &crate_purls, &world)
         });
     }
+    drop(world);
 
     // Everything that needs the whole set of analyzed files is derived first, so
     // the per-file evidence can then be *moved* into the report instead of

@@ -23,6 +23,9 @@ pub(crate) struct FileAnalysisTask {
     pub(crate) path: PathBuf,
     pub(crate) module_path: Vec<String>,
     pub(crate) crate_path: String,
+    /// The program, test or example that the file belongs to, which is a crate of
+    /// its own beside the package's library.
+    pub(crate) own_crate: Option<String>,
     pub(crate) collect_bodies: bool,
     /// Position of the file's text in [`FileTexts`], where discovery left it.
     pub(crate) source_slot: usize,

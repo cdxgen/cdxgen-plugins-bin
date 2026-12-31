@@ -14,12 +14,12 @@ use super::{AnalyzeOptionsInput, analyze};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// A directory of packages, removed at the end of the test.
-struct Project {
+pub(crate) struct Project {
     root: PathBuf,
 }
 
 impl Project {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
             "rusi-attribution-{}-{}",
             std::process::id(),
@@ -29,7 +29,7 @@ impl Project {
         Self { root }
     }
 
-    fn file(self, path: &str, text: &str) -> Self {
+    pub(crate) fn file(self, path: &str, text: &str) -> Self {
         let path = self.root.join(path);
         fs::create_dir_all(path.parent().expect("a parent")).expect("create directory");
         fs::write(path, text).expect("write file");
@@ -37,7 +37,7 @@ impl Project {
     }
 
     /// A package in `dir`; `manifest` follows its `[package]` table.
-    fn package(self, dir: &str, name: &str, version: &str, manifest: &str) -> Self {
+    pub(crate) fn package(self, dir: &str, name: &str, version: &str, manifest: &str) -> Self {
         self.file(
             &format!("{dir}/Cargo.toml"),
             &format!(
@@ -47,7 +47,7 @@ impl Project {
     }
 
     /// The application, which is its own workspace.
-    fn app(self, dependencies: &str, main: &str) -> Self {
+    pub(crate) fn app(self, dependencies: &str, main: &str) -> Self {
         self.package(
             "app",
             "app",
@@ -57,7 +57,7 @@ impl Project {
         .file("app/src/main.rs", main)
     }
 
-    fn report(&self) -> Report {
+    pub(crate) fn report(&self) -> Report {
         self.report_with(false)
     }
 
@@ -86,7 +86,7 @@ impl Drop for Project {
     }
 }
 
-struct Report(Value);
+pub(crate) struct Report(pub(crate) Value);
 
 impl Report {
     fn node(&self, id: &Value) -> &Value {
@@ -100,7 +100,7 @@ impl Report {
 
     /// Every edge as `caller -> target purl`, sorted, for targets that end
     /// with `target`.
-    fn calls(&self, target: &str) -> Vec<String> {
+    pub(crate) fn calls(&self, target: &str) -> Vec<String> {
         let mut calls: Vec<String> = self.0["call_graph"]["edges"]
             .as_array()
             .expect("edges")
@@ -124,7 +124,7 @@ impl Report {
 
     /// Every usage of a kind as `file:line name purl`, in the order of the
     /// report, with the item it is on. The purl is that of the macro's crate.
-    fn macro_uses(&self, kind: &str) -> Vec<String> {
+    pub(crate) fn macro_uses(&self, kind: &str) -> Vec<String> {
         let mut uses: Vec<String> = self.0["usages"]
             .as_array()
             .expect("usages")
@@ -1174,9 +1174,9 @@ fn a_method_that_several_crates_may_mean_names_none() {
             "use sha::Digest;\nfn f(h: &std::cell::Cell<u8>) { h.update(1); }",
             "update",
         ),
-        // Another dependency has it.
+        // Another dependency has it, and nothing tells the type.
         (
-            "use words::seg::Words;\nfn f() { text().clusters(); }\nfn text() -> texts::Text { todo!() }",
+            "use words::seg::Words;\nfn f() { made!().clusters(); }",
             "clusters",
         ),
         (
