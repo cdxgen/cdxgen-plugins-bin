@@ -54,6 +54,9 @@ object DiagnosticCodes {
     const val KOTLIN_API_VERSION = "kotlin-api-version"
     const val VERSION_OVERRIDE = "version-override"
     const val CLASSPATH_PARTIAL = "classpath-partial"
+
+    /** A dependency's version is not stated; the highest cached one was analysed and its purl has no version. */
+    const val CLASSPATH_VERSION_UNKNOWN = "classpath-version-unknown"
     const val RESOLUTION_ERRORS = "resolution-errors"
     const val SYMBOL_RESOLUTION_FAILED = "symbol-resolution-failed"
 
@@ -266,6 +269,9 @@ object DiagnosticCodes {
      */
     const val STACK_OVERFLOW_SKIPPED = "stack-overflow-skipped"
 
+    /** Analysing this file failed for another reason. The file was skipped, and the run went on with the others. */
+    const val FILE_SKIPPED = "file-skipped"
+
     val ALL: Set<String> = setOf(
         PARSE_ERROR,
         SYNTAX_BACKEND_NO_RESOLUTION,
@@ -275,6 +281,7 @@ object DiagnosticCodes {
         KOTLIN_API_VERSION,
         VERSION_OVERRIDE,
         CLASSPATH_PARTIAL,
+        CLASSPATH_VERSION_UNKNOWN,
         RESOLUTION_ERRORS,
         SYMBOL_RESOLUTION_FAILED,
         LOWERING_FAILED,
@@ -314,6 +321,7 @@ object DiagnosticCodes {
         CLASSPATH_STRATEGY_CONFLICT,
         PSI_DEPTH_CAP,
         STACK_OVERFLOW_SKIPPED,
+        FILE_SKIPPED,
     )
 }
 

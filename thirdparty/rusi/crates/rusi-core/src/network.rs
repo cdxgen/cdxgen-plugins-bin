@@ -195,10 +195,27 @@ pub fn exec_metadata(
             .then(|| missing_crate_message(&error.to_string()))
             .flatten()
         {
-            Some(message) => anyhow::anyhow!(message),
+            Some(message) => anyhow::Error::new(MissingCrate(message)),
             None => anyhow::Error::new(error).context("cargo metadata failed"),
         }
     })
+}
+
+/// Cargo needs a crate that an offline run does not download.
+#[derive(Debug)]
+struct MissingCrate(String);
+
+impl std::fmt::Display for MissingCrate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingCrate {}
+
+/// Whether [`exec_metadata`] failed because a crate is not there.
+pub(crate) fn is_missing_crate(error: &anyhow::Error) -> bool {
+    error.is::<MissingCrate>()
 }
 
 /// Fails when an offline run would need rustup to install a toolchain: the

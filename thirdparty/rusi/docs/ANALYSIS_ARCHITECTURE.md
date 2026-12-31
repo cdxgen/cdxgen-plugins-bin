@@ -142,9 +142,39 @@ same principle. When the receiver type pins a single implementation the edge is 
 and when it does not the resolver over-approximates to all implementations of the method
 rather than dropping the call. Calls to closures passed into common combinators such as
 `map`, `and_then`, and the spawning functions are connected to the closure body with a
-dedicated higher order edge kind.
+dedicated higher order edge kind. So are the functions given as a value
+(`map(dep::parse)`), when the type walk finds that the path means a function. The paths
+of an expansion all have the place of the invocation, so they are told apart by their
+text. A text counts when each path with it means a function, and when the walk saw as
+many of them as the body has.
 
-What a call can name depends on how it is written. `value.name(..)` can only name a
+A function that is reached through a module which a crate passes on, as in
+`pub mod prop { pub use crate::collection; }`, or through a glob import, is named by the
+path that the code uses. The name resolution follows the `use` items of the dependency
+and says which crate the function belongs to.
+
+Code also runs outside of functions: in the initializer of a `static` or a `const`, in
+an array length or a discriminant, and in what an item macro is given. The collector
+walks such an item with a record of its own (`item_code.rs`), so its calls resolve as
+those of a function do. The record is left out of the name index, because nothing can
+call it, and its node carries `runs`, which says whether the code runs during
+compilation, on the first use, or when the macro says so. An item that calls nothing has
+no record. The body that a trait provides for a method has a record too. It is not in
+the name index either: a call reaches it only when the types say that the receiver's
+type does not have a method of its own, or when the receiver is a trait object or has a
+generic type. In the second case the targets are the methods of the `impl` blocks and the
+provided body. The body is left out when every `impl` block of the workspace writes the
+method, which is worked out once for each method (`Names::may_use_provided`). A derive or
+an attribute macro on a type can write an `impl` block that leaves the method out, so the
+body stays when a type names a macro that may implement the trait.
+
+The data flow uses the same answer (`add_provided_targets` in `call_tables.rs`). The body
+joins the `impl` methods that a call can reach, and their summaries are united as they are
+for several `impl` blocks. When the types say that each call of a name in a function runs
+the body, it is the only target.
+
+What a call can name depends on how it is written. An import gives a name to a function
+and not to a method, so `text.find('x')` is not affected by `use dep::find`. `value.name(..)` can only name a
 method that takes `self`: a free function or an associated function of the same name
 (`Hir::any(bytes)`, `chain(first)`) is not a candidate. A bare `name(..)` can only name
 a free function, never a method or a trait impl, and a free function of the caller's
@@ -154,6 +184,11 @@ unless the caller's module declares one: `drop(guard)` is an external call to
 proven. `static` means one target named by a path or a bare name; a method call whose
 receiver type is unknown matches by name alone, so it is `static-overapprox` even when
 only one method carries the name, and `trait-overapprox` when only trait impls do.
+Such an edge has `matchedByName`. The types that the sources of the workspace and of its
+dependencies declare keep most calls from it: when they name one function of the
+workspace, the call has an edge to that function only, and when they show that the
+receiver belongs to a dependency or to the standard library, no function of the workspace
+is a candidate unless one of its traits can add the method.
 Under `--deps` such a match enters a dependency crate only when the reached code can
 hold a value of that crate (section 3.6).
 
@@ -1104,7 +1139,10 @@ call sites inside dependency function bodies have their own ceiling,
 an expression rusi can take. Analysis runs on threads with 16 MiB of stack, the size
 rustc runs its compiler on since rust-lang/rust#160535, so source that rustc accepts does
 not overflow rusi. `RUST_MIN_STACK` overrides it. `fixtures/deep-nesting-app` holds an
-expression 800 levels deep.
+expression 800 levels deep. `nesting.rs` estimates the depth of a file from its tokens
+before the parse; a file above the limit is left out with a `parse` diagnostic. The record
+of a call shows at most 256 calls inside each other, so that the records of a long method
+chain grow with its length and not with the square of it.
 
 ## 6. Cryptography evidence
 

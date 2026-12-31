@@ -2706,6 +2706,7 @@ impl NativeInteropCollector {
             usages: self.usages.clone(),
             security_signals: self.security_signals.clone(),
             crypto: None,
+            target_kind: None,
         })
     }
 
@@ -2954,6 +2955,8 @@ impl<'ast> Visit<'ast> for NativeInteropCollector {
                 position: position_from_span(&self.file_ctx.relative_file_path, node.span()),
                 properties,
                 expanded_from: None,
+                cfg_disabled: false,
+                target_purl: String::new(),
             });
         }
         for item in &node.items {

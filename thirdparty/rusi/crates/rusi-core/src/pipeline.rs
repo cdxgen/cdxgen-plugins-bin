@@ -71,13 +71,23 @@ pub(crate) fn build_macro_table(
             }
         })
         .collect();
-    // Every package in the resolved graph answers by crate name; the
-    // analyzed crates are checked first at resolution time, so including
-    // their names here costs nothing.
+    // Every package in the resolved graph answers by crate name, and by the
+    // name a dependency has in the code, which the manifest or the library can
+    // choose. The analyzed crates are checked first at resolution time, so
+    // including their names here costs nothing.
     let dependency_crates: HashSet<String> = metadata
         .packages
         .iter()
         .map(|package| package.name.replace('-', "_"))
+        .chain(
+            metadata
+                .resolve
+                .iter()
+                .flat_map(|resolve| &resolve.nodes)
+                .flat_map(|node| &node.deps)
+                .map(|dependency| dependency.name.clone()),
+        )
+        .filter(|name| !name.is_empty())
         .collect();
     (
         macro_expand::MacroScopeTable::build(entries, dependency_crates),
@@ -117,7 +127,12 @@ pub(crate) fn analyze_files_in_path_order(
     precomputed: &HashMap<String, AnalyzedFile>,
     diagnostics: &mut Vec<Diagnostic>,
     api_facts_enabled: bool,
-) -> (Vec<AnalyzedFile>, ExpansionDecisions) {
+    metadata: &cargo_metadata::Metadata,
+) -> (
+    Vec<AnalyzedFile>,
+    ExpansionDecisions,
+    std::sync::Arc<crate::type_names::World>,
+) {
     let mut tasks: Vec<(String, &FileAnalysisTask)> = analysis_tasks
         .iter()
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
@@ -513,8 +528,11 @@ pub(crate) fn analyze_files_in_path_order(
         analysis_root,
         api_facts_enabled,
     );
+    let world = stats::time_phase("typed_receivers", || {
+        typed_receivers::find_uses(&mut parsed, analysis_tasks, analysis_root, metadata, pool)
+    });
     pool.release_parsed();
-    (parsed, decisions)
+    (parsed, decisions, world)
 }
 
 /// The macro table state each file was analysed with, so a file read again
@@ -614,8 +632,8 @@ pub(crate) fn analyze_file(
                 .with_context(|| format!("failed to read {}", file_path.display()))?
         }
     };
-    let syntax = syn::parse_file(&source)
-        .with_context(|| format!("failed to parse {}", file_path.display()))?;
+    let syntax = nesting::parse_file(&source)
+        .map_err(|reason| anyhow::anyhow!("failed to parse {}: {reason}", file_path.display()))?;
     phase.count_parsed();
     analyze_parsed(task, root, &syntax, macro_table)
 }
@@ -678,6 +696,11 @@ pub(crate) fn analyze_parsed(
     // finalizer clears these anyway. Populating them held a second copy of all
     // per-file evidence for the whole run. The compiler backend still fills them
     // on its own path, which merges into the same top-level arrays.
+    let model = if package_ctx.workspace_member {
+        typed_receivers::read_model(syntax, evaluator, &collector.expansions)
+    } else {
+        Default::default()
+    };
     let file = FileEvidence {
         path: relative_file_path,
         package_name: file_ctx.package_name.clone(),
@@ -688,6 +711,7 @@ pub(crate) fn analyze_parsed(
         usages: Vec::new(),
         security_signals: Vec::new(),
         crypto: optional_crypto_evidence(&collector.crypto),
+        target_kind: None,
     };
 
     Ok(AnalyzedFile {
@@ -718,5 +742,8 @@ pub(crate) fn analyze_parsed(
         api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
         crate_names,
+        model,
+        expansions: collector.expansions,
+        crate_uses: Default::default(),
     })
 }

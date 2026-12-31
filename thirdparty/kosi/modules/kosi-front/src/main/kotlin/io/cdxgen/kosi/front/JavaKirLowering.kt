@@ -16,6 +16,7 @@ import com.intellij.psi.PsiCodeBlock
 import com.intellij.psi.PsiConditionalExpression
 import com.intellij.psi.PsiContinueStatement
 import com.intellij.psi.PsiDeclarationStatement
+import com.intellij.psi.PsiDeconstructionPattern
 import com.intellij.psi.PsiDefaultCaseLabelElement
 import com.intellij.psi.PsiDoWhileStatement
 import com.intellij.psi.PsiElement
@@ -48,6 +49,7 @@ import com.intellij.psi.PsiPostfixExpression
 import com.intellij.psi.PsiPrefixExpression
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiRecordComponent
+import com.intellij.psi.util.JavaPsiRecordUtil
 import com.intellij.psi.PsiReferenceExpression
 import com.intellij.psi.PsiResourceExpression
 import com.intellij.psi.PsiResourceVariable
@@ -70,10 +72,13 @@ import com.intellij.psi.PsiUnaryExpression
 import com.intellij.psi.PsiVariable
 import com.intellij.psi.PsiWhileStatement
 import com.intellij.psi.PsiYieldStatement
+import com.intellij.psi.SyntheticElement
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.util.ClassUtil
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.TypeConversionUtil
+import io.cdxgen.kosi.graph.Classification
+import io.cdxgen.kosi.kir.AndroidComponents
 import io.cdxgen.kosi.kir.AccessPath
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirBlock
@@ -82,11 +87,14 @@ import io.cdxgen.kosi.kir.KirBranch
 import io.cdxgen.kosi.kir.KirCall
 import io.cdxgen.kosi.kir.KirCallee
 import io.cdxgen.kosi.kir.KirCast
+import io.cdxgen.kosi.kir.KirElvis
 import io.cdxgen.kosi.kir.KirConstant
 import io.cdxgen.kosi.kir.KirDynamicCall
 import io.cdxgen.kosi.kir.KirFieldGet
 import io.cdxgen.kosi.kir.KirFieldSet
 import io.cdxgen.kosi.kir.KirFunction
+import io.cdxgen.kosi.kir.KirHandedValue
+import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirIndexGet
 import io.cdxgen.kosi.kir.KirIndexSet
 import io.cdxgen.kosi.kir.KirIns
@@ -97,6 +105,7 @@ import io.cdxgen.kosi.kir.KirParam
 import io.cdxgen.kosi.kir.KirPhi
 import io.cdxgen.kosi.kir.KirReturn
 import io.cdxgen.kosi.kir.KirStore
+import io.cdxgen.kosi.kir.KirStringConcat
 import io.cdxgen.kosi.kir.KirThrow
 import io.cdxgen.kosi.kir.KirTypeCheck
 import io.cdxgen.kosi.kir.defs
@@ -153,12 +162,11 @@ import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
  *    reach the join.
  *
  * What is deliberately NOT lowered, and what that holds back:
- *  - a method reference (`Foo::bar`) is a counted `method-reference`
- *    failure; the call it stands for reaches no rule.
- *  - a `case` guard (`when`) and a record deconstruction pattern are
- *    counted (`switch-guard`, `pattern:*`): the arm is entered whenever its
- *    label matches, which widens the paths, and the record's components
- *    stay unbound.
+ *  - a method reference (`Foo::bar`) whose target does not resolve is a
+ *    counted `method-reference` failure.
+ *  - a `case` pattern of a kind this lowering does not know is counted
+ *    (`pattern:*`): the arm may always be entered, and the variables of the
+ *    pattern stay unbound.
  *  - an exception edge is one synthetic may-throw fork per try region, not
  *    one per throwing call, and a catch dispatch does not test the
  *    exception's type: provenance inside the handler is sound, the edge
@@ -209,6 +217,8 @@ object JavaKirLowering {
         val lambdas: Lambdas,
         val counters: Counters,
     ) {
+        val handed = JavaHandedValues()
+
         /** Classes whose members already lowered: a finally block is lowered once per exit, its classes once. */
         val loweredClasses = HashSet<PsiClass>()
 
@@ -238,7 +248,8 @@ object JavaKirLowering {
                 } catch (_: StackOverflowError) {
                     failures["stack-overflow"] = (failures["stack-overflow"] ?: 0) + 1
                     skippedFiles.add(KirLowering.SkippedFile(file.virtualFile?.path ?: file.name, "stack-overflow"))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    if (e is VirtualMachineError) throw e
                     // One file the PSI could not walk is a counted gap in that
                     // file, not the end of the Java half of the run.
                     if (e is java.util.concurrent.CancellationException) throw e
@@ -296,7 +307,7 @@ object JavaKirLowering {
             .joinToString(".") { classSegment(it) }
 
     /** A class's fully qualified name; a local or anonymous class is named by its package and chain. */
-    private fun classFqn(klass: PsiClass): String? {
+    internal fun classFqn(klass: PsiClass): String? {
         klass.qualifiedName?.let { return it }
         val file = klass.containingFile as? PsiJavaFile ?: return null
         return listOf(file.packageName, classCanonicalChain(klass)).filter { it.isNotEmpty() }.joinToString(".")
@@ -315,7 +326,7 @@ object JavaKirLowering {
         // inherited method belongs to the class that declares it, and
         // lowering it again here would mint a second function for one body.
         for (member in klass.methods) {
-            if (member.body == null) continue
+            if (member.body == null || member is SyntheticElement) continue
             ctx.counters.attempted++
             val name = if (member.isConstructor) "<init>" else member.name
             val canonical = qualify(ctx.packageName, classChain, name)
@@ -327,6 +338,8 @@ object JavaKirLowering {
             // numerator would let them stand in for a member nobody read.
             if (countsAsMember && ctx.failureTotal() == before) ctx.counters.cleanCallables++
         }
+        lowerDefaultConstructor(klass, classChain, owner, ctx, functions)
+        if (klass.isRecord) lowerRecordMembers(klass, classChain, owner, ctx, functions)
         // Instance initializers and field initializers lower as functions of
         // their own, the way the Kotlin lowering keeps init blocks and
         // property initializers, and are not copied into each constructor
@@ -368,7 +381,7 @@ object JavaKirLowering {
     private fun qualify(vararg parts: String): String = parts.filter { it.isNotEmpty() }.joinToString(".")
 
     /** The facts of a class every one of its functions carries, computed once per class. */
-    private class OwnerFacts(val supertypes: List<String>, val flags: Set<String>)
+    private class OwnerFacts(val supertypes: List<String>, val flags: Set<String>, val annotations: List<String>)
 
     private fun ownerFacts(klass: PsiClass): OwnerFacts {
         val supertypes = try {
@@ -389,8 +402,18 @@ object JavaKirLowering {
                 klass.hasModifierProperty("final") || klass.isEnum || klass.isRecord -> add("final")
                 else -> add("open")
             }
+            if (AndroidComponents.isComponent(allSupertypes(klass))) add(AndroidComponents.FLAG)
         }
-        return OwnerFacts(supertypes, flags)
+        return OwnerFacts(supertypes, flags, JavaAnnotations.namesOf(klass))
+    }
+
+    private fun allSupertypes(klass: PsiClass): Sequence<String> = try {
+        val seen = LinkedHashSet<PsiClass>()
+        val open = ArrayDeque(listOf(klass))
+        while (open.isNotEmpty()) open.addAll(open.removeFirst().supers.filter { seen.add(it) })
+        seen.asSequence().mapNotNull { it.qualifiedName }
+    } catch (_: Exception) {
+        emptySequence()
     }
 
     private fun lowerMethod(
@@ -407,9 +430,19 @@ object JavaKirLowering {
         val lower = BodyLower(ctx, canonical, classChain, klass, parentScope, emptySet(), 0, classBody = true)
         val params = signatureParams(method, classChain)
         lower.bindParameters(params)
+        val delegation = constructorCallIn(bodyPsi)
+        if (method.isConstructor && delegation == null) lower.callSuperclassConstructor(klass, lineOf(method))
         lower.lowerStatements(bodyPsi)
+        if (JavaPsiRecordUtil.isCompactConstructor(method)) lower.storeComponents(klass)
         lower.returnIfOpen()
         val body = lower.finish()
+        val initialization = qualify(ctx.packageName, classChain)
+        val runsFirst = when {
+            method.isConstructor && delegation != "this" &&
+                hasInitializers(klass, static = false) -> initialization
+            method.hasModifierProperty("static") && hasInitializers(klass, static = true) -> "$initialization.<clinit>"
+            else -> null
+        }
         functions.addAll(lower.functions)
         functions.add(
             KirFunction(
@@ -421,19 +454,160 @@ object JavaKirLowering {
                 column = columnOf(method),
                 params = params,
                 returnType = method.returnType?.canonicalText,
-                modifiers = modifiersOf(method),
+                modifiers = modifiersOf(method) + setOfNotNull("override".takeIf { mayOverride(method, klass) }),
                 visibility = visibilityOf(method),
                 enclosingClass = classChain.ifEmpty { null },
                 overrides = overridesOf(method),
                 overriddenBy = emptyList(),
-                annotations = emptyList(),
+                annotations = JavaAnnotations.namesOf(method),
                 syntheticCause = null,
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                ownerAnnotations = owner.annotations,
+                implicitCalls = listOfNotNull(runsFirst?.let { initialization(it, lineOf(method)) }) + lower.implicitCalls,
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
+
+    private fun initialization(name: String, line: Int) = KirImplicitCall(name, null, CallKind.CONSTRUCTOR, line)
+
+    /**
+     * The constructor the compiler adds to a class without one. It calls the
+     * superclass, so it matters only when there is one besides `Object`.
+     */
+    private fun lowerDefaultConstructor(
+        klass: PsiClass,
+        classChain: String,
+        owner: OwnerFacts,
+        ctx: FileContext,
+        functions: MutableList<KirFunction>,
+    ) {
+        if (klass.constructors.isNotEmpty() || klass.isInterface || superclassToConstruct(klass) == null) return
+        val canonical = qualify(ctx.packageName, classChain, "<init>")
+        val lower = BodyLower(ctx, canonical, classChain, klass, null, emptySet(), 0)
+        val params = receiverParams(false, classChain)
+        lower.bindParameters(params)
+        lower.callSuperclassConstructor(klass, lineOf(klass))
+        lower.returnIfOpen()
+        functions.add(
+            KirFunction(
+                canonicalName = canonical,
+                jvmDescriptor = "()V",
+                purl = "",
+                file = ctx.file.virtualFile?.path ?: "<memory>",
+                line = lineOf(klass),
+                column = columnOf(klass),
+                params = params,
+                returnType = null,
+                modifiers = emptySet(),
+                visibility = visibilityOf(klass),
+                enclosingClass = classChain.ifEmpty { null },
+                overrides = emptyList(),
+                overriddenBy = emptyList(),
+                annotations = emptyList(),
+                syntheticCause = "default-constructor",
+                body = lower.finish(),
+                supertypes = owner.supertypes,
+                ownerFlags = owner.flags,
+                ownerAnnotations = owner.annotations,
+                initializes = qualify(ctx.packageName, classChain),
+            ),
+        )
+    }
+
+    /**
+     * What the compiler adds to a record: a constructor that stores the
+     * components, an accessor for each, and `equals`, `hashCode` and
+     * `toString`, which call the same function of every component. One that
+     * the source writes takes the place of the generated one.
+     */
+    private fun lowerRecordMembers(klass: PsiClass, classChain: String, owner: OwnerFacts, ctx: FileContext, functions: MutableList<KirFunction>) {
+        val base = qualify(ctx.packageName, classChain)
+        val components = klass.recordComponents.toList()
+        val self = KirParam("%0", "this", null, receiver = true)
+        fun add(name: String, descriptor: String?, params: List<KirParam>, body: List<KirIns>, calls: List<KirImplicitCall> = emptyList()) {
+            functions.add(
+                KirFunction(
+                    canonicalName = "$base.$name",
+                    jvmDescriptor = descriptor,
+                    purl = "",
+                    file = ctx.file.virtualFile?.path ?: "<memory>",
+                    line = lineOf(klass),
+                    column = columnOf(klass),
+                    params = listOf(self) + params,
+                    returnType = null,
+                    modifiers = setOf("final"),
+                    visibility = "public",
+                    enclosingClass = classChain.ifEmpty { null },
+                    overrides = emptyList(),
+                    overriddenBy = emptyList(),
+                    annotations = emptyList(),
+                    syntheticCause = "record",
+                    body = KirBody(listOf(KirBlock("b0", entry = true, instructions = body))),
+                    supertypes = owner.supertypes,
+                    ownerFlags = owner.flags,
+                    ownerAnnotations = owner.annotations,
+                    initializes = base.takeIf { name == "<init>" },
+                    implicitCalls = calls,
+                ),
+            )
+        }
+        if (JavaMembers.canonicalConstructor(klass) == null) {
+            val params = components.mapIndexed { index, it -> KirParam("%${index + 1}", it.name, it.type.canonicalText, receiver = false) }
+            val types = components.map { descriptorOf(it.type) }
+            add(
+                "<init>", types.takeIf { null !in it }?.joinToString("", "(", ")V"), params,
+                params.map { KirFieldSet("%0", AccessPath.field("%0", it.name!!), it.register) } + KirReturn(null),
+            )
+        }
+        for (component in components) {
+            if (JavaMembers.written(klass, component.name).any { it.parameterList.isEmpty }) continue
+            add(
+                component.name, descriptorOf(component.type)?.let { "()$it" }, emptyList(),
+                listOf(KirFieldGet("t0", "%0", AccessPath.field("%0", component.name)), KirReturn("t0")),
+            )
+        }
+        for (name in ObjectMembers.NAMES.filter { JavaMembers.isGenerated(klass, it) }) {
+            val calls = components.mapNotNull { objectCall(it.type, name, lineOf(it)) }.distinctBy { it.fqn to it.receiverType }
+            if (name == "equals") {
+                add(name, null, listOf(KirParam("%1", "other", "Object", receiver = false)), listOf(KirReturn(null)), calls)
+                continue
+            }
+            val reads = components.mapIndexed { index, it -> KirFieldGet("t$index", "%0", AccessPath.field("%0", it.name)) }
+            val result = "t${components.size}"
+            add(name, null, emptyList(), reads + KirStringConcat(result, listOf("%0") + reads.map { it.result }) + KirReturn(result), calls)
+        }
+    }
+
+    /** The `equals`, `hashCode` or `toString` a value of [type] runs, or null when it is one of the standard library. */
+    private fun objectCall(type: PsiType?, name: String, line: Int): KirImplicitCall? {
+        val klass = (type as? PsiClassType)?.resolve() ?: return null
+        val method = JavaMembers.find(type, name)
+        val holder = method?.containingClass?.let { classFqn(it) }
+        return when {
+            JavaMembers.isGenerated(klass, name) -> KirImplicitCall("${classFqn(klass)}.$name", null, CallKind.VIRTUAL, line)
+            holder != null && !Classification.isStdlib(holder) -> KirImplicitCall("$holder.$name", methodDescriptor(method), CallKind.VIRTUAL, line)
+            JavaMembers.isExtended(klass) -> KirImplicitCall("${ObjectMembers.ANY}.$name", null, CallKind.VIRTUAL, line, receiverType = classFqn(klass))
+            else -> null
+        }
+    }
+
+    /** `this` or `super` when the constructor body starts with a call to another constructor. */
+    private fun constructorCallIn(body: PsiCodeBlock): String? {
+        val call = (body.statements.firstOrNull() as? PsiExpressionStatement)?.expression as? PsiMethodCallExpression
+        return call?.methodExpression?.referenceName?.takeIf { it == "this" || it == "super" }
+    }
+
+    /** The superclass whose constructor every constructor of [klass] runs, or null for `Object`, an enum or a record. */
+    private fun superclassToConstruct(klass: PsiClass): PsiClass? =
+        klass.superClass?.takeIf { it.qualifiedName !in setOf("java.lang.Object", "java.lang.Enum", "java.lang.Record") }
+
+    /** True when the class body has code of its own for one kind of initialization. */
+    private fun hasInitializers(klass: PsiClass, static: Boolean): Boolean =
+        klass.initializers.any { it.hasModifierProperty("static") == static } ||
+            klass.fields.any { (it is PsiEnumConstant && static) || (it.initializer != null && it.hasModifierProperty("static") == static) }
 
     private fun lowerInitializer(
         initializer: com.intellij.psi.PsiClassInitializer,
@@ -472,6 +646,10 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                ownerAnnotations = owner.annotations,
+                initializes = initializationOf(initializer, classChain, ctx),
+                implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -508,11 +686,15 @@ object JavaKirLowering {
                 enclosingClass = classChain.ifEmpty { null },
                 overrides = emptyList(),
                 overriddenBy = emptyList(),
-                annotations = emptyList(),
+                annotations = JavaAnnotations.namesOf(field),
                 syntheticCause = null,
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                ownerAnnotations = owner.annotations,
+                initializes = initializationOf(field, classChain, ctx),
+                implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -560,9 +742,17 @@ object JavaKirLowering {
                 body = body,
                 supertypes = owner.supertypes,
                 ownerFlags = owner.flags,
+                ownerAnnotations = owner.annotations,
+                initializes = qualify(ctx.packageName, classChain, "<clinit>"),
+                implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
+
+    /** The initialization that runs a field initializer or an initializer block. */
+    private fun initializationOf(member: PsiModifierListOwner, classChain: String, ctx: FileContext): String =
+        qualify(ctx.packageName, classChain, if (member.hasModifierProperty("static")) "<clinit>" else "")
 
     /** The dispatch receiver an initializer takes: `this` unless it is static, as a method's is. */
     private fun receiverParams(isStatic: Boolean, classChain: String): List<KirParam> =
@@ -578,31 +768,51 @@ object JavaKirLowering {
         if (!isStatic && classChain.isNotEmpty()) {
             params.add(KirParam("%${index++}", "this", null, receiver = true))
         }
-        for (parameter in method.parameterList.parameters) {
+        // A compact constructor of a record has the components as its parameters.
+        val declared = if (JavaPsiRecordUtil.isCompactConstructor(method)) method.containingClass?.recordComponents.orEmpty() else method.parameterList.parameters
+        for (parameter in declared) {
             params.add(
                 KirParam(
                     "%${index++}",
                     parameter.name,
                     parameter.type.canonicalText,
                     receiver = false,
+                    annotations = JavaAnnotations.namesOf(parameter),
                 ),
             )
         }
         return params
     }
 
+    /** True for a method that says it overrides another, or that may do so because a supertype is not on the class path. */
+    private fun mayOverride(method: PsiMethod, klass: PsiClass): Boolean = try {
+        method.hasAnnotation("java.lang.Override") ||
+            (!method.isConstructor && !method.hasModifierProperty("static") && !method.hasModifierProperty("private") &&
+                (klass.superTypes.any { it.resolve() == null }))
+    } catch (_: Exception) {
+        true
+    }
+
     /** The overridden methods as `Owner.name`, the notation the Kotlin lowering's overrides use. */
     private fun overridesOf(method: PsiMethod): List<String> {
         if (method.isConstructor) return emptyList()
         return try {
-            method.findSuperMethods()
+            allSuperMethods(method)
                 .mapNotNull { superMethod ->
-                    superMethod.containingClass?.let { c -> classFqn(c) }?.let { "$it.${superMethod.name}" }
+                    KotlinOrigins.functionName(superMethod) ?: superMethod.containingClass?.let { c -> classFqn(c) }?.let { "$it.${superMethod.name}" }
                 }
                 .distinct()
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    /** The methods that [method] overrides at any depth, the nearest first. */
+    private fun allSuperMethods(method: PsiMethod): Set<PsiMethod> {
+        val found = LinkedHashSet<PsiMethod>()
+        val open = ArrayDeque(listOf(method))
+        while (open.isNotEmpty()) for (overridden in open.removeFirst().findSuperMethods()) if (found.add(overridden)) open.add(overridden)
+        return found
     }
 
     /** The erased JVM descriptor of one type, or null when a class does not resolve. */
@@ -757,6 +967,13 @@ object JavaKirLowering {
         private val definedRegisters = mutableSetOf<String>()
         private var scope = Scope(parentScope, if (classBody && parentScope != null) ownerClass else null)
         val functions = mutableListOf<KirFunction>()
+
+        /** The initializations of the classes whose static fields the body uses. */
+        val implicitCalls = LinkedHashSet<KirImplicitCall>()
+
+        /** The objects the body gives to library code. */
+        val handedValues: Collection<KirHandedValue> get() = handed.values
+        private val handed = LinkedHashMap<KirHandedValue, KirHandedValue>()
 
         // ---- jump targets ------------------------------------------------------------
 
@@ -1048,6 +1265,7 @@ object JavaKirLowering {
                 }
                 is PsiReturnStatement -> {
                     val value = statement.returnValue?.let { lowerExpr(it) }
+                    statement.returnValue?.let { handResult(it, statement) }
                     runExits(0)
                     emit(KirReturn(value))
                 }
@@ -1285,22 +1503,41 @@ object JavaKirLowering {
                 unknown(null)
             }
             // `for (T x : xs)` is xs.iterator() stepped by hasNext()/next():
-            // the same desugaring the JVM and the Kotlin lowering apply.
+            // the same desugaring the JVM and the Kotlin lowering apply. The
+            // elements of an array are read without a call.
             val line = lineOf(statement)
-            val iterator = t()
-            emit(KirCall(iterator, KirCallee("kotlin.collections.iterator", null, CallKind.OPERATOR), iterable, emptyList(), line = line))
+            val type = statement.iteratedValue?.type
+            val isArray = type is PsiArrayType
+            val iteratorOf = JavaMembers.find(type, "iterator")
+            val iteratorType = iteratorOf?.returnType
+            if (!isArray) hand { listOfNotNull(statement.iteratedValue?.let { ctx.handed.ofLoop(it, iteratorOf) }) }
+            fun step(name: String, method: PsiMethod?, receiver: String): String {
+                val own = method?.let { calleeOf(it) }?.takeUnless { Classification.isStdlib(it.fqn) }
+                val result = t()
+                emit(KirCall(result, own ?: KirCallee("kotlin.collections.$name", null, CallKind.OPERATOR), receiver, emptyList(), line = line))
+                // What the collection holds reaches its elements, whatever the body of the function shows.
+                if (own == null || name == "hasNext") return result
+                val value = t()
+                val collection = t()
+                emit(KirCast(value, result, "T", checked = false))
+                emit(KirCast(collection, receiver, "T", checked = false))
+                return t().also { emit(KirElvis(it, value, collection)) }
+            }
+            val iterator = if (isArray) unknown(null) else step("iterator", iteratorOf, iterable)
             val continueId = newId()
             val bodyId = newId()
             val exitId = newId()
             goto(continueId)
             startBlock(continueId)
-            val hasNext = t()
-            emit(KirCall(hasNext, KirCallee("kotlin.collections.hasNext", null, CallKind.OPERATOR), iterator, emptyList(), line = line))
+            val hasNext = if (isArray) unknown(null) else step("hasNext", JavaMembers.find(iteratorType, "hasNext"), iterator)
             emit(KirBranch(hasNext, bodyId, exitId))
             startBlock(bodyId)
             jumpFrames.addLast(JumpFrame(FrameKind.LOOP, label, exitId, continueId, exitActions.size))
-            val element = t()
-            emit(KirCall(element, KirCallee("kotlin.collections.next", null, CallKind.OPERATOR), iterator, emptyList(), line = line))
+            val element = if (isArray) {
+                t().also { emit(KirIndexGet(it, iterable, iterator)) }
+            } else {
+                step("next", JavaMembers.find(iteratorType, "next"), iterator)
+            }
             val name = statement.iterationParameter.name
             emit(KirStore("v$name", element))
             scope.declare(name, "v$name")
@@ -1401,6 +1638,11 @@ object JavaKirLowering {
                         emit(KirTypeCheck(check, subject, element.checkType?.type?.canonicalText ?: "unknown"))
                         check
                     }
+                    is PsiDeconstructionPattern -> {
+                        val check = t()
+                        emit(KirTypeCheck(check, subject, element.typeElement.type.canonicalText))
+                        check
+                    }
                     is PsiPattern -> {
                         fail("pattern:${element::class.simpleName}")
                         unknown(null)
@@ -1409,8 +1651,11 @@ object JavaKirLowering {
                 }
                 matched = matched?.let { binaryOf(operatorName(JavaTokenType.OROR), it, test, element) } ?: test
             }
-            if (label.guardExpression != null) fail("switch-guard")
-            return matched ?: unknown(null)
+            val test = matched ?: unknown(null)
+            val guard = label.guardExpression ?: return test
+            // The guard reads the variables of the pattern.
+            bindLabelPatterns(label, subject)
+            return binaryOf(operatorName(JavaTokenType.ANDAND), test, lowerExpr(guard), guard)
         }
 
         private fun bindLabelPatterns(label: PsiSwitchLabelStatementBase, subject: String) {
@@ -1452,6 +1697,20 @@ object JavaKirLowering {
         private fun bindPattern(pattern: PsiPattern?, subject: String) {
             when (pattern) {
                 null -> {}
+                // Every component is read with its accessor, and matched in turn.
+                is PsiDeconstructionPattern -> {
+                    val record = (pattern.typeElement.type as? PsiClassType)?.resolve()
+                    pattern.deconstructionList.deconstructionComponents.forEachIndexed { index, part ->
+                        val component = record?.recordComponents?.getOrNull(index)
+                        if (component == null) {
+                            bindPattern(part, unknown(null))
+                            return@forEachIndexed
+                        }
+                        val accessor = record.findMethodsByName(component.name, false).firstOrNull { it.parameterList.isEmpty }?.let { calleeOf(it) }
+                        if (accessor != null) implicitCalls.add(KirImplicitCall(accessor.fqn, accessor.descriptor, accessor.kind, lineOf(part)))
+                        bindPattern(part, fieldOf(subject, component.name))
+                    }
+                }
                 is PsiTypeTestPattern -> {
                     val name = pattern.patternVariable?.name ?: return
                     val cast = t()
@@ -1470,16 +1729,18 @@ object JavaKirLowering {
             scope = Scope(outer)
             val line = lineOf(statement)
             // The resources are in scope for the body and closed after it.
-            val resources = mutableListOf<String>()
+            val resources = mutableListOf<Pair<String, KirCallee?>>()
             for (resource in statement.resourceList?.toList().orEmpty()) {
                 when (resource) {
                     is PsiResourceVariable -> {
                         val name = resource.name
                         resource.initializer?.let { emit(KirStore("v$name", lowerExpr(it))) }
                         scope.declare(name, "v$name")
-                        resources.add("v$name")
+                        resources.add("v$name" to JavaMembers.find(resource.type, "close")?.let { calleeOf(it) })
                     }
-                    is PsiResourceExpression -> resources.add(lowerExpr(resource.expression))
+                    is PsiResourceExpression -> resources.add(
+                        lowerExpr(resource.expression) to JavaMembers.find(resource.expression.type, "close")?.let { calleeOf(it) },
+                    )
                     else -> fail("resource:${resource::class.simpleName}")
                 }
             }
@@ -1491,8 +1752,14 @@ object JavaKirLowering {
             val excFinallyId = if (finallyBlock != null) newId() else null
 
             fun closeResources() {
-                for (resource in resources.asReversed()) {
-                    emit(KirDynamicCall(null, "close", resource, emptyList(), line = line))
+                for ((resource, close) in resources.asReversed()) {
+                    emit(
+                        if (close != null) {
+                            KirCall(t(), close, resource, emptyList(), line = line)
+                        } else {
+                            KirDynamicCall(null, "close", resource, emptyList(), line = line)
+                        },
+                    )
                 }
             }
 
@@ -1634,10 +1901,7 @@ object JavaKirLowering {
             is PsiLiteralExpression -> literal(expression)
             // A method reference IS a reference expression in the PSI, so the
             // arm for it has to come first.
-            is PsiMethodReferenceExpression -> {
-                fail("method-reference")
-                unknown(expression)
-            }
+            is PsiMethodReferenceExpression -> methodReference(expression)
             is PsiReferenceExpression -> reference(expression)
             is PsiThisExpression -> thisInstance(expression)
             is PsiSuperExpression -> "vsuper"
@@ -1657,6 +1921,11 @@ object JavaKirLowering {
             is PsiClassObjectAccessExpression -> {
                 val register = t()
                 emit(KirLoad(register, KirConstant.Str("class ${expression.operand.type.canonicalText}")))
+                // `EnumSet.allOf(Kind.class)`: a method that is given the class of an enum creates its constants.
+                val enum = (expression.operand.type as? com.intellij.psi.PsiClassType)?.resolve()
+                if (enum?.isEnum == true && enum !is com.intellij.psi.PsiCompiledElement && expression.parent is com.intellij.psi.PsiExpressionList) {
+                    classFqn(enum)?.let { implicitCalls.add(initialization("$it.<clinit>", lineOf(expression))) }
+                }
                 register
             }
             else -> {
@@ -1696,8 +1965,59 @@ object JavaKirLowering {
         }
 
         /** The `vstatic:<owner>` base of a static field, the owner spelled with slashes as the Kotlin lowering does. */
-        private fun staticOwner(field: PsiField): String =
-            "vstatic:${(field.containingClass?.let { classFqn(it) } ?: classChain).replace('.', '/')}"
+        private fun staticOwner(field: PsiField, use: PsiElement): String {
+            val owner = field.containingClass?.let { classFqn(it) } ?: classChain
+            initialize(field, use)
+            val initialization = "$owner.<clinit>"
+            val declaring = field.containingClass
+            if (declaring?.containingFile is PsiJavaFile && declaring !is com.intellij.psi.PsiCompiledElement &&
+                hasInitializers(declaring, static = true) && implicitCalls.none { it.fqn == initialization }
+            ) {
+                implicitCalls.add(initialization(initialization, lineOf(use)))
+            }
+            return "vstatic:${owner.replace('.', '/')}"
+        }
+
+        /** Records what the use of the static [member] initializes, when a Kotlin object, file or enum holds it. */
+        private fun initialize(member: com.intellij.psi.PsiMember, use: PsiElement) {
+            val name = KotlinOrigins.initialization(member) ?: return
+            if (implicitCalls.none { it.fqn == name }) implicitCalls.add(initialization(name, lineOf(use)))
+        }
+
+        /** A function value, named like the one of a Kotlin reference: the function it stands for, or `Type.<init>`. */
+        private fun methodReference(expression: PsiMethodReferenceExpression): String {
+            val qualifier = expression.qualifierExpression
+            // `new Task()::run` makes the object where the reference is written.
+            if (qualifier != null && qualifierReferenceKind(qualifier) != QualifierKind.TYPE) lowerExpr(qualifier)
+            val target = try {
+                expression.resolve()
+            } catch (_: Exception) {
+                null
+            }
+            val name = when {
+                target is PsiMethod && !target.isConstructor ->
+                    KotlinOrigins.functionName(target) ?: target.containingClass?.let { classFqn(it) }?.let { "$it.${target.name}" }
+                expression.isConstructor -> (target as? PsiClass ?: (target as? PsiMethod)?.containingClass)?.let { classFqn(it) }?.let { "$it.<init>" }
+                else -> null
+            }
+            if (name == null) {
+                // The constructor of an array runs no code of the project.
+                if ((expression.qualifierType?.type ?: (qualifier as? PsiExpression)?.type) !is PsiArrayType) fail("method-reference")
+                return unknown(expression)
+            }
+            (target as? PsiMethod)?.takeIf { !it.isConstructor && it.hasModifierProperty("static") }?.let { initialize(it, expression) }
+            val register = t()
+            makeInstance(expression)
+            emit(KirLambda(register, name, emptyList()))
+            return register
+        }
+
+        /** A constructor that does not name a superclass constructor runs the one without parameters. */
+        fun callSuperclassConstructor(klass: PsiClass, line: Int) {
+            val superclass = superclassToConstruct(klass) ?: return
+            val name = classFqn(superclass) ?: return
+            emit(KirCall(t(), KirCallee("$name.<init>", "()V", CallKind.VIRTUAL), "vthis", emptyList(), line = line))
+        }
 
         private fun reference(expression: PsiReferenceExpression): String {
             val name = expression.referenceName ?: return unknown(expression)
@@ -1710,7 +2030,7 @@ object JavaKirLowering {
                     // below binds.
                     val resolved = resolveQuietly(expression)
                     if (resolved is PsiField && resolved.hasModifierProperty("static")) {
-                        val base = staticOwner(resolved)
+                        val base = staticOwner(resolved, expression)
                         val register = t()
                         emit(KirFieldGet(register, base, AccessPath.field(base, name)))
                         return register
@@ -1726,7 +2046,7 @@ object JavaKirLowering {
             scope.lookup(name)?.let { return it }
             val resolved = resolveQuietly(expression)
             val field = fieldOnThis(name) ?: (resolved as? PsiField)
-            if (field != null) return fieldRead(field, name) ?: unknown(expression)
+            if (field != null) return fieldRead(field, name, expression) ?: unknown(expression)
             // A record component named in a method of the record reads the
             // field the JVM stores it in.
             recordComponentOwner(name, resolved)?.let { record ->
@@ -1746,10 +2066,10 @@ object JavaKirLowering {
         }
 
         /** Reads [field] named without a qualifier: a static one by owner, an own or inherited one on `this`. */
-        private fun fieldRead(field: PsiField, name: String): String? {
+        private fun fieldRead(field: PsiField, name: String, use: PsiElement): String? {
             val register = t()
             if (field.hasModifierProperty("static")) {
-                val base = staticOwner(field)
+                val base = staticOwner(field, use)
                 emit(KirFieldGet(register, base, AccessPath.field(base, name)))
                 return register
             }
@@ -1848,13 +2168,10 @@ object JavaKirLowering {
 
         private fun methodCall(expression: PsiMethodCallExpression): String {
             val line = lineOf(expression)
-            val resolved = try {
-                expression.resolveMethod()
-            } catch (_: Exception) {
-                null
-            }
+            val resolved = KotlinOrigins.called(expression)
             val methodExpression = expression.methodExpression
             val referenceName = methodExpression.referenceName
+            if (resolved != null) hand { ctx.handed.ofCall(resolved, methodExpression.qualifierExpression, ownerClass, expression.argumentList.expressions.toList(), line) }
             // `this(...)` and `super(...)`: the constructor the call names,
             // as a constructor call on that class, the Kotlin shape.
             if ((referenceName == "this" || referenceName == "super") && resolved?.isConstructor == true) {
@@ -1887,20 +2204,27 @@ object JavaKirLowering {
             // reads a resolved call back only with one, and a void call's is
             // simply never read.
             val result = t()
+            // `x.toString()` names the method of `Object` when the class of `x` has none in the source.
+            if (referenceName in ObjectMembers.NAMES && resolved?.containingClass?.qualifiedName in setOf("java.lang.Object", "java.lang.Record")) {
+                objectCall(qualifier?.type, referenceName!!, line)?.let { implicitCalls.add(it) }
+            }
             if (resolved != null) {
-                val owner = resolved.containingClass?.let { classFqn(it) }
-                if (owner != null) {
+                val name = KotlinOrigins.functionName(resolved) ?: resolved.containingClass?.let { classFqn(it) }?.let { "$it.${resolved.name}" }
+                if (name != null) {
                     // A static method written through an instance is still not
                     // a receiver call: argument indexes follow the pack's
                     // convention, where index 0 is the first argument.
                     val isStatic = resolved.hasModifierProperty("static")
-                    val kind = if (isStatic) CallKind.STATIC else CallKind.VIRTUAL
+                    if (isStatic) initialize(resolved, expression)
+                    // Kotlin calls an extension on its receiver, which Java passes as the first argument.
+                    val extended = args.firstOrNull()?.takeIf { isStatic && KotlinOrigins.isTopLevelExtension(resolved) }
+                    val kind = if (isStatic && extended == null) CallKind.STATIC else CallKind.VIRTUAL
                     emit(
                         KirCall(
                             result,
-                            KirCallee("$owner.${resolved.name}", methodDescriptor(resolved), kind),
-                            receiverRegister.takeUnless { isStatic },
-                            args,
+                            KirCallee(name, methodDescriptor(resolved), kind),
+                            extended ?: receiverRegister.takeUnless { isStatic },
+                            if (extended != null) args.drop(1) else args,
                             line = line,
                         ),
                     )
@@ -1941,6 +2265,8 @@ object JavaKirLowering {
 
         private fun newExpression(expression: PsiNewExpression): String {
             val line = lineOf(expression)
+            // `outer().new Inner()` runs `outer()` first.
+            expression.qualifier?.let { lowerExpr(it) }
             val arrayInitializer = expression.arrayInitializer
             val dimensions = expression.arrayDimensions
             if (dimensions.isNotEmpty() || arrayInitializer != null) {
@@ -1953,6 +2279,7 @@ object JavaKirLowering {
                 return register
             }
             val args = expression.argumentList?.expressions?.map { lowerExpr(it) }.orEmpty()
+            hand { expression.resolveConstructor()?.let { ctx.handed.ofCall(it, null, null, expression.argumentList?.expressions?.toList().orEmpty(), line) }.orEmpty() }
             val anonymous = expression.anonymousClass
             if (anonymous != null) {
                 // The allocation names the anonymous class itself, the class
@@ -1974,7 +2301,7 @@ object JavaKirLowering {
                 } catch (_: Exception) {
                     null
                 }
-                val descriptor = constructor?.let { methodDescriptor(it) }
+                val descriptor = if (constructor != null && KotlinOrigins.isShortened(constructor)) null else constructor?.let { methodDescriptor(it) }
                     ?: "()V".takeIf { constructed.constructors.isEmpty() && args.isEmpty() }
                 val register = t()
                 emit(
@@ -2036,7 +2363,7 @@ object JavaKirLowering {
                             return instanceOf(record)?.let { fieldPlace(it, name) }
                         }
                         val field = fieldOnThis(name) ?: (resolvedPlace as? PsiField) ?: return null
-                        if (field.hasModifierProperty("static")) return fieldPlace(staticOwner(field), name)
+                        if (field.hasModifierProperty("static")) return fieldPlace(staticOwner(field, place), name)
                         val base = instanceOf(field.containingClass) ?: run {
                             fail("outer-instance-field")
                             return null
@@ -2045,7 +2372,7 @@ object JavaKirLowering {
                     }
                     if (qualifierReferenceKind(qualifier) == QualifierKind.TYPE) {
                         val field = resolveQuietly(place) as? PsiField ?: return null
-                        return if (field.hasModifierProperty("static")) fieldPlace(staticOwner(field), name) else null
+                        return if (field.hasModifierProperty("static")) fieldPlace(staticOwner(field, place), name) else null
                     }
                     return fieldPlace(lowerExpr(qualifier), name)
                 }
@@ -2100,6 +2427,7 @@ object JavaKirLowering {
                 fail("assignment-unresolved")
                 return value
             }
+            if (token == JavaTokenType.PLUSEQ) expression.rExpression?.let { textOf(it, expression) }
             val combined = binaryOf(operator, before, value, expression)
             place.write(combined)
             return combined
@@ -2121,6 +2449,21 @@ object JavaKirLowering {
             else -> null
         }
 
+        /** The end of a compact constructor stores its parameters. */
+        fun storeComponents(record: PsiClass) {
+            for (component in record.recordComponents) emit(KirFieldSet("vthis", AccessPath.field("vthis", component.name), "v${component.name}"))
+        }
+
+        /** The callee a call of the instance method [method] names. */
+        private fun calleeOf(method: PsiMethod): KirCallee? =
+            (KotlinOrigins.functionName(method) ?: method.containingClass?.let { classFqn(it) }?.let { "$it.${method.name}" })
+                ?.let { KirCallee(it, methodDescriptor(method), CallKind.VIRTUAL) }
+
+        /** `"text" + value` runs the `toString` of the value when its class has one of its own. */
+        private fun textOf(value: PsiExpression, expression: PsiExpression) {
+            if (expression.type?.equalsToText("java.lang.String") == true) objectCall(value.type, "toString", lineOf(value))?.let { implicitCalls.add(it) }
+        }
+
         // ---- operators -----------------------------------------------------------------
 
         private fun polyadic(expression: PsiPolyadicExpression): String {
@@ -2131,6 +2474,7 @@ object JavaKirLowering {
                 for (operand in operands.drop(1)) result = shortCircuit(result, operand, token == JavaTokenType.ANDAND)
                 return result
             }
+            if (token == JavaTokenType.PLUS) for (operand in operands) textOf(operand, expression)
             var last = lowerExpr(operands.first())
             for (operand in operands.drop(1)) {
                 last = binaryOf(operatorName(token), last, lowerExpr(operand), expression)
@@ -2280,6 +2624,7 @@ object JavaKirLowering {
             val pattern = expression.pattern
             val type = expression.checkType?.type?.canonicalText
                 ?: (pattern as? PsiTypeTestPattern)?.checkType?.type?.canonicalText
+                ?: (pattern as? PsiDeconstructionPattern)?.typeElement?.type?.canonicalText
                 ?: "unknown"
             emit(KirTypeCheck(register, value, type))
             bindPattern(pattern, value)
@@ -2325,7 +2670,10 @@ object JavaKirLowering {
                     inner.lowerStatements(bodyPsi)
                     inner.returnIfOpen()
                 }
-                is PsiExpression -> inner.returnExpression(bodyPsi)
+                is PsiExpression -> {
+                    inner.returnExpression(bodyPsi)
+                    inner.handResult(bodyPsi, expression)
+                }
                 else -> inner.returnIfOpen()
             }
             val body = inner.finish()
@@ -2359,12 +2707,47 @@ object JavaKirLowering {
                     annotations = emptyList(),
                     syntheticCause = null,
                     body = KirBody(rewritten),
+                    implicitCalls = inner.implicitCalls.toList(),
+                    handedValues = inner.handedValues.toList(),
                 ),
             )
             functions.addAll(inner.functions)
             val register = t()
+            makeInstance(expression)
             emit(KirLambda(register, canonical, captureRegs))
             return register
+        }
+
+        /** Records objects that go to a library. Code that does not resolve gives none. */
+        private fun hand(values: () -> List<KirHandedValue>) {
+            try {
+                for (value in values()) handed.putIfAbsent(value.copy(line = 0), value)
+            } catch (_: Exception) {
+                return
+            }
+        }
+
+        /** Records the result of the method or lambda around [place] when a library can call it. */
+        private fun handResult(value: PsiExpression, place: PsiElement) = hand {
+            when (val function = generateSequence(place) { it.parent }.firstOrNull { it is PsiMethod || it is PsiLambdaExpression || it is PsiClass }) {
+                is PsiMethod -> listOfNotNull(ctx.handed.ofResult(function, value))
+                is PsiLambdaExpression -> {
+                    val type = (function.functionalInterfaceType as? com.intellij.psi.PsiClassType)?.resolve()
+                    if (type is com.intellij.psi.PsiCompiledElement) listOfNotNull(ctx.handed.ofValue(value, null)) else emptyList()
+                }
+                else -> emptyList()
+            }
+        }
+
+        /** Records that [value], a lambda or method reference, is an instance of an interface of the project. */
+        private fun makeInstance(value: com.intellij.psi.PsiFunctionalExpression) {
+            val type = value.functionalInterfaceType
+            val types = (type as? com.intellij.psi.PsiIntersectionType)?.conjuncts?.asList() ?: listOfNotNull(type)
+            for (klass in types.mapNotNull { (it as? com.intellij.psi.PsiClassType)?.resolve() }) {
+                if (klass is com.intellij.psi.PsiCompiledElement) continue
+                val name = classFqn(klass) ?: continue
+                implicitCalls.add(KirImplicitCall(name, null, CallKind.CONSTRUCTOR, lineOf(value), receiverType = name))
+            }
         }
     }
 }

@@ -3,7 +3,6 @@ package analyzer
 import (
 	"go/ast"
 	"go/types"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -141,16 +140,9 @@ func (a *Analyzer) nativeArtifactsForPackage(pkg *packages.Package) []model.Nati
 	var artifacts []model.NativeArtifact
 	seen := map[string]bool{}
 	for dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			path := filepath.Join(dir, entry.Name())
-			ext := filepath.Ext(entry.Name())
+		for _, name := range a.options.overlay.FileNames(dir) {
+			path := filepath.Join(dir, name)
+			ext := filepath.Ext(name)
 			kind, ok := nativeExtensions[ext]
 			if !ok || seen[path] {
 				continue
@@ -177,57 +169,57 @@ func (a *Analyzer) fileEvidence(pkg *packages.Package, pe model.PackageEvidence)
 	for _, f := range pkg.CompiledGoFiles {
 		compiled[f] = a.reportableSource(f)
 		if a.reportableSource(f) {
-			byFile[f] = newFileEvidence(f, pkg, true)
+			byFile[f] = a.newFileEvidence(f, pkg, true)
 		}
 	}
 	for _, f := range pkg.GoFiles {
 		if _, ok := byFile[f]; !ok && a.reportableSource(f) {
-			byFile[f] = newFileEvidence(f, pkg, compiled[f])
+			byFile[f] = a.newFileEvidence(f, pkg, compiled[f])
 		}
 	}
 	for _, imp := range pe.Imports {
-		file := ensureFile(byFile, imp.Range.Start.Filename, pkg, compiled)
+		file := a.ensureFile(byFile, imp.Range.Start.Filename, pkg, compiled)
 		file.Imports = append(file.Imports, imp)
 	}
 	for _, decl := range pe.Declarations {
-		file := ensureFile(byFile, decl.Range.Start.Filename, pkg, compiled)
+		file := a.ensureFile(byFile, decl.Range.Start.Filename, pkg, compiled)
 		file.Declarations = append(file.Declarations, decl)
 	}
 	for _, usage := range pe.Usages {
-		file := ensureFile(byFile, usage.Range.Start.Filename, pkg, compiled)
+		file := a.ensureFile(byFile, usage.Range.Start.Filename, pkg, compiled)
 		file.Usages = append(file.Usages, usage)
 	}
 	for _, directive := range pe.BuildDirectives {
-		file := ensureFile(byFile, directive.Range.Start.Filename, pkg, compiled)
+		file := a.ensureFile(byFile, directive.Range.Start.Filename, pkg, compiled)
 		file.BuildDirectives = append(file.BuildDirectives, directive)
 	}
 	for _, signal := range pe.SecuritySignals {
-		file := ensureFile(byFile, signal.Range.Start.Filename, pkg, compiled)
+		file := a.ensureFile(byFile, signal.Range.Start.Filename, pkg, compiled)
 		file.SecuritySignals = append(file.SecuritySignals, signal)
 	}
 	if pe.Crypto != nil {
 		for _, library := range pe.Crypto.Libraries {
-			file := ensureFile(byFile, library.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, library.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Libraries: []model.CryptoLibrary{library}})
 		}
 		for _, asset := range pe.Crypto.Assets {
-			file := ensureFile(byFile, asset.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, asset.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Assets: []model.CryptoAsset{asset}})
 		}
 		for _, operation := range pe.Crypto.Operations {
-			file := ensureFile(byFile, operation.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, operation.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Operations: []model.CryptoOperation{operation}})
 		}
 		for _, material := range pe.Crypto.Materials {
-			file := ensureFile(byFile, material.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, material.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Materials: []model.CryptoMaterial{material}})
 		}
 		for _, protocol := range pe.Crypto.Protocols {
-			file := ensureFile(byFile, protocol.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, protocol.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Protocols: []model.CryptoProtocol{protocol}})
 		}
 		for _, finding := range pe.Crypto.Findings {
-			file := ensureFile(byFile, finding.Range.Start.Filename, pkg, compiled)
+			file := a.ensureFile(byFile, finding.Range.Start.Filename, pkg, compiled)
 			file.Crypto = mergeCryptoEvidence(file.Crypto, &model.CryptoEvidence{Findings: []model.CryptoFinding{finding}})
 		}
 	}
@@ -240,15 +232,15 @@ func (a *Analyzer) fileEvidence(pkg *packages.Package, pe model.PackageEvidence)
 	return files
 }
 
-func ensureFile(files map[string]*model.FileEvidence, path string, pkg *packages.Package, compiled map[string]bool) *model.FileEvidence {
+func (a *Analyzer) ensureFile(files map[string]*model.FileEvidence, path string, pkg *packages.Package, compiled map[string]bool) *model.FileEvidence {
 	if files[path] == nil {
-		files[path] = newFileEvidence(path, pkg, compiled[path])
+		files[path] = a.newFileEvidence(path, pkg, compiled[path])
 	}
 	return files[path]
 }
 
-func newFileEvidence(path string, pkg *packages.Package, compiled bool) *model.FileEvidence {
-	generated, generatedBy := generatedInfo(path)
+func (a *Analyzer) newFileEvidence(path string, pkg *packages.Package, compiled bool) *model.FileEvidence {
+	generated, generatedBy := generatedInfo(path, a.options.overlay)
 	return &model.FileEvidence{Path: path, PackageName: pkg.Name, PackagePath: pkg.PkgPath, Role: fileRole(path), TestFile: fileRole(path) != "runtime", Compiled: compiled, Generated: generated, GeneratedBy: generatedBy}
 }
 

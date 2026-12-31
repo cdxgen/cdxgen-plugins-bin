@@ -1,4 +1,5 @@
 use super::*;
+use crate::type_names::Def;
 
 pub(crate) fn build_trait_impl_index(analyzed_files: &[AnalyzedFile]) -> TraitImplIndex {
     let mut trait_to_impl_methods: HashMap<String, Vec<String>> =
@@ -92,9 +93,122 @@ pub(crate) struct CallResolutionTables<'a> {
     /// Method name -> its local and trait candidate handles, built once per
     /// call-graph build and shared by all workers.
     pub(crate) method_candidates: HashMap<String, MethodCandidates>,
+    /// The functions of the `impl` blocks of a trait, by the trait and the name.
+    trait_functions: HashMap<(Def, &'a str), Vec<u32>>,
+    /// The functions by the file, the line and the column.
+    places: HashMap<(&'a str, usize, usize), u32>,
 }
 
 impl<'a> CallResolutionTables<'a> {
+    /// The target of a call of which the function is known. The same function
+    /// can be written again for another platform.
+    fn only(
+        &self,
+        file: &str,
+        (line, column): (u32, u32),
+        call: &SimplifiedCall,
+        mut candidates: Vec<ResolvedCall>,
+    ) -> Vec<ResolvedCall> {
+        let Some(&handle) = self.places.get(&(file, line as usize, column as usize)) else {
+            return candidates;
+        };
+        if let [found] = candidates.as_mut_slice()
+            && found.target_id == handle
+            && !matches!(
+                found.provenance,
+                CallProvenance::StaticOverapprox | CallProvenance::TraitOverapprox
+            )
+        {
+            found.by_name = false;
+            return candidates;
+        }
+        let name = |handle: u32| {
+            let position = self.interner.position(handle)?;
+            Some(self.name_facts[position].qualified_name)
+        };
+        let provenance = match call.method_name {
+            Some(_) => CallProvenance::ReceiverTyped,
+            None => CallProvenance::Static,
+        };
+        let mut handles: Vec<u32> = candidates.iter().map(|found| found.target_id).collect();
+        handles.retain(|&other| other != handle && name(other) == name(handle));
+        handles.push(handle);
+        resolutions(&handles, provenance)
+    }
+
+    /// The targets of a call of a trait's function, on a trait object or a
+    /// generic type: the functions of the `impl` blocks, and the body that the
+    /// trait provides for the types that do not write the function.
+    fn with_provided(
+        &self,
+        functions: &[FunctionRecord],
+        body: &ProvidedBody,
+        mut candidates: Vec<ResolvedCall>,
+    ) -> Vec<ResolvedCall> {
+        let (line, column) = body.at;
+        let place = (&*body.file, line as usize, column as usize);
+        let Some(&handle) = self.places.get(&place) else {
+            return candidates;
+        };
+        if !body.is_certain {
+            if candidates.iter().any(|found| !found.by_name) {
+                return candidates;
+            }
+            candidates.push(ResolvedCall {
+                target_id: handle,
+                provenance: CallProvenance::TraitOverapprox,
+                dispatch_trait: None,
+                by_name: true,
+                is_provided: true,
+            });
+            return candidates;
+        }
+        let of = body.of;
+        let provided = &functions[handle as usize].declaration;
+        // Where the trait of an `impl` block is not known, its name counts.
+        candidates.retain_mut(|found| {
+            let implements = self.interner.position(found.target_id).is_some_and(|at| {
+                let function = &functions[at];
+                match function.implemented_trait {
+                    Some(implemented) => implemented == of,
+                    None => {
+                        implemented_trait(&function.declaration.qualified_name)
+                            == provided.receiver.as_deref()
+                    }
+                }
+            });
+            let is_kept = !found.by_name || implements;
+            found.by_name = false;
+            is_kept
+        });
+        // An `impl` block that knows the trait by another name is not among
+        // those found by the name.
+        let has_none = candidates.is_empty();
+        let written = self.trait_functions.get(&(of, provided.name.as_str()));
+        for &other in written.into_iter().flatten() {
+            let qualified = &functions[other as usize].declaration.qualified_name;
+            if has_none || implemented_trait(qualified) != provided.receiver.as_deref() {
+                candidates.extend(resolutions(&[other], CallProvenance::TraitImpl));
+            }
+        }
+        let dispatch_trait = candidates
+            .first()
+            .and_then(|found| found.dispatch_trait.clone());
+        candidates.push(ResolvedCall {
+            target_id: handle,
+            provenance: CallProvenance::TraitImpl,
+            dispatch_trait,
+            by_name: false,
+            is_provided: true,
+        });
+        if candidates.len() > 1 {
+            for found in &mut candidates {
+                found.provenance = CallProvenance::TraitOverapprox;
+            }
+        }
+        candidates
+    }
+
     pub(crate) fn build(functions: &'a [FunctionRecord], trait_index: &'a TraitImplIndex) -> Self {
         let local_index = build_local_position_index(functions);
         let return_types = ReturnTypeIndex::build(functions);
@@ -178,7 +292,21 @@ impl<'a> CallResolutionTables<'a> {
                 (method, candidates)
             })
             .collect();
+        let mut places = HashMap::default();
+        let mut trait_functions: HashMap<(Def, &str), Vec<u32>> = HashMap::default();
+        for (handle, function) in functions.iter().enumerate() {
+            let at = &function.declaration.position;
+            if function.runs.is_none() {
+                places.insert((&*function.file_path, at.line, at.column), handle as u32);
+            }
+            if let Some(of) = function.implemented_trait {
+                let key = (of, function.declaration.name.as_str());
+                trait_functions.entry(key).or_default().push(handle as u32);
+            }
+        }
         Self {
+            trait_functions,
+            places,
             local_index,
             return_types,
             interner,
@@ -285,6 +413,9 @@ struct CallSite {
     receiver: Option<String>,
     method: Option<String>,
     is_macro_call: bool,
+    is_value: bool,
+    /// Whether nothing but its name is known of the function.
+    has_name_only: bool,
     expanded_from: Option<rusi_schema::ExpandedFrom>,
 }
 
@@ -308,9 +439,11 @@ impl PendingSite {
         id_to_qualified: &HashMap<&str, &str>,
     ) {
         self.admitted += candidates.len();
+        let chosen = self.chosen.iter().filter(|found| !found.is_provided);
+        let chosen = chosen.count();
         let room = match self.site.max_call_candidates {
             0 => 0,
-            cap if self.chosen.len() < cap => cap - self.chosen.len(),
+            cap if chosen < cap => cap - chosen,
             _ => return,
         };
         let emitted = truncate_candidates(
@@ -354,11 +487,12 @@ impl GraphOutput {
                 external: true,
                 receiver: None,
                 position: site.position.clone(),
+                runs: None,
             });
         }
         // A dependency macro's target is the macro path itself; reporting it
         // as an unresolved call would misread a target the analyzer does know.
-        if !site.is_macro_call {
+        if !site.is_macro_call && !site.is_value {
             self.diagnostics.push(Diagnostic {
                 kind: "resolution".to_string(),
                 message: format!("unresolved or external call target {}", site.callee_text),
@@ -369,6 +503,8 @@ impl GraphOutput {
         }
         let call_type = if site.is_macro_call {
             "macro"
+        } else if site.is_value {
+            CallProvenance::HigherOrder.call_type()
         } else {
             CallProvenance::External.call_type()
         };
@@ -398,13 +534,19 @@ impl GraphOutput {
         for candidate in &pending.chosen {
             let mut edge = site.edge(
                 interner.id(candidate.target_id),
-                candidate.provenance.call_type(),
+                if site.is_value {
+                    CallProvenance::HigherOrder.call_type()
+                } else {
+                    candidate.provenance.call_type()
+                },
             );
             edge.candidate_count = (candidate_count > 1).then_some(candidate_count);
             // Present only for a truncated site, so its presence marks the
             // emitted edges as a sample.
             edge.emitted_candidate_count =
                 (emitted_count < candidate_count).then_some(emitted_count);
+            edge.matched_by_name =
+                site.has_name_only && candidate.by_name && candidate.dispatch_trait.is_none();
             edge.dispatch_trait = candidate.dispatch_trait.clone();
             self.edges.push(edge);
         }
@@ -453,10 +595,12 @@ impl CallSite {
             method: self.method.clone(),
             candidate_count: None,
             emitted_candidate_count: None,
+            matched_by_name: false,
             dispatch_trait: None,
             properties: IndexMap::new(),
             target_purl: String::new(),
             expanded_from: self.expanded_from.clone(),
+            cfg_disabled: false,
         }
     }
 }
@@ -590,16 +734,97 @@ impl<'a> CallGraphBuilder<'a> {
                 &tables.method_candidates,
             );
 
-            // A method call on a chain built from a dependency's constructor
-            // names the type it is called on, so `enc` reads
+            // A call that is known to leave the workspace rules out every local
+            // function that merely has the same name.
+            let candidates = match &call.receiver_crate_type {
+                Some(path) => {
+                    let mut candidates = candidates;
+                    // Where the trait of an `impl` block is not known, its name counts.
+                    let implements = |candidate: &ResolvedCall, of| {
+                        let position = interner.position(candidate.target_id);
+                        position.is_some_and(|position| {
+                            let function = &functions[position];
+                            match function.implemented_trait {
+                                Some(implemented) => implemented == of,
+                                None => {
+                                    implemented_trait(&function.declaration.qualified_name)
+                                        == path.rsplit("::").next()
+                                }
+                            }
+                        })
+                    };
+                    match &call.local_targets {
+                        LocalTargets::None | LocalTargets::Provided(..) => candidates.clear(),
+                        LocalTargets::OfTrait(of) => {
+                            candidates.retain(|found| !found.by_name || implements(found, *of));
+                            // An `impl` block that knows the trait by another
+                            // name is not among those found by the name.
+                            let name = call.method_name.as_deref().unwrap_or_default();
+                            let others = tables.trait_functions.get(&(*of, name));
+                            for &handle in others.into_iter().flatten() {
+                                let qualified =
+                                    &functions[handle as usize].declaration.qualified_name;
+                                if implemented_trait(qualified) != path.rsplit("::").next()
+                                    && candidates.iter().all(|found| found.target_id != handle)
+                                {
+                                    candidates.extend(resolutions_by_name(
+                                        &[handle],
+                                        CallProvenance::TraitImpl,
+                                    ));
+                                }
+                            }
+                            if candidates.len() > 1 {
+                                for found in candidates.iter_mut().filter(|found| found.by_name) {
+                                    found.provenance = CallProvenance::TraitOverapprox;
+                                }
+                            }
+                        }
+                        LocalTargets::Resolved | LocalTargets::One(..) => {
+                            if candidates.iter().all(|found| found.by_name) {
+                                candidates.clear();
+                            }
+                        }
+                    }
+                    candidates
+                }
+                None => match &call.local_targets {
+                    LocalTargets::None => Vec::new(),
+                    LocalTargets::One(file, at) => tables.only(file, *at, call, candidates),
+                    // Nothing can be behind an object of a trait that has none.
+                    LocalTargets::Provided(..)
+                        if candidates.is_empty()
+                            && object_safety_violation(
+                                call,
+                                &context,
+                                bindings,
+                                element_bindings,
+                                dyn_bindings,
+                            )
+                            .is_some() =>
+                    {
+                        candidates
+                    }
+                    LocalTargets::Provided(body) => {
+                        tables.with_provided(functions, body, candidates)
+                    }
+                    LocalTargets::Resolved | LocalTargets::OfTrait(_) => candidates,
+                },
+            };
+
+            // A call on a value of a dependency's type, of a trait's function,
+            // or on a chain built from a dependency's constructor, names the
+            // type or the trait, so `enc` reads
             // `context_impl_tojson::Client::enc` and carries that crate.
-            let external_name = call
+            let function_name = call
                 .method_name
                 .as_deref()
-                .and_then(|method| {
-                    qualified_receiver_crate_type(call, &function.package_path)
-                        .map(|type_path| format!("{type_path}::{method}"))
-                })
+                .or_else(|| call.callee_text.rsplit("::").next());
+            let external_name = call
+                .receiver_crate_type
+                .clone()
+                .or_else(|| qualified_receiver_crate_type(call, &function.package_path))
+                .zip(function_name)
+                .map(|(path, name)| format!("{path}::{name}"))
                 .or_else(|| {
                     // A prelude function names its standard-library path.
                     (call.method_name.is_none())
@@ -621,6 +846,9 @@ impl<'a> CallGraphBuilder<'a> {
                 receiver: call.receiver_text.clone(),
                 method: call.method_name.clone(),
                 is_macro_call: call.is_macro_call,
+                is_value: call.is_value,
+                has_name_only: call.receiver_crate_type.is_none()
+                    && (call.method_name.is_some() || !call.callee_text.contains("::")),
                 expanded_from: call.expanded_from.clone(),
             };
             if candidates.is_empty() {
@@ -739,6 +967,7 @@ impl<'a> CallGraphBuilder<'a> {
                 external: false,
                 receiver: function.declaration.receiver.clone(),
                 position: function.declaration.position.clone(),
+                runs: function.runs.map(|runs| runs.name().to_string()),
             });
         }
     }
@@ -966,6 +1195,8 @@ pub(crate) fn build_call_graph(
 /// 2. then by qualified name, so the surviving sample is stable across runs and
 ///    independent of file iteration order.
 ///
+/// The body that a trait provides is always kept, and is not counted.
+///
 /// The caller is identified by its own qualified name rather than its package
 /// path, because qualified names are rooted at the crate (target) a file
 /// belongs to: inside a `bin` or `example` target the package path is not a
@@ -977,7 +1208,8 @@ pub(crate) fn truncate_candidates<'a>(
     interner: &FunctionIdInterner<'a>,
     id_to_qualified: &HashMap<&str, &str>,
 ) -> Vec<&'a ResolvedCall> {
-    let uncapped = max_call_candidates == 0 || candidates.len() <= max_call_candidates;
+    let provided = candidates.iter().filter(|found| found.is_provided).count();
+    let uncapped = max_call_candidates == 0 || candidates.len() - provided <= max_call_candidates;
     let over_approximated = candidates.iter().any(|candidate| {
         matches!(
             candidate.provenance,
@@ -1005,6 +1237,18 @@ pub(crate) fn truncate_candidates<'a>(
         let other_crate = !qualified.starts_with(&crate_prefix);
         (other_crate, qualified.to_string())
     });
-    ordered.truncate(max_call_candidates);
+    let mut room = max_call_candidates;
+    ordered.retain(|candidate| {
+        let is_kept = candidate.is_provided || room > 0;
+        room -= usize::from(is_kept && !candidate.is_provided);
+        is_kept
+    });
     ordered
+}
+
+/// The last name of the trait in `m::<impl a::Trait<T> for Type>::function`.
+fn implemented_trait(qualified_name: &str) -> Option<&str> {
+    let (_, written) = qualified_name.rsplit_once("<impl ")?;
+    let end = written.find(['<', ' '])?;
+    written[..end].rsplit("::").next()
 }

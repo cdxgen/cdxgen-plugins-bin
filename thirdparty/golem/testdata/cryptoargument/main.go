@@ -54,8 +54,8 @@ func fixed(data, key []byte) {
 	_ = md5.Sum(data)                           //= literal
 	_ = ecdh.X25519()                           //= literal
 	_, _ = ecdh.P384().GenerateKey(rand.Reader) //= literal
-	_, _, _ = ed25519.GenerateKey(rand.Reader)
-	_ = ed25519.Sign(nil, data) //= literal
+	_, _, _ = ed25519.GenerateKey(rand.Reader)  //= literal
+	_ = ed25519.Sign(nil, data)                 //= literal
 }
 
 func written() {
@@ -273,8 +273,8 @@ func macs(key []byte, newHash func() hash.Hash, id crypto.Hash) {
 	_ = hmac.New(sha256.New, key)        //= literal
 	_ = hmac.New(crypto.SHA256.New, key) //= literal
 	_ = hmac.New(pinned.New, key)        //= constant
-	h := sha512.New
-	_ = hmac.New(h, key) //= constant
+	h := sha512.New                      //= literal
+	_ = hmac.New(h, key)                 //= constant
 	const local = crypto.SHA512
 	_ = hmac.New(local.New, key) //= constant
 	chosen := crypto.SHA384
@@ -284,7 +284,7 @@ func macs(key []byte, newHash func() hash.Hash, id crypto.Hash) {
 	_ = hmac.New(id.New, key)          //= parameter
 	either := sha256.New               //= literal
 	if len(key) > 32 {
-		either = sha512.New
+		either = sha512.New //= literal
 	}
 	_ = hmac.New(either, key) //= conditional
 	same := sha256.New        //= literal

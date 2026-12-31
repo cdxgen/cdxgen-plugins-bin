@@ -1,5 +1,27 @@
 package io.cdxgen.kosi.schema
 
+/** An annotation of a framework that routes requests to a function. */
+data class RoutingAnnotation(
+    /** The full name of the framework's annotation, also when the code uses one of its own that carries it. */
+    val name: String,
+    /** Null when the library is not certain. */
+    val libraryPurl: String?,
+    /** Where the code has the annotation, or its own one that carries it. */
+    val position: Position,
+) {
+    fun writeJson(w: JsonWriter) {
+        w.beginObject()
+        if (libraryPurl != null) w.str("libraryPurl", libraryPurl)
+        w.str("name", name)
+        position.writeJson(w, "position")
+        w.endObject()
+    }
+
+    companion object {
+        val COMPARATOR = compareBy<RoutingAnnotation>({ it.position.filename }, { it.position.line }, { it.position.column }, { it.name })
+    }
+}
+
 /** ApiEndpoint — inbound HTTP/gRPC/GraphQL/Android entry points. */
 data class ApiEndpoint(
     val id: String,
@@ -56,6 +78,8 @@ data class ApiEndpoint(
      * `grpc`, `android`, `function`. Absent means HTTP.
      */
     val transport: String? = null,
+    /** The annotations that made kosi list the endpoint. Empty when no annotation did. */
+    val routedBy: List<RoutingAnnotation> = emptyList(),
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         // Members arrive in the sorted order the writer contract promises,
@@ -101,6 +125,11 @@ data class ApiEndpoint(
         w.beginArray("reachableSources")
         for (r in reachableSources.sorted()) w.str(r)
         w.endArray()
+        if (routedBy.isNotEmpty()) {
+            w.beginArray("routedBy")
+            for (r in routedBy.sortedWith(RoutingAnnotation.COMPARATOR)) r.writeJson(w)
+            w.endArray()
+        }
         w.beginArray("sliceIds")
         for (s in sliceIds.sorted()) w.str(s)
         w.endArray()

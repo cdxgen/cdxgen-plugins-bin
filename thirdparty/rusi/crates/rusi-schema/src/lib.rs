@@ -411,6 +411,10 @@ pub struct Declaration {
     pub expanded_from: Option<ExpandedFrom>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct LibraryUsage {
     pub id: String,
@@ -425,6 +429,20 @@ pub struct LibraryUsage {
     /// stays at the invocation site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded_from: Option<ExpandedFrom>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
+    /// The purl of the crate a macro comes from, for the kinds `derive`,
+    /// `attribute-macro` and `macro-call`. `purl` is the package that uses it.
+    #[serde(
+        rename = "targetPurl",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub target_purl: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -626,6 +644,16 @@ pub struct FileEvidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub security_signals: Vec<SecuritySignal>,
     pub crypto: Option<CryptoEvidence>,
+    /// The kind of the first Cargo target whose crate root reaches the file on
+    /// any platform (`lib`, `bin`, `test`, `bench`, `example`, ..), or `test`
+    /// when only a build with `cfg(test)` can hold the file. Omitted when no
+    /// target reaches it.
+    #[serde(
+        rename = "targetKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -663,6 +691,10 @@ pub struct CallGraphNode {
     pub external: bool,
     pub receiver: Option<String>,
     pub position: Position,
+    /// When the code of an item outside of functions runs: `compile-time`,
+    /// `first-use` or `macro`. Absent for functions and closures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -712,6 +744,12 @@ pub struct CallGraphEdge {
     /// a sample of `candidate_count`, not the whole set".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitted_candidate_count: Option<usize>,
+    /// True when only the name of the function led to the target: the type of
+    /// the receiver is not known, or no import says where a bare function name
+    /// comes from. The call may just as well mean a function of a dependency or
+    /// of the standard library. Omitted otherwise.
+    #[serde(rename = "matchedByName", default, skip_serializing_if = "is_false")]
+    pub matched_by_name: bool,
     /// Trait whose vtable dispatches this call, when the receiver is a trait
     /// object (`&dyn Store`) and the target resolved through that trait's impls.
     /// A trait object carries one vtable — the principal trait's — so the trait
@@ -737,6 +775,12 @@ pub struct CallGraphEdge {
     /// `line`/`column` stay at the invocation site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded_from: Option<ExpandedFrom>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
 }
 
 impl CallGraph {
@@ -896,6 +940,12 @@ pub struct DataFlowSlice {
     pub rule_name: String,
     pub description: String,
     pub properties: IndexMap<String, String>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off, or in a file that no code of the workspace names. Omitted
+    /// otherwise, also for a file of another platform.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -997,6 +1047,10 @@ pub struct Stats {
     pub data_flow_slice_count: usize,
     #[serde(default)]
     pub api_endpoint_count: usize,
+    /// How many dependencies have no sources in the cargo home or a vendor
+    /// directory. Fewer calls into them can be named.
+    #[serde(default)]
+    pub missing_source_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

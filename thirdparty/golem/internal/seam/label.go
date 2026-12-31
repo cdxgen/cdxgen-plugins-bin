@@ -95,6 +95,7 @@ func (l TaintLabel) WithParent(step *Step) TaintLabel {
 		return l
 	}
 	step.Parent = l.Parent
+	step.depth = l.Parent.Depth() + 1
 	out := l
 	out.Parent = step
 	if step.CrossesDependency {
@@ -196,7 +197,7 @@ func preferLabel(candidate, existing TaintLabel) bool {
 	if candidateHops != existingHops {
 		return candidateHops < existingHops
 	}
-	return candidate.Parent.signature() < existing.Parent.signature()
+	return routeBefore(candidate.Parent, existing.Parent)
 }
 
 // Merge returns the union of two label sets.
@@ -207,11 +208,20 @@ func (ls LabelSet) Merge(other LabelSet) LabelSet {
 	if ls.IsEmpty() {
 		return other
 	}
+	if ls.sharesLabels(other) {
+		return ls
+	}
 	result := ls
 	for _, l := range other.labels {
 		result = result.Add(l)
 	}
 	return result
+}
+
+// sharesLabels reports whether both sets are the same slice, so that their
+// contents need no comparison. Label slices are never changed once shared.
+func (ls LabelSet) sharesLabels(other LabelSet) bool {
+	return len(ls.labels) == len(other.labels) && len(ls.labels) > 0 && &ls.labels[0] == &other.labels[0]
 }
 
 // IsEmpty reports whether the set contains no labels.

@@ -29,7 +29,10 @@ golem analyze --dir . --callgraph static --format graphml --out callgraph.graphm
 golem analyze --dir . --callgraph rta --dataflow security --out golem.json
 golem analyze --dir . --tags prod,linux --tests --out golem.json
 golem analyze --dir . --roots exported --out library.json
+golem analyze --dir . --goexperiment jsonv2 --mod vendor --overlay .overlay/overlay.json --out golem.json
 ```
+
+Use `--tags`, `--goexperiment`, `--mod` and `--overlay` to load a project the way its release is built. The vendor directory and the overlay must exist already, because golem runs no code of the project. When `runtime.modulesComplete` is true, a module that is absent from the report is not in that build.
 
 The default package pattern is `./...`. When `--dir` has no `go.mod` or `go.work`, golem discovers child modules and merges results; `--no-recurse` turns that off.
 

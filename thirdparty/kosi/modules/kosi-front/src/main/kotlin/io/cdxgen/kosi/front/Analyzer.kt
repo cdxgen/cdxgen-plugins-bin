@@ -2,6 +2,7 @@ package io.cdxgen.kosi.front
 
 import io.cdxgen.kosi.project.ClasspathResolver
 import io.cdxgen.kosi.project.DiscoveredModule
+import io.cdxgen.kosi.project.LibraryIndex
 import io.cdxgen.kosi.project.ProjectDiscovery
 import io.cdxgen.kosi.project.SourceCollector
 import io.cdxgen.kosi.schema.AnalyzeOptions
@@ -477,6 +478,7 @@ object Analyzer {
             strategy = resolution.strategy,
             entries = resolution.jars.size,
             missing = resolution.missing.size,
+            versionUnknown = resolution.unknownVersions.size,
             attempts = resolution.attempts.map {
                 io.cdxgen.kosi.schema.ClasspathAttempt(it.strategy, it.jars, it.note)
             },
@@ -492,6 +494,19 @@ object Analyzer {
                             "calls into them resolve as unresolved",
                         position = Position(".", 1, 1),
                         count = resolution.missing.size,
+                    ),
+                )
+            }
+            if (resolution.unknownVersions.isNotEmpty()) {
+                add(
+                    Diagnostic(
+                        code = DiagnosticCodes.CLASSPATH_VERSION_UNKNOWN,
+                        severity = Severity.WARNING,
+                        message = "the build files state no single version for ${resolution.unknownVersions.size} " +
+                            "dependency(ies), so the highest cached version was analysed and the purl is published " +
+                            "without a version: ${resolution.unknownVersions.joinToString(", ")}",
+                        position = Position(".", 1, 1),
+                        count = resolution.unknownVersions.size,
                     ),
                 )
             }
@@ -525,12 +540,15 @@ object Analyzer {
         // The workspace's own kotlin-stdlib rides the classpath so stdlib
         // symbols resolve for projects that do not declare it explicitly.
         val stdlibJar = stdlibJar
-        val packageIndex = ClasspathResolver.packageIndex(resolution.jars)
+        val jdkPackages = jdkHome?.let(JdkModules::packages)
+        val libraryIndex = LibraryIndex.of(resolution.jars) { pkg ->
+            jdkPackages?.contains(pkg) ?: io.cdxgen.kosi.graph.Classification.isStdlib("$pkg.")
+        }
 
         // The offline resolver is project-global; the merged workspace module
         // sees the whole resolved classpath, plus the bundled stdlib so
         // implicit stdlib references resolve.
-        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.purl) } +
+        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.label) } +
             listOfNotNull(stdlibJar?.let { ResolvedPlan.ResolvedLibrary(it, STDLIB_PURL) })
         // The workspace module analyses at the highest effective version among
         // the discovered modules (each module's own effective version is still
@@ -612,6 +630,9 @@ object Analyzer {
                 failures = combinedFailures,
                 functionCount = kir.functionCount + javaKir.functionCount,
                 symbolFactFailures = kir.symbolFactFailures,
+                topLevelOwners = kir.topLevelOwners,
+                extensions = kir.extensions,
+                unresolvedOperators = kir.unresolvedOperators,
                 skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
                 algorithmArguments = kir.algorithmArguments + javaKir.algorithmArguments,
             )
@@ -640,6 +661,15 @@ object Analyzer {
                         message = "$rel nests ${skip.depth} syntax level(s), past the " +
                             "${WalkBudgets.PSI_DEPTH_CAP}-level walk budget; its functions were not lowered " +
                             "and their bodies are absent from the graph and the dataflow engine",
+                        position = Position(rel, 1, 1),
+                        count = 1,
+                    )
+                } else if (skip.reason != "stack-overflow") {
+                    Diagnostic(
+                        code = DiagnosticCodes.FILE_SKIPPED,
+                        severity = Severity.ERROR,
+                        message = "lowering $rel failed with ${skip.reason.substringAfter(':')}; the file's functions are absent from the " +
+                            "KIR and every downstream result, while the rest of the run completed",
                         position = Position(rel, 1, 1),
                         count = 1,
                     )
@@ -674,6 +704,40 @@ object Analyzer {
             val sourceByRelPath = collected.associateBy { it.relativePath }
             val purlByModulePath = versionedModules.associate { it.module.modulePath to it.module.purl }
 
+            // Names a library holds and names the workspace declares can share
+            // a package, so a library is only asked for the names of others.
+            val attribution = io.cdxgen.kosi.graph.CallGraphBuilder.Attribution(
+                byAbsoluteFilePath = fileRelPathByAbsolute,
+                purlByModulePath = purlByModulePath,
+                libraryPurl = { fqn -> libraryIndex.ofSymbol(fqn, lowered.topLevelOwners[fqn].orEmpty()) },
+                unresolvedOperators = lowered.unresolvedOperators,
+                manifestClasses = io.cdxgen.kosi.endpoints.AndroidManifestParser.parse(root).flatMapTo(HashSet()) { manifest -> manifest.components.map { it.className } },
+                receiverPurl = { fqn, descriptor ->
+                    // The receiver of an extension is the first parameter on the JVM.
+                    descriptor?.takeIf { it.startsWith("(L") && (fqn to it) in lowered.extensions }
+                        ?.let { it.drop(2).substringBefore(';').replace('/', '.').replace('$', '.') }
+                        ?.takeUnless { io.cdxgen.kosi.graph.Classification.isStdlib(it) }
+                        ?.let { libraryIndex.ofSymbol(it) }
+                },
+                workspaceNames = facts.flatMapTo(HashSet()) { fact -> fact.declarations.map { it.canonicalName } }.apply {
+                    for (function in lowered.functions) {
+                        add(function.canonicalName)
+                        function.enclosingClass?.let { add(it) }
+                    }
+                },
+                workspaceProperties = facts.flatMapTo(HashSet()) { fact ->
+                    fact.declarations.filter { it.kind == "property" }.map { it.canonicalName }
+                },
+                supertypes = facts.mapNotNull { it.callerFacts }
+                    .flatMap { found -> found.classes.map { it.key to it.value.supertypes } + found.anonymousClasses.toList() }
+                    .groupBy({ it.first }) { it.second }.mapValues { (_, found) -> found.flatten().toSortedSet() },
+                librarySupertypes = facts.mapNotNull { it.callerFacts?.librarySupertypes }.flatMap { it.entries }
+                    .groupBy({ it.key }) { it.value }.mapValues { (_, found) -> found.flatten().toSortedSet() },
+                objects = facts.flatMapTo(HashSet()) { it.callerFacts?.objects.orEmpty() },
+                callers = callerEvidence(root, collected, facts, lowered, fileRelPathByAbsolute),
+            )
+            val workspacePackages = facts.mapTo(HashSet()) { it.packageName }
+
             // The call graph and reachability, built from the KIR in
             // kosi-graph (compiler types stop at this module's boundary).
             // `--callgraph none` publishes no graph at all — `options`
@@ -700,10 +764,7 @@ object Analyzer {
                                 maxPathsPerSymbol = options.maxPathsPerSymbol,
                                 timeoutSeconds = options.callgraphTimeoutSeconds,
                             ),
-                            io.cdxgen.kosi.graph.CallGraphBuilder.Attribution(
-                                byAbsoluteFilePath = fileRelPathByAbsolute,
-                                purlByModulePath = purlByModulePath,
-                            ),
+                            attribution,
                         )
                     } catch (t: Throwable) {
                         callgraphFailure = (t.message ?: t::class.simpleName ?: "error").take(300)
@@ -715,6 +776,8 @@ object Analyzer {
                 null
             }
 
+            val functionIds = graphResult?.let(::functionIdsByPosition).orEmpty()
+
             for (fact in facts) {
                 fileCount++
                 callsTotal += fact.callsTotal
@@ -722,9 +785,22 @@ object Analyzer {
                 symbolFailures += fact.symbolFailures
                 diagnostics.addAll(fact.diagnostics)
                 for (import in fact.imports) {
-                    imports.add(import.copy(purl = ClasspathResolver.purlForImport(import.name, packageIndex)))
+                    val purl = when {
+                        attribution.isWorkspace(import.name) || (import.star && import.name in workspacePackages) -> null
+                        import.star -> libraryIndex.ofWildcard(import.name)
+                        else -> attribution.libraryPurl(import.name)
+                    }
+                    imports.add(import.copy(purl = purl?.ifEmpty { null }))
                 }
                 for (raw in fact.usages) {
+                    val target = raw.target
+                    val library = target?.takeUnless { attribution.isWorkspace(it.fqn) }?.let {
+                        libraryIndex.ofSymbol(it.fqn, lowered.topLevelOwners[it.fqn].orEmpty() + setOfNotNull(it.owner))
+                    }?.ifEmpty { null }
+                    // What is no call is only worth a usage when it is of a library.
+                    val isCall = raw.usageKind in CALL_KINDS
+                    if (!isCall && (target == null || attribution.isWorkspace(target.fqn))) continue
+                    if (!isCall && io.cdxgen.kosi.graph.Classification.isStdlib(target!!.fqn) && (library == null || KOTLIN_STDLIB in library)) continue
                     usages.add(
                         LibraryUsage(
                             id = "",
@@ -735,6 +811,8 @@ object Analyzer {
                             purl = purlByModulePath[fact.modulePath] ?: "",
                             filePath = fact.relativePath,
                             position = raw.position,
+                            enclosingFunctionId = enclosingFunctionId(raw.enclosing, functionIds),
+                            libraryPurl = library,
                         ),
                     )
                 }
@@ -769,17 +847,16 @@ object Analyzer {
             // resolved from the lowered module plus the declaration
             // annotations' values; and the crypto/CBOM evidence. Both live
             // in their own modules; the pipeline only wires them.
-            val kirModule = io.cdxgen.kosi.kir.KirModule(lowered.functions)
+            val kirModule = io.cdxgen.kosi.kir.KirModule(lowered.functions).withoutRepeatedDefaults()
             val sourceTexts = collected.associate { source ->
                 source.relativePath to (io.cdxgen.kosi.schema.SafeFiles.readString(source.absolutePath) ?: "")
             }
             val importResolvedAnnotations = java.util.concurrent.atomic.AtomicInteger()
             val declarationAnnotationValues = declarationAnnotations(
                 drafts,
-                kirModule,
-                // Resolution's own short-name -> FQN map. Scanning KIR
-                // FUNCTION annotations cannot reach a class with no
-                // functions, and framework matching is on the FQN.
+                // Only what the compiler resolved. The lowered functions also
+                // have names that an import gives, and these are the names of
+                // one file.
                 facts.fold(mutableMapOf<String, MutableSet<String>>()) { acc, f ->
                     for ((short, fqns) in f.annotationFqnsByShortName) {
                         acc.getOrPut(short) { mutableSetOf() }.addAll(fqns)
@@ -795,7 +872,17 @@ object Analyzer {
                     f.relativePath to (f.packageName to f.imports.filter { it.star }.map { it.name.removeSuffix(".*") })
                 },
                 importResolved = importResolvedAnnotations,
-            )
+            ).let { declared ->
+                val anyFile = env.session.modulesWithFiles.values.firstNotNullOfOrNull { it.firstOrNull() }
+                val used = declared.values.flatten().mapTo(HashSet()) { it.fqn }.filter { it !in PACK_SYMBOLS && it !in declared && !io.cdxgen.kosi.graph.Classification.isStdlib(it) }
+                if (anyFile == null || used.isEmpty()) declared else declared + JavaAnnotations.ofLibraryAnnotations(used, anyFile).mapValues { (_, annotations) ->
+                    annotations.map { annotation ->
+                        io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
+                            annotation.fqn ?: annotation.name, annotation.value, 0, annotation.namedValues, references = annotation.references, classes = annotation.classes,
+                        )
+                    }
+                }
+            }
             val resolvedDependencyCoordinates = buildSet {
                 for (jar in resolution.jars) {
                     // The real coordinate, interpolated: this arm read
@@ -839,7 +926,7 @@ object Analyzer {
                 root = root,
                 sourceTexts = sourceTexts,
                 annotationValues = declarationAnnotationValues,
-                attribution = io.cdxgen.kosi.endpoints.Endpoints.Attribution(fileRelPathByAbsolute, purlByModulePath),
+                attribution = io.cdxgen.kosi.endpoints.Endpoints.Attribution(fileRelPathByAbsolute, purlByModulePath, attribution.libraryPurl),
                 includeManifests = true,
                 // The resolved classpath, as coordinates: some routes exist
                 // because a dependency is present and for no other reason.
@@ -964,7 +1051,6 @@ object Analyzer {
                             emptyMap()
                         },
                         depsModule = depTier?.module,
-                        depsPurls = depTier?.purlsUsed ?: emptySet(),
                         depsAliases = depTier?.aliases ?: emptyMap(),
                         depsClassCount = depTier?.classCount ?: 0,
                         depsBodylessRecords = depTier?.bodylessRecords ?: 0,
@@ -1376,6 +1462,7 @@ object Analyzer {
                     sourceCoverage = sourceCoverage,
                 ),
                 callGraph = graphResult?.callGraph,
+                possibleCreators = graphResult?.possibleCreators.orEmpty(),
                 dataFlow = dataFlow,
                 securitySignals = io.cdxgen.kosi.evidence.NativeInterop.collect(
                     root,
@@ -1414,15 +1501,14 @@ object Analyzer {
 
     /**
      * The declaration annotations WITH VALUES, keyed by canonical name and
-     * carrying the RESOLVED fqn the KIR holds: the detector matches on type
+     * carrying the RESOLVED fqn: the detector matches on type
      * identity, so a PSI short name alone never stands for the framework's
-     * annotation. A short name the KIR resolves to several fqns yields one
+     * annotation. A short name that resolves to several fqns yields one
      * entry per fqn — only the framework's own matches, which is the
      * homonym rule doing the disambiguation.
      */
     private fun declarationAnnotations(
         drafts: List<DeclarationDraft>,
-        kirModule: io.cdxgen.kosi.kir.KirModule,
         resolvedFqnsByShort: Map<String, Set<String>> = emptyMap(),
         importsByFile: Map<String, Map<String, String>> = emptyMap(),
         importResolved: java.util.concurrent.atomic.AtomicInteger? = null,
@@ -1432,11 +1518,6 @@ object Analyzer {
         val fqnsByShort = HashMap<String, MutableSet<String>>()
         for ((short, fqns) in resolvedFqnsByShort) {
             fqnsByShort.getOrPut(short) { mutableSetOf() }.addAll(fqns)
-        }
-        for (fn in kirModule.functions) {
-            for (annotation in fn.annotations + fn.ownerAnnotations + fn.params.flatMap { it.annotations }) {
-                fqnsByShort.getOrPut(annotation.substringAfterLast('.')) { mutableSetOf() }.add(annotation)
-            }
         }
         // A short name NOTHING resolved: the declaring file's explicit
         // import names its FQN — Kotlin resolves an explicitly imported
@@ -1454,7 +1535,9 @@ object Analyzer {
         // pinned by the symbol-evidence gate), and (3) exactly ONE of the
         // file's star packages yields such an FQN.
         val declaredCanonicals = drafts.mapTo(HashSet()) { it.canonicalName }
-        fun fqnsOf(short: String, file: String): Set<String> {
+        fun fqnsOf(annotation: io.cdxgen.kosi.schema.AnnotationEvidence, file: String): Set<String> {
+            annotation.fqn?.let { return setOf(it) }
+            val short = annotation.name
             // The file's explicit import FIRST: it is what the name means in
             // THIS file. The short-name map is repo-wide, so a same-named
             // annotation resolved in another package claimed every file's
@@ -1463,7 +1546,11 @@ object Analyzer {
                 if (fqnsByShort[short]?.contains(fqn) != true) importResolved?.incrementAndGet()
                 return setOf(fqn)
             }
-            fqnsByShort[short]?.takeIf { it.isNotEmpty() }?.let { return it }
+            // An annotation of the project is known in its own package or by an import.
+            val (filePackage, _) = starImportsByFile[file] ?: ("" to emptyList())
+            val near = if (filePackage.isEmpty()) short else "$filePackage.$short"
+            if (near in declaredCanonicals) return setOf(near)
+            fqnsByShort[short]?.filterTo(HashSet()) { it !in declaredCanonicals }?.takeIf { it.isNotEmpty() }?.let { return it }
             starImportsByFile[file]?.let { (pkg, stars) ->
                 val local = if (pkg.isEmpty()) short else "$pkg.$short"
                 if (local !in declaredCanonicals) {
@@ -1483,7 +1570,7 @@ object Analyzer {
             for ((parameter, annotations) in draft.parameterAnnotations) {
                 val entries = out.getOrPut(draft.canonicalName + "#" + parameter) { mutableListOf() }
                 for (annotation in annotations) {
-                    for (fqn in fqnsOf(annotation.name, draft.position.filename).sorted()) {
+                    for (fqn in fqnsOf(annotation, draft.position.filename).sorted()) {
                         entries.add(
                             io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
                                 fqn = fqn,
@@ -1491,6 +1578,8 @@ object Analyzer {
                                 line = draft.position.line,
                                 namedValues = annotation.namedValues,
                                 file = draft.position.filename,
+                                position = annotation.position,
+                                classes = annotation.classes,
                             ),
                         )
                     }
@@ -1515,7 +1604,7 @@ object Analyzer {
             }
             val getterEntries = getterKey?.let { out.getOrPut(it) { mutableListOf() } }
             for (annotation in draft.annotations) {
-                val fqns = fqnsOf(annotation.name, draft.position.filename)
+                val fqns = fqnsOf(annotation, draft.position.filename)
                 for (fqn in fqns.sorted()) {
                     val decl = io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
                         fqn = fqn,
@@ -1524,6 +1613,8 @@ object Analyzer {
                         namedValues = annotation.namedValues,
                         file = draft.position.filename,
                         references = annotation.references,
+                        position = annotation.position,
+                        classes = annotation.classes,
                     )
                     entries.add(decl)
                     getterEntries?.add(decl)
@@ -1545,6 +1636,8 @@ object Analyzer {
         Regex(""""((?:[a-z_][A-Za-z0-9_]*\.)+[A-Z][A-Za-z0-9_]*)"""").findAll(text).mapTo(HashSet()) { it.groupValues[1] }
     }
 
+    private val CALL_KINDS = setOf(LibraryUsage.KIND_CALL, LibraryUsage.KIND_OPERATOR, LibraryUsage.KIND_REFERENCE)
+    private const val KOTLIN_STDLIB = "/kotlin-stdlib"
     private val TYPE_KINDS = setOf("class", "interface", "data-class", "sealed-class", "object")
 
     /**
@@ -1783,6 +1876,87 @@ object Analyzer {
         return Triple(out, diagnostics, overrides)
     }
 
+    /**
+     * The local functions of the graph by declaration site. The id is null for
+     * a function that is not reached although it may run.
+     */
+    private fun functionIdsByPosition(graph: io.cdxgen.kosi.graph.CallGraphBuilder.Result): Map<Position, String?> =
+        graph.callGraph.nodes.filter { it.local && !it.synthetic }.mapNotNull { node ->
+            node.position?.let { it to node.id.takeUnless { id -> id in graph.possiblyLiveNodeIds } }
+        }.toMap()
+
+    /**
+     * The node of the innermost enclosing function. A lambda that is inlined
+     * into the function around it has no node, so the next function answers.
+     */
+    private fun enclosingFunctionId(
+        enclosing: List<SyntaxAnalyzer.EnclosingFunction>,
+        ids: Map<Position, String?>,
+    ): String? = enclosing.firstOrNull { !it.isLambda || it.position in ids }?.let { ids[it.position] }
+
+    /** What the files of the workspace say about callers that the graph cannot show. */
+    private fun callerEvidence(
+        root: Path,
+        collected: List<SourceCollector.CollectedFile>,
+        facts: List<ResolvedAnalyzer.ResolvedFileFacts>,
+        lowered: KirLowering.Result,
+        fileRelPathByAbsolute: Map<String, Pair<String, String>>,
+    ): io.cdxgen.kosi.graph.CallerEvidence {
+        val skipped = lowered.skippedFiles.mapTo(HashSet()) { fileRelPathByAbsolute[it.file]?.first ?: it.file }
+        val read = facts.filter { it.callerFacts != null && it.relativePath !in skipped }
+        val files = read.associate { it.relativePath to it.callerFacts!! }
+        val classes = HashMap<String, io.cdxgen.kosi.graph.CallerEvidence.ClassFacts>()
+        val known = facts.mapNotNull { it.callerFacts }
+        for (found in known) for ((name, klass) in found.classes) classes.merge(name, klass, ::merged)
+        val jvmNames = HashMap<String, MutableSet<String>>()
+        for (found in known) for ((name, given) in found.jvmNames) jvmNames.getOrPut(name) { sortedSetOf() }.addAll(given)
+
+        val unresolved = HashMap<String, MutableSet<String>>()
+        // Java calls an internal member by a name with the module in it, such as `clean$main`.
+        fun unresolved(name: String, file: String) = CallerFacts.wordsOf(name).forEach { unresolved.getOrPut(it) { sortedSetOf() }.add(file) }
+        for (name in lowered.unresolvedOperators) unresolved(name, "")
+        for (fact in facts) fact.callerFacts?.unresolvedNames?.forEach { unresolved(it, fact.relativePath) }
+        for (function in lowered.functions) for (block in function.body?.blocks.orEmpty()) for (instruction in block.instructions) {
+            val call = instruction as? io.cdxgen.kosi.kir.KirDynamicCall ?: continue
+            unresolved(call.name.substringBefore('(').substringAfterLast('.'), fileRelPathByAbsolute[function.file]?.first.orEmpty())
+        }
+
+        val positions = lowered.functions.mapTo(HashSet()) { Position(fileRelPathByAbsolute[it.file]?.first.orEmpty(), it.line, it.column) }
+        val declared = lowered.functions.mapTo(HashSet()) { it.canonicalName.substringBeforeLast('.') }
+        val references = facts.flatMap { fact ->
+            fact.usages.filter { it.usageKind != LibraryUsage.KIND_TYPE && it.usageKind != LibraryUsage.KIND_ANNOTATION && it.target != null }
+                .filter { it.target!!.fqn.substringBeforeLast('.') in declared }
+                .map { usage -> usage.enclosing.firstOrNull { !it.isLambda || it.position in positions }?.position to usage.target!!.fqn }
+        }
+
+        // Only the names that something declares matter, and an accessor also has that of its property.
+        val names = HashSet<String>()
+        for (function in lowered.functions) {
+            names.addAll(io.cdxgen.kosi.kir.Accessors.allNames(function.canonicalName.substringAfterLast('.')))
+        }
+        for (name in classes.keys) names.add(name.substringAfterLast('.'))
+        for (found in known) names.addAll(found.topLevel.keys)
+        for (given in jvmNames.values) names.addAll(given)
+        val analysed = collected.filter { it.relativePath in files }.mapTo(HashSet()) { it.absolutePath }
+        val unread = io.cdxgen.kosi.project.UnreadFiles.scan(root, analysed, names)
+        return io.cdxgen.kosi.graph.CallerEvidence(
+            classes = classes,
+            annotated = known.flatMapTo(HashSet()) { it.annotated },
+            unresolvedNames = unresolved,
+            namedInText = known.flatMapTo(HashSet()) { it.words },
+            namedInUnreadFiles = unread.words,
+            hasUnreadSources = unread.hasSources,
+            hasUnreadableFiles = unread.hasUnreadable,
+            mentionedClasses = known.flatMapTo(HashSet()) { it.mentionedClasses },
+            reflectedClasses = known.flatMapTo(HashSet()) { it.reflectedClasses },
+            providers = known.flatMapTo(HashSet()) { it.providers },
+            looksUpUnknownNames = known.any { it.looksUpUnknownNames },
+            references = references,
+            topLevel = files.mapValues { it.value.topLevel },
+            jvmNames = jvmNames,
+        )
+    }
+
     private fun assemble(
         root: Path,
         options: AnalyzeOptions,
@@ -1796,6 +1970,7 @@ object Analyzer {
         diagnostics: List<Diagnostic>,
         stats: Stats,
         callGraph: io.cdxgen.kosi.schema.CallGraph? = null,
+        possibleCreators: Map<String, List<String>> = emptyMap(),
         dataFlow: io.cdxgen.kosi.schema.DataFlowEvidence? = null,
         securitySignals: List<io.cdxgen.kosi.schema.SecuritySignal> = emptyList(),
         memorySafetyFindings: List<io.cdxgen.kosi.schema.MemorySafetyFinding> = emptyList(),
@@ -1817,6 +1992,7 @@ object Analyzer {
                 declaredApiVersion = m.declaredApiVersion,
                 effectiveLanguageVersion = vm.effective,
                 jvmTarget = m.jvmTarget,
+                published = m.published,
             )
         }
 
@@ -1862,6 +2038,7 @@ object Analyzer {
                 supertypes = draft.supertypes,
                 position = draft.position,
                 generated = null,
+                possibleCreators = possibleCreators[draft.canonicalName],
             )
         }
 
@@ -1978,7 +2155,6 @@ object Analyzer {
     private class DepTierBuild(
         val module: io.cdxgen.kosi.kir.KirModule,
         val classCount: Int,
-        val purlsUsed: Set<String>,
         val aliases: Map<String, List<String>>,
         val bodylessRecords: Int,
         val unlowered: Map<String, Int>,
@@ -2043,7 +2219,6 @@ object Analyzer {
         return DepTierBuild(
             module = result.module,
             classCount = result.classCount,
-            purlsUsed = result.purlsUsed,
             aliases = result.aliases,
             bodylessRecords = result.bodylessRecords,
             unlowered = result.unlowered,

@@ -16,12 +16,14 @@ import (
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/native"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // cgoEvidence is the collected cgo view of one analysis: the files read
 // textually, the directives and risks found in them, and how they attach to
 // packages.
 type cgoEvidence struct {
+	overlay    *overlay.Files
 	moduleRoot string
 	files      map[string]*cgoFile
 	packages   map[string]*model.CgoPackageSummary
@@ -95,6 +97,7 @@ func cgoModeOf(forced bool, target buildTarget) string {
 // thing an analyst can open.
 func (a *Analyzer) collectCgoEvidence(pkgs []*packages.Package, moduleRoot string) *cgoEvidence {
 	collected := &cgoEvidence{
+		overlay:    a.options.overlay,
 		moduleRoot: moduleRoot,
 		files:      map[string]*cgoFile{},
 		packages:   map[string]*model.CgoPackageSummary{},
@@ -168,7 +171,7 @@ func (a *Analyzer) collectCgoEvidence(pkgs []*packages.Package, moduleRoot strin
 				// reading it here would count its packages twice and call
 				// them unloaded.
 				if !loadedModuleDirs[filepath.Clean(path)] && !underVendor(moduleRoot, path) {
-					if _, err := os.Lstat(filepath.Join(path, "go.mod")); err == nil {
+					if fileExists(filepath.Join(path, "go.mod"), collected.overlay) {
 						return filepath.SkipDir
 					}
 				}
@@ -177,17 +180,17 @@ func (a *Analyzer) collectCgoEvidence(pkgs []*packages.Package, moduleRoot strin
 		}
 		// Symlinks, FIFOs and devices are never opened: a link could leave
 		// the module root, and a FIFO would block the read.
-		if !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || collected.overlay.Removed(path) {
 			return nil
 		}
 		switch {
 		case strings.HasSuffix(path, ".syso"):
-			collected.syso[path] = native.SysoObjectValid(path)
+			collected.syso[path] = native.SysoObjectValid(path, collected.overlay)
 		case strings.HasSuffix(path, ".go") && !known[path]:
 			// A plain Go file the pointer walk would otherwise never read:
 			// the GODEBUG prefilter keeps the parse to the rare files that
 			// mention it at all.
-			if data, err := os.ReadFile(path); err == nil && len(data) <= cgoGocheckMaxScan && strings.Contains(string(data), "GODEBUG") {
+			if data, err := collected.overlay.ReadFile(path); err == nil && len(data) <= cgoGocheckMaxScan && strings.Contains(string(data), "GODEBUG") {
 				fset := token.NewFileSet()
 				if parsed, err := parser.ParseFile(fset, path, data, parser.SkipObjectResolution); err == nil {
 					collected.gocheckHits = append(collected.gocheckHits, scanGocheckSetenv(fset, parsed, path)...)
@@ -261,18 +264,18 @@ func (c *cgoEvidence) readCgoFile(path, packagePath, modulePath string, loaded b
 	}
 	// Only a regular file is read: a FIFO or device under a .go name would
 	// block the read for as long as nothing writes to it.
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	if !c.overlay.IsRegular(path) {
 		return false
 	}
-	data, err := os.ReadFile(path)
+	data, err := c.overlay.ReadFile(path)
 	if err != nil || !importsC(data) {
 		return false
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, path, data, parser.ParseComments|parser.SkipObjectResolution)
 	fullParse := err == nil
 	if !fullParse {
-		file, err = parser.ParseFile(fset, path, nil, parser.ImportsOnly|parser.ParseComments)
+		file, err = parser.ParseFile(fset, path, data, parser.ImportsOnly|parser.ParseComments)
 	}
 	if err != nil || !fileImportsC(file) {
 		return false
@@ -358,7 +361,7 @@ func (c *cgoEvidence) absorbPreambleLine(record *cgoFile, line string, position 
 // source these directives are a signal by themselves; generated files are
 // skipped because cgo writes them into its own output routinely.
 func (c *cgoEvidence) absorbCompilerDirectives(record *cgoFile, data []byte, path string) {
-	if generated, _ := generatedInfo(path); generated {
+	if generated, _ := generatedInfo(path, c.overlay); generated {
 		return
 	}
 	for i, line := range strings.Split(string(data), "\n") {
@@ -388,7 +391,7 @@ func (c *cgoEvidence) absorbCompilerDirectives(record *cgoFile, data []byte, pat
 func (c *cgoEvidence) inferPackage(dir string) (packagePath, modulePath string) {
 	search := dir
 	for {
-		if data, err := os.ReadFile(filepath.Join(search, "go.mod")); err == nil {
+		if data, err := c.overlay.ReadFile(filepath.Join(search, "go.mod")); err == nil {
 			modulePath = goModModulePath(data)
 			if modulePath != "" {
 				if rel, err := filepath.Rel(search, dir); err == nil && rel != "." {
@@ -472,17 +475,13 @@ func (a *Analyzer) assembleCgoReport(collected *cgoEvidence, mode, toolchainVers
 		sysoDirs[filepath.Dir(record.path)] = true
 	}
 	for dir := range sysoDirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".syso") {
+		for _, name := range collected.overlay.FileNames(dir) {
+			if !strings.HasSuffix(name, ".syso") {
 				continue
 			}
-			path := filepath.Join(dir, entry.Name())
+			path := filepath.Join(dir, name)
 			if _, seen := sysoVerdict[path]; !seen {
-				sysoVerdict[path] = native.SysoObjectValid(path)
+				sysoVerdict[path] = native.SysoObjectValid(path, collected.overlay)
 			}
 		}
 	}
@@ -513,10 +512,10 @@ func (a *Analyzer) assembleCgoReport(collected *cgoEvidence, mode, toolchainVers
 	// cannot disable a check no code uses.
 	cgoModuleKeys := map[string]bool{}
 	for record := range collected.files {
-		cgoModuleKeys[moduleKeyOf(filepath.Dir(record), collected.moduleRoot)] = true
+		cgoModuleKeys[moduleKeyOf(filepath.Dir(record), collected.moduleRoot, collected.overlay)] = true
 	}
 	for _, hit := range collected.gocheckHits {
-		if !cgoModuleKeys[moduleKeyOf(filepath.Dir(hit.path), collected.moduleRoot)] {
+		if !cgoModuleKeys[moduleKeyOf(filepath.Dir(hit.path), collected.moduleRoot, collected.overlay)] {
 			continue
 		}
 		evidence.GocheckFileDisabledCount++
@@ -656,11 +655,11 @@ func (a *Analyzer) assembleCgoReport(collected *cgoEvidence, mode, toolchainVers
 // moduleKeyOf returns the directory of the nearest go.mod above dir, bounded
 // by the analysis root, which is how two files land in the same module for
 // the cgocheck filter.
-func moduleKeyOf(dir, moduleRoot string) string {
+func moduleKeyOf(dir, moduleRoot string, files *overlay.Files) string {
 	search := filepath.Clean(dir)
 	root := filepath.Clean(moduleRoot)
 	for len(search) >= len(root) {
-		if _, err := os.Lstat(filepath.Join(search, "go.mod")); err == nil {
+		if fileExists(filepath.Join(search, "go.mod"), files) {
 			return search
 		}
 		if search == root {
@@ -836,11 +835,11 @@ func sortedKeys(set map[string]bool) []string {
 
 // ensureTextualFile returns the file evidence for a file only the textual cgo
 // read saw, creating it on first use.
-func ensureTextualFile(files map[string]*model.FileEvidence, path, packagePath string) *model.FileEvidence {
+func (a *Analyzer) ensureTextualFile(files map[string]*model.FileEvidence, path, packagePath string) *model.FileEvidence {
 	if files[path] != nil {
 		return files[path]
 	}
-	generated, generatedBy := generatedInfo(path)
+	generated, generatedBy := generatedInfo(path, a.options.overlay)
 	files[path] = &model.FileEvidence{
 		Path:        path,
 		PackagePath: packagePath,

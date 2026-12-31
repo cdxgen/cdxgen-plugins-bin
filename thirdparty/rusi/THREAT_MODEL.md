@@ -33,6 +33,7 @@ The default `stable` backend:
 - runs `cargo metadata`
 - reads `Cargo.toml` and workspace metadata
 - reads and parses local Rust source files with `syn`
+- reads and parses, also without `--deps`, the library sources of the dependencies that the code of the workspace names, and of the crates that their types lead to, such as `serde_core` for `serde`; files over 4 MiB and files that are nested too deeply are left out, with a diagnostic, and a planted source can at most give a call or a derive the wrong crate or none
 - skips symlinked source directories/files during Rust file discovery and only analyzes canonicalized files that remain under the package root
 - does **not** intentionally execute the analyzed crate's Rust code, tests, examples, or binaries
 - does **not** intentionally run `build.rs`, procedural macros, or `cargo check`
@@ -60,7 +61,7 @@ For that reason, the compiler backend should be treated as **trusted-input or is
 
 ### Network access
 
-The crate and registry names of an analysed project can be private, and resolving a missing crate sends its name to the registry. By default cargo, rustc and rustup use the analyst's settings. From Cargo 1.101, fetching a git dependency runs the `git` program when it is installed, in the stable backend too, with a URL taken from the analysed project's manifests or lockfile. The analyst's global and system git configuration applies, including credential helpers, and a URL with an unfamiliar scheme makes git run the matching `git-remote-<scheme>` program on `PATH`. With `--offline`, `CARGO_NET_OFFLINE` or `net.offline`, each cargo command runs with `--offline`, rustup is kept from installing toolchains or components, and a missing crate or toolchain fails with its name.
+The crate and registry names of an analysed project can be private, and resolving a missing crate sends its name to the registry. By default cargo, rustc and rustup use the analyst's settings. From Cargo 1.101, fetching a git dependency runs the `git` program when it is installed, in the stable backend too, with a URL taken from the analysed project's manifests or lockfile. The analyst's global and system git configuration applies, including credential helpers, and a URL with an unfamiliar scheme makes git run the matching `git-remote-<scheme>` program on `PATH`. With `--offline`, `CARGO_NET_OFFLINE` or `net.offline`, each cargo command runs with `--offline`, rustup is kept from installing toolchains or components, and a missing toolchain, or a missing crate that the host needs, fails with its name.
 
 This is a setting of the tools, not a sandbox. It does not restrain build scripts and procedural macros run by the compiler backend's `cargo check`, programs that Cargo configuration in the analysed tree names (`build.rustc`, `build.rustc-wrapper`, linkers), or a `cargo` on `PATH` that is not Cargo. The stable backend runs none of the project's code. The evidence for these claims is the network egress test in [.github/workflows/egress-test.yml](../../.github/workflows/egress-test.yml), which runs rusi under safer-exec with the network disabled.
 
@@ -161,6 +162,10 @@ Possible attacker goals include:
 - a `macro_rules!` definition or invocation built to crash or stall the stable backend's macro expander
 
 The stable backend expands the workspace's `macro_rules!` macros itself, so each expansion is bounded: 128 levels of nesting (more where the crate sets `#![recursion_limit]`, up to 256), 50,000 transcribed tokens per hand-written invocation, 16,384 iterations of one repetition, and 250,000 matcher steps, with ceilings of 500,000 units of expansion work per file, 2,000,000 for the analyzed project's own files, 4,000,000 per dependency package and 256,000,000 over the dependency packages together, so that many copies of a hostile macro cannot add up. Reaching a bound, or an invocation rustc would reject as ambiguous, is reported as a `macro` diagnostic naming the macro, and the analysis goes on. The expander is written to avoid panicking constructs on input that comes from the analyzed source.
+
+`syn` parses code recursively, so rusi estimates from the tokens of a file, and of an expansion, how deep its parts are inside each other before it parses them. A file that needs more than the stack of an analysis thread is not read and has a `parse` diagnostic. The search for the type of an expression is bounded as well: in the size of a type, in the number of aliases, `Deref` steps and trait bounds it follows, and in the steps for one call. Where a bound is reached, the type is unknown and the call gets no crate.
+
+A dependency can place its library outside of its own package, with `[lib] path = "../shared/lib.rs"`. Rusi then reads that file and the files that its `mod` items name, as rustc does, but it does not search the directory around them. A dependency on the local disk can therefore make rusi read Rust files elsewhere on the host. The report shows no text of them, only the names of functions and types that a call of the workspace leads to.
 
 ## Main risks
 

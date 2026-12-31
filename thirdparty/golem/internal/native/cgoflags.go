@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // Risk categories a cgo build input can fall in.
@@ -374,7 +376,11 @@ func ClassifyCompilerDirective(text string) (name string, categories []string, o
 // object, or an ar archive. Only the first 64 bytes are read, and a file that
 // cannot be opened counts as valid: unreadable is not the same as not an
 // object, and the caller reports a classification, not a verdict.
-func SysoObjectValid(path string) bool {
+func SysoObjectValid(path string, files *overlay.Files) bool {
+	if files.Replaced(path) {
+		header := files.Contents()[filepath.Clean(path)]
+		return hasObjectMagic(header[:min(len(header), 64)])
+	}
 	// Only a regular file is opened: a FIFO or device committed as a .syso
 	// would block the read, and the linker could not use it either.
 	info, err := os.Lstat(path)

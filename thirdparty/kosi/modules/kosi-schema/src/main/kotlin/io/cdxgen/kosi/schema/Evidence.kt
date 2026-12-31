@@ -12,6 +12,8 @@ data class ModuleRef(
     val declaredApiVersion: String?,
     val effectiveLanguageVersion: String?,
     val jvmTarget: String?,
+    /** True when the build files make the module for other projects to use, false when they make it an application, else null. */
+    val published: Boolean? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -22,6 +24,7 @@ data class ModuleRef(
         w.str("modulePath", modulePath)
         w.str("name", name)
         w.str("platform", platform)
+        if (published != null) w.bool("published", published)
         w.str("purl", purl)
         w.beginArray("sourceRoots")
         for (root in sourceRoots.sorted()) w.str(root)
@@ -132,6 +135,10 @@ data class AnnotationEvidence(
      * Not serialised.
      */
     val references: Set<String> = emptySet(),
+    /** The full name of the annotation when it resolved. Not serialised. */
+    val fqn: String? = null,
+    /** The class that an argument names (`annotation = GetMapping::class`), by the argument. Not serialised. */
+    val classes: Map<String, String> = emptyMap(),
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -172,6 +179,12 @@ data class Declaration(
     val supertypes: List<String>,
     val position: Position,
     val generated: Boolean?,
+    /**
+     * For a class that no code of the workspace creates an instance of: what
+     * may do so all the same, of [CallerReasons]. An empty list is no proof
+     * that nothing does. Null for every other declaration.
+     */
+    val possibleCreators: List<String>? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -195,6 +208,11 @@ data class Declaration(
         for (o in overrides.sorted()) w.str(o)
         w.endArray()
         position.writeJson(w, "position")
+        if (possibleCreators != null) {
+            w.beginArray("possibleCreators")
+            for (c in possibleCreators.sorted()) w.str(c)
+            w.endArray()
+        }
         w.str("purl", purl)
         w.str("qualifiedName", qualifiedName)
         w.str("returnType", returnType)

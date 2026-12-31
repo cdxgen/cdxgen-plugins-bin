@@ -74,6 +74,21 @@ names the winner on every run:
    in `$GRADLE_USER_HOME/caches/modules-2` (when set),
    `~/.gradle/caches/modules-2` and `~/.m2/repository`.
 
+The `cache` strategy uses the version the build files state: a literal, a
+catalog `version` or `version.ref`, or a pom `<version>` with its `${...}`
+properties and `<dependencyManagement>` read from the pom and its parents in
+the tree. When none states one, the highest cached version is analysed, the
+report says so with `classpath-version-unknown` and
+`stats.classpath.versionUnknown`, and the purl of that jar has no version
+(`pkg:maven/<group>/<artifact>`).
+
+A library purl is always the coordinate of the jar that was attached. It has no
+version when several versions of the library hold the class. It is left out when
+the group and the artifact are not certain, for example for a jar passed by a
+path outside a Gradle or Maven cache, or for a class that two libraries hold. A
+multiplatform library resolves to its JVM artifact, so the purl names that one
+(`ktor-client-core-jvm`).
+
 Only the `explicit` flags are taken as given. The `file`, `jars` and `cache`
 strategies read paths that the analysed project wrote, so a jar they find is
 attached only when its real path, after symbolic links, lies inside one of
@@ -101,18 +116,21 @@ directory they wrote or checked, never at one the analysed project supplied.
 The report's `options.classpathRoots` records the `--classpath-root` values
 when any were given.
 
-`stats.classpath` publishes `{strategy, entries, missing, attempts[]}` —
+`stats.classpath` publishes
+`{strategy, entries, missing, versionUnknown, attempts[]}` —
 `attempts[]` records every strategy the chain tried and whether it fired,
 `strategy` is the winner or **`none`, stated explicitly**: a classpath-less
 run and a run that found nothing produce the same sparse graph and are
 opposite facts, and the report is where you tell them apart. Three numbers
 tell you how well the attached classpath did:
 
-- `stats.classpath.entries` / `missing` — how much of it attached.
+- `stats.classpath.entries` / `missing` / `versionUnknown` — how much of it
+  attached, and how much of that has no stated version.
 - `stats.resolvedCallRatio` — the share of call sites whose callee kosi
   resolved. Below roughly 0.9 the call graph is partial, and everything
   downstream of it (reachability, interprocedural taint) is partial with it.
-- `diagnostics[]` with `classpath-partial`, `classpath-file`,
+- `diagnostics[]` with `classpath-partial`, `classpath-version-unknown`,
+  `classpath-file`,
   `deps-class-not-found` — the specific things that were missing.
 
 `--classpath-file` pins the classpath explicitly. A relative path resolves
@@ -142,13 +160,48 @@ comparable, and a measured finding floor belongs to the warm one.
 **Call graph and reachability.** `--callgraph none|static|cha|sealed|rta|vta|auto`
 builds dispatch-resolved edges typed by how they were resolved (`static`,
 `receiver-typed`, `interface-cha`, `sealed-exact`, `sealed-bounded`,
-`lambda-inlined`, `framework-registered`, `override`, `collapsed`), with
+`lambda-inlined`, `initializer`, `library-callback`, `framework-registered`, `override`,
+`collapsed`), with
 reachability from `--roots` (`main`, `exported`, `handlers`, `tests`,
 `android`, `all`, `symbol:<regex>`). Reachability is always computed on the
 complete graph; `--include-stdlib` and `--dependency-detail` shape only the
 view, and a path a filter cuts survives as one `collapsed` edge carrying the
-hop count and packages traversed. `auto` tries vta and falls back down the
-chain on a deterministic work budget, recorded as `callgraph-timeout`.
+hop count and packages traversed. The default view keeps every library function
+that project code calls, with the purl of its jar, and omits what the library
+does inside. `auto` tries vta and falls back down the
+chain on a deterministic work budget, recorded as `callgraph-timeout`. For a
+workspace function that no root reaches, `possibleCallers` lists what may run it
+all the same (code outside the workspace, a framework, an unresolved name,
+reflection, a file that was not analysed). It explains the function to a reader:
+an empty list says that kosi found no reason, which is no proof.
+`possibleCreators` on a class says the same about its instances. This is decided over every override that the class hierarchy allows, whichever algorithm
+built the graph. `published` on a module says whether the build files make it for
+other projects to use, which decides whether code outside the workspace matters.
+
+The graph also has the calls that the source does not write as calls. Creating
+an instance runs constructors, superclass constructors, property initializers
+and `init` blocks. The first use of an object, a file or a static member runs its
+initializers. Reading or writing a property runs its accessor or its delegate
+with the block given to `lazy`, and a computed default value runs in the
+function that has it. These edges say what may run: a property read counts as
+running the delegate every time, and a default value counts even when every
+caller passes the argument. A `return`, `break` or `throw` runs the `finally`
+blocks around it and the `close` of `use`. A lambda is an instance of the
+interface it is given for, so the functions which that interface has with a body
+run on it. Operators, index access, `for` loops, destructuring
+and the conditions of a `when` call the functions that the project or a library
+declares for them, and so do `for` loops, try-with-resources and record patterns
+in Java code. A text template, a `+` with a text and a `==` call the `toString` or
+`equals` of the values. An object that goes to a library has an edge
+(`library-callback`) to each of its functions that the library can call, such as the
+`run` of a task given to `Thread` or an executor. The types decide which functions those
+are: only the ones that implement a member of a library type which the library knows
+the object by. The members that the compiler writes are functions of the
+graph: `equals`, `hashCode` and `toString` of a data class, a value class or a
+Java record call the same function of each property, `copy` calls the
+constructor, and a record has its constructor and accessors. A call on a value
+whose class is not known, for example a view binding that the build generates,
+has no edge, because its name alone does not say which library it is of.
 
 **Taint.** `--dataflow none|security|crypto|reachable|all` runs a
 field-sensitive engine over kosi's own IR and publishes `dataFlow.slices[]`:
@@ -252,7 +305,8 @@ lambdas are the six that do not, each with a tracker defect.
 
 **Endpoints, services, URLs.** Inbound routes per framework land in
 `apiEndpoints[]` with path template (deployment base path included), methods,
-declared authentication and media types. The frameworks are:
+declared authentication and media types, and in `routedBy` the annotations that
+made kosi list them, each with its library. The frameworks are:
 - Spring MVC and WebFlux, including Spring Data REST, Actuator and springdoc;
 - Ktor, Micronaut, Quarkus/JAX-RS (with sub-resource locators) and Quarkus
   Reactive Routes;

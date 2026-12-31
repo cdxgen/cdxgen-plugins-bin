@@ -60,7 +60,7 @@ func (a *Analyzer) annotateDataFlowReachability(report *model.Report, ctx *ssaCo
 			if lib, ok := a.libraryReachability(report, ctx, roots); ok {
 				info.Status = "computed"
 				info.Algorithm = lib.algorithm
-				info.ReachablePackages = lib.packages
+				info.ReachablePackages, info.ReachableStandardPackages = lib.packages, lib.standard
 				info.RootCount = len(lib.roots) + len(lib.generic)
 				if lib.hasAPI {
 					info.RootKinds = unionSorted(info.RootKinds, []string{"exported"})
@@ -72,7 +72,7 @@ func (a *Analyzer) annotateDataFlowReachability(report *model.Report, ctx *ssaCo
 		info.Reason = "no-entry-roots"
 		return
 	}
-	reachable, packages, algorithm, ok := a.rootReachability(ctx, roots)
+	reachable, functions, algorithm, ok := a.rootReachability(ctx, roots)
 	if !ok {
 		info.Reason = "callgraph-unavailable"
 		return
@@ -82,7 +82,7 @@ func (a *Analyzer) annotateDataFlowReachability(report *model.Report, ctx *ssaCo
 	}
 	info.Status = "computed"
 	info.Algorithm = algorithm
-	info.ReachablePackages = packages
+	info.ReachablePackages, info.ReachableStandardPackages = a.packagesOf(functions)
 	annotateSliceReachability(df, reachable)
 }
 
@@ -128,7 +128,8 @@ func (a *Analyzer) rootKinds(roots []*ssa.Function) []string {
 // no-recursion rule: deep graphs must not trade a stack overflow for a
 // reachability answer. The walk matters even on RTA, whose graph holds only
 // reachable functions, because a CHA fallback graph holds every function.
-func (a *Analyzer) rootReachability(ctx *ssaContext, roots []*ssa.Function) (map[string]bool, []string, string, bool) {
+// The reached functions are returned by id and as a list.
+func (a *Analyzer) rootReachability(ctx *ssaContext, roots []*ssa.Function) (map[string]bool, []*ssa.Function, string, bool) {
 	graph, algorithm, _ := a.buildRawCallGraph(ctx, sliceReachabilityMode)
 	if graph == nil {
 		return nil, nil, algorithm, false
@@ -156,25 +157,21 @@ func (a *Analyzer) rootReachability(ctx *ssaContext, roots []*ssa.Function) (map
 			}
 		}
 	}
-	return reachable, a.reachablePackages(graph, reachable), algorithm, true
-}
-
-// reachablePackages collects the non-standard packages with a reached
-// function that is not a package initializer. Closures defined inside an init
-// count: they are code the init handed to someone else to call.
-func (a *Analyzer) reachablePackages(graph *callgraph.Graph, reachable map[string]bool) []string {
 	var functions []*ssa.Function
 	for fn := range graph.Nodes {
 		if fn != nil && reachable[fn.String()] {
 			functions = append(functions, fn)
 		}
 	}
-	return a.packagesOf(functions)
+	return reachable, functions, algorithm, true
 }
 
-func (a *Analyzer) packagesOf(functions []*ssa.Function) []string {
+// packagesOf collects the packages with a function in functions that is not a
+// package initializer. Closures defined inside an init count: they are code
+// the init handed to someone else to call. The packages of the standard
+// library are listed apart, and only when --include-stdlib is set.
+func (a *Analyzer) packagesOf(functions []*ssa.Function) (packages, standard []string) {
 	seen := map[string]bool{}
-	var out []string
 	for _, fn := range functions {
 		if isPackageInitializer(fn) {
 			continue
@@ -187,14 +184,19 @@ func (a *Analyzer) packagesOf(functions []*ssa.Function) []string {
 			continue
 		}
 		path := pkg.Pkg.Path()
-		if seen[path] || a.isStandardPackage(path, nil) {
+		if seen[path] {
 			continue
 		}
 		seen[path] = true
-		out = append(out, path)
+		if !a.isStandardPackage(path, nil) {
+			packages = append(packages, path)
+		} else if a.options.IncludeStdlib {
+			standard = append(standard, path)
+		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(packages)
+	sort.Strings(standard)
+	return packages, standard
 }
 
 // isPackageInitializer matches a package's init and the numbered init#N
@@ -276,6 +278,7 @@ func mergeSliceReachability(dst, src *model.DataFlowSliceReachability) *model.Da
 		copied := *src
 		copied.RootKinds = append([]string(nil), src.RootKinds...)
 		copied.ReachablePackages = append([]string(nil), src.ReachablePackages...)
+		copied.ReachableStandardPackages = append([]string(nil), src.ReachableStandardPackages...)
 		return &copied
 	}
 	if dst.Status != src.Status {
@@ -287,6 +290,7 @@ func mergeSliceReachability(dst, src *model.DataFlowSliceReachability) *model.Da
 	dst.Algorithm = joinUniqueSorted(dst.Algorithm, src.Algorithm)
 	dst.RootKinds = unionSorted(dst.RootKinds, src.RootKinds)
 	dst.ReachablePackages = unionSorted(dst.ReachablePackages, src.ReachablePackages)
+	dst.ReachableStandardPackages = unionSorted(dst.ReachableStandardPackages, src.ReachableStandardPackages)
 	dst.RootCount += src.RootCount
 	return dst
 }

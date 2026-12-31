@@ -308,6 +308,9 @@ pub(crate) fn build_local_position_index(
 ) -> HashMap<String, Vec<u32>> {
     let mut index: HashMap<String, Vec<u32>> = HashMap::with_hasher(Default::default());
     for (position, function) in functions.iter().enumerate() {
+        if !function.has_callable_name() {
+            continue;
+        }
         let qualified_name = function.declaration.qualified_name.as_str();
         index
             .entry(qualified_name.to_string())
@@ -440,6 +443,9 @@ pub(crate) struct ResolvedCall {
     /// type to confirm it. Such a target in a dependency is possible only
     /// when the reached code can hold a value of that crate.
     pub(crate) by_name: bool,
+    /// Whether the target is the body that a trait provides, which is one more
+    /// target beside the `impl` blocks and takes no place of theirs.
+    pub(crate) is_provided: bool,
 }
 
 /// The candidates of one method name: what the local index and the trait
@@ -1271,26 +1277,39 @@ pub(crate) const STD_CHAIN_METHODS: &[&str] = &[
     "borrow",
     "borrow_mut",
     "clone",
+    "cloned",
     "collect",
+    "copied",
     "err",
     "expect",
+    "expect_err",
+    "inspect_err",
     "into",
     "into_inner",
     "into_iter",
     "is_err",
     "is_none",
+    "is_none_or",
     "is_ok",
+    "is_ok_and",
     "is_some",
+    "is_some_and",
     "iter",
     "map",
     "map_err",
+    "map_or",
+    "map_or_else",
     "ok",
     "ok_or",
+    "ok_or_else",
     "or_else",
     "to_owned",
     "to_string",
+    "to_vec",
+    "transpose",
     "try_into",
     "unwrap",
+    "unwrap_err",
     "unwrap_or",
     "unwrap_or_default",
     "unwrap_or_else",
@@ -1303,6 +1322,7 @@ pub(crate) fn resolutions(ids: &[u32], provenance: CallProvenance) -> Vec<Resolv
             provenance,
             dispatch_trait: None,
             by_name: false,
+            is_provided: false,
         })
         .collect()
 }
@@ -1315,6 +1335,7 @@ pub(crate) fn resolutions_by_name(ids: &[u32], provenance: CallProvenance) -> Ve
             provenance,
             dispatch_trait: None,
             by_name: true,
+            is_provided: false,
         })
         .collect()
 }
@@ -1333,6 +1354,7 @@ pub(crate) fn resolutions_via_trait(
             provenance,
             dispatch_trait: Some(dispatch_trait.to_string()),
             by_name: true,
+            is_provided: false,
         })
         .collect()
 }
@@ -1657,6 +1679,9 @@ impl ReturnTypeIndex {
         let mut poisoned_name: HashSet<String> = HashSet::with_hasher(Default::default());
 
         for function in functions {
+            if !function.has_callable_name() {
+                continue;
+            }
             if function.declaration.kind != "closure" {
                 let receiver = function
                     .receiver_type

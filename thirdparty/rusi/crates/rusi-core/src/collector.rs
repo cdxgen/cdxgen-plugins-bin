@@ -66,6 +66,12 @@ pub(crate) struct SourceCollector {
     /// method's identity: `impl Section for T` and `impl ComponentSection for T`
     /// can both define `fn id(&self) -> u8`, identical in name and signature.
     pub(crate) current_impl_trait: Option<String>,
+    /// The qualified name of the enclosing `impl` block's type or of the
+    /// enclosing trait, which an associated constant's name begins with.
+    pub(crate) associated_prefix: Option<String>,
+    /// The macro that gets the code being walked as its argument, when it is
+    /// not one that the collector expands.
+    pub(crate) given_to: Option<String>,
     /// The `#[cfg(...)]` gates of the enclosing items, innermost last. Only
     /// enabled items are visited, so this describes evidence that is real but
     /// conditional.
@@ -91,6 +97,9 @@ pub(crate) struct SourceCollector {
     /// invocation a value; the walk takes them instead of expanding again.
     pub(crate) expansion_cache:
         HashMap<(usize, usize, usize, u64), (macro_expand::Expansion, usize)>,
+    /// What the outermost invocations of workspace macros write. Collected for
+    /// the files of the workspace.
+    pub(crate) expansions: crate::item_model::Expansions,
     /// The `unsafe impl` facts of this file, the inventory the memory-safety
     /// SEND rule reads. Collected on every run; the report keeps them only
     /// in memory-safety mode.
@@ -382,6 +391,12 @@ pub(crate) struct FunctionFrame {
     /// bodies are collected, so the body stage can find the writers of a
     /// global a reached function reads.
     pub(crate) global_writes: Vec<String>,
+    /// When the code runs, for the code of an item outside of functions.
+    pub(crate) runs: Option<Runs>,
+    /// Where the body mentions a path as a value.
+    pub(crate) values: Vec<(usize, usize)>,
+    /// The paths that an expansion mentions as values.
+    pub(crate) expanded_values: Vec<ExpandedValue>,
 }
 
 /// A closure bound to a local, and where in its frame the binding took effect.
@@ -404,6 +419,28 @@ pub(crate) struct BoundClosure {
 }
 
 impl FunctionFrame {
+    pub(crate) fn new(declaration_id: &str, collect_bodies: bool) -> Self {
+        Self {
+            declaration_id: declaration_id.to_string(),
+            operations: Vec::new(),
+            direct_calls: Vec::new(),
+            receiver_type: None,
+            loop_regions: Vec::new(),
+            open_loops: Vec::new(),
+            channel_pairs: Vec::new(),
+            declared_types: BTreeMap::new(),
+            declared_type_texts: BTreeMap::new(),
+            param_type_texts: BTreeMap::new(),
+            declared_element_types: BTreeMap::new(),
+            loop_iterables: Vec::new(),
+            collect_bodies,
+            bound_closures: Vec::new(),
+            global_writes: Vec::new(),
+            runs: None,
+            values: Vec::new(),
+            expanded_values: Vec::new(),
+        }
+    }
     /// Rewrites calls through a closure binding to the closure record itself.
     ///
     /// Scoped to this frame and to the operations after the binding: a local
@@ -524,9 +561,8 @@ impl SourceCollector {
     /// pointer-preserving methods on one (`p.add(1).add(2)`) have the type of
     /// that local; `self.buf` and `ptrs.len()` do not have the type of `self`
     /// or `ptrs`.
-    pub(crate) fn receiver_type_text(&self, receiver_text: Option<&str>) -> Option<String> {
-        let expr = syn::parse_str::<Expr>(receiver_text?).ok()?;
-        let root = pointer_chain_root(&expr)?;
+    pub(crate) fn receiver_type_text(&self, receiver: Option<&Expr>) -> Option<String> {
+        let root = pointer_chain_root(receiver?)?;
         let frame = self.current_function.as_ref()?;
         frame
             .param_type_texts
@@ -559,10 +595,11 @@ impl SourceCollector {
     pub(crate) fn record_memory_api_call(
         &mut self,
         call: &SimplifiedCall,
+        receiver: Option<&Expr>,
         position: Position,
         site_key: String,
     ) {
-        let receiver_type = self.receiver_type_text(call.receiver_text.as_deref());
+        let receiver_type = self.receiver_type_text(receiver);
         let imports = self.imports_in_scope();
         // The entry's data is copied out before the mutable borrows below:
         // the matcher's borrow of the inventory would otherwise hold across
@@ -741,6 +778,8 @@ impl SourceCollector {
             use_records: Vec::new(),
             evaluator,
             current_impl_trait: None,
+            associated_prefix: None,
+            given_to: None,
             cfg_gates: Vec::new(),
             imports: Vec::new(),
             scoped_imports: Vec::new(),
@@ -775,6 +814,7 @@ impl SourceCollector {
             expansion_tokens: 0,
             file_work: 0,
             expansion_cache: HashMap::with_hasher(Default::default()),
+            expansions: Default::default(),
         }
     }
 
@@ -1043,6 +1083,7 @@ impl SourceCollector {
         // call into that crate.
         let site = self.invocation_site(mac);
         let mut explained = false;
+        let mut resolved = None;
         match self.macro_table.resolve_invocation(
             &self.file_ctx.crate_path,
             &self.file_ctx.module_path,
@@ -1063,6 +1104,7 @@ impl SourceCollector {
             }
             macro_expand::InvocationTarget::Dependency { path, .. } => {
                 self.record_dependency_macro_call(&path, mac);
+                resolved = Some(path.clone());
                 if path == "serde_json::json" && self.visit_json_macro_body(&tokens) {
                     return;
                 }
@@ -1080,39 +1122,27 @@ impl SourceCollector {
             return;
         }
 
-        // Comma-separated expressions: the shape of `write!`, `println!`,
-        // `assert_eq!`, and most argument-taking macros.
-        if let Ok(arguments) =
-            Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone())
-        {
-            for argument in &arguments {
-                syn::visit::visit_expr(self, argument);
+        let Some(code) = MacroCode::read(&tokens) else {
+            if !explained {
+                self.unanalyzed_macros.insert(format!("{path}!"));
             }
             return;
-        }
-        // A single expression: `assert!(cond)` with a comma inside a call, and
-        // similar.
-        if let Ok(expression) = syn::parse2::<Expr>(tokens.clone()) {
-            syn::visit::visit_expr(self, &expression);
-            return;
-        }
-        // Statements: a block-bodied macro such as `lazy_static!`, once the
-        // `static ref` spelling is normalized to something Rust can parse.
-        let statement_tokens = rewrite_static_ref_tokens(tokens.clone());
-        if let Ok(block) = syn::parse2::<syn::Block>(quote::quote! { { #statement_tokens } }) {
-            syn::visit::visit_block(self, &block);
-            return;
-        }
-        // Items: a macro that declares functions or types.
-        if let Ok(file) = syn::parse2::<syn::File>(statement_tokens) {
-            for item in &file.items {
-                syn::visit::visit_item(self, item);
+        };
+        let given_to = self.given_to.replace(last_segment(&path).to_string());
+        match code {
+            MacroCode::Arguments(arguments) => {
+                for argument in &arguments {
+                    self.visit_macro_argument(argument, resolved.as_deref());
+                }
             }
-            return;
+            MacroCode::Block(block) => syn::visit::visit_block(self, &block),
+            MacroCode::Items(items) => {
+                for item in &items {
+                    self.visit_item(item);
+                }
+            }
         }
-        if !explained {
-            self.unanalyzed_macros.insert(format!("{path}!"));
-        }
+        self.given_to = given_to;
     }
 
     /// Emits the `macro` declaration for a `macro_rules!` definition the
@@ -1239,7 +1269,7 @@ impl SourceCollector {
                         format!("the definition of `{written_path}!` could not be read: {reason}")
                     }
                     macro_expand::ExpandError::TooDeep => format!(
-                        "the invocation of `{written_path}!` nests deeper than the expander reads"
+                        "the invocation of `{written_path}!`, or the code it writes, nests deeper than the expander reads"
                     ),
                     macro_expand::ExpandError::Transcribe(reason) => {
                         format!("transcription of `{written_path}!` failed: {reason}")
@@ -1305,7 +1335,17 @@ impl SourceCollector {
             .as_ref()
             .map(|frame| frame.operations.len())
             .unwrap_or(0);
-        let in_function = self.current_function.is_some();
+        let in_function = self.is_in_function();
+        let given_to = self.given_to.take();
+        if self.expansion_stack.is_empty()
+            && matches!(
+                self.expansion_scope,
+                macro_expand::ExpansionScope::Workspace
+            )
+        {
+            self.expansions
+                .insert(crate::item_model::site_of(mac), expanded.to_string());
+        }
         self.expansion_stack.push(frame);
         self.sync_expansion_sequence();
         let as_block = || syn::parse2::<syn::Block>(quote::quote! { { #expanded } });
@@ -1329,6 +1369,7 @@ impl SourceCollector {
             syn::visit::visit_expr(self, &expression);
             handled = true;
         }
+        self.given_to = given_to;
         let popped = self.expansion_stack.pop();
         self.sync_expansion_sequence();
         let Some(frame) = popped else {
@@ -1384,6 +1425,8 @@ impl SourceCollector {
             position,
             properties: IndexMap::new(),
             expanded_from,
+            cfg_disabled: false,
+            target_purl: String::new(),
         });
         let (call_position, call_expanded_from) = (
             self.evidence_position(mac.path.span()),
@@ -1401,6 +1444,9 @@ impl SourceCollector {
                 is_macro_call: true,
                 qualified_trait_call: None,
                 expanded_from: call_expanded_from,
+                receiver_crate_type: None,
+                local_targets: Default::default(),
+                is_value: false,
             });
         }
     }
@@ -1437,6 +1483,8 @@ impl SourceCollector {
             position: self.evidence_position(mac.path.span()),
             properties,
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
+            target_purl: String::new(),
         });
     }
 
@@ -1879,6 +1927,9 @@ impl SourceCollector {
                 is_macro_call: false,
                 qualified_trait_call: None,
                 expanded_from: closure_expanded_from,
+                receiver_crate_type: None,
+                local_targets: Default::default(),
+                is_value: false,
             });
         }
 
@@ -1898,6 +1949,9 @@ impl SourceCollector {
             collect_bodies: self.collect_bodies,
             bound_closures: Vec::new(),
             global_writes: Vec::new(),
+            runs: None,
+            values: Vec::new(),
+            expanded_values: Vec::new(),
         });
         match &*closure.body {
             // An assignment body (`|c| *c.borrow_mut() = v`) is a statement
@@ -1946,7 +2000,12 @@ impl SourceCollector {
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
             closure_element: None,
+            implemented_trait: None,
             has_body: self.collect_bodies,
+            runs: None,
+            is_provided: false,
+            values: finished.values.clone(),
+            expanded_values: finished.expanded_values.clone(),
             expanded_from: self.current_expanded_from(),
         });
         self.current_function = previous;
@@ -2056,7 +2115,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
             collect_bodies: self.collect_bodies,
             bound_closures: Vec::new(),
             global_writes: Vec::new(),
+            runs: None,
+            values: Vec::new(),
+            expanded_values: Vec::new(),
         });
+        self.visit_constants_of_types(|found| found.visit_signature(&node.sig));
         self.prescan_expression_macros(&node.block);
         self.visit_block(&node.block);
         let mut finished = self.current_function.take().expect("function frame exists");
@@ -2095,7 +2158,12 @@ impl<'ast> Visit<'ast> for SourceCollector {
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
             closure_element: None,
+            implemented_trait: None,
             has_body: self.collect_bodies,
+            runs: None,
+            is_provided: false,
+            values: finished.values.clone(),
+            expanded_values: finished.expanded_values.clone(),
             expanded_from: self.current_expanded_from(),
         });
         self.current_function = previous;
@@ -2176,6 +2244,18 @@ impl<'ast> Visit<'ast> for SourceCollector {
         let method_qualified_prefix = trait_with_args.as_ref().map(|trait_text| {
             self.module_qualified(&format!("<impl {trait_text} for {impl_type_qualified}>"))
         });
+        let previous_prefix = self.associated_prefix.replace(
+            method_qualified_prefix
+                .clone()
+                .unwrap_or_else(|| self.module_qualified(&receiver)),
+        );
+        self.visit_impl_header(
+            node,
+            &match trait_with_args.as_deref() {
+                Some(trait_text) => format!("<impl {trait_text} for {impl_type_qualified}>"),
+                None => format!("<impl {receiver}>"),
+            },
+        );
         let mut method_ids = Vec::new();
         let mut method_names = Vec::new();
         for item in &node.items {
@@ -2235,7 +2315,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     collect_bodies: self.collect_bodies,
                     bound_closures: Vec::new(),
                     global_writes: Vec::new(),
+                    runs: None,
+                    values: Vec::new(),
+                    expanded_values: Vec::new(),
                 });
+                self.visit_constants_of_types(|found| found.visit_signature(&method.sig));
                 self.prescan_expression_macros(&method.block);
                 self.visit_block(&method.block);
                 let mut finished = self.current_function.take().expect("method frame exists");
@@ -2281,7 +2365,12 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     declared_element_types: finished.declared_element_types.clone(),
                     loop_iterables: finished.loop_iterables.clone(),
                     closure_element: None,
+                    implemented_trait: None,
                     has_body: self.collect_bodies,
+                    runs: None,
+                    is_provided: false,
+                    values: finished.values.clone(),
+                    expanded_values: finished.expanded_values.clone(),
                     expanded_from: self.current_expanded_from(),
                 });
                 self.current_function = previous;
@@ -2312,6 +2401,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 syn::visit::visit_impl_item(self, item);
             }
         }
+        self.associated_prefix = previous_prefix;
         self.current_impl_trait = previous_impl_trait;
     }
 
@@ -2350,15 +2440,16 @@ impl<'ast> Visit<'ast> for SourceCollector {
         if let Some(gate) = gate.clone() {
             self.cfg_gates.push(gate);
         }
+        let mut declared = None;
         match node {
             Item::Struct(item) => {
-                self.push_declaration(
+                declared = Some(self.push_declaration(
                     &item.ident.to_string(),
                     "struct",
                     item.to_token_stream().to_string(),
                     None,
                     item.ident.span(),
-                );
+                ));
                 for field in &item.fields {
                     if let Some(ident) = field.ident.as_ref() {
                         let field_text = field.ty.to_token_stream().to_string();
@@ -2394,22 +2485,22 @@ impl<'ast> Visit<'ast> for SourceCollector {
             }
             Item::Static(item) => self.static_names.push(item.ident.to_string()),
             Item::Enum(item) => {
-                self.push_declaration(
+                declared = Some(self.push_declaration(
                     &item.ident.to_string(),
                     "enum",
                     item.to_token_stream().to_string(),
                     None,
                     item.ident.span(),
-                );
+                ));
             }
             Item::Trait(item) => {
-                self.push_declaration(
+                declared = Some(self.push_declaration(
                     &item.ident.to_string(),
                     "trait",
                     item.to_token_stream().to_string(),
                     None,
                     item.ident.span(),
-                );
+                ));
                 if item.unsafety.is_some() {
                     let symbol = self.module_qualified(&item.ident.to_string());
                     let id = self.path_dependent_id("signal", &[&symbol, "unsafe-trait"]);
@@ -2443,13 +2534,14 @@ impl<'ast> Visit<'ast> for SourceCollector {
             }
             _ => {}
         }
-        syn::visit::visit_item(self, node);
+        self.visit_item_code(node, declared);
         if gate.is_some() {
             self.cfg_gates.pop();
         }
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        let start = start_of_call(&node.attrs, &node.func);
         let callee_name = callee_text_from_expr(&node.func);
         let qualified_trait_call = qualified_trait_call_parts(&node.func);
         let in_tls_config = self.enter_tls(&Expr::Call(node.clone()));
@@ -2469,7 +2561,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 callee_name.clone()
             };
             if suffix == "env::set_var" || suffix == "env::remove_var" {
-                let evidence_key = self.evidence_span_key(node.span());
+                let evidence_key = self.evidence_span_key(start);
                 let path = self.file_ctx.relative_file_path.clone();
                 let signal_id =
                     self.path_dependent_id("signal", &[&path, "env-mutation", &evidence_key]);
@@ -2482,14 +2574,14 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     package_path: self.file_ctx.package_path.clone(),
                     purl: String::new(),
                     file_path: self.file_ctx.relative_file_path.clone(),
-                    position: self.evidence_position(node.span()),
+                    position: self.evidence_position(start),
                     cfg_gate: self.current_cfg_gate(),
                     properties: IndexMap::new(),
                     expanded_from: self.current_expanded_from(),
                 });
             }
         }
-        let evidence_key = self.evidence_span_key(node.span());
+        let evidence_key = self.evidence_span_key(start);
         let path = self.file_ctx.relative_file_path.clone();
         let usage_id = self.path_dependent_id("usage", &[&path, &callee_name, &evidence_key]);
         self.usages.push(LibraryUsage {
@@ -2499,15 +2591,15 @@ impl<'ast> Visit<'ast> for SourceCollector {
             package_path: self.file_ctx.package_path.clone(),
             purl: String::new(),
             enclosing_declaration: self.current_declaration_id(),
-            position: self.evidence_position(node.span()),
+            position: self.evidence_position(start),
             properties: IndexMap::new(),
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
+            target_purl: String::new(),
         });
 
-        let (call_position, expanded_from) = (
-            self.evidence_position(node.span()),
-            self.current_expanded_from(),
-        );
+        let (call_position, expanded_from) =
+            (self.evidence_position(start), self.current_expanded_from());
         // A trait-form qualified call (`ToJson::<RpcCtx>::to_json(&id)`)
         // names no self type; its first argument is the receiver, and its
         // type narrows the impls the call can reach.
@@ -2534,12 +2626,16 @@ impl<'ast> Visit<'ast> for SourceCollector {
             is_macro_call: false,
             qualified_trait_call: qualified_trait_call.clone(),
             expanded_from: expanded_from.clone(),
+            receiver_crate_type: None,
+            local_targets: Default::default(),
+            is_value: false,
         };
         let (position, site_key) = (
             call.position.clone(),
             self.evidence_span_key(node.func.span()),
         );
-        self.record_memory_api_call(&call, position, site_key);
+        let receiver = trait_form.then(|| node.args.first()).flatten();
+        self.record_memory_api_call(&call, receiver, position, site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let args = node.args.iter().map(simple_expr).collect::<Vec<_>>();
             let expr = SimpleExpr::Call {
@@ -2550,7 +2646,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
             frame.record_operation(Operation::Expr(expr));
             frame.record_call(call);
         }
-        syn::visit::visit_expr(self, &node.func);
+        match &*node.func {
+            // The function that is called is no value.
+            Expr::Path(path) => syn::visit::visit_expr_path(self, path),
+            function => syn::visit::visit_expr(self, function),
+        }
         for (index, arg) in node.args.iter().enumerate() {
             if let Expr::Closure(closure) = arg {
                 self.collect_inline_closure(
@@ -2566,13 +2666,14 @@ impl<'ast> Visit<'ast> for SourceCollector {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let callee_name = method_call_callee(&node.receiver, &node.method.to_string());
-        let receiver_text = node.receiver.to_token_stream().to_string();
+        let receiver_text = receiver_text(&node.receiver);
+        let start = start_of_call(&node.attrs, &node.receiver);
         let in_tls_config = self.enter_tls(&node.receiver);
         if in_tls_config {
             self.link_tls_arguments(node.args.iter());
         }
-        self.trusted_proxy_signal_for_receiver(&receiver_text, node.span());
-        let evidence_key = self.evidence_span_key(node.span());
+        self.trusted_proxy_signal_for_receiver(&receiver_text, start);
+        let evidence_key = self.evidence_span_key(start);
         let path = self.file_ctx.relative_file_path.clone();
         let usage_id = self.path_dependent_id("usage", &[&path, &callee_name, &evidence_key]);
         let mut properties = IndexMap::new();
@@ -2584,9 +2685,11 @@ impl<'ast> Visit<'ast> for SourceCollector {
             package_path: self.file_ctx.package_path.clone(),
             purl: String::new(),
             enclosing_declaration: self.current_declaration_id(),
-            position: self.evidence_position(node.span()),
+            position: self.evidence_position(start),
             properties,
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
+            target_purl: String::new(),
         });
 
         // A lazy initializer's closure argument is recorded as a call of the
@@ -2607,7 +2710,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
         }));
         let (method_position, call_position, expanded_from) = (
             self.evidence_position(node.method.span()),
-            self.evidence_position(node.span()),
+            self.evidence_position(start),
             self.current_expanded_from(),
         );
         let simplified = SimplifiedCall {
@@ -2621,9 +2724,17 @@ impl<'ast> Visit<'ast> for SourceCollector {
             is_macro_call: false,
             qualified_trait_call: None,
             expanded_from: expanded_from.clone(),
+            receiver_crate_type: None,
+            local_targets: Default::default(),
+            is_value: false,
         };
         let site_key = self.evidence_span_key(node.method.span());
-        self.record_memory_api_call(&simplified, method_position.clone(), site_key);
+        self.record_memory_api_call(
+            &simplified,
+            Some(&node.receiver),
+            method_position.clone(),
+            site_key,
+        );
         if let Some(frame) = self.current_function.as_mut() {
             let call = SimpleExpr::Call {
                 callee: callee_name.clone(),
@@ -2688,15 +2799,68 @@ impl<'ast> Visit<'ast> for SourceCollector {
             self.declare_macro_rules(node.ident.as_ref(), &node.mac);
             return;
         }
-        self.visit_macro_body(&node.mac);
+        self.visit_macro_item(&node.mac);
     }
 
     fn visit_impl_item_macro(&mut self, node: &'ast syn::ImplItemMacro) {
-        self.visit_macro_body(&node.mac);
+        self.visit_macro_item(&node.mac);
     }
 
     fn visit_trait_item_macro(&mut self, node: &'ast syn::TraitItemMacro) {
-        self.visit_macro_body(&node.mac);
+        self.visit_macro_item(&node.mac);
+    }
+
+    fn visit_impl_item_const(&mut self, node: &'ast syn::ImplItemConst) {
+        self.visit_associated_constant(&node.ident, &node.attrs, |collector| {
+            syn::visit::visit_impl_item_const(collector, node);
+        });
+    }
+
+    fn visit_trait_item_const(&mut self, node: &'ast syn::TraitItemConst) {
+        self.visit_associated_constant(&node.ident, &node.attrs, |collector| {
+            syn::visit::visit_trait_item_const(collector, node);
+        });
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
+        let prefix = self.module_qualified(&node.ident.to_string());
+        let previous = self.associated_prefix.replace(prefix);
+        syn::visit::visit_item_trait(self, node);
+        self.associated_prefix = previous;
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        if !self.is_workspace_file() || self.is_in_function() {
+            return syn::visit::visit_trait_item_fn(self, node);
+        }
+        let gate = CfgExpr::from_attrs(&node.attrs);
+        if !self.evaluator.is_enabled(&gate) {
+            return;
+        }
+        match &node.default {
+            Some(block) => self.collect_provided_method(node, block, gate.display()),
+            None => syn::visit::visit_trait_item_fn(self, node),
+        }
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if self.is_workspace_file() && self.current_function.is_some() {
+            let expanded = self
+                .current_expanded_from()
+                .map(|expanded_from| ExpandedValue {
+                    position: self.evidence_position(node.span()),
+                    path: callee_text_from_expr(&Expr::Path(node.clone())),
+                    expanded_from,
+                });
+            if let Some(frame) = self.current_function.as_mut() {
+                let start = node.span().start();
+                match expanded {
+                    Some(value) => frame.expanded_values.push(value),
+                    None => frame.values.push((start.line, start.column + 1)),
+                }
+            }
+        }
+        syn::visit::visit_expr_path(self, node);
     }
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
@@ -4159,6 +4323,10 @@ pub(crate) fn is_sanitizer_call(callee: &str) -> bool {
 }
 
 pub(crate) fn method_call_callee(receiver: &Expr, method: &str) -> String {
+    // The text of a long chain is only written out where it can matter.
+    if !matches!(method, "body" | "html") {
+        return method.to_string();
+    }
     let receiver_text = receiver.to_token_stream().to_string().replace(' ', "");
     if method == "body" && receiver_text.contains("HttpResponse") {
         return "HttpResponse::body".to_string();

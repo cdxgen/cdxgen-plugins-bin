@@ -15,6 +15,7 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/rta"
 )
 
@@ -153,10 +154,10 @@ func (p *applicationPackages) judged(a *Analyzer) map[string]bool {
 // applicationsFirst orders the indexes of modules so that those with a main
 // package come first, as the verdict of a library depends on the applications
 // that load it.
-func applicationsFirst(modules []plannedModule) []int {
+func applicationsFirst(modules []plannedModule, files *overlay.Files) []int {
 	var applications, libraries []int
 	for i, module := range modules {
-		if hasMainPackage(module.dir) {
+		if hasMainPackage(module.dir, files) {
 			applications = append(applications, i)
 		} else {
 			libraries = append(libraries, i)
@@ -166,7 +167,8 @@ func applicationsFirst(modules []plannedModule) []int {
 }
 
 // hasMainPackage reports whether the module at root has a file of package main.
-func hasMainPackage(root string) bool {
+func hasMainPackage(root string, files *overlay.Files) bool {
+	named := root
 	root = resolvedPath(root)
 	found := false
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -176,7 +178,7 @@ func hasMainPackage(root string) bool {
 		name := entry.Name()
 		if entry.IsDir() {
 			if path != root && (name == "vendor" || name == "testdata" || name == "node_modules" ||
-				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || fileExists(filepath.Join(path, "go.mod"))) {
+				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || fileExists(filepath.Join(path, "go.mod"), nil)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -184,7 +186,16 @@ func hasMainPackage(root string) bool {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		file, _ := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+		// The overlay names files below the directory as it was given.
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		data, err := files.ReadFile(filepath.Join(named, rel))
+		if err != nil {
+			return nil
+		}
+		file, _ := parser.ParseFile(token.NewFileSet(), path, data, parser.PackageClauseOnly)
 		if file != nil && file.Name != nil && file.Name.Name == "main" {
 			found = true
 			return filepath.SkipAll
@@ -257,6 +268,7 @@ type libraryCaller struct {
 
 	reachable map[string]bool
 	packages  []string
+	standard  []string
 	algorithm string
 }
 
@@ -589,7 +601,7 @@ func (l *libraryCaller) solve(ctx *ssaContext) {
 		for _, fn := range functions {
 			l.reachable[fn.String()] = true
 		}
-		l.packages = l.analyzer.packagesOf(functions)
+		l.packages, l.standard = l.analyzer.packagesOf(functions)
 		return
 	}
 }

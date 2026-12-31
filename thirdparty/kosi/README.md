@@ -78,7 +78,7 @@ that caused it.
 `--callgraph none|static|cha|sealed|rta|vta|auto` builds `callGraph` —
 dispatch-resolved edges with call types (`static`, `receiver-typed`,
 `interface-cha`, `sealed-exact`, `sealed-bounded`, `lambda-inlined`,
-`framework-registered`, `override`, `collapsed`), per-node reachability from
+`library-callback`, `framework-registered`, `override`, `collapsed`), per-node reachability from
 `--roots` (`main`, `exported` for libraries' public API, `handlers` for
 type-resolved framework registrations, `tests`, `android`, `all`,
 `symbol:<regex>`), and node/edge breakdowns by
@@ -86,8 +86,12 @@ local/stdlib/dependency/synthetic. Reachability is computed on the complete
 graph; `--include-stdlib` and `--dependency-detail collapse|drop|full` then
 shape the VIEW: a path a filter cuts survives as one `collapsed` edge
 carrying the hop count and the packages traversed — it never silently
-vanishes. `auto` runs vta, falling back down the chain (rta, then sealed) on
-a deterministic work budget recorded as `callgraph-timeout`.
+vanishes. The default, `collapse`, keeps every library function that project
+code calls, with the purl of its jar. `auto` runs vta, falling back down the chain (rta, then sealed) on
+a deterministic work budget recorded as `callgraph-timeout`. An unreached
+function has `possibleCallers`, the reasons why something outside the graph may
+still run it; an empty list means that kosi found
+none, which is no proof.
 
 ### Taint analysis (resolved tier)
 
@@ -143,7 +147,9 @@ does the language's own work rather than treating syntax as shape:
   which way the positions happen to line up.
 - **Data classes.** `copy` carries the body it desugars to — every field either
   takes the argument or keeps `this`'s value — so taint inside a data class
-  survives a copy. `componentN` exists for its edges.
+  survives a copy. `componentN` returns its property. `equals`, `hashCode` and
+  `toString` call the same function of every property. Java records have the
+  same members, with their constructor and accessors.
 - **Destructuring**, in `for` loops and in lambda parameters alike
   (`{ (key, value) -> }`), binds its entries through `componentN`.
 - **Anonymous objects** are allocations of a class named by its position, so a
@@ -173,7 +179,7 @@ Azure Functions and
 Android manifest components (activities, services, receivers, providers,
 including `namespace`-based packages and deep links). Each endpoint carries its
 path template, HTTP methods, path/query parameters, media types, declared
-authentication, and the handler it resolves to.
+authentication, the handler it resolves to, and the annotations that route to it.
 
 Paths carry the deployment base path each framework reads from its own config
 keys, per module, the way a default Spring Boot run resolves them. Routes that

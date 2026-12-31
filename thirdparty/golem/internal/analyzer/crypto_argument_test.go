@@ -50,14 +50,15 @@ func TestCryptoArgument(t *testing.T) {
 		got[line][text] = true
 	}
 	for _, operation := range report.Crypto.Operations {
-		// The certificate being issued names no algorithm of its own.
-		if operation.OperationType == "use" {
+		// The certificate being issued and a use of TLS name no algorithm of
+		// their own.
+		if operation.OperationType == "use" || operation.Algorithm == "TLS" {
 			continue
 		}
 		add(operation.Range, operation.AlgorithmArgument)
 	}
 	for _, protocol := range report.Crypto.Protocols {
-		if protocol.Symbol == "crypto/tls.Config" {
+		if protocol.Symbol == "crypto/tls.Config" && protocol.Properties != nil {
 			add(protocol.Range, protocol.AlgorithmArgument)
 		}
 	}

@@ -1512,6 +1512,7 @@ impl EmbeddedCollector {
                 usages: Vec::new(),
                 security_signals: Vec::new(),
                 crypto: Some(CryptoEvidence::default()),
+                target_kind: None,
             })
     }
 }
@@ -1778,6 +1779,8 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
             position: position.clone(),
             properties: properties.clone(),
             expanded_from: expanded_from.clone(),
+            cfg_disabled: false,
+            target_purl: String::new(),
         };
         if !self.usages.iter().any(|existing| existing.id == usage.id) {
             self.usages.push(usage.clone());
@@ -1807,6 +1810,8 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                     position: position.clone(),
                     properties: IndexMap::new(),
                     expanded_from: expanded_from.clone(),
+                    cfg_disabled: false,
+                    target_purl: String::new(),
                 };
                 self.usages.push(macro_usage.clone());
                 self.file_entry(&file_path).usages.push(macro_usage);
@@ -2058,6 +2063,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                 usages: Vec::new(),
                 security_signals: Vec::new(),
                 crypto: Some(CryptoEvidence::default()),
+                target_kind: None,
             })
     }
 }
@@ -3675,6 +3681,7 @@ fn build_call_graph(
                 external: false,
                 receiver: None,
                 position: function.position.clone(),
+                runs: None,
             });
         for block in &function.blocks {
             for op in &block.ops {
@@ -3729,6 +3736,7 @@ fn build_call_graph(
                                 external: true,
                                 receiver: None,
                                 position: function.position.clone(),
+                                runs: None,
                             });
                     }
                     if !local
@@ -3809,10 +3817,12 @@ fn build_call_graph(
                             emitted_candidate_count: call
                                 .candidate_count
                                 .map(|_| call.target_ids.len()),
+                            matched_by_name: false,
                             dispatch_trait: call.dispatch_trait.clone(),
                             properties,
                             target_purl: String::new(),
                             expanded_from: call.expanded_from.clone(),
+                            cfg_disabled: false,
                         });
                 }
             }
@@ -3844,6 +3854,7 @@ fn build_call_graph(
                     external: false,
                     receiver: None,
                     position: declaration.position.clone(),
+                    runs: None,
                 },
             );
         }
@@ -3896,6 +3907,7 @@ fn build_call_graph(
                         external: true,
                         receiver: call.resolved.receiver_type.clone(),
                         position: call.position.clone(),
+                        runs: None,
                     });
             }
             let mut properties = IndexMap::new();
@@ -3990,10 +4002,12 @@ fn build_call_graph(
                         .resolved
                         .candidate_count
                         .map(|_| call.resolved.target_ids.len()),
+                    matched_by_name: false,
                     dispatch_trait: call.resolved.dispatch_trait.clone(),
                     properties,
                     target_purl: String::new(),
                     expanded_from: call.expanded_from.clone(),
+                    cfg_disabled: false,
                 });
         }
     }
@@ -4017,6 +4031,7 @@ fn build_call_graph(
                 external: true,
                 receiver: None,
                 position: macro_call.position.clone(),
+                runs: None,
             });
         let edge_id = stable_id(
             "cg-edge",
@@ -4042,10 +4057,12 @@ fn build_call_graph(
                 method: None,
                 candidate_count: None,
                 emitted_candidate_count: None,
+                matched_by_name: false,
                 dispatch_trait: None,
                 properties: IndexMap::new(),
                 target_purl: String::new(),
                 expanded_from: macro_call.expanded_from.clone(),
+                cfg_disabled: false,
             });
     }
     let mut nodes = nodes.into_values().collect::<Vec<_>>();
@@ -5550,6 +5567,7 @@ impl<'a> DataFlowBuilder<'a> {
                         final_path.category, first_node.name, sink_name, parameter_index
                     ),
                     properties: slice_properties,
+                    cfg_disabled: false,
                 });
         }
     }

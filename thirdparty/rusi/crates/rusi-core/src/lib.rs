@@ -42,6 +42,7 @@ mod api_discovery;
 mod body_stage;
 pub mod cache_dir;
 mod cfg;
+mod crate_purls;
 mod crate_reach;
 mod crypto_choice;
 mod crypto_collect;
@@ -54,12 +55,17 @@ mod metadata_cache;
 mod modeling;
 mod module_tree;
 pub mod multi;
+mod nesting;
 pub mod network;
 mod package_cache;
 mod package_key;
 pub mod package_store;
 pub mod read_only;
+mod source_scan;
 pub mod stats;
+mod type_inference;
+mod type_names;
+mod typed_receivers;
 
 use api_discovery::discover_api_endpoints;
 use cfg::{CfgEvaluator, CfgExpr, CfgOptions};
@@ -222,6 +228,8 @@ mod evidence;
 mod fast_hash;
 mod imports;
 mod ir;
+mod item_code;
+mod item_model;
 mod lowering;
 mod patterns;
 mod pipeline;
@@ -235,12 +243,14 @@ pub(crate) use call_graph::*;
 pub(crate) use call_tables::*;
 pub(crate) use collector::*;
 pub(crate) use concrete::*;
+pub(crate) use crate_purls::{CratePurls, NameStyle};
 pub(crate) use crate_reach::{CrateEvidence, CrateLinks};
 pub(crate) use dataflow::*;
 pub(crate) use discovery::*;
 pub(crate) use evidence::*;
 pub(crate) use imports::*;
 pub(crate) use ir::*;
+pub(crate) use item_code::MacroCode;
 pub(crate) use lowering::*;
 pub use patterns::built_in_dataflow_patterns;
 pub(crate) use pipeline::*;
@@ -260,6 +270,10 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+mod call_target_tests;
+#[cfg(test)]
+mod crate_attribution_tests;
 #[cfg(test)]
 mod crypto_choice_tests;
 #[cfg(test)]
@@ -283,6 +297,8 @@ mod impl_form_matching_tests;
 #[cfg(test)]
 mod import_scope_tests;
 #[cfg(test)]
+mod item_code_tests;
+#[cfg(test)]
 mod package_purl_tests;
 /// Tests for the taint passthrough catalogs.
 ///
@@ -292,6 +308,8 @@ mod package_purl_tests;
 #[cfg(test)]
 mod passthrough_catalog_tests;
 #[cfg(test)]
+mod provided_flow_tests;
+#[cfg(test)]
 mod receiver_type_tests;
 #[cfg(test)]
 mod rust_1_101_tests;
@@ -299,6 +317,10 @@ mod rust_1_101_tests;
 mod taint_bound_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_call_tests;
+#[cfg(test)]
+mod typed_limits_tests;
 
 /// Analyze a Cargo workspace or package directory and emit a deterministic report.
 pub fn analyze(options: AnalyzeOptionsInput) -> Result<Report> {
@@ -333,7 +355,12 @@ pub fn fuzz_expand_macro(input: &str) {
 /// thread's 8 MiB (1 MiB on Windows) was not much better. `RUST_MIN_STACK`
 /// overrides the size, as it does for rustc.
 pub fn analysis_stack_size() -> usize {
-    const DEFAULT_STACK_SIZE: usize = 16 * 1024 * 1024;
+    // Code without optimizations needs several times the stack.
+    const DEFAULT_STACK_SIZE: usize = if cfg!(debug_assertions) {
+        96 * 1024 * 1024
+    } else {
+        16 * 1024 * 1024
+    };
     std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -408,6 +435,7 @@ fn analyze_on_this_thread(
     let metadata_cache_enabled = !options.no_cache && !package_store::disabled_by_env();
     let request_no_deps =
         metadata_no_deps && metadata_cache::single_package_manifest(&analysis_root);
+    let mut reduced_to = None;
     let mut metadata = match metadata_cache::load_metadata_cached(
         &analysis_root,
         platform_filter.as_deref(),
@@ -433,7 +461,28 @@ fn analyze_on_this_thread(
                 metadata_cache_enabled,
             )?
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            // Cargo wants the sources of the crates of every platform. Those of
+            // the host are enough for a report.
+            let host = (offline && network::is_missing_crate(&error))
+                .then(|| host_triple(toolchain.as_deref(), offline))
+                .flatten();
+            let Some(host) = host else {
+                return Err(error);
+            };
+            let Ok(metadata) = metadata_cache::load_metadata_cached(
+                &analysis_root,
+                Some(&host),
+                toolchain.as_deref(),
+                false,
+                metadata_cache_enabled,
+            ) else {
+                return Err(error);
+            };
+            platforms_planned = "host";
+            reduced_to = Some(host);
+            metadata
+        }
     };
     if request_no_deps
         && metadata_cache::metadata_requires_resolved(&metadata, options.include_tests)
@@ -449,6 +498,15 @@ fn analyze_on_this_thread(
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref(), offline);
     let mut diagnostics = Vec::new();
+    let mut missing_sources = metadata_cache::missing_sources(&metadata);
+    if reduced_to.is_some() {
+        missing_sources.extend(metadata_cache::left_out_sources(&metadata));
+    }
+    diagnostics.extend(report::missing_sources_diagnostic(
+        &missing_sources,
+        &metadata_cache::direct_dependencies(&metadata),
+        reduced_to.as_deref(),
+    ));
     // The unsafe API inventory the stable backend's call matching runs
     // against. A config file that does not parse is a usage error, and the
     // memory-safety command rejects one before the analysis starts; a run
@@ -576,6 +634,12 @@ fn analyze_on_this_thread(
         ..Report::default()
     };
 
+    // The compiler backend's call graph is used where there is one.
+    let name_style = match &compiler_payload {
+        Some(payload) if payload.call_graph.is_some() => NameStyle::Compiler,
+        _ => NameStyle::Source,
+    };
+
     let mut analysis_tasks = Vec::new();
     // The text discovery read for each file that may need it later. Files
     // with a retained syntax tree are analyzed from that tree, so no text is
@@ -644,6 +708,7 @@ fn analyze_on_this_thread(
                 path: file.path.clone(),
                 module_path: file.module_path.clone(),
                 crate_path: module_tree::crate_path(package_ctx, file),
+                own_crate: module_tree::own_crate(file),
                 collect_bodies,
                 source_slot: kept_texts.len() - 1,
                 parse_id,
@@ -658,6 +723,41 @@ fn analyze_on_this_thread(
         }
     }
     let file_texts = FileTexts::new(kept_texts);
+    let mut crate_purls = CratePurls::build(
+        &metadata,
+        &package_contexts,
+        &package_plans
+            .iter()
+            .map(|plan| &plan.evaluator)
+            .collect::<Vec<_>>(),
+        &report
+            .packages
+            .iter()
+            .map(|package| package.files.as_slice())
+            .collect::<Vec<_>>(),
+        name_style,
+    );
+    let mut cfg_disabled_files: HashSet<String> = package_plans
+        .iter()
+        .flat_map(|plan| &plan.module_tree.files)
+        .filter(|file| file.cfg_disabled)
+        .map(|file| file.path.clone())
+        .chain(module_tree::files_no_code_names(
+            package_plans
+                .iter()
+                .filter(|plan| plan.package_ctx.workspace_member)
+                .map(|plan| &plan.module_tree),
+        ))
+        .map(|path| relative_display_path(&analysis_root, &path))
+        .collect();
+    let target_kinds: HashMap<String, String> = package_plans
+        .iter()
+        .flat_map(|plan| &plan.module_tree.files)
+        .filter_map(|file| {
+            let kind = file.reached_kind.clone()?;
+            Some((relative_display_path(&analysis_root, &file.path), kind))
+        })
+        .collect();
 
     debug_log(
         options.debug,
@@ -709,7 +809,7 @@ fn analyze_on_this_thread(
             );
         }
     }
-    let (mut analyzed_files, expansion_decisions) = stats::time_phase("parse", || {
+    let (mut analyzed_files, expansion_decisions, world) = stats::time_phase("parse", || {
         analyze_files_in_path_order(
             &analysis_tasks,
             package_count,
@@ -720,6 +820,7 @@ fn analyze_on_this_thread(
             &precomputed,
             &mut diagnostics,
             api_facts_enabled,
+            &metadata,
         )
     });
     if debug_roundtrip {
@@ -931,6 +1032,34 @@ fn analyze_on_this_thread(
         });
     }
 
+    for analyzed in &analyzed_files {
+        for (alias, name) in &analyzed.crate_names.extern_crates {
+            crate_purls.add_extern_crate(&analyzed.file.path, alias, name);
+        }
+    }
+    typed_receivers::add_reached_crates(&analyzed_files, &world, &mut crate_purls);
+    for analyzed in &mut analyzed_files {
+        let usages = typed_receivers::macro_usages(
+            &analyzed.crate_uses,
+            &analyzed.file.package_path,
+            &analyzed.file.path,
+            &crate_purls,
+        );
+        analyzed.usages.extend(usages);
+    }
+    // With `--deps` a method of a dependency resolves to its own record.
+    if options.call_graph_mode != "none"
+        && !options.include_dependencies
+        && name_style == NameStyle::Source
+    {
+        debug_log(options.debug, format_args!("pass=typed-receivers"));
+        stats::time_phase("typed_receivers", || {
+            typed_receivers::attribute_typed_receivers(&mut analyzed_files, &crate_purls, &world)
+        });
+    }
+    diagnostics.extend(world.skipped_files());
+    drop(world);
+
     // Everything that needs the whole set of analyzed files is derived first, so
     // the per-file evidence can then be *moved* into the report instead of
     // cloned. Cloning held two copies of every declaration, usage, signal, and
@@ -979,6 +1108,10 @@ fn analyze_on_this_thread(
             .as_ref()
             .is_some_and(|covered| covered.contains(file_path))
     };
+
+    // What the compiler analyzed is part of a build, whatever the stable
+    // backend could read from the manifests.
+    cfg_disabled_files.retain(|file| !file_is_compiler_covered(file));
 
     // Report the macro bodies that could not be recovered as Rust, aggregated by
     // macro path: a consumer can then see exactly which blind spots this scan
@@ -1334,11 +1467,18 @@ fn analyze_on_this_thread(
             )
         });
         debug_log(options.debug, format_args!("pass=normalize-report"));
-        stats::time_phase("export_normalize", || normalize_report(&mut report));
+        stats::time_phase("export_normalize", || {
+            normalize_report(&mut report, &crate_purls, name_style);
+            mark_cfg_disabled(&mut report, &cfg_disabled_files);
+            for file in &mut report.files {
+                file.target_kind = target_kinds.get(&file.path).cloned();
+            }
+        });
         debug_log(options.debug, format_args!("pass=canonical-names"));
         stats::time_phase("export_canonical_names", || report.fill_canonical_names());
         debug_log(options.debug, format_args!("pass=stats"));
         report.stats = stats::time_phase("export_stats", || compute_stats(&report));
+        report.stats.missing_source_count = missing_sources.len();
     });
     debug_log(options.debug, format_args!("pass=done"));
     // A run that wrote entries tidies the directory behind itself: at most

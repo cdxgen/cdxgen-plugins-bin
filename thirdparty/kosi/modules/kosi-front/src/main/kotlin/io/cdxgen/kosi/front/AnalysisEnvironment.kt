@@ -1,10 +1,16 @@
 package io.cdxgen.kosi.front
 
+import com.intellij.mock.MockProject
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiRecursiveElementWalkingVisitor
+import com.intellij.psi.PsiElementFinder
+import com.intellij.psi.PsiManager
+import com.intellij.psi.PsiNameHelper
+import com.intellij.psi.impl.PsiNameHelperImpl
+import com.intellij.psi.augment.PsiAugmentProvider
 import org.jetbrains.kotlin.analysis.api.standalone.StandaloneAnalysisAPISession
 import org.jetbrains.kotlin.analysis.api.standalone.buildStandaloneAnalysisAPISession
 import org.jetbrains.kotlin.analysis.project.structure.builder.KaModuleContainerBuilder
@@ -106,7 +112,14 @@ class AnalysisEnvironment private constructor(
          * classpath resolution.
          */
         fun createForResolved(plan: ResolvedPlan): AnalysisEnvironment =
-            create { builder -> ModuleProviderFactory.populate(builder, plan) }
+            create { builder -> ModuleProviderFactory.populate(builder, plan) }.also { environment ->
+                // The Java resolver needs it for the static methods of an interface.
+                (environment.project as MockProject).apply { registerService(PsiNameHelper::class.java, PsiNameHelperImpl(this)) }
+                PsiElementFinder.EP.getPoint(environment.project).registerExtension(
+                    KotlinLibraryClasses(PsiManager.getInstance(environment.project), plan.libraries.map { it.jar.toAbsolutePath() }.distinct().sorted()),
+                    environment.disposable,
+                )
+            }
 
         /**
          * The application environment is created ONCE per process, with a
@@ -148,8 +161,19 @@ class AnalysisEnvironment private constructor(
                     KosiBuiltinsVirtualFileProvider(materializedStdlibJar),
                 )
                 buildKtModuleProvider { dropped = configure(this) }
+                addRecordMembers(application)
             }
             return AnalysisEnvironment(session, disposable, dropped)
+        }
+
+        /**
+         * Adds what the compiler writes for a Java record to its members. The
+         * application is shared by all sessions, so the provider is added once.
+         */
+        @Synchronized
+        private fun addRecordMembers(application: com.intellij.openapi.application.Application) {
+            val point = application.extensionArea.getExtensionPoint(PsiAugmentProvider.EP_NAME)
+            if (point.extensionList.none { it is RecordMembers }) point.registerExtension(RecordMembers(), application)
         }
 
         /**
@@ -208,13 +232,13 @@ data class ResolvedPlan(
     val libraries: List<ResolvedLibrary>,
     val jdkHome: Path?,
 ) {
-    data class ResolvedLibrary(val jar: Path, val purl: String)
+    data class ResolvedLibrary(val jar: Path, val name: String)
 }
 
 /**
  * Lays out the standalone session's module provider from a [ResolvedPlan]:
  * a shared SDK module from the JDK home, one library module per classpath
- * jar (named by purl, so resolution failures are attributable), and ONE
+ * jar (named by its coordinate, so resolution failures are attributable), and ONE
  * source module carrying every workspace source file.
  *
  * Why one merged workspace module: the builder registers dependencies at
@@ -252,12 +276,12 @@ internal object ModuleProviderFactory {
         }
 
         val libraries = plan.libraries
-            .distinctBy { it.purl }
-            .sortedBy { it.purl }
+            .distinctBy { it.name }
+            .sortedBy { it.name }
             .map { lib ->
                 builder.buildKtLibraryModule {
                     platform = JvmPlatforms.defaultJvmPlatform
-                    libraryName = lib.purl
+                    libraryName = lib.name
                     addBinaryRoots(listOf(lib.jar))
                 }
             }

@@ -12,7 +12,8 @@ object Classification {
 
     /**
      * Prefixes treated as "stdlib" for `--include-stdlib` and the breakdown:
-     * the Kotlin stdlib and the JDK module library. `kotlinx.*` is NOT here —
+     * the Kotlin stdlib and the JDK module library, unless a jar of the
+     * classpath holds the callee and the JDK does not. `kotlinx.*` is NOT here —
      * coroutines and serialization are versioned libraries, i.e. dependencies.
      */
     private val STDLIB_PREFIXES = listOf(
@@ -26,14 +27,26 @@ object Classification {
 
     enum class Bucket { SYNTHETIC, LOCAL, STDLIB, DEPENDENCY }
 
-    fun bucketOf(fqn: String, local: Boolean, synthetic: Boolean): Bucket = when {
-        synthetic -> Bucket.SYNTHETIC
-        local -> Bucket.LOCAL
-        isStdlib(fqn) -> Bucket.STDLIB
+    internal fun bucketOf(node: GraphNodes.GNode): Bucket = when {
+        node.synthetic -> Bucket.SYNTHETIC
+        node.local -> Bucket.LOCAL
+        // `javax.servlet` and its like come from a jar, not from the JDK.
+        node.library && !node.canonicalName.startsWith("kotlin.") -> Bucket.DEPENDENCY
+        isStdlib(node.canonicalName) -> Bucket.STDLIB
         else -> Bucket.DEPENDENCY
     }
 
     fun isStdlib(fqn: String): Boolean = STDLIB_PREFIXES.any { fqn.startsWith(it) || fqn == it.removeSuffix(".") }
+
+    /**
+     * True for an annotation that only the compiler or a reader acts on. Those
+     * that make a test, a native or a JavaScript function are not among them,
+     * although they are of Kotlin, too.
+     */
+    fun isPlainAnnotation(fqn: String): Boolean =
+        (fqn.startsWith("kotlin.") || fqn.startsWith("java.lang.")) && ENTRY_ANNOTATIONS.none { fqn.startsWith(it) }
+
+    private val ENTRY_ANNOTATIONS = listOf("kotlin.test.", "kotlin.native.CName", "kotlin.js.JsExport", "kotlin.wasm.WasmExport")
 
     /**
      * The dotted package prefix of a canonical symbol (everything before the

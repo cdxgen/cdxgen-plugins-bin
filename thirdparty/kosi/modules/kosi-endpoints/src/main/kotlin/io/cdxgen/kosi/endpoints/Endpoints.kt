@@ -12,6 +12,7 @@ import io.cdxgen.kosi.models.EndpointsPack
 import io.cdxgen.kosi.schema.ApiEndpoint
 import io.cdxgen.kosi.schema.SafeFiles
 import io.cdxgen.kosi.schema.Position
+import io.cdxgen.kosi.schema.RoutingAnnotation
 import io.cdxgen.kosi.schema.ServiceRef
 import io.cdxgen.kosi.schema.UrlEvidence
 import java.nio.file.Path
@@ -41,6 +42,8 @@ object Endpoints {
         /** Absolute file path -> (relativePath, modulePath). */
         val byAbsoluteFilePath: Map<String, Pair<String, String>>,
         val purlByModulePath: Map<String, String>,
+        /** The library of a class. Null or empty when it is not certain. */
+        val libraryPurl: (String) -> String? = { null },
     )
 
     /** A type the run read: canonical name, its ROOT-RELATIVE file, and its supertypes. */
@@ -250,6 +253,9 @@ object Endpoints {
                 pathUnresolved = candidate.pathUnresolved,
                 anyMethod = candidate.anyMethod,
                 transport = candidate.transport,
+                routedBy = candidate.routedBy.mapNotNull { annotation ->
+                    annotation.position?.let { RoutingAnnotation(annotation.fqn, attribution.libraryPurl(annotation.fqn)?.ifEmpty { null }, it) }
+                }.distinct(),
             )
         }
 
@@ -704,6 +710,7 @@ object Endpoints {
                 pathParameters = EndpointDetector.pathParametersOf(path),
                 httpMethods = methods,
                 anyMethod = methods.isEmpty(),
+                routedBy = out.routedBy + trigger,
             )
         }
         return out

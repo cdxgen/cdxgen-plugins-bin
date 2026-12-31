@@ -117,6 +117,7 @@ digest would tolerate.
 | `name` | string | `app`, or `meta:commonMain` for KMP source sets |
 | `modulePath` | string | module directory relative to the analysis root (`.` for root) |
 | `platform` | string | `jvm`/`android`/`js`/`native`/`common` |
+| `published` | boolean? | true when the build files make the module for other projects to use: a publishing plugin or block, `java-library`, `com.android.library`, or `distributionManagement` in a POM. False for an application (the `application` or `war` plugin, `com.android.application`, `war` packaging, or a POM that skips the deployment) when nothing can publish it all the same: every plugin that the module, the builds around it and the settings apply is known, no script is applied, and no other build file configures the module. Otherwise absent, for example with a convention plugin of `buildSrc` or a parent POM that is not in the workspace, or when a build file that names a publishing plugin also configures other modules, because the plugin may be for them alone. With `false`, the reason `public-api` of [`possibleCallers`](#what-may-run-an-unreached-function) names no real caller |
 | `workspaceMember` | string | Gradle path (`:app`) or Maven module path |
 | `purl` | string | `pkg:maven/<group>/<name>@<version>` or `pkg:generic/...` |
 | `sourceRoots` | string[] | source roots relative to the analysis root |
@@ -148,7 +149,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `name` | string | imported FQN, backtick-free (`kotlin.io.println`); `star` marks wildcard |
 | `alias` | string? | `import ... as x` |
 | `star` | boolean | wildcard import |
-| `purl` | string? | resolved tier: the purl of the library jar whose package prefix the import matches (longest prefix wins; null when no resolved jar contains it, and always null at the syntax tier) |
+| `purl` | string? | resolved tier: `pkg:maven/<group>/<artifact>@<version>` of the library whose class files hold the imported class or function, or the package of a wildcard import. The version is left out (`pkg:maven/<group>/<artifact>`) when the build files do not state it (`classpath-version-unknown`) or when several versions of the library hold the name. The group and the artifact are never a guess: the purl is null when no resolved jar holds the name, when jars of different libraries do and nothing decides between them, when the workspace declares the name itself, when the jar's own coordinate is not known, and always at the syntax tier |
 | `filePath`, `position` | | occurrence |
 
 ## declarations — Declaration
@@ -170,6 +171,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `overrides` | string[] | resolved tier: canonical names of every symbol this declaration overrides (empty at the syntax tier) |
 | `supertypes` | string[] | resolved tier: canonical names of direct supertypes of class-like declarations, `kotlin.Any` elided (empty otherwise) |
 | `position` | Position | 1-based line/column |
+| `possibleCreators` | string[]? | only on a class that no code of the workspace creates an instance of and that no class of the workspace extends: what may create one all the same, in the words of [`possibleCallers`](#what-may-run-an-unreached-function). An empty list means that no reason was found, which is no proof. Absent means that the workspace creates one, that the declaration is no such class, or that there is no call graph |
 | `generated` | boolean? | null at the syntax tier |
 
 ### Canonical names a consumer will meet
@@ -198,10 +200,56 @@ by equality across two versions of a file.
 | `id` | string | `use-000001...` |
 | `name` | string | dotted callee text with argument lists elided: `stmt.executeQuery`, `a.b.c`, `ProcessBuilder`; operator calls use the Kotlin operator function name (`plus`, `contains`, `compareTo`, ...); callable references render `Receiver::name`. Only identifier segments (optionally `!!`-asserted, `::`-joined, or `this`/`super` with a label) are kept: a receiver that is a literal or another expression is dropped with everything before it, so `"…".toCharArray()` and `(a + b).trim()` render `toCharArray` and `trim`, a reference such as `"…"::length` renders `length`, and a lambda or parenthesised expression called directly renders `invoke`. Source text never reaches this field |
 | `simpleName` | string | last segment |
-| `usageKind` | string | `call`, `operator`, `reference` |
-| `modulePath`, `purl`, `filePath`, `position` | | occurrence |
+| `usageKind` | string | `call`, `operator`, `reference` for something that is called, `annotation`, `type`, `object`, `property` for another use of a library, see below |
+| `modulePath`, `purl`, `filePath`, `position` | | occurrence. `purl` is that of the module with the source, not of the library |
+| `libraryPurl` | string? | the purl of the library that holds the function, annotation, type or property. Absent for code of the project, for the Java platform, and when it is not certain which library it is |
+| `enclosingFunctionId` | string? | the `id` in `callGraph.nodes[]` of the innermost function, method or lambda around the usage. A lambda inlined into its function has no node, so the function around it is named. Absent when it is not known, see below |
 
-Property accesses that are not calls are not emitted at the syntax tier.
+`enclosingFunctionId` is absent when the usage is outside every function, when the
+run built no call graph, and when the enclosing function has no node. An
+initializer or `init` block counts as a function. The field is
+also absent when the function is not reached but may run all the same, because
+a caller is invisible to the graph: the constructors and initializers of a
+class that nothing in the source creates or that has an annotation a framework
+may act on, the accessors of a property that nothing in the source uses,
+overrides of library functions, functions with an annotation that a framework
+may act on, functions with the name of an unresolved call or operator,
+overrides whose supertype is not on the class path, functions with one `View`
+as their parameter, which an Android layout may name, and everything that only
+these call. When no root was found
+(`callgraph-root-not-found`), every usage lacks it. A usage whose enclosing
+function is present with `reached: false` is therefore one for which kosi
+found no caller from any root.
+
+A usage with the kind `operator` leads to its library through the call graph:
+the edge with the line of the usage and with `method` equal to its `simpleName`
+ends at the function that the operator calls, whose `purl` is that of the
+library. Operators of the standard library have an edge only with
+`--include-stdlib`. A `+=` that has no `plusAssign` calls `plus`, and that is its
+name. The comparisons `===` and `!==` call nothing and are not usages.
+
+Some functions are called without being written as an operator: `get` and `set`
+by an index access, `iterator`, `hasNext` and `next` by a `for` loop,
+`component1` and so on by destructuring, `contains` and `equals` by the
+conditions of a `when`, and `close` by the try-with-resources of Java. These are
+usages of the kind `operator` too, but only with `--backend resolved` and only
+when the function belongs to a library or to the project.
+
+The kinds `annotation`, `type`, `object` and `property` show that the source uses a
+library without a call that the source writes. They are present only with
+`--backend resolved`, and only for a library other than the Kotlin standard
+library. `annotation` is an annotation on a declaration, `type` is a class that
+is named as a type, a supertype or a class literal, and `property` is the reading or writing of a property, or of a field in
+Java. Such a usage does not say that code of the library runs. A getter that
+does run has its edge in the call graph. `object` is a Kotlin `object` or
+companion object that is used as a value, such as `CIO` in `HttpClient(CIO)`,
+also under an alias. In Java that is `CIO.INSTANCE` or `OkHttpClient.Companion`.
+The program then needs its instance, and making that runs code of the library:
+the call graph has an edge with the `callType` `initializer` to the constructor
+of the object. Calling a member, as in `CIO.create()`, has that edge too, and its
+usage is the `call`. Neither `CIO::class` nor a constant such as `CIO.NAME` needs
+the instance. For Java files, usages of all kinds and the `imports[]` are
+present only with `--backend resolved`.
 
 ## diagnostics — Diagnostic
 
@@ -230,15 +278,17 @@ rather than a negative expectation that passes vacuously.
 | `source-coverage-gap` | warning | discovery collected under half of the ≥20 NON-TEST Kotlin/Java files present under the analysed root (`stats.sourceCoverage{}` carries both ratios) — modules outside the Maven/Gradle source-root convention may be missing from every downstream result |
 | `classpath-strategy-conflict` | error | a forced `--classpath-strategy` contradicts the explicit classpath flags (refused before the run) |
 | `unreadable-source` | error | file could not be read; also emitted with a `count` when the resolved tier's session would not open collected files that `files[]` still lists. also names a file whose text the platform's file-type layer classified as plain text (a file of several MB), so it cannot be parsed as Kotlin |
+| `file-skipped` | error | the analysis of this file failed; the message names the cause. The file stays in `files[]`, what the source of it declares and calls is absent, and the run completes for every other file. For the call graph it counts as a file that was not analysed |
 | `psi-depth-cap` | warning | a file's syntax nests deeper than the 2,000-level walk budget, so its recursive walks (declarations, usages, KIR lowering) were NOT run; the file stays in `files[]`, everything derived from walking its syntax is absent, and the message names the file and its measured depth (`count` 1 per file). The budget and the measurements behind it are in the report; the dataflow tier also counts a `stack-overflow` truncation in `stats.truncations{}` if the engine itself ever overflows |
 | `stack-overflow-skipped` | error | analysing this file (or, in the dataflow tier, this function) threw `StackOverflowError`; the unit was skipped, the run completed for every other file, and the message names it. Previously, the same error took the whole report down |
 | `java-source-not-parsed` | warning | Java sources are in `files[]` but not parsed at the syntax tier; `count` is how many. Never emitted by the resolved tier, which parses Java PSI through the same symbols |
 | `classpath-partial` | warning | the resolved tier could not build a complete classpath: offline resolution names every missing `group:artifact:version` coordinate (`count` is how many), and a missing JDK home is reported the same way |
+| `classpath-version-unknown` | warning | the build files state no single version for a dependency (a property kosi cannot read, a range, a dynamic or rich version, or none at all). The highest cached version is analysed in its place and its purl carries no version anywhere in the report; the message names each `group:artifact` with the version that was analysed, and `count` is how many |
 | `resolution-errors` | warning | frontend resolution reported ERROR-severity diagnostics in a file; `message` summarises per-checker counts, `count` is the total. only ERROR-severity factories count (warning-severity ones like DEPRECATION used to be included, drowning the signal), and the bundled corpus entries ratchet their fixtures' error classes via corpus.toml `tolerated_resolution_errors` — an undeclared class fails the row (a stub that stopped typechecking passed every want) |
 | `symbol-resolution-failed` | warning | symbol operations threw during resolution (`count` is how many); the affected declarations carry text-derived evidence only, so a wholesale resolution breakage cannot look like a clean report |
 | `version-override` | info | an explicit `--language-version`/`--jvm-target` flag overrides a module's declared value; the message names both |
 | `lowering-failed` | warning | the lowering could not perform a construct (`count` is how many functions were affected); the message itemises the failures by construct next to the function count they were computed over, matching `stats.loweringFailures{}` and `stats.functionsLowered` |
-| `callgraph-timeout` | warning | an `auto` callgraph fell back down the chain (vta -> rta -> sealed) after exceeding the deterministic work budget derived from `--callgraph-timeout`; the message names both the algorithm that gave up and the one that produced the graph |
+| `callgraph-timeout` | warning | an `auto` callgraph fell back down the chain (vta -> rta -> sealed) after exceeding the deterministic work budget derived from `--callgraph-timeout`; the message names both the algorithm that gave up and the one that produced the graph. When the last algorithm exceeds the budget as well, the message says that calls are missing from the graph, so that a function without `reached` may run. A third message says that `possibleCallers` and `possibleCreators` are left out because the wider graph they need exceeds the budget |
 | `callgraph-unresolved-calls` | warning | call sites that resolved to no callee and emit no edge (`count` is how many) |
 | `callgraph-root-not-found` | warning | a declared root scope matched no function, so reachability starts nowhere for it |
 | `fixpoint-cap` | warning | the taint worklist hit its per-function iteration budget before converging (`count` is how many functions, out of `stats.functionsAnalysed`); the affected functions' slices are best-effort and flows a further round would have added are absent |
@@ -318,7 +368,8 @@ roots, in that order, before giving up),
 `classpath{}` (the acquisition record — `strategy` names the ONE
 strategy that produced the attached classpath or `none` when nothing
 attached, `entries` counts the attached jars, `missing` the coordinates a
-fired strategy could not locate, and `attempts[]` records every strategy
+fired strategy could not locate, `versionUnknown` the attached jars whose
+version no build file states (`classpath-version-unknown`), and `attempts[]` records every strategy
 the chain tried with whether it fired; the vocabulary is
 `explicit|file|jars|cache|none`, forced with `--classpath-strategy`. A
 classpath-less run and a run that found nothing are the same sparse graph
@@ -364,7 +415,11 @@ sealed) on a deterministic work budget, recording every fallback as a
 
 Reachability is computed on the COMPLETE graph; the `--include-stdlib` and
 `--dependency-detail` options then shape the VIEW that `nodes[]`/`edges[]`
-publish. A path a view filter cuts survives as one `collapsed` edge carrying
+publish. With the default, `collapse`, every library function that workspace
+code calls directly has a node, and every such call has an edge to it, also
+when the calling function is not reached from a root. What happens beyond that
+function, inside the library, is omitted. `full` also shows the external nodes
+that stand for workspace constructors and properties. A path a view filter cuts survives as one `collapsed` edge carrying
 `collapsedHops` and `collapsedPackages` — it never silently vanishes
 (`dependency-detail drop` is the exception a consumer chooses explicitly:
 dependency nodes are dropped and paths through them are severed, by
@@ -379,16 +434,31 @@ definition of the option).
 | `qualifiedName` | string | `<relativePath>:<canonicalName>` |
 | `canonicalName` | string | the join key (`pkg.Class.method`, `kotlin.io.println`) |
 | `jvmDescriptor` | string? | erased descriptor when the resolved tier computed one; null never guessed |
-| `kind` | string | `function`, `method`, `getter`, `setter`, `constructor` |
-| `modulePath`, `purl`, `filePath` | string | attribution (empty for external nodes) |
+| `kind` | string | `function`, `method`, `getter`, `setter`, `constructor`, `initializer`. See below for the synthetic nodes of kind `constructor` and `initializer` |
+| `modulePath`, `filePath` | string | attribution (empty for external nodes) |
+| `purl` | string | the module's purl for a workspace node. For a library node, `pkg:maven/<group>/<artifact>@<version>` of the library that holds the function's class, under the same rule as `imports[].purl`: without a version when that is not stated or not single, and empty when the library is not certain |
+| `receiverPurl` | string? | only on a library function that extends a type of another library, such as `readValue` of jackson-module-kotlin on an `ObjectMapper` of jackson-databind: the purl of that other library, under the same rule as `purl`. The caller holds a value of the type, so it uses both libraries |
 | `local` | boolean | workspace function (every lowered function is a node, edges or not) |
-| `stdlib` | boolean | `kotlin.*` / JDK callee |
+| `stdlib` | boolean | `kotlin.*` / JDK callee; a `javax.*` class that a library jar holds and the JDK does not is a dependency |
 | `external` | boolean | not workspace (stdlib or dependency) |
-| `synthetic` | boolean | synthesized member (`copy`, `componentN`), attributed via the lowering |
+| `synthetic` | boolean | synthesized member (`copy`, `componentN`), attributed via the lowering, or the initialization of a class or file (see below) |
 | `suspend` | boolean | `suspend` function |
 | `visibility` | string | `public`, `protected`, `internal`, `private`, `package-private`, `local`; `unknown` for external nodes |
 | `ownerVisibility` | string? | enclosing class visibility; null for top-level functions and external nodes — a public member of an internal class is not public API, and `--roots exported` gates on this, so the field is on the node |
 | `position` | Position? | declaration site; null for external nodes |
+
+Creating an instance runs its constructors, its property initializers and its
+`init` blocks. The first use of an object, a companion object, an enum, a file
+with top-level properties or a static member of a Java class initializes it. Each of these pieces of code is a local node: a
+property initializer or delegate is named after the property, an `init` block
+`<init>` or `<clinit>`, a primary constructor `<init>` when it stores
+parameters and `<primary>` otherwise. When a class, object or file runs more
+than one of them, a synthetic node stands between the user and the pieces. It
+has the name of the class or object and the kind `constructor`, or the kind
+`initializer` and the name of the JVM class of the file (`demo.MainKt`) or of
+the class with `.<clinit>` after it. The computed default value of a parameter
+runs in the function that has it; a function without a body, as in an
+interface, has a node `send$default$text` for it.
 
 ### callGraph.edges[] — CallGraphEdge
 
@@ -396,12 +466,50 @@ definition of the option).
 | --- | --- | --- |
 | `id` | string | `edge-000001...` |
 | `sourceId`, `targetId` | string | caller -> callee; both always present in `nodes[]` |
-| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
+| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `initializer` (from code that creates an instance or uses an object, a file or a static member to what that initializes, and from there to each constructor and initializer it runs), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `library-callback` (from code that gives an object to a library to a function that the library can call on it, see below), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
 | `line` | int | the call site's line (0 for synthesized and collapsed edges) |
-| `method` | string? | callee simple name |
+| `method` | string? | callee simple name, for a `library-callback` that of the function the library calls |
 | `candidateCount` | int? | dispatch target count when the site had more than one |
 | `collapsedHops` | int? | present on `collapsed` edges: edges traversed through the omitted region |
 | `collapsedPackages` | string[]? | distinct packages traversed, sorted |
+
+#### Functions that a library calls
+
+`Thread(task).start()` runs `task.run()`, and no code of the project has that
+call. The graph has an edge with the `callType` `library-callback` for it, from the
+function that gives `task` to the library to `Task.run`, with the line where it does
+so. So the function is reached when the code that gives the object away is.
+
+An object is given to a library as an argument, as the receiver of a library
+function, by an assignment to a library property, by a `for` loop or a property
+delegate that a library function serves, or as the result of a function or
+lambda that a library calls. The types decide what the library can call, and
+there is no list of library functions:
+
+- Only functions that override or implement a member of a library type have such
+  an edge, and never the other functions of the class.
+- When the parameter has a library type, only the library types of the class that
+  extend that type count. A class that is both a `Runnable` and a `Comparable` and
+  goes to `Thread(Runnable)` has an edge to `run` and none to `compareTo`.
+- When the parameter is `Any`, `Object` or a type variable without a bound, all
+  library types of the class count.
+- A value that the source creates, also through a `val`, a `final` field or a Java
+  local variable with one assignment, has exactly the class it is created from.
+  Any other value can be of each class that extends its type and, with `rta` and
+  `vta`, has an instance in code that is reached.
+
+A call on an object, such as `task.start()`, gives it to the library only when the
+class has no function of its own for the call. The `equals`, `hashCode` and `toString`
+that the compiler writes have an edge only when they call a function of the source.
+A value that is only known as `Any` or `Object` has no edge. Scope functions such as
+`let` and `apply`, and `requireNotNull` and its like, only pass the object on. A
+function that the source also calls keeps the kind of that call. The `static` graph
+has no such edges. The data flow does not follow them, so they add no slice of
+their own.
+
+An edge says that the library can call the function. It is no proof that it
+does: an object in a list has an edge to its `run` when it is put there, although a
+list does not call it.
 
 ### callGraph.reachability[] — ReachabilityEntry
 
@@ -411,15 +519,82 @@ definition of the option).
 | `reached` | boolean | reachable from any declared root |
 | `distance` | int | BFS distance on the complete graph; -1 when unreached |
 | `roots` | string[] | the root SCOPES (`main`, `exported`, `handlers`, `symbol:...`) from which the node is reachable |
+| `possibleCallers` | string[]? | only on a function of the workspace that no root reaches: the reasons kosi found why it may run all the same, see below. An empty list means that kosi found none, which is no proof that nothing runs it. Absent means that there is no answer |
 
-Root scopes: `main` (top-level `main`), `exported` (the public API: local,
+Root scopes: `main` (a top-level `main`, a `main` of a Java class that is not
+private, which from Java 25 on needs neither `public` nor `static` nor a
+parameter, or a `@JvmStatic fun main` in an object or companion object), `exported` (the public API: local,
 non-synthetic, visibility public/protected, in a class that is itself
 public/protected), `handlers` (RESOLVED framework annotation FQNs on the
 function or its class, and overrides of Ratpack's `Handler.handle` —
-type-resolved, never name-matched), `tests`
+type-resolved, never name-matched; for a class that a container creates, its
+constructor and its static initialization count too), `tests`
 (test-source-set files), `android` (Android component supertypes), `all`,
 `symbol:<regex>`. A scope that matches nothing emits
 `callgraph-root-not-found`.
+
+#### What may run an unreached function
+
+`possibleCallers` explains to a reader why an unreached function may run although
+the graph has no path to it. It is a list of the reasons that kosi found. An
+empty list means that it found none. That is no proof: no analysis of the source
+can be certain that nothing runs a function, so a tool should not lower the
+severity of a finding because of this field. A reason applies to the function itself or
+to one that leads to it, so it can be passed on through calls. A method is only
+at risk when its class can have an instance. The answer does not depend on the
+algorithm of the graph: for this question, a call through a supertype can run
+every override of the class hierarchy. When `vta` ruled out a call in code that
+runs, the function has no `possibleCallers`, because the hierarchy allows the
+call. The reasons are:
+
+- `public-api`: code outside the workspace can name the function or create the
+  class. This is a caller only when the workspace is a library. For an
+  application, a consumer can leave it out.
+- `framework`: a library or framework may call it or create its class. It or its
+  class has an annotation that is not of Kotlin or Java itself, it overrides a
+  function of a library, its class extends a type of one, a `module-info.java`
+  names its class as a provider, or it is an accessor of an object that a library
+  may read.
+- `unresolved-call`: a name that did not resolve is the name of the function or
+  class. An argument whose type is not known counts as an unresolved call of
+  every function with that name. For a private function only its own file counts,
+  because no other file can call it. An unresolved name says nothing about
+  functions with other names.
+- `reflection`: its name is in the text of a string, the class is passed on as a
+  type or class literal, or the workspace looks up functions or classes without
+  giving a constant name, or loads native code. The last two apply to every
+  unreached function. Running a script or an expression from a string (Groovy,
+  Velocity, SpEL and the like) and `XMLDecoder` count as such a lookup. A lookup is a call or reference that returns something of
+  `java.lang.reflect`, `java.lang.invoke` or `kotlin.reflect` through which a
+  function can be called, that lists the classes of a class, or that belongs to
+  a library made for this, such as `java.beans`.
+- `unread-file`: a file of the workspace that kosi did not analyse has the name.
+  That can be a test, a resource such as a service file or a template, a build
+  script, code in another language, or a source file with a syntax error. UTF-16
+  text and links that lead out of the workspace are read too. A file or directory
+  that cannot be read may have any name, so it applies to every unreached
+  function. Documentation (`.md`, `.adoc`, `.rst`), other output of the build and
+  binary files are not searched.
+
+A name in a text or in a file that was not analysed can be the one of the source
+or the one of the bytecode: `Outer$Inner`, the class of a file (`UtilKt`), the
+name an annotation such as `@JvmName` gives, or the property of an accessor.
+
+A class that is loaded runs its static parts, so its companion object, its enum
+entries and its static initializers have the reasons of the class, of the classes
+that extend it, and of what creates it.
+
+The field is also absent when no root was found, when the graph is `static`, when
+the graph or the wider one that this field needs ran into the work budget
+(`callgraph-timeout`), for a function without a body, and for synthetic nodes.
+
+No analysis of the source can exclude a name that arrives from outside while the
+program runs, for example a class name in a document that a library such as
+SnakeYAML or XStream deserializes, or in a configuration file that is not in the
+workspace. The reasons do not cover that.
+
+`enclosingFunctionId` of a usage follows a narrower rule of its own, described
+there, and is not changed by this field.
 
 ### callGraph.stats
 
@@ -711,11 +886,35 @@ endpoint.
 | `substantiated` | boolean | whether kosi READ the code behind this endpoint. `true` by construction for annotation and DSL endpoints — they exist because a declaration was read. For a manifest component it is true exactly when the component's CLASS is among the analysed declarations, matching `Outer$Inner` and `Outer.Inner` as the one class they are. `false` says "the manifest declares this attack surface and kosi read none of it" — a library component, or a run that discovered none of the sources — and is counted in the `endpoint-unsubstantiated` diagnostic. A published endpoint is never a claim about behaviour that was not read |
 | `exported`, `permissions`, `deepLinkHosts` | Android only | from the manifest; `exported` falls back to the intent-filter rule |
 | `reachableSources` | string[] | the source categories the handler introduces (`untrusted-input` under `--endpoint-sources` when a flow enters here) |
+| `routedBy` | RoutingAnnotation[]? | the annotations that route requests to the handler, see below. Absent when something else does: a routing call, a descriptor, a manifest or a supertype such as that of a gRPC service |
 | `sliceIds` | string[] | endpoint-rooted slices (same flag) |
 | `foundBy` | string | `annotation` \| `dsl` \| `dsl-unattributed` \| `manifest` \| `descriptor` \| `implicit` (above) |
 | `anyMethod` | boolean? | present (`true`) only when the framework serves EVERY HTTP method at this route: `@RequestMapping` or `@HttpExchange` without `method`, a servlet, Vert.x `route()` or `routeWithRegex()`. `httpMethod` is then empty by design. An empty `httpMethod` WITHOUT this flag means kosi could not resolve the method |
 | `pathUnresolved` | string? | present only when `pathTemplate` is known to be INCOMPLETE, and names why. Examples: a base-path key set to different values in one module's config files, a `setBasePath(..)` argument that did not fold, a DSL route's own path argument computed at run time, a mapping path held in a constant (or a template or concatenation over one) that neither the classpath nor the analysed sources fold (a constant from a library off the classpath, or a name its scope holds ambiguously), a Vert.x `*WithRegex` route (a regex, not a template), or a class that declares no route of its own. Counted in the `endpoint-path-unresolved` diagnostic. Absent means the template is the full served path as far as the analysed sources and config say |
 | `transport` | string? | present only for an endpoint NOT served over HTTP: `messaging`, `grpc`, `android`, `function`. Absent means HTTP |
+
+### apiEndpoints[].routedBy: RoutingAnnotation
+
+| Attribute | Type | Notes |
+| --- | --- | --- |
+| `name` | string | the full name of the framework's annotation |
+| `libraryPurl` | string? | the purl of the library that holds it, under the same rule as `usages[].libraryPurl`. Absent when it is not certain |
+| `position` | Position | where the source has the annotation. A usage of the kind `annotation` is at the same place |
+
+The list has the annotation that maps the function, the one with its path when
+that is separate (`@GET @Path("/x")`), and the one with the path of the class,
+such as `@RequestMapping`, `@Path` or Micronaut's `@Controller`. For an inherited
+mapping these are on the overridden member and its class. When the project has an
+annotation of its own that carries the mapping, also over several steps, `name`
+and `libraryPurl` are those of the annotation of the framework at the end, and
+`position` is where the project's annotation is used. The same holds for an
+annotation that a library builds from those of the framework, when its jar is on
+the classpath. The arguments given to such an annotation reach the framework's
+through `@AliasFor`. An annotation of the project that only has the name of one
+of a framework routes nothing. For a JAX-RS method
+designator of the project that is `HttpMethod`. An annotation that only marks a
+component, such as Spring's `@Controller` and `@RestController`, routes nothing
+and is not in the list.
 
 ## services — ServiceRef and urls — UrlEvidence (resolved tier)
 

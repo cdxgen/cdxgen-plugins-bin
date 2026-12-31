@@ -12,7 +12,7 @@
     "modules": 38,
     "nativeArtifacts": 0,
     "packages": 31,
-    "securitySignals": 141,
+    "securitySignals": 108,
     "usages": 2189
   },
   "callGraph": {

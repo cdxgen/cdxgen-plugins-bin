@@ -14,7 +14,9 @@
 //!
 //! Files that no root reaches are still reported, flagged as orphans with the
 //! old path-derived module path, so switching to this discovery cannot silently
-//! lose evidence.
+//! lose evidence. A file whose cfg gate is false whatever the target is gets a
+//! mark, because no build with these features holds its code. The mark is the
+//! same on every host, so a file for another platform does not have it.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -56,6 +58,16 @@ pub(crate) struct DiscoveredFile {
     /// derived from the file path as a fallback.
     #[allow(dead_code)]
     pub(crate) orphan: bool,
+    /// True when a `#[cfg]` leaves the file out of the build on every target:
+    /// the gate of the `mod` item that names it, its own `#![cfg]`, or a gate
+    /// above one of these is false whatever the target is (see
+    /// [`FileReach`]).
+    pub(crate) cfg_disabled: bool,
+    /// The kind of code the file holds: that of the first Cargo target whose
+    /// crate root reaches it on any platform, or `test` when only a build with
+    /// `cfg(test)` can hold it. `None` when no target reaches it. Unlike
+    /// `target_kind`, it does not depend on the host.
+    pub(crate) reached_kind: Option<String>,
 }
 
 /// The outcome of discovery for one package.
@@ -81,6 +93,9 @@ pub(crate) struct ModuleTree {
     /// Human-readable notes (unresolved `mod` declarations, orphan files) for
     /// the caller to turn into report diagnostics.
     pub(crate) notes: Vec<ModuleTreeNote>,
+    /// The files no crate root reaches on any target, sorted. Another file may
+    /// still name one in a way that is not a `mod` item, as `include!` does.
+    pub(crate) unrooted: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,10 +138,14 @@ pub(crate) fn crate_roots(
             path: target.src_path.as_std_path().to_path_buf(),
         });
     }
+    // The program's own targets come first, so a file that a test target also
+    // names belongs to them.
     roots.sort_by(|left, right| {
-        left.path
-            .cmp(&right.path)
-            .then_with(|| left.target_name.cmp(&right.target_name))
+        let key = |root: &CrateRoot| {
+            let is_test = matches!(root.target_kind.as_str(), "test" | "bench" | "example");
+            (is_test, root.path.clone(), root.target_name.clone())
+        };
+        key(left).cmp(&key(right))
     });
     roots
 }
@@ -175,10 +194,14 @@ pub(crate) fn discover_with_pool(
     let allowed_root = crate::canonical_path(&package_ctx.root_dir);
     let package_files =
         walk_package_rust_files(&package_ctx.root_dir, &allowed_root, include_tests);
-    let root_paths: HashSet<PathBuf> = roots
+    let root_kinds: Vec<(PathBuf, String)> = roots
         .iter()
-        .filter_map(|root| contained_file(&root.path, &allowed_root))
+        .filter_map(|root| {
+            let path = contained_file(&root.path, &allowed_root)?;
+            Some((path, root.target_kind.clone()))
+        })
         .collect();
+    let root_paths: HashSet<PathBuf> = root_kinds.iter().map(|(path, _)| path.clone()).collect();
     let parsed = pool.parse_files(
         &package_files,
         &root_paths,
@@ -246,17 +269,12 @@ pub(crate) fn discover_with_pool(
                 .any(|(file, dir)| path == file || path.starts_with(dir))
         });
     }
-    let mut orphan_notes = Vec::with_capacity(orphans.len());
+    let mut swept = Vec::with_capacity(orphans.len());
     for path in &orphans {
         if !claimed.insert(path.clone()) {
             continue;
         }
-        orphan_notes.push(ModuleTreeNote {
-            message: "file is not reachable from any crate root; module path derived from the \
-                      file path"
-                .to_string(),
-            file_path: Some(path.clone()),
-        });
+        swept.push(path);
         let meta = parse_map.get(path).cloned().unwrap_or_else(|| {
             pool.parse_one(
                 path,
@@ -277,6 +295,7 @@ pub(crate) fn discover_with_pool(
                 target_name: package_ctx.package_name.clone(),
                 target_kind: "unknown".to_string(),
                 orphan: true,
+                gates: meta.gates,
                 source: meta.source,
                 parse_id: meta.parse_id,
                 prepass: meta.prepass,
@@ -284,11 +303,44 @@ pub(crate) fn discover_with_pool(
             },
         );
     }
-    root_notes.push(orphan_notes);
-
+    let reach = FileReach::of(&walked, &parse_map, &root_kinds, include_tests, |path| {
+        pool.parse_one(
+            path,
+            false,
+            evaluator,
+            &allowed_root,
+            &package_ctx.root_dir,
+            analysis_root,
+            edition_2021,
+        )
+        .gates
+    });
+    root_notes.push(
+        swept
+            .into_iter()
+            .map(|path| ModuleTreeNote {
+                message: format!(
+                    "{}; module path derived from the file path",
+                    if reach.off.contains(path) {
+                        "file is left out of the build by a `#[cfg]` on every target"
+                    } else if reach.rooted.contains_key(path) {
+                        "file is left out of the build by a `#[cfg]` on this target"
+                    } else {
+                        "file is not reachable from any crate root"
+                    }
+                ),
+                file_path: Some(path.clone()),
+            })
+            .collect(),
+    );
     let mut tree = ModuleTree::default();
     let mut files: Vec<WalkedFile> = walked.into_values().collect();
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    tree.unrooted = files
+        .iter()
+        .filter(|file| !reach.off.contains(&file.path) && !reach.rooted.contains_key(&file.path))
+        .map(|file| file.path.clone())
+        .collect();
     let prepass_requests: Vec<(usize, u64, Vec<String>, String)> = files
         .iter()
         .enumerate()
@@ -311,6 +363,12 @@ pub(crate) fn discover_with_pool(
             prepasses_by_index.remove(&index).unwrap_or_default()
         };
         tree.files.push(DiscoveredFile {
+            cfg_disabled: reach.off.contains(&file.path),
+            reached_kind: if reach.test_only.contains(&file.path) {
+                Some("test".to_string())
+            } else {
+                reach.rooted.get(&file.path).cloned()
+            },
             path: file.path,
             module_path: file.module_path,
             target_name: file.target_name,
@@ -333,6 +391,7 @@ struct WalkedFile {
     target_name: String,
     target_kind: String,
     orphan: bool,
+    gates: FileGates,
     source: Option<String>,
     parse_id: u64,
     prepass: MacroFilePrepass,
@@ -345,6 +404,7 @@ struct ParsedFileMeta {
     source: Option<String>,
     read_error: Option<String>,
     children: Vec<WalkedChild>,
+    gates: FileGates,
     prepass: MacroFilePrepass,
     guessed_module_path: Vec<String>,
 }
@@ -367,6 +427,257 @@ enum WalkedChild {
         name: String,
         declared_in: Vec<String>,
     },
+}
+
+/// The cfg gates of a file, as far as they hold on every target.
+///
+/// `WalkedChild` says what the host's build does with each `mod` item. This
+/// says what every build does, so it names the files for all targets.
+#[derive(Debug, Clone, Default)]
+struct FileGates {
+    /// The file's own `#![cfg]`.
+    own: Gate,
+    /// The files its `mod` items name on any target.
+    names: Vec<NamedFile>,
+}
+
+#[derive(Debug, Clone)]
+struct NamedFile {
+    path: PathBuf,
+    /// The gate of the `mod` item and of the inline modules around it.
+    gate: Gate,
+}
+
+/// The files of the workspace that belong to no crate: no crate root reaches
+/// them on any target, and no code that a build can hold mentions their name.
+///
+/// A file can be compiled without a `mod` item that shows it, through
+/// `include!` or a macro that writes the `mod`. So the name of the module or
+/// of its directory anywhere in the text of another file is enough to leave
+/// the file out of the result.
+pub(crate) fn files_no_code_names<'t>(
+    trees: impl Iterator<Item = &'t ModuleTree> + Clone,
+) -> Vec<PathBuf> {
+    let mut unnamed: Vec<&PathBuf> = trees.clone().flat_map(|tree| &tree.unrooted).collect();
+    unnamed.sort();
+    unnamed.dedup();
+    if unnamed.is_empty() {
+        return Vec::new();
+    }
+    let is_unnamed: HashSet<&PathBuf> = unnamed.iter().copied().collect();
+    let mut readers: Vec<&PathBuf> = trees
+        .flat_map(|tree| &tree.files)
+        .filter(|file| !file.cfg_disabled && !is_unnamed.contains(&file.path))
+        .map(|file| &file.path)
+        .collect();
+    while let Some(reader) = readers.pop() {
+        if unnamed.is_empty() {
+            break;
+        }
+        let Ok(text) = std::fs::read_to_string(reader) else {
+            return Vec::new();
+        };
+        let words: HashSet<&str> = text
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-')
+            .collect();
+        unnamed.retain(|path| {
+            let named = module_names(path).any(|name| words.contains(name));
+            if named {
+                readers.push(path);
+            }
+            !named
+        });
+    }
+    unnamed.into_iter().cloned().collect()
+}
+
+/// The words that can name a file: its stem, and its directory for `mod.rs`.
+fn module_names(path: &Path) -> impl Iterator<Item = &str> {
+    let stem = path.file_stem().and_then(|stem| stem.to_str());
+    let directory = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    match stem {
+        Some("mod") => directory,
+        stem => stem,
+    }
+    .into_iter()
+}
+
+/// Which builds a gate keeps its code out of, whatever the target is.
+#[derive(Debug, Clone, Copy, Default)]
+struct Gate {
+    /// The builds without `cfg(test)`.
+    off: bool,
+    /// The builds with it.
+    off_in_tests: bool,
+}
+
+impl Gate {
+    fn within(self, inner: Self) -> Self {
+        Self {
+            off: self.off || inner.off,
+            off_in_tests: self.off_in_tests || inner.off_in_tests,
+        }
+    }
+
+    fn is_off(self, tests: bool) -> bool {
+        if tests { self.off_in_tests } else { self.off }
+    }
+}
+
+/// Evaluates gates for the builds with and without `cfg(test)`.
+struct GateReader {
+    plain: CfgEvaluator,
+    tests: CfgEvaluator,
+}
+
+impl GateReader {
+    fn new(evaluator: &CfgEvaluator) -> Self {
+        Self {
+            plain: evaluator.with_test(false),
+            tests: evaluator.with_test(true),
+        }
+    }
+
+    fn gate(&self, attrs: &[syn::Attribute]) -> Gate {
+        // Most items have no gate.
+        if !attrs.iter().any(|attr| attr.path().is_ident("cfg")) {
+            return Gate::default();
+        }
+        Gate {
+            off: self.plain.attrs_disabled_on_every_target(attrs),
+            off_in_tests: self.tests.attrs_disabled_on_every_target(attrs),
+        }
+    }
+}
+
+/// Which files of a package a build can hold, whatever its target.
+///
+/// A file is off when a gate that is false on every target stands before it,
+/// at the file itself or at any file on the way to it, and no other way leads
+/// to it from a crate root. A file that no `mod` item names is not off, since
+/// a gate says nothing about it; it is not `rooted` either.
+struct FileReach {
+    /// The files that are off in the analyzed build, which has `cfg(test)` when
+    /// tests are included.
+    off: HashSet<PathBuf>,
+    /// The files that are off in every build without `cfg(test)`, and not in
+    /// one with it.
+    test_only: HashSet<PathBuf>,
+    /// The files a crate root reaches on some target, with the kind of the first
+    /// Cargo target that does.
+    rooted: HashMap<PathBuf, String>,
+}
+
+impl FileReach {
+    /// `parse` reads the gates of a file that only another target's build
+    /// reaches.
+    fn of(
+        walked: &HashMap<PathBuf, WalkedFile>,
+        parse_map: &HashMap<PathBuf, ParsedFileMeta>,
+        roots: &[(PathBuf, String)],
+        include_tests: bool,
+        parse: impl Fn(&Path) -> FileGates,
+    ) -> Self {
+        let mut files: HashMap<PathBuf, FileGates> = HashMap::with_hasher(Default::default());
+        let mut named: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+        let mut queue: Vec<PathBuf> = walked.keys().cloned().collect();
+        while let Some(path) = queue.pop() {
+            if files.contains_key(&path) {
+                continue;
+            }
+            let gates = match (walked.get(&path), parse_map.get(&path)) {
+                (Some(file), _) => file.gates.clone(),
+                (None, Some(meta)) => meta.gates.clone(),
+                (None, None) => parse(&path),
+            };
+            for file in &gates.names {
+                named.insert(file.path.clone());
+                queue.push(file.path.clone());
+            }
+            files.insert(path, gates);
+        }
+
+        let plain = off_files(&files, &named, roots, false);
+        let tests = off_files(&files, &named, roots, true);
+        let test_only = plain.difference(&tests).cloned().collect();
+        let mut rooted: HashMap<PathBuf, String> = HashMap::with_hasher(Default::default());
+        for (root, kind) in roots {
+            if !files.contains_key(root) {
+                continue;
+            }
+            for path in let_through(&files, include_tests, [root.as_path()]) {
+                rooted
+                    .entry(path.to_path_buf())
+                    .or_insert_with(|| kind.clone());
+            }
+        }
+        Self {
+            off: if include_tests { tests } else { plain },
+            test_only,
+            rooted,
+        }
+    }
+}
+
+/// The files the gates let through on some target, on the way from `starts`.
+fn let_through<'f>(
+    files: &'f HashMap<PathBuf, FileGates>,
+    tests: bool,
+    starts: impl IntoIterator<Item = &'f Path>,
+) -> HashSet<&'f Path> {
+    let mut reached: HashSet<&Path> = HashSet::with_hasher(Default::default());
+    let mut queue: Vec<&Path> = starts.into_iter().collect();
+    while let Some(path) = queue.pop() {
+        let gates = &files[path];
+        if !gates.own.is_off(tests) && reached.insert(path) {
+            queue.extend(
+                gates
+                    .names
+                    .iter()
+                    .filter(|file| !file.gate.is_off(tests))
+                    .map(|file| file.path.as_path()),
+            );
+        }
+    }
+    reached
+}
+
+/// The files behind a gate that is false on every target. `tests` tells
+/// whether the build has `cfg(test)`.
+fn off_files(
+    files: &HashMap<PathBuf, FileGates>,
+    named: &HashSet<PathBuf>,
+    roots: &[(PathBuf, String)],
+    tests: bool,
+) -> HashSet<PathBuf> {
+    let starts = files
+        .keys()
+        .filter(|path| !named.contains(*path) || roots.iter().any(|(root, _)| root == *path))
+        .map(PathBuf::as_path);
+    let reached = let_through(files, tests, starts);
+    let mut off: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+    let mut queue: Vec<&Path> = Vec::new();
+    for (path, gates) in files {
+        if gates.own.is_off(tests) {
+            queue.push(path);
+        }
+        queue.extend(
+            gates
+                .names
+                .iter()
+                .filter(|file| file.gate.is_off(tests))
+                .map(|file| file.path.as_path()),
+        );
+    }
+    while let Some(path) = queue.pop() {
+        if !reached.contains(path) && off.insert(path.to_path_buf()) {
+            queue.extend(files[path].names.iter().map(|file| file.path.as_path()));
+        }
+    }
+    off
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,6 +727,7 @@ fn visit_reached_file(
             target_name: root.target_name.clone(),
             target_kind: root.target_kind.clone(),
             orphan: false,
+            gates: meta.gates,
             source: meta.source,
             parse_id: meta.parse_id,
             prepass: meta.prepass,
@@ -660,11 +972,18 @@ enum ApiOutcome {
     Panicked(Box<dyn std::any::Any + Send>),
 }
 
+/// Reads the syntax tree of a file on the worker that holds it.
+struct ReadJob {
+    parse_id: u64,
+    read: Box<dyn FnOnce(&syn::File) + Send>,
+}
+
 enum PoolJob {
     Parse(Box<ParseJob>),
     Prepass(Box<PrepassJob>),
     Analyze(Box<AnalyzeJob>),
     Api(Box<ApiJob>),
+    Read(Box<ReadJob>),
     Clear(std::sync::mpsc::Sender<()>),
 }
 
@@ -705,22 +1024,24 @@ impl ParseJob {
                         source: None,
                         read_error: Some(error.to_string()),
                         children: Vec::new(),
+                        gates: FileGates::default(),
                         prepass: MacroFilePrepass::default(),
                         guessed_module_path: Vec::new(),
                     };
                 }
             };
-            let syntax = match syn::parse_file(&source) {
+            let syntax = match crate::nesting::parse_file(&source) {
                 Ok(syntax) => {
                     crate::stats::FileWorkPhase::Discovery.count_parsed();
                     syntax
                 }
-                Err(_) => {
+                Err(reason) => {
+                    let message = format!("failed to parse {}: {reason}", path.display());
                     parsed_store.insert(
                         parse_id,
                         ParsedEntry {
                             syntax: None,
-                            analysis_error: Some(format!("failed to parse {}", path.display())),
+                            analysis_error: Some(message),
                         },
                     );
                     return ParsedFileMeta {
@@ -728,6 +1049,7 @@ impl ParseJob {
                         source: Some(source),
                         read_error: None,
                         children: Vec::new(),
+                        gates: FileGates::default(),
                         prepass: MacroFilePrepass::default(),
                         guessed_module_path: Vec::new(),
                     };
@@ -742,6 +1064,21 @@ impl ParseJob {
                 &[],
                 &allowed_root,
                 &evaluator,
+            );
+            let gate_reader = GateReader::new(&evaluator);
+            let mut gates = FileGates {
+                own: gate_reader.gate(&syntax.attrs),
+                names: Vec::new(),
+            };
+            collect_named_files(
+                &syntax.items,
+                &child_dir,
+                &attr_dir,
+                Gate::default(),
+                &allowed_root,
+                &evaluator,
+                &gate_reader,
+                &mut gates.names,
             );
             let guessed_module_path: Vec<String> =
                 crate::module_path_for_file_under(&package_root, &path);
@@ -765,6 +1102,7 @@ impl ParseJob {
                 source: Some(source),
                 read_error: None,
                 children,
+                gates,
                 prepass,
                 guessed_module_path,
             }
@@ -940,6 +1278,13 @@ impl DiscoveryPool {
                             WorkerJob::Pool(PoolJob::Prepass(job)) => job.run(&parsed_store),
                             WorkerJob::Pool(PoolJob::Analyze(job)) => job.run(&parsed_store),
                             WorkerJob::Pool(PoolJob::Api(job)) => job.run(&parsed_store),
+                            WorkerJob::Pool(PoolJob::Read(job)) => {
+                                let entry = parsed_store.get(&job.parse_id);
+                                if let Some(syntax) = entry.and_then(|entry| entry.syntax.as_ref())
+                                {
+                                    (job.read)(syntax);
+                                }
+                            }
                             WorkerJob::Pool(PoolJob::Clear(reply)) => {
                                 parsed_store.clear();
                                 let _ = reply.send(());
@@ -990,6 +1335,7 @@ impl DiscoveryPool {
                         PoolJob::Prepass(job) => Some(job.parse_id),
                         PoolJob::Analyze(job) => Some(job.parse_id),
                         PoolJob::Api(job) => Some(job.parse_id),
+                        PoolJob::Read(job) => Some(job.parse_id),
                         PoolJob::Parse(_) | PoolJob::Clear(_) => None,
                     };
                     match parse_id.and_then(|id| guard.owners.get(&id).copied()) {
@@ -1034,7 +1380,7 @@ impl DiscoveryPool {
                         )),
                     ));
                 }
-                PoolJob::Parse(_) | PoolJob::Clear(_) => {}
+                PoolJob::Read(_) | PoolJob::Parse(_) | PoolJob::Clear(_) => {}
             }
         }
     }
@@ -1129,6 +1475,7 @@ impl DiscoveryPool {
                     source: None,
                     read_error: Some("discovery worker stopped".to_string()),
                     children: Vec::new(),
+                    gates: FileGates::default(),
                     prepass: MacroFilePrepass::default(),
                     guessed_module_path: Vec::new(),
                 },
@@ -1173,6 +1520,7 @@ impl DiscoveryPool {
                 source: None,
                 read_error: Some("discovery worker stopped".to_string()),
                 children: Vec::new(),
+                gates: FileGates::default(),
                 prepass: MacroFilePrepass::default(),
                 guessed_module_path: Vec::new(),
             },
@@ -1385,6 +1733,20 @@ impl DiscoveryPool {
         );
     }
 
+    /// Has `read` run on the syntax tree of a parsed file, on the worker that
+    /// holds it. It does not run when no worker does.
+    pub(crate) fn with_syntax(
+        &self,
+        parse_id: u64,
+        read: impl FnOnce(&syn::File) + Send + 'static,
+    ) {
+        let read = Box::new(read);
+        self.send_to_owner(
+            parse_id,
+            PoolJob::Read(Box::new(ReadJob { parse_id, read })),
+        );
+    }
+
     pub(crate) fn release_parsed(&self) {
         let (reply, replies) = std::sync::mpsc::channel();
         let (lock, condvar) = &*self.state;
@@ -1511,6 +1873,57 @@ fn collect_children(
     children
 }
 
+/// Collects the files the `mod` items name on any target. `gate` is that of the
+/// inline modules around `items`.
+#[allow(clippy::too_many_arguments)]
+fn collect_named_files(
+    items: &[syn::Item],
+    child_dir: &Path,
+    attr_dir: &Path,
+    gate: Gate,
+    allowed_root: &Path,
+    evaluator: &CfgEvaluator,
+    gate_reader: &GateReader,
+    names: &mut Vec<NamedFile>,
+) {
+    for item in items {
+        let syn::Item::Mod(item_mod) = item else {
+            continue;
+        };
+        let name = item_mod.ident.to_string();
+        let gate = gate.within(gate_reader.gate(&item_mod.attrs));
+        if let Some((_, nested)) = &item_mod.content {
+            let nested_dir = child_dir.join(&name);
+            collect_named_files(
+                nested,
+                &nested_dir,
+                &nested_dir,
+                gate,
+                allowed_root,
+                evaluator,
+                gate_reader,
+                names,
+            );
+            continue;
+        }
+        for candidate in evaluator.path_candidates(&item_mod.attrs) {
+            let path = match &candidate.path {
+                Some(path) => contained_file(&attr_dir.join(path), allowed_root),
+                None => default_module_file(child_dir, &name, allowed_root),
+            };
+            if let Some(path) = path {
+                names.push(NamedFile {
+                    path,
+                    gate: gate.within(Gate {
+                        off: candidate.off,
+                        off_in_tests: candidate.off,
+                    }),
+                });
+            }
+        }
+    }
+}
+
 /// Canonicalizes a candidate module file and accepts it only when it is a
 /// real (non-symlink) file inside the package directory.
 fn contained_file(path: &Path, allowed_root: &Path) -> Option<PathBuf> {
@@ -1535,6 +1948,11 @@ fn resolve_module_file(
     if let Some(path_attr) = evaluator.path_attr(&item_mod.attrs) {
         return contained_file(&attr_dir.join(path_attr), allowed_root);
     }
+    default_module_file(child_dir, name, allowed_root)
+}
+
+/// The file of a `mod` item without a `path`.
+fn default_module_file(child_dir: &Path, name: &str, allowed_root: &Path) -> Option<PathBuf> {
     if let Some(flat) = contained_file(&child_dir.join(format!("{name}.rs")), allowed_root) {
         return Some(flat);
     }
@@ -1591,6 +2009,13 @@ pub(crate) fn crate_path(package_ctx: &PackageContext, file: &DiscoveredFile) ->
         // belong to the package crate.
         _ => package_ctx.crate_name.clone(),
     }
+}
+
+/// The target of a file that is a crate of its own beside the library.
+pub(crate) fn own_crate(file: &DiscoveredFile) -> Option<String> {
+    let kind = file.target_kind.as_str();
+    matches!(kind, "bin" | "example" | "test" | "bench")
+        .then(|| format!("{kind} {}", file.target_name))
 }
 
 #[cfg(test)]
@@ -1778,6 +2203,8 @@ mod tests {
             .find(|file| file.path == win)
             .expect("disabled module file is still swept up");
         assert!(win_entry.orphan);
+        // Another target's build has the file.
+        assert!(tree.files.iter().all(|file| !file.cfg_disabled));
     }
 
     #[test]
@@ -1834,6 +2261,14 @@ mod tests {
                 .iter()
                 .any(|file| file.path == mocked && file.orphan)
         );
+        // `inner.rs` lies below the disabled module, but nothing names it.
+        let marked: Vec<&PathBuf> = tree
+            .files
+            .iter()
+            .filter(|file| file.cfg_disabled)
+            .map(|file| &file.path)
+            .collect();
+        assert_eq!(marked, [&mocked]);
     }
 
     #[test]

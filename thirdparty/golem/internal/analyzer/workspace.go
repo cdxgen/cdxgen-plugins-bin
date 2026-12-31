@@ -11,6 +11,7 @@ import (
 	"golang.org/x/mod/modfile"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // plannedModule is one module to load, with the GOWORK value its load needs;
@@ -38,12 +39,13 @@ type modulePlan struct {
 // as the patterns are relative to it.
 func planModules(options Options, root string) (modulePlan, error) {
 	defaultPattern := len(options.Patterns) == 1 && options.Patterns[0] == "./..."
-	hasGoMod := fileExists(filepath.Join(root, "go.mod"))
-	hasGoWork := fileExists(filepath.Join(root, "go.work"))
+	files := options.overlay
+	hasGoMod := fileExists(filepath.Join(root, "go.mod"), files)
+	hasGoWork := fileExists(filepath.Join(root, "go.work"), files)
 	if !defaultPattern && (hasGoMod || hasGoWork) {
 		return modulePlan{}, nil
 	}
-	scan, err := scanGoModules(root)
+	scan, err := scanGoModules(root, files)
 	if err != nil {
 		return modulePlan{}, err
 	}
@@ -52,20 +54,20 @@ func planModules(options Options, root string) (modulePlan, error) {
 	manageGoWork := defaultPattern && os.Getenv("GOWORK") == ""
 	dirs := scan.dirs
 	if defaultPattern && hasGoWork {
-		workspace := readWorkspace(filepath.Join(root, "go.work"))
+		workspace := readWorkspace(filepath.Join(root, "go.work"), files)
 		plan.workspaceUses = len(workspace.uses)
 		for _, used := range workspace.uses {
 			switch {
 			case !isWithin(resolvedPath(root), resolvedPath(used)):
 				plan.diagnostics = append(plan.diagnostics, model.Diagnostic{Kind: "workspace", Message: fmt.Sprintf("go.work uses %s, which is outside the analysed directory and was not analysed", used)})
-			case fileExists(filepath.Join(used, "go.mod")):
+			case fileExists(filepath.Join(used, "go.mod"), files):
 				dirs = append(dirs, used)
 			}
 		}
 	}
 	dirs = uniqueDirs(dirs)
 	if len(dirs) == 0 {
-		if len(scan.ignored) > 0 && !hasGoWork && enclosingFile(root, "go.mod") == "" {
+		if len(scan.ignored) > 0 && !hasGoWork && enclosingFile(root, "go.mod", files) == "" {
 			return modulePlan{}, fmt.Errorf("no analyzable child modules found under %s: the go command ignores the testdata and underscore directories that hold its go.mod files", root)
 		}
 		return plan, nil
@@ -74,10 +76,10 @@ func planModules(options Options, root string) (modulePlan, error) {
 	workspaces := map[string]workspaceFile{}
 	for _, dir := range dirs {
 		module := plannedModule{dir: dir}
-		if path := enclosingFile(dir, "go.work"); manageGoWork && path != "" {
+		if path := enclosingFile(dir, "go.work", files); manageGoWork && path != "" {
 			workspace, seen := workspaces[path]
 			if !seen {
-				workspace = readWorkspace(path)
+				workspace = readWorkspace(path, files)
 				workspaces[path] = workspace
 				if workspace.broken != "" {
 					plan.diagnostics = append(plan.diagnostics, model.Diagnostic{Kind: "workspace", Message: fmt.Sprintf("%s cannot be loaded, so its modules were analysed with GOWORK=off: %s", path, workspace.broken)})
@@ -103,9 +105,9 @@ type workspaceFile struct {
 	broken string
 }
 
-func readWorkspace(path string) workspaceFile {
+func readWorkspace(path string, files *overlay.Files) workspaceFile {
 	var workspace workspaceFile
-	data, err := os.ReadFile(path)
+	data, err := files.ReadFile(path)
 	if err != nil {
 		workspace.broken = err.Error()
 		return workspace
@@ -124,11 +126,11 @@ func readWorkspace(path string) workspaceFile {
 		dir = filepath.Clean(dir)
 		workspace.uses = append(workspace.uses, dir)
 		goMod := filepath.Join(dir, "go.mod")
-		if !fileExists(goMod) {
+		if !fileExists(goMod, files) {
 			workspace.broken = fmt.Sprintf("it uses %s, which has no go.mod", use.Path)
 			continue
 		}
-		content, err := os.ReadFile(goMod)
+		content, err := files.ReadFile(goMod)
 		if err != nil {
 			workspace.broken = err.Error()
 			continue
@@ -163,7 +165,7 @@ type moduleScan struct {
 
 // scanGoModules lists the module directories at and below root. Symlinked
 // directories are not followed, so the walk cannot loop or leave the tree.
-func scanGoModules(root string) (moduleScan, error) {
+func scanGoModules(root string, files *overlay.Files) (moduleScan, error) {
 	var scan moduleScan
 	// WalkDir does not enter a root that is itself a symlink.
 	walkRoot := resolvedPath(root)
@@ -191,7 +193,7 @@ func scanGoModules(root string) (moduleScan, error) {
 			}
 			return nil
 		}
-		if d.Name() != "go.mod" || !fileExists(path) {
+		if d.Name() != "go.mod" {
 			return nil
 		}
 		rel, err := filepath.Rel(walkRoot, filepath.Dir(path))
@@ -199,6 +201,9 @@ func scanGoModules(root string) (moduleScan, error) {
 			return err
 		}
 		dir := filepath.Join(root, rel)
+		if !fileExists(filepath.Join(dir, "go.mod"), files) {
+			return nil
+		}
 		for _, prefix := range ignoredPrefixes {
 			if isWithin(prefix, path) {
 				scan.ignored = append(scan.ignored, dir)
@@ -211,8 +216,39 @@ func scanGoModules(root string) (moduleScan, error) {
 	if err != nil {
 		return moduleScan{}, err
 	}
+	scan.addOverlaid(root, files)
 	scan.dirs = uniqueDirs(scan.dirs)
 	return scan, nil
+}
+
+// addOverlaid adds the modules whose go.mod only the overlay supplies, by the
+// rules of the walk, which does not see them.
+func (scan *moduleScan) addOverlaid(root string, files *overlay.Files) {
+	for path := range files.Contents() {
+		dir := filepath.Dir(path)
+		rel, err := filepath.Rel(root, dir)
+		if filepath.Base(path) != "go.mod" || err != nil || !isWithin(root, dir) {
+			continue
+		}
+		skipped, ignored := false, false
+		for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
+			switch {
+			case rel == ".":
+			case name == "vendor", name == "node_modules", strings.HasPrefix(name, "."):
+				skipped = true
+			case name == "testdata", strings.HasPrefix(name, "_"):
+				ignored = true
+			}
+		}
+		switch {
+		case skipped:
+		case ignored:
+			scan.ignored = append(scan.ignored, dir)
+		default:
+			scan.dirs = append(scan.dirs, dir)
+		}
+	}
+	scan.ignored = uniqueDirs(scan.ignored)
 }
 
 // uniqueDirs orders directories and drops those that name one place twice.
@@ -231,16 +267,19 @@ func uniqueDirs(dirs []string) []string {
 
 // fileExists reports whether path is a regular file, following symlinks. A
 // directory or a FIFO of that name is not a go.mod or go.work.
-func fileExists(path string) bool {
+func fileExists(path string, files *overlay.Files) bool {
+	if files.Replaced(path) || files.Removed(path) {
+		return files.Replaced(path)
+	}
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 
 // enclosingFile returns the nearest file of the given name in dir or above it,
 // which is how the go command finds go.mod and go.work.
-func enclosingFile(dir, name string) string {
+func enclosingFile(dir, name string, files *overlay.Files) string {
 	for {
-		if path := filepath.Join(dir, name); fileExists(path) {
+		if path := filepath.Join(dir, name); fileExists(path, files) {
 			return path
 		}
 		parent := filepath.Dir(dir)

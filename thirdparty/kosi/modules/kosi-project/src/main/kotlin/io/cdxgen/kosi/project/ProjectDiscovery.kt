@@ -1,8 +1,11 @@
 package io.cdxgen.kosi.project
 
 import io.cdxgen.kosi.schema.SafeFiles
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Orchestrates project discovery. Decision order: Gradle (settings or build
@@ -88,16 +91,11 @@ object SourceCollector {
         val files = mutableListOf<CollectedFile>()
         for (module in modules) {
             for (sourceRoot in module.sourceRoots.sorted()) {
-                // Submodule roots can arrive MODULE-RELATIVE (`src/main/kotlin`
-                // of `:producer`), so a root-relative miss falls back to the
-                // module's own directory — the Gradle twin of the R5 Maven
-                // defect, and with the same face: a submodule whose sources
-                // are silently collected by nobody but the root sweep.
-                var rootDir = root.resolve(sourceRoot)
-                if (!Files.isDirectory(rootDir) && module.modulePath != ".") {
-                    val moduleDir = root.resolve(module.modulePath).resolve(sourceRoot)
-                    if (Files.isDirectory(moduleDir)) rootDir = moduleDir
-                }
+                // The roots of a submodule can be relative to the module
+                // (`src/main/kotlin` of `:producer`) or to the analysis root.
+                // The directory of the module comes first, because the root
+                // project can have a `src/main/kotlin` of its own.
+                val rootDir = root.resolve(module.modulePath).resolve(sourceRoot).takeIf { Files.isDirectory(it) } ?: root.resolve(sourceRoot)
                 if (!Files.isDirectory(rootDir)) continue
                 // Resolving a source root follows links in its middle
                 // components (`src` committed as a link to a directory
@@ -105,42 +103,23 @@ object SourceCollector {
                 // The walk below does not descend into links, so a
                 // contained start keeps every collected file contained.
                 if (!SafeFiles.isInside(root, rootDir)) continue
-                Files.walk(rootDir).use { stream ->
-                    // SORTED: Files.walk yields directory-entry order, which
-                    // the filesystem defines — the same tree at two locations
-                    // (or materialised twice, by git and by cp) can iterate
-                    // differently, and the collected order assigns the dfn
-                    // ids. Discovery order is part of "two machines compare
-                    // equal byte for byte", so it must be a function of the
-                    // TREE, not of the filesystem it sits on.
-                    stream.filter { SafeFiles.isRegularFile(it) }
-                        .filter { p -> !isInExcludedDir(root, p) }
-                        .sorted()
-                        .forEach { p ->
-                            val name = p.fileName.toString()
-                            val language = when {
-                                // .kts files are Gradle build scripts, not
-                                // application sources; they are never parsed.
-                                name.endsWith(".kt") -> FileEvidence_LANGUAGE_KOTLIN
-                                name.endsWith(".java") -> FileEvidence_LANGUAGE_JAVA
-                                else -> return@forEach
-                            }
-                            val rel = root.toAbsolutePath().normalize()
-                                .relativize(p.toAbsolutePath().normalize()).toString().replace('\\', '/')
-                            files.add(
-                                CollectedFile(
-                                    // Normalized: a module root of "." produces
-                                    // "/./" segments that would break any
-                                    // consumer matching these paths against
-                                    // paths derived elsewhere.
-                                    absolutePath = p.toAbsolutePath().normalize(),
-                                    relativePath = rel,
-                                    modulePath = module.modulePath,
-                                    modulePurl = module.purl,
-                                    language = language,
-                                ),
-                            )
-                        }
+                for (p in sourcesBelow(root, rootDir) { SafeFiles.isRegularFile(it) }) {
+                    val language = if (p.fileName.toString().endsWith(".kt")) FileEvidence_LANGUAGE_KOTLIN else FileEvidence_LANGUAGE_JAVA
+                    val rel = root.toAbsolutePath().normalize()
+                        .relativize(p.toAbsolutePath().normalize()).toString().replace('\\', '/')
+                    files.add(
+                        CollectedFile(
+                            // Normalized: a module root of "." produces
+                            // "/./" segments that would break any
+                            // consumer matching these paths against
+                            // paths derived elsewhere.
+                            absolutePath = p.toAbsolutePath().normalize(),
+                            relativePath = rel,
+                            modulePath = module.modulePath,
+                            modulePurl = module.purl,
+                            language = language,
+                        ),
+                    )
                 }
             }
         }
@@ -165,7 +144,7 @@ object SourceCollector {
         return files
             .filter { it.absolutePath.startsWith(rootAbs) }
             .sortedWith(
-                compareByDescending<CollectedFile> { it.modulePath.length }
+                compareByDescending<CollectedFile> { it.modulePath.removePrefix(".").length }
                     .thenBy { it.modulePath }
                     .thenBy { it.modulePurl }
                     .thenBy { it.relativePath },
@@ -174,10 +153,45 @@ object SourceCollector {
             .sortedBy { it.relativePath }
     }
 
-    private fun isInExcludedDir(root: Path, file: Path): Boolean =
-        root.toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize())
-            .takeWhile { it.fileName != null }
-            .any { it.toString() in EXCLUDED_DIRS }
+    /**
+     * The source files below [start] that are not in an output directory. A
+     * directory that cannot be read costs its own files only. SORTED: the
+     * order of directory entries is a matter of the filesystem, and the
+     * collected order assigns the dfn ids, so it must be a function of the
+     * tree for two machines to give the same report. `.kts` files are Gradle
+     * build scripts, not application sources; they are never parsed.
+     */
+    private fun sourcesBelow(root: Path, start: Path, isFile: (Path) -> Boolean): List<Path> {
+        val found = mutableListOf<Path>()
+        Files.walkFileTree(start, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (isSource(file) && isFile(file) && !isInExcludedDir(root, file)) found.add(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult = FileVisitResult.CONTINUE
+            override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult = FileVisitResult.CONTINUE
+        })
+        return found.sorted()
+    }
+
+    private fun isSource(file: Path): Boolean = file.fileName.toString().let { it.endsWith(".kt") || it.endsWith(".java") }
+
+    private fun isInExcludedDir(root: Path, file: Path): Boolean {
+        val dirs = root.toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize()).map { it.toString() }.dropLast(1)
+        val first = dirs.indexOfFirst { it in EXCLUDED_DIRS }
+        return first >= 0 && !(dirs.none { it in NEVER_PACKAGES } && isPackage(file, dirs.drop(first)))
+    }
+
+    /** True when the source [file] is in a package that ends with [dirs], as `demo.build` is in `src/main/kotlin/demo/build`. */
+    private fun isPackage(file: Path, dirs: List<String>): Boolean {
+        val declared = SafeFiles.newInputStream(file)?.use { it.readNBytes(HEADER_BYTES) }?.toString(Charsets.UTF_8)?.let { PACKAGE.find(it) } ?: return false
+        return ".${declared.groupValues[1].replace("`", "")}".endsWith("." + dirs.joinToString("."))
+    }
+
+    private val PACKAGE = Regex("(?m)^\\s*package\\s+([\\w.`$]+)")
+    private const val HEADER_BYTES = 16_384
+    private val NEVER_PACKAGES = setOf(".git", ".gradle", ".idea", ".corpus-cache", "node_modules", ".kosi")
 
     /**
      * How many `.kt`/`.java` files exist under the analysed root
@@ -212,21 +226,8 @@ object SourceCollector {
     fun presentCounts(root: Path): Pair<Int, Int> {
         val rootAbs = root.toAbsolutePath().normalize()
         return try {
-            Files.walk(rootAbs).use { stream ->
-                var total = 0
-                var tests = 0
-                stream.filter { Files.isRegularFile(it) }
-                    .filter { p -> !isInExcludedDir(root, p) }
-                    .filter { p ->
-                        val n = p.fileName.toString()
-                        n.endsWith(".kt") || n.endsWith(".java")
-                    }
-                    .forEach { p ->
-                        total++
-                        if (isTestPath(root, p)) tests++
-                    }
-                total to tests
-            }
+            val sources = sourcesBelow(root, rootAbs) { Files.isRegularFile(it) }
+            sources.size to sources.count { isTestPath(root, it) }
         } catch (_: Exception) {
             0 to 0
         }

@@ -123,6 +123,18 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `usages`           | `LibraryUsage[]`         | Omitted in the report (see note below).         |
 | `security_signals` | `SecuritySignal[]`       | Omitted in the report (see note below).         |
 | `crypto`           | `CryptoEvidence \| null` | File-scoped crypto evidence, if any.            |
+| `targetKind`       | `string?`                | The kind of the Cargo target that holds the file, on any platform. See below. |
+
+`targetKind` tells the code of the program from the code that checks it. It is
+the Cargo kind of the first target whose crate root reaches the file (`lib`,
+`bin`, `proc-macro`, `test`, `bench`, `example`, ..), where the targets of the
+program come before the tests, benches and examples. It is also `test` when only
+a build with `cfg(test)` holds the file, as with `#[cfg(test)] mod tests;`. It is
+omitted when no crate root reaches the file through `mod` items. Integration
+tests, benches and examples are in the report only with `--tests`. The value does
+not depend on the platform of the scan. A test function inside a file of the
+program (`#[cfg(test)] mod tests { .. }`) is not in the report without `--tests`,
+and with it the file keeps the kind of the program.
 
 > **Per-file collections are not serialized.** Earlier report versions repeated
 > each file's `imports`/`declarations`/`usages`/`security_signals` both inside
@@ -160,7 +172,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `name`           | `string`         | Short declaration name.                                                                                                                                                                                                                    |
 | `qualified_name` | `string`         | Fully qualified symbol name.                                                                                                                                                                                                               |
 | `canonical_name` | `string`         | Normalized, generic-free, hash-free join key (`crate::module::Type::method`).                                                                                                                                                              |
-| `kind`           | `string`         | Declaration kind such as `function`, `method`, `module`, `struct`, `trait`, or `macro` (a `macro_rules!` definition, whose `qualified_name` is the crate root path for a `#[macro_export]` macro and the defining module plus the name otherwise).                                                                                                                                                             |
+| `kind`           | `string`         | Declaration kind such as `function`, `method`, `module`, `struct`, `trait`, `static`, `const`, `type-alias`, `impl` and `macro-item` (these five only for an item whose code calls something, see [Code outside of functions](#callgraphnode)), or `macro` (a `macro_rules!` definition, whose `qualified_name` is the crate root path for a `#[macro_export]` macro and the defining module plus the name otherwise).                                                                                                                                                             |
 | `package_path`   | `string`         | Owning package path.                                                                                                                                                                                                                       |
 | `purl`           | `string`         | Package URL of the owning package.                                                                                                                                                                                                         |
 | `file_path`      | `string`         | Relative file containing the declaration.                                                                                                                                                                                                  |
@@ -192,7 +204,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | Field                   | Type                    | Meaning                                                                                                           |
 | ----------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `id`                    | `string`                | Stable usage ID.                                                                                                  |
-| `kind`                  | `string`                | Usage category such as `call`, `method-call`, or `macro-call` (a dependency macro invocation, whose `name` is the resolved path with a trailing `!`; both backends record it, once per call site; when more than one `#[macro_use] extern crate` could supply the name, `properties.candidates` lists them and the usage carries no purl). |
+| `kind`                  | `string`                | Usage category such as `call`, `method-call`, `derive`, `attribute-macro` (see below for the last two), or `macro-call` (a dependency macro invocation, whose `name` is the resolved path with a trailing `!`; both backends record it, once per call site; when more than one `#[macro_use] extern crate` could supply the name, `properties.candidates` lists them and the usage carries no purl). |
 | `name`                  | `string`                | Captured callee or symbol name.                                                                                   |
 | `package_path`          | `string`                | Owning package path.                                                                                              |
 | `purl`                  | `string`                | PURL associated with the usage package when derivable.                                                            |
@@ -200,6 +212,21 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `position`              | `Position`              | Usage location.                                                                                                   |
 | `properties`            | `object<string,string>` | Extra metadata such as receiver text, dispatch confidence, resolved symbol, specialization key, or semantic tags. The compiler backend adds `viaMacro` to a call whose code comes from a dependency bang macro's expansion: the macro the invoking line wrote (`log::info!`), while `name` stays the helper the expansion actually calls. A call written by hand, or written by a workspace macro's transcriber, carries no `viaMacro`. |
 | `expanded_from`         | `object \| null`        | Present when the usage was produced by a macro expansion. See [`ExpandedFrom`](#expandedfrom). |
+| `cfgDisabled`           | `boolean?`              | `true` when the usage is in a file that a `#[cfg]` leaves out of the build on every target, or that nothing names. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
+| `targetPurl`            | `string?`               | The purl of the crate that provides the macro, for the kinds `derive`, `attribute-macro` and `macro-call`. Omitted when it is not known, and for every other kind. |
+
+**Derives and attribute macros.** `#[derive(serde::Serialize)]` gives a usage of
+kind `derive`, and `#[tokio::main]` one of kind `attribute-macro`. The `name` is
+the path of the macro as the imports show it (`serde::Serialize` also for
+`use serde::Serialize as Ser; #[derive(Ser)]`), `properties.item` is the item it
+is on, and `targetPurl` names the crate the path starts with. `purl` is, as for
+every usage, the package whose code has the usage. The macro runs in the
+compiler, so there is no call graph edge for it. These usages are read from the
+source with either backend, for the workspace only. A name that comes in through
+a glob import, `#[macro_use]` or a `pub use` of another file is looked up in the
+sources, those of the dependencies included. Nothing is recorded for the derives
+of the standard library, for an attribute that a derive reads (`#[serde(..)]`),
+and for a name that two glob imports bring in from different crates.
 
 ### `SecuritySignal`
 
@@ -395,6 +422,37 @@ The syntax analysis runs in the same scan and its records at the same calls do.
 | `diagnostics` | `Diagnostic[]`    | Call-graph-specific diagnostics.  |
 | `stats`       | `GraphStats`      | Node/edge counts.                 |
 
+#### Files a cfg turns off
+
+A workspace file that the build leaves out is still analyzed. `"cfgDisabled":
+true` is on every call graph edge, usage and data flow of a file whose gate is
+false whatever the target is: `test`, a feature that is off, `any()`, a custom
+cfg that nothing sets, or a combination such as `all(windows, feature = "off")`.
+The gate can be on the `mod` item that names the file, on an inline module
+around that item, or in the file itself (`#![cfg(..)]`), and it also counts for
+the files that the `mod` items of such a file name.
+
+The mark does not depend on the machine that scans, nor on a configured build
+target. A file for another platform, behind `#[cfg(windows)]` or
+`#[cfg(target_os = "linux")]`, never has it, whichever platform the scan runs
+on, because a build for that platform has the file. The same holds for
+`#[cfg(not(debug_assertions))]`, which a release build has. Facts that exclude
+each other, as in `all(unix, windows)` or two values of `target_os`, hold on no
+target, so such a file has the mark. The gates of one `mod` item count together;
+two gates that exclude each other in two different files on the way to a third
+one are not compared.
+
+A file that belongs to no crate has the mark too: no crate root reaches it, and
+no other code of the workspace mentions the name of the module anywhere in its
+text. If some code does mention it, the file can still be part of a build through
+`include!` or a macro that writes the `mod` item, and it has no mark. The
+`module-resolution` diagnostics say which of the reasons applies to a file: a
+`#[cfg]` on every target, a `#[cfg]` on this target, or not reachable from any
+crate root.
+
+A file that an ungated `mod` item also names has no mark. A file the compiler
+backend analyzed has none either, because it was compiled.
+
 ### `CallGraphNode`
 
 | Field            | Type             | Meaning                                                         |
@@ -405,12 +463,102 @@ The syntax analysis runs in the same scan and its records at the same calls do.
 | `canonical_name` | `string`         | Normalized, generic-free, hash-free join key.                   |
 | `kind`           | `string`         | Node kind.                                                      |
 | `package_path`   | `string`         | Package path associated with the node.                          |
-| `purl`           | `string`         | PURL for the node package when derivable.                       |
+| `purl`           | `string`         | PURL of the package that declares the function. See below.      |
 | `file_path`      | `string`         | Relative file path.                                             |
 | `local`          | `boolean`        | Whether the node belongs to the analyzed workspace/package set. |
 | `external`       | `boolean`        | Whether the node is synthetic/external.                         |
 | `receiver`       | `string \| null` | Receiver type when known.                                       |
 | `position`       | `Position`       | Node position.                                                  |
+| `runs`           | `string?`        | When the code of an item outside of functions runs: `compile-time`, `first-use` or `macro` (see below). Omitted for functions and closures. |
+
+**Code outside of functions** has a node of its own as the caller. The stable
+backend gives one to each item of the workspace whose code calls something:
+
+| `kind`                              | The code                                                                  | `qualified_name`                                    | `runs`                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `static`                            | The initializer                                                           | `app::CONFIG`                                       | `compile-time`, or `first-use` for `Lazy::new`, `LazyLock::new`, `LazyCell::new`, `thread_local!` and `lazy_static!` |
+| `const`                             | The value, also of an associated constant and of its default in a trait   | `app::LIMIT`, `app::Type::LIMIT`, `app::<impl Trait for app::Type>::LIMIT`, `app::_` | `compile-time`                                       |
+| `struct`, `union`, `enum`, `trait`, `type-alias` | Array lengths and constant arguments in types, and discriminants | The name of the type                                | `compile-time`                                                                             |
+| `impl`                              | Array lengths and constant arguments in the header                        | `app::<impl Trait for app::Type>`, `app::<impl Type<{size()}>>` | `compile-time`                                                                 |
+| `macro-item`                        | What a macro of a dependency or of the standard library is given in the place of an item | `app::fuzz_target!`                  | `macro`                                                                                    |
+
+- `runs: "macro"` says that the macro decides when the code runs, and whether it
+  does. The code may be an entry point of its own (`fuzz_target!`,
+  `criterion_group!`), or run before `main` (`inventory::submit!`). A `static` or
+  a `const` that such a macro is given has `macro` as well, except for the lazy
+  values above.
+- No edge leads to such a node, so nothing in the report says that `main` runs
+  it. A consumer that follows the calls from entry points has to start at these
+  nodes too.
+- Several items can have one `qualified_name` (`const _`, or two invocations of
+  one macro). The `id` and the `position` tell them apart.
+- An item inside of a function has no node. Its calls belong to the function, as
+  do the array lengths in the function's signature.
+- An invocation of a macro of the workspace is expanded, and the items that it
+  writes have the nodes.
+- The body that a trait provides for a method is a `method` node
+  (`app::Trait::name`) without `runs`. A call has an edge to it when the types
+  show that the type does not have a method of its own, also for a type of
+  another crate or of the standard library. A call on a trait object, an
+  `impl Trait` or a type parameter has an edge to it next to those to the `impl`
+  blocks, unless each `impl` block of the workspace writes the method. The edge
+  is there as well when a procedural macro on a type may implement the trait: a
+  macro of the workspace that has the trait's name or quotes an `impl` block of
+  it, or a macro that is given the trait's name (`#[delegate(Trait)]`). Data flow
+  follows a call into the body wherever it has such an edge.
+
+**The purl of an external node** names the crate the calling package means. The
+first segment of the name is looked up in the resolve graph of `cargo metadata`
+for that package, so the purl has the exact name and version also when the
+manifest renames the dependency (`rx = { package = "regex" }`) or the library
+has another name than its package (`webpki` of `rustls-webpki`). When two
+packages use one name for different crates or versions, each crate has a node of
+its own, with the same `qualified_name` and another `id` and `purl`.
+
+- A name that is no dependency of the package has an empty purl. It is usually
+  a local type whose path lost its root, or the standard library.
+- A dependency that is declared but not resolved (optional and turned off) has a
+  purl without a version, as has a name that stands for several versions of one
+  package.
+- Without a resolve graph the purl is made from the name alone, without a
+  version.
+
+A method call names the type of its receiver (`toodee::TooDee::insert_row`). The
+type comes from what the sources declare, those of the workspace and of its
+dependencies: the types of parameters, fields, constants and statics, and what a
+function returns. So it is known for the result of another call
+(`Table::open(path)?.rows()`, also with `await`), for a field of a struct of any
+module or crate of the workspace, and for the names that a loop, a pattern or the
+parameter list of a closure binds. A method reached through `Deref` belongs to
+the type that has it. A type keeps the crate it comes from when a library of the
+workspace passes it on: `romi_core::Bytes::slice` has the purl of `bytes`, also in
+a package that does not depend on `bytes`. The name starts with the path that the
+calling code uses, so a node of another package can have another name for the
+same purl.
+
+A call of a method that a dependency's trait declares names the trait by the path
+of its import (`unicode_segmentation::UnicodeSegmentation::graphemes`). For a
+trait and a type of one crate it names the type. On a trait object and in
+generic code the `impl` blocks of the workspace are the targets, when there are
+any. If the type of the receiver is not known, the trait is named only when no
+other trait in scope, no type of the workspace and no other direct dependency has
+a method of the same name, and the standard library has none either.
+`Args::parse()` on a type of the workspace names `clap::Parser::parse` in the
+same way, when the type has no such function itself.
+
+In every other case the node has only the method's name and no purl. This is so
+when the type depends on code that a macro of a dependency writes, such as the
+fields of a type that `syn` declares with a macro of its own, or
+`jsonschema::Uri`, which a macro of `fluent_uri` declares. The method of such a
+type has a crate only when nothing else can have it. A type that depends on the
+output of a build script is not known either, and neither is one that two
+branches give a different type. A call also has no crate when several crates may
+declare the function that it means, for example when a macro may give the type a
+method that a trait of another crate has too, or when `impl` blocks of several
+crates fit the arguments. The same holds for a method that takes `&self` when an
+import of the file is not found and may be a trait: the trait could have a method of
+that name that takes the value, which the compiler prefers. An import that the file uses
+as a type is not a trait.
 
 ### `CallGraphEdge`
 
@@ -429,7 +577,7 @@ already present on the node.
 | `line`                    | `number`  | Call-site line, 1-based, within the **source** node's `file_path`.                                                                                    |
 | `column`                  | `number`  | Call-site column, 1-based.                                                                                                                            |
 | `callee_text`             | `string?` | Callee path as written at the call site, after import resolution. Omitted when unknown.                                                               |
-| `receiver`                | `string?` | Receiver expression text, for method calls.                                                                                                           |
+| `receiver`                | `string?` | Receiver expression text, for method calls. Of a chain of more than 256 calls it has the first 256.                                                   |
 | `method`                  | `string?` | Bare method name, for method calls.                                                                                                                   |
 | `candidate_count`         | `number?` | Total local candidates the call site resolved to, when more than one. Always the true count, even when capped.                                        |
 | `emitted_candidate_count` | `number?` | Edges actually emitted for this site. **Present only when the site was capped**, so its presence means these edges are a sample of `candidate_count`. |
@@ -437,6 +585,8 @@ already present on the node.
 | `targetPurl`              | `string?` | Purl of the macro's crate, present only on `macro` call-type edges so a consumer can attribute a dependency macro call without joining to the target node. Omitted everywhere else. |
 | `expanded_from`           | `object?` | Present when the call site was produced by a macro expansion; `line`/`column` stay at the invocation site. See [`ExpandedFrom`](#expandedfrom). |
 | `properties`              | `object?` | Backend-specific extras (compiler-backend dispatch metadata, and `viaMacro` on an edge whose call was made from inside a dependency macro's expansion). Omitted when empty. |
+| `matchedByName`           | `boolean?` | `true` when nothing but the name connects the call with the target: the type of the receiver is not known, and the function has the name of the call. The call may run this function, the target of another edge of the same call, or a function of a dependency or of the standard library that the report does not name. Omitted otherwise. |
+| `cfgDisabled`             | `boolean?` | `true` when the calling code is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
 
 **Reading an edge.** Index `call_graph.nodes` by `source_id` / `target_id`:
 
@@ -450,11 +600,25 @@ already present on the node.
 `static` is one target, named by a path or by a bare free-function name. A method call
 whose receiver type is unknown matches by name alone and is `static-overapprox` (or
 `trait-overapprox` when only trait impls carry the name), even when a single method
-has that name. With `--deps`, such a match gives an edge into a dependency crate only
+has that name. Such an edge has `matchedByName: true`. A call does not match by name
+when its receiver is known to have a type of a dependency or of the standard library
+and no trait of the workspace can add the method: it is `external`, without a purl when
+the crate is not certain. When the types name one function of the workspace, the edge
+to it is the only one of the call. With `--deps`, a match by name gives an edge into a dependency crate only
 when the reached code can hold a value of a type of that crate; the other matches are
 left out of the edges and of `candidate_count`. `receiver-typed` edges are filtered by the receiver's type and may still
 carry several targets (`candidateCount`), for example the impls of several traits for
 the same type.
+
+A function that is given as a value (`items.map(dep::parse)`,
+`criterion_group!(benches, bench_a)`, `[check_a, check_b]`) has a `higher-order`
+edge from the code that names it, at the place of the path. The edge says that the
+function is handed on, and most often something calls it later. It is there when
+the sources show that the path means a function. In the expansion of a macro of
+the workspace the edge has the place of the invocation and `expanded_from`. It is
+left out when the expansion has the same path for something else than a function,
+or when the expansion could not be read in full. The edge to a function of a dependency is
+`higher-order` as well, and its target is an external node.
 
 `call_type` values: `static`, `receiver-typed`, `trait-impl`, `static-overapprox`,
 `trait-overapprox`, `higher-order`, `external`, `macro` (a dependency macro invocation,
@@ -495,7 +659,8 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 > `trait-overapprox`) are capped; `static`, `receiver-typed`, `trait-impl`,
 > `higher-order`, and `external` edges are always emitted in full. Surviving
 > candidates are ordered targets-in-the-caller's-crate first, then by
-> qualified name, so the sample is deterministic. Pass
+> qualified name, so the sample is deterministic. The body that a trait
+> provides is kept in addition to them. Pass
 > `--max-call-candidates 0` for the full candidate set, and see the aggregate
 > `resolution` diagnostic in `call_graph.diagnostics` for how many sites were
 > truncated.
@@ -515,7 +680,7 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 | -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `target`             | `string`   | Pattern role: `source`, `sink`, or `passthrough`. When reading custom JSON it may be omitted and inferred from the containing array.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `pattern`            | `string`   | Pattern text used for matching.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `category`           | `string`   | Category assigned when the pattern matches. Common categories for sources: `env`, `cli`, `file`, `http-request`, `proxy-derived`, `secret`, `crypto-material`. For sinks: `process-exec`, `filesystem-write`, `filesystem-read`, `filesystem-open`, `filesystem-delete`, `filesystem-permission`, `network-connect`, `network-request`, `sql-query`, `html-response`. For passthroughs: `value-wrapper`, `smart-pointer`, `lock-accessor`, `iterator-adapter`, `channel-io`, `linker-accessor`, `string-format`, `ffi-wrapper`, `sql-builder`, `pointer-arithmetic`, `auto-discovered-passthrough`. Crypto-specific: `crypto-digest`, `crypto-key`, `crypto-keygen`, `tls`, `jwt`. |
+| `category`           | `string`   | Category assigned when the pattern matches. Common categories for sources: `env`, `cli`, `file`, `http-request`, `proxy-derived`, `fuzz-input` (the parameter of the closure in `libfuzzer_sys::fuzz_target!`), `secret`, `crypto-material`. For sinks: `process-exec`, `filesystem-write`, `filesystem-read`, `filesystem-open`, `filesystem-delete`, `filesystem-permission`, `network-connect`, `network-request`, `sql-query`, `html-response`. For passthroughs: `value-wrapper`, `smart-pointer`, `lock-accessor`, `iterator-adapter`, `channel-io`, `linker-accessor`, `string-format`, `ffi-wrapper`, `sql-builder`, `pointer-arithmetic`, `auto-discovered-passthrough`. Crypto-specific: `crypto-digest`, `crypto-key`, `crypto-keygen`, `tls`, `jwt`. |
 | `relevant_arguments` | `number[]` | Argument indexes used by the rule. Defaults to `[]` for custom JSON. For a method call, index 0 is the receiver, so the first real argument is 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `receiver_type`      | `string?`  | Restricts the rule to a method call whose receiver resolves to this type, so a rule named after a common method (`arg`, `write_all`) does not fire on every type that has one. Omitted when the rule matches on the callee alone; a rule that has it never fires on an unresolved receiver.                                                                                                                                                                                                                                                                                                        |
 
@@ -584,6 +749,7 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 | `rule_name`              | `string`                | Human-readable rule name.                         |
 | `description`            | `string`                | Short slice description.                          |
 | `properties`             | `object<string,string>` | Extra slice metadata.                             |
+| `cfgDisabled`            | `boolean?`              | `true` when a step of the flow is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
 
 > **Witness paths are bounded.** A slice records one representative
 > source-to-sink witness (`node_ids`/`edge_ids`), not every possible route.
@@ -685,11 +851,19 @@ would call.
 
 | Field          | Type               | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | -------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | `string`           | Diagnostic class. Common values: `parse`, `resolution`, `backend`, `missing-passthrough`, `module-resolution`, `import-resolution`. `missing-passthrough` diagnostics indicate method calls where taint tracking was lost; the message suggests adding the method as a passthrough pattern. `module-resolution` reports a `mod` declaration that could not be resolved, or a file no crate root reaches (analyzed with a module path derived from its file path). `import-resolution` reports a glob import whose target module is outside the workspace, so names imported through it stay unresolved. `macro` reports a macro whose body could not be recovered as Rust, naming the files it appears in so the blind spot is visible, or one invocation that was not expanded, naming the macro and its site: no rule matched, the invocation is locally ambiguous (more than one way to match it, which rustc rejects), the step budget, the repetition iteration limit, the depth limit or the token budget was reached, the definition or the invocation could not be read, or the expansion did not parse as items, statements or an expression. A `macro_rules!` definition is not reported: it is emitted as a `kind: "macro"` declaration. `object-safety` (in `call_graph.diagnostics`) reports a `dyn` receiver naming a local trait that reads as not object safe — a `-> Self` return, a generic method, or by-value `self`, none excused by `where Self: Sized`. Such a trait cannot back a vtable, so **no dispatch edges were emitted for that call**; the message names the trait and every reason. The reader is a syntactic approximation of rustc's dyn-compatibility rules and is biased to under-report, since a false reading deletes real edges: an associated-item return (`-> Option<Self::Item>`, the `Iterator` shape) and a type merely *named* like `Self` are both dyn compatible and are not gated. |
+| `kind`         | `string`           | Diagnostic class. Common values: `parse`, `resolution`, `backend`, `missing-passthrough`, `module-resolution`, `import-resolution`. `missing-passthrough` diagnostics indicate method calls where taint tracking was lost; the message suggests adding the method as a passthrough pattern. `module-resolution` reports a `mod` declaration that could not be resolved, or a file no crate root reaches (analyzed with a module path derived from its file path). `missing-source` says, once for a report, how many dependencies have no sources in the cargo home or a vendor directory, and names at most 20 of them, those that the workspace itself depends on first. A call on a type of such a dependency can be without a purl. When cargo cannot list the dependencies of every platform offline because of them, the message also names the platform that the report is limited to. `import-resolution` reports a glob import whose target module is outside the workspace, so names imported through it stay unresolved. `macro` reports a macro whose body could not be recovered as Rust, naming the files it appears in so the blind spot is visible, or one invocation that was not expanded, naming the macro and its site: no rule matched, the invocation is locally ambiguous (more than one way to match it, which rustc rejects), the step budget, the repetition iteration limit, the depth limit or the token budget was reached, the definition or the invocation could not be read, or the expansion did not parse as items, statements or an expression. A `macro_rules!` definition is not reported: it is emitted as a `kind: "macro"` declaration. `object-safety` (in `call_graph.diagnostics`) reports a `dyn` receiver naming a local trait that reads as not object safe — a `-> Self` return, a generic method, or by-value `self`, none excused by `where Self: Sized`. Such a trait cannot back a vtable, so **no dispatch edges were emitted for that call**; the message names the trait and every reason. The reader is a syntactic approximation of rustc's dyn-compatibility rules and is biased to under-report, since a false reading deletes real edges: an associated-item return (`-> Option<Self::Item>`, the `Iterator` shape) and a type merely *named* like `Self` are both dyn compatible and are not gated. |
 | `message`      | `string`           | Human-readable diagnostic text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `package_path` | `string \| null`   | Package path if the diagnostic is package-scoped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `file_path`    | `string \| null`   | File path if file-scoped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `position`     | `Position \| null` | Position when available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+A `parse` diagnostic names a file that rusi does not read, with the reason: the
+code is not valid, or it is nested too deeply for the stack of an analysis thread
+(about 1,000 groups inside each other, or 4,000 operators or calls in one chain).
+The records of such a file are missing from the report. For a source file of a
+dependency, `file_path` is relative to the package of the dependency, and the
+file may also be too large (over 4 MiB). Its types are then not known, and a call
+that may mean a function in the file has no other crate.
 
 ### `Stats`
 
@@ -705,6 +879,7 @@ would call.
 | `crypto_component_count` | `number` | Total crypto-component records.             |
 | `crypto_material_count`  | `number` | Total crypto-material records.              |
 | `crypto_finding_count`   | `number` | Total crypto findings.                      |
+| `missing_source_count`   | `number` | Dependencies without sources, see `missing-source`. |
 | `call_graph_node_count`  | `number` | Call-graph node count.                      |
 | `call_graph_edge_count`  | `number` | Call-graph edge count.                      |
 | `data_flow_node_count`   | `number` | Data-flow node count.                       |

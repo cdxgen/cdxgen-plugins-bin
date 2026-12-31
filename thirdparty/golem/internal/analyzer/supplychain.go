@@ -9,12 +9,13 @@ import (
 	"golang.org/x/mod/modfile"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 func (a *Analyzer) supplyChainEvidence(modules []model.Module) *model.SupplyChainEvidence {
 	evidence := &model.SupplyChainEvidence{Properties: map[string]string{}}
 	goModPath := filepath.Join(a.options.Dir, "go.mod")
-	if data, err := os.ReadFile(goModPath); err == nil {
+	if data, err := a.options.overlay.ReadFile(goModPath); err == nil {
 		if parsed, err := modfile.Parse(goModPath, data, nil); err == nil {
 			if parsed.Go != nil {
 				evidence.GoDirectiveVersion = parsed.Go.Version
@@ -33,15 +34,15 @@ func (a *Analyzer) supplyChainEvidence(modules []model.Module) *model.SupplyChai
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(a.options.Dir, "go.work")); err == nil {
+	if fileExists(filepath.Join(a.options.Dir, "go.work"), a.options.overlay) {
 		evidence.GoWorkPresent = true
-		if data, err := os.ReadFile(filepath.Join(a.options.Dir, "go.work")); err == nil {
+		if data, err := a.options.overlay.ReadFile(filepath.Join(a.options.Dir, "go.work")); err == nil {
 			if parsed, err := modfile.ParseWork(filepath.Join(a.options.Dir, "go.work"), data, nil); err == nil {
 				evidence.WorkspaceModuleCount = len(parsed.Use)
 			}
 		}
 	}
-	vendorModules := vendorModules(a.options.Dir)
+	vendorModules := vendorModules(a.options.Dir, a.options.overlay)
 	evidence.VendorDirectoryPresent = len(vendorModules) > 0
 	evidence.VendorModuleCount = len(vendorModules)
 	for _, mod := range modules {
@@ -105,9 +106,9 @@ func isWindowsDriveLetter(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
-func vendorModules(root string) map[string]bool {
+func vendorModules(root string, files *overlay.Files) map[string]bool {
 	out := map[string]bool{}
-	data, err := os.ReadFile(filepath.Join(root, "vendor", "modules.txt"))
+	data, err := files.ReadFile(filepath.Join(root, "vendor", "modules.txt"))
 	if err != nil {
 		return out
 	}

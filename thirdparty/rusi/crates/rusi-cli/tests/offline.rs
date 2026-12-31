@@ -2,6 +2,7 @@
 //! server stands in for the registry, the rustup download server and the
 //! HTTP proxy of everything else, so nothing here reaches the network.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -12,12 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusi_schema::Report;
+use sha2::Digest;
 
 const DEP: &str = "cdxcanary-dep";
 
-/// Records the request line of everything it is asked and refuses it.
+/// Records the request line of everything it is asked, and refuses what it has
+/// no file for.
 struct Recorder {
     url: String,
+    files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     seen: Arc<Mutex<Vec<String>>>,
 }
 
@@ -27,6 +31,9 @@ impl Recorder {
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        let known = Arc::clone(&files);
+        let own_url = url.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -39,12 +46,28 @@ impl Recorder {
                 while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
                     header.clear();
                 }
-                let _ = stream.write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                // As the proxy it is asked for a whole URL.
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let path = path.strip_prefix(&own_url).unwrap_or(path);
+                let file = known.lock().unwrap().get(path).cloned();
+                let status = if file.is_some() {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let body = file.unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
                 );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
             }
         });
-        Self { url, seen }
+        Self { url, files, seen }
+    }
+
+    fn serve(&self, path: String, content: Vec<u8>) {
+        self.files.lock().unwrap().insert(path, content);
     }
 
     fn requests(&self) -> Vec<String> {
@@ -93,6 +116,14 @@ impl Sandbox {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let recorder = Recorder::start();
+        // Without the user's own configuration, whose hooks and tracing may
+        // start programs that write to the repository, and without the
+        // maintenance that git itself starts in the background after a commit.
+        write(
+            &root.join("gitconfig"),
+            "[user]\n\tname = t\n\temail = t@corp.invalid\n\
+             [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
+        );
         write(
             &root.join("cargo-home/config.toml"),
             &format!(
@@ -102,6 +133,57 @@ impl Sandbox {
             ),
         );
         Self { root, recorder }
+    }
+
+    /// Puts version 1.0.0 of a crate into the registry.
+    fn publish(&self, name: &str, source: &str) {
+        let package = self.root.join("published").join(name);
+        write_crate(&package, name, "", source);
+        let output = self
+            .command("cargo")
+            .current_dir(&package)
+            .args(["package", "--no-verify", "--allow-dirty", "--offline"])
+            .arg("--target-dir")
+            .arg(package.join("target"))
+            .output()
+            .expect("cargo package");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let archive = package.join(format!("target/package/{name}-1.0.0.crate"));
+        let archive = fs::read(archive).expect("the archive");
+        let digest = sha2::Sha256::digest(&archive);
+        let checksum: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let entry = format!(
+            "{{\"name\":\"{name}\",\"vers\":\"1.0.0\",\"deps\":[],\"features\":{{}},\
+             \"cksum\":\"{checksum}\",\"yanked\":false}}\n"
+        );
+        let recorder = &self.recorder;
+        let config = format!("{{\"dl\":\"{}/dl\"}}", recorder.url);
+        recorder.serve("/index/config.json".to_string(), config.into_bytes());
+        let index = format!("/index/{}/{}/{name}", &name[..2], &name[2..4]);
+        recorder.serve(index, entry.into_bytes());
+        recorder.serve(format!("/dl/{name}/1.0.0/download"), archive);
+    }
+
+    /// Removes the unpacked sources of a crate, and its archive, from the cargo
+    /// home.
+    fn forget(&self, name: &str) {
+        for (kind, suffix) in [("src", ""), ("cache", ".crate")] {
+            let registries = self.root.join("cargo-home/registry").join(kind);
+            for registry in fs::read_dir(registries).expect("registries") {
+                let path = registry.expect("a registry").path();
+                let path = path.join(format!("{name}-1.0.0{suffix}"));
+                let removed = if path.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                removed.expect("remove the crate");
+            }
+        }
     }
 
     fn app(&self, dependencies: &str) -> PathBuf {
@@ -119,6 +201,8 @@ impl Sandbox {
         let mut command = Command::new(program);
         command
             .env("CARGO_HOME", self.root.join("cargo-home"))
+            .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             // cargo test points these at its own toolchain's binaries.
             .env_remove("CARGO")
             .env_remove("RUSTC")
@@ -199,20 +283,10 @@ fn a_dependency_in_the_cargo_home_is_analysed_offline() {
     for args in [
         &["init", "--quiet"][..],
         &["add", "."],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@corp.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "-m",
-            "one",
-        ],
+        &["commit", "--quiet", "-m", "one"],
     ] {
-        let status = Command::new("git")
+        let status = sandbox
+            .command("git")
             .current_dir(&repository)
             .args(args)
             .status()
@@ -252,6 +326,108 @@ fn a_dependency_in_the_cargo_home_is_analysed_offline() {
     assert_eq!(report.runtime.network_mode, "offline");
     assert!(imports_dependency(&report));
     assert_eq!(sandbox.recorder.requests(), Vec::<String>::new());
+}
+
+/// The names and the purls of what a function calls.
+fn called(report: &Report, caller: &str) -> Vec<(String, String)> {
+    let graph = report.call_graph.as_ref().expect("a call graph");
+    let node = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .expect("a node")
+    };
+    let mut called: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|edge| node(&edge.source_id).qualified_name == caller)
+        .map(|edge| node(&edge.target_id))
+        .map(|target| (target.qualified_name.clone(), target.purl.clone()))
+        .collect();
+    called.sort();
+    called
+}
+
+#[test]
+fn a_dependency_without_sources_is_named_once() {
+    const OFF: &str = "cdxcanary-off";
+    let sandbox = Sandbox::new();
+    sandbox.publish(
+        DEP,
+        "pub struct Client;\nimpl Client { pub fn get(&self) {} }\n",
+    );
+    sandbox.publish(OFF, "pub fn off() {}\n");
+    let app = sandbox.root.join("app");
+    write_crate(
+        &app,
+        "app",
+        // No target has the second one.
+        &format!("{DEP} = \"1\"\n[target.'cfg(any())'.dependencies]\n{OFF} = \"1\"\n"),
+        "struct Map;\nimpl Map { fn get(&self) {} }\n\
+         fn run(client: &cdxcanary_dep::Client) { client.get(); }\n\
+         fn main() { Map.get(); }\n",
+    );
+    let fetch = sandbox
+        .command("cargo")
+        .current_dir(&app)
+        .arg("fetch")
+        .output()
+        .expect("fetch");
+    assert!(
+        fetch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetch.stderr)
+    );
+    let asked = sandbox.recorder.requests().len();
+    let scan = |arguments: &[&str]| {
+        let mut command = sandbox.command(env!("CARGO_BIN_EXE_rusi"));
+        command.env("RUSI_CACHE_DIR", sandbox.root.join("rusi-cache"));
+        command
+            .args(["analyze", "--offline", "--callgraph", "static"])
+            .args(arguments);
+        report(command.arg("--dir").arg(&app).output().expect("run rusi"))
+    };
+    let missing = |report: &Report| -> Vec<String> {
+        let of_sources = report
+            .diagnostics
+            .iter()
+            .filter(|found| found.kind == "missing-source");
+        of_sources.map(|found| found.message.clone()).collect()
+    };
+    let get = format!("pkg:cargo/{DEP}@1.0.0");
+    let get = [("cdxcanary_dep::Client::get".to_string(), get)];
+
+    let complete = scan(&[]);
+    assert_eq!(called(&complete, "app::run"), get);
+    assert_eq!(missing(&complete), Vec::<String>::new());
+    assert_eq!(complete.stats.missing_source_count, 0);
+
+    // Cargo refuses to list the packages now, although no target needs it.
+    sandbox.forget(OFF);
+    let reduced = scan(&["--no-cache"]);
+    assert_eq!(called(&reduced, "app::run"), get);
+    let [message] = missing(&reduced).try_into().expect("one diagnostic");
+    assert!(message.contains(&format!("(1): {OFF}@1.0.0.")), "{message}");
+    assert!(message.contains("only those of "), "{message}");
+    assert_eq!(reduced.stats.missing_source_count, 1);
+    assert_eq!(reduced.options.platforms, "host");
+
+    // The cached list of the packages still has both.
+    sandbox.forget(DEP);
+    let cached = scan(&[]);
+    let [message] = missing(&cached).try_into().expect("one diagnostic");
+    assert!(
+        message.contains(&format!("(2): {DEP}@1.0.0, {OFF}@1.0.0.")),
+        "{message}"
+    );
+    assert_eq!(cached.stats.missing_source_count, 2);
+    // The type may come from yet another crate, and is none of the workspace.
+    assert_eq!(
+        called(&cached, "app::run"),
+        [("get".to_string(), String::new())]
+    );
+    assert_eq!(sandbox.recorder.requests().len(), asked);
 }
 
 #[test]

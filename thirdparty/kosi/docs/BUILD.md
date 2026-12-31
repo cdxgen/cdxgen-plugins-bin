@@ -632,6 +632,33 @@ shipped EMPTY summaries under `origin=recursive-approx`. Capping it at
 `AccessPath.DEFAULT_DEPTH` took `kosi-vulnerable-service/deps` from **2 516
 `composed-path-depth` truncations to zero, with the same nine slices**.
 
+## What runs must not be called dead
+
+`ExecutedFunctionsTest` in `kosi-front` compiles the small programs below
+`modules/kosi-front/src/test/resources/executed`, runs them, and records every
+method that executes. It then analyses their sources and compares each executed
+method with the node of the same class. The test fails when
+
+- the method has no node, unless the source has no code for it: a constructor
+  that only stores its parameters, an accessor of a field, `values` of an enum;
+- the node is not `reached`, unless `possibleCallers` names `framework`,
+  `reflection` or `unread-file`. `unresolved-call` explains it only when the jars
+  are left out, and `public-api` never does, because the samples are applications;
+- a sample does not compile, throws, or does not end within a minute.
+
+Each sample is analysed with and without its jars, and a second time with
+`private` and `internal` removed. The output of the test counts the methods by
+result and reason. To cover another language construct, add a sample with a `main`
+that uses it; there is nothing else to declare.
+
+`KOSI_SAMPLES` names another directory of samples and `KOSI_SAMPLES_CP` the jars
+they need, which is how programs with frameworks are checked without adding
+their jars to the build:
+
+```bash
+KOSI_SAMPLES=/tmp/samples KOSI_SAMPLES_CP=/tmp/gson.jar ./gradlew :kosi-front:test --tests '*ExecutedFunctionsTest*'
+```
+
 ## A fixture that is an application
 
 Previously, the largest fixture was 432 lines and the deepest was 92, and

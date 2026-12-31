@@ -115,6 +115,12 @@ class DispatchTest {
             enclosingClass = "t.Payroll",
             body = listOf(GraphFixtures.call("t0", "t.Payslip.net", CallKind.VIRTUAL, receiver = "%0")),
         )
+        val payslip = GraphFixtures.function(
+            canonicalName = "t.Payslip.net",
+            enclosingClass = "t.Payslip",
+            ownerFlags = setOf("interface"),
+            body = null,
+        )
         val salaried = GraphFixtures.function(
             canonicalName = "t.Salaried.net",
             enclosingClass = "t.Salaried",
@@ -126,7 +132,7 @@ class DispatchTest {
             overrides = listOf("t.Payslip.net"),
         )
         val result = GraphFixtures.build(
-            GraphFixtures.module(caller, salaried, hourly),
+            GraphFixtures.module(caller, payslip, salaried, hourly),
             GraphFixtures.options(mode = CallGraphMode.STATIC),
         )
         assertTrue(
@@ -135,7 +141,7 @@ class DispatchTest {
         )
         // ... and cha keeps both.
         val cha = GraphFixtures.build(
-            GraphFixtures.module(caller, salaried, hourly),
+            GraphFixtures.module(caller, payslip, salaried, hourly),
             GraphFixtures.options(mode = CallGraphMode.CHA),
         )
         assertEquals(
@@ -177,6 +183,24 @@ class DispatchTest {
         val types = GraphFixtures.edgeByNames(result, "t.draw", "area")
         assertEquals(2, types.size, types.toString())
         assertTrue(types.none { it == "static" }, "unknown facts must not read as exact dispatch")
+    }
+
+    @Test
+    fun theCallersOfAMemberShareItsTargetsInTheUpperBound() {
+        val count = 200
+        val job = GraphFixtures.function("t.Job.run", enclosingClass = "t.Job", ownerFlags = setOf("interface"), modifiers = setOf("abstract"), body = null)
+        val jobs = (1..count).map { GraphFixtures.function("t.Job$it.run", enclosingClass = "t.Job$it", overrides = listOf("t.Job.run"), supertypes = listOf("t.Job")) }
+        val callers = (1..count).map {
+            GraphFixtures.function("t.use$it", body = listOf(GraphFixtures.call("t0", "t.Job.run", CallKind.VIRTUAL, receiver = "%0")))
+        }
+        val functions = listOf(job) + jobs + callers
+        val nodes = GraphNodes(CallGraphBuilder.Attribution.NONE)
+        functions.forEach { nodes.localNode(it) }
+        val sites = callers.map { Site.call(nodes.keyOf(it)!!, "t.Job.run", null, CallKind.VIRTUAL, 1, "%0", scopeFunction = false, method = "run") }
+        val all = Dispatch(DispatchIndex(functions), nodes, sites, emptySet(), emptySet(), emptySet(), GraphFixtures.options(), isUpperBound = true)
+        assertTrue(jobs.all { target -> all.edges.any { it.targetKey == nodes.keyOf(target) } })
+        // One edge for each caller and for each implementation, not one for each pair.
+        assertTrue(all.edges.size <= 3 * count, "${all.edges.size} edges")
     }
 }
 

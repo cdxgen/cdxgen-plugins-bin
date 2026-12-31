@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.front
 
+import com.intellij.psi.SyntheticElement
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiJavaFile
@@ -35,6 +36,7 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtTypeAlias
@@ -115,6 +117,8 @@ object ResolvedAnalyzer {
          * then resolved to the bare name `Resource`, matching no pattern.
          */
         val annotationFqnsByShortName: Map<String, Set<String>> = emptyMap(),
+        /** Null for a file that was not read in full. */
+        val callerFacts: CallerFacts? = null,
     )
 
     /**
@@ -217,7 +221,7 @@ object ResolvedAnalyzer {
 
             if (ktFile != null) {
                 // Usages keep the syntax tier's text shapes (model matching).
-                val syntax = SyntaxAnalyzer(env, relativePath, modulePath, collectDeclarations = false)
+                val syntax = SyntaxAnalyzer(env, relativePath, modulePath, collectDeclarations = false, targets = ResolvedUsageTargets(this))
                 val syntaxResult = syntax.analyze(ktFile)
                 usages.addAll(syntaxResult.usages)
                 diagnostics.addAll(syntaxResult.diagnostics)
@@ -238,7 +242,8 @@ object ResolvedAnalyzer {
                 val callExpressions = mutableListOf<KtCallExpression>()
                 ktFile.accept(object : KtTreeVisitorVoid() {
                     override fun visitDeclaration(declaration: KtDeclaration) {
-                        walked.add(declaration)
+                        // A parameter of a function type such as `(Int) -> Unit` declares nothing and has no symbol.
+                        if (declaration !is KtParameter || !declaration.isFunctionTypeParameter) walked.add(declaration)
                         super.visitDeclaration(declaration)
                     }
 
@@ -347,6 +352,11 @@ object ResolvedAnalyzer {
                                 // Placeholder: the real offset comes from the
                                 // declaration's PSI annotation entry at emission.
                                 position = positionAt(lines, relativePath, 0),
+                                fqn = it.classId?.asSingleFqName()?.asString(),
+                                classes = it.arguments.mapNotNull { arg ->
+                                    val literal = arg.expression as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue.ClassLiteralValue
+                                    literal?.classId?.let { id -> (arg.name?.asString() ?: "value") to id.asSingleFqName().asString() }
+                                }.toMap(),
                             ) }
                             ?: emptyList()
                     } catch (t: Throwable) {
@@ -466,7 +476,12 @@ object ResolvedAnalyzer {
                                 val typedNames = typed.mapTo(HashSet()) { it.name }
                                 typed + declaration.annotationEntries
                                     .filter { entry -> entry.shortName?.asString()?.let { it !in typedNames } == true }
-                                    .map { entry -> SyntaxAnalyzer.annotationEvidenceOf(entry, positionAt(lines, relativePath, entry.textOffset)) }
+                                    .map { entry ->
+                                        SyntaxAnalyzer.annotationEvidenceOf(entry, positionAt(lines, relativePath, entry.textOffset)).copy(
+                                            // An annotation of an accessor or a field is not among those of the property.
+                                            fqn = nameOfAnnotation(entry),
+                                        )
+                                    }
                             },
                             overrides = symbol?.let { overridesOf[it] } ?: emptyList(),
                             supertypes = symbol?.let { supertypesOf[it] } ?: emptyList(),
@@ -480,8 +495,11 @@ object ResolvedAnalyzer {
                             jvmOwner = symbol?.let { jvmOf[it]?.first },
                             jvmDescriptor = symbol?.let { jvmOf[it]?.second },
                             position = positionAt(lines, relativePath, declaration.textOffset),
-                            parameterAnnotations = (declaration as? org.jetbrains.kotlin.psi.KtNamedFunction)
-                                ?.let { SyntaxAnalyzer.parameterAnnotationsOf(it) } ?: emptyMap(),
+                            parameterAnnotations = when {
+                                declaration is org.jetbrains.kotlin.psi.KtNamedFunction -> declaration.valueParameters
+                                declaration is KtClass && declaration.isAnnotation() -> declaration.primaryConstructorParameters
+                                else -> emptyList()
+                            }.let { parameters -> SyntaxAnalyzer.parameterAnnotationsOf(parameters) { nameOfAnnotation(it) } },
                         ),
                     )
                 }
@@ -558,6 +576,8 @@ object ResolvedAnalyzer {
                         resolutionErrorCodes = errorCodes,
                         symbolFailures = symbolFailures,
                         annotationFqnsByShortName = annotationFqns.mapValues { (_, v) -> v.toSet() },
+                        callerFacts = CallerFacts().also { KotlinCallerFacts(this, it).read(ktFile) }
+                            .takeIf { syntaxResult.diagnostics.isEmpty() && symbolFailures == 0 },
                     ),
                 )
                 continue@fileLoop
@@ -566,6 +586,18 @@ object ResolvedAnalyzer {
             // Java source: same evidence through the same symbols, same pattern —
             // resolve up front in the loop, emit from the maps.
             val javaFile = psi as PsiJavaFile
+            if (javaFile.moduleDeclaration != null) {
+                out.add(
+                    ResolvedFileFacts(
+                        relativePath, modulePath, packageName = "", imports = emptyList(), declarations = emptyList(), usages = emptyList(), diagnostics = diagnostics,
+                        callsTotal = 0, callsResolved = 0, resolutionErrorCodes = emptyMap(), symbolFailures = 0, callerFacts = JavaCallerFacts.ofModule(javaFile),
+                    ),
+                )
+                continue@fileLoop
+            }
+            val positionOf = { element: PsiElement -> positionAt(lines, relativePath, element.textOffset) }
+            val javaUsages = JavaUsages(positionOf)
+            usages.addAll(javaUsages.usagesOf(javaFile))
             val javaClasses = mutableListOf<PsiClass>()
             collectJavaClasses(javaFile, javaClasses)
             val classSymbols = javaClasses.associateWith { psiClass ->
@@ -578,8 +610,7 @@ object ResolvedAnalyzer {
                 }
             }
             val javaMembers = javaClasses.flatMap { psiClass ->
-                psiClass.methods.map { member -> member as com.intellij.psi.PsiMember } +
-                    psiClass.fields.map { member -> member as com.intellij.psi.PsiMember }
+                (psiClass.methods.toList<com.intellij.psi.PsiMember>() + psiClass.fields).filter { it !is SyntheticElement }
             }
             val memberSymbols = HashMap<com.intellij.psi.PsiMember, org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol?>()
             for (member in javaMembers) {
@@ -651,7 +682,7 @@ object ResolvedAnalyzer {
                         extensionReceiverType = null,
                         visibility = symbol?.let { visibilityByMember[it] } ?: javaVisibility(psiClass),
                         modifiers = javaModifiers(psiClass),
-                        annotations = emptyList(),
+                        annotations = JavaAnnotations.evidenceOf(psiClass, positionOf),
                         overrides = emptyList(),
                         supertypes = try {
                             symbol?.let { s ->
@@ -671,7 +702,7 @@ object ResolvedAnalyzer {
                     ),
                 )
 
-                for (method in psiClass.methods) {
+                for (method in psiClass.methods.filter { it !is SyntheticElement }) {
                     val methodSymbol = memberSymbols[method]
                     val callable = methodSymbol as? KaCallableSymbol
                     val params = method.parameterList.parameters.joinToString(", ") { p ->
@@ -689,7 +720,7 @@ object ResolvedAnalyzer {
                             extensionReceiverType = null,
                             visibility = methodSymbol?.let { visibilityByMember[it] } ?: javaVisibility(method),
                             modifiers = javaModifiers(method),
-                            annotations = emptyList(),
+                            annotations = JavaAnnotations.evidenceOf(method, positionOf),
                             overrides = try {
                                 if (callable != null) {
                                     callable.allOverriddenSymbols
@@ -707,10 +738,11 @@ object ResolvedAnalyzer {
                             jvmOwner = methodSymbol?.let { jvmByMember[it]?.first },
                             jvmDescriptor = methodSymbol?.let { jvmByMember[it]?.second },
                             position = positionAt(lines, relativePath, method.textOffset),
+                            parameterAnnotations = JavaAnnotations.parametersOf(method, positionOf),
                         ),
                     )
                 }
-                for (field in psiClass.fields) {
+                for (field in psiClass.fields.filter { it !is SyntheticElement }) {
                     val fieldSymbol = memberSymbols[field]
                     val callable = fieldSymbol as? KaCallableSymbol
                     declarations.add(
@@ -724,7 +756,7 @@ object ResolvedAnalyzer {
                             extensionReceiverType = null,
                             visibility = fieldSymbol?.let { visibilityByMember[it] } ?: javaVisibility(field),
                             modifiers = javaModifiers(field),
-                            annotations = emptyList(),
+                            annotations = JavaAnnotations.evidenceOf(field, positionOf),
                             overrides = emptyList(),
                             supertypes = emptyList(),
                             jvmOwner = fieldSymbol?.let { jvmByMember[it]?.first },
@@ -739,7 +771,7 @@ object ResolvedAnalyzer {
                     relativePath = relativePath,
                     modulePath = modulePath,
                     packageName = javaFile.packageName,
-                    imports = emptyList(),
+                    imports = javaUsages.importsOf(javaFile),
                     declarations = declarations,
                     usages = usages,
                     diagnostics = diagnostics,
@@ -747,9 +779,15 @@ object ResolvedAnalyzer {
                     callsResolved = 0,
                     resolutionErrorCodes = emptyMap(),
                     symbolFailures = symbolFailures,
+                    annotationFqnsByShortName = JavaAnnotations.resolvedNamesOf(
+                        javaClasses + javaMembers + javaMembers.filterIsInstance<com.intellij.psi.PsiMethod>().flatMap { it.parameterList.parameters.asList() },
+                    ),
+                    callerFacts = CallerFacts().also { JavaCallerFacts.read(javaFile, it) }
+                        .takeIf { com.intellij.psi.util.PsiTreeUtil.findChildOfType(javaFile, com.intellij.psi.PsiErrorElement::class.java) == null },
                 ),
             )
-        } catch (e: StackOverflowError) {
+        } catch (t: Throwable) {
+            if (isJvmFatal(t) || t is java.util.concurrent.CancellationException) throw t
             out.add(
                 ResolvedFileFacts(
                     relativePath = relativePath,
@@ -759,7 +797,15 @@ object ResolvedAnalyzer {
                     declarations = emptyList(),
                     usages = emptyList(),
                     diagnostics = listOf(
-                        Diagnostic(
+                        if (t !is StackOverflowError) {
+                            Diagnostic(
+                                code = DiagnosticCodes.FILE_SKIPPED,
+                                severity = Severity.ERROR,
+                                message = "resolving $relativePath failed with ${t::class.simpleName}; the file was skipped and every other file was analysed",
+                                position = Position(relativePath, 1, 1),
+                                count = 1,
+                            )
+                        } else Diagnostic(
                             code = DiagnosticCodes.STACK_OVERFLOW_SKIPPED,
                             severity = Severity.ERROR,
                             message = "resolving $relativePath exhausted the stack; the file was skipped and " +
@@ -815,6 +861,13 @@ object ResolvedAnalyzer {
             else -> null
         }
         return constants?.map { it.removeSurrounding("\"") }?.ifEmpty { null }
+    }
+
+    /** The full name of the annotation that [entry] uses, or null when it does not resolve. */
+    private fun org.jetbrains.kotlin.analysis.api.KaSession.nameOfAnnotation(entry: org.jetbrains.kotlin.psi.KtAnnotationEntry): String? = try {
+        (entry.typeReference?.type as? KaClassType)?.classId?.asSingleFqName()?.asString()
+    } catch (_: Exception) {
+        null
     }
 
     /** The source text of a non-constant argument written as a (qualified) name, else null. */

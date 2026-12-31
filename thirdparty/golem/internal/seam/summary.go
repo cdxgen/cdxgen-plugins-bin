@@ -47,7 +47,7 @@ type FuncSummary struct {
 	// input. FreeWrites holds what it writes into captured variables.
 	Invokes    map[int][]LabelSet
 	FreeWrites map[freeWriteKey]LabelSet
-	// effectSize counts the two above, so that growth is noticed.
+	// effectSize counts the changes of the two above.
 	effectSize int
 
 	// SourceReturns records that this function introduces new taint sources
@@ -155,9 +155,7 @@ func (s *FuncSummary) addEffects(invokes map[int][]LabelSet, writes map[freeWrit
 			if i == len(have) {
 				have = append(have, LabelSet{})
 			}
-			before := have[i].Len()
-			have[i] = have[i].Merge(labels)
-			s.effectSize += have[i].Len() - before
+			have[i] = s.mergeEffect(have[i], labels)
 		}
 		s.Invokes[idx] = have
 	}
@@ -165,10 +163,17 @@ func (s *FuncSummary) addEffects(invokes map[int][]LabelSet, writes map[freeWrit
 		if s.FreeWrites == nil {
 			s.FreeWrites = map[freeWriteKey]LabelSet{}
 		}
-		before := s.FreeWrites[key].Len()
-		s.FreeWrites[key] = s.FreeWrites[key].Merge(labels)
-		s.effectSize += s.FreeWrites[key].Len() - before
+		s.FreeWrites[key] = s.mergeEffect(s.FreeWrites[key], labels)
 	}
+}
+
+// mergeEffect joins labels and counts the change, if there is one.
+func (s *FuncSummary) mergeEffect(have, labels LabelSet) LabelSet {
+	merged := have.Merge(labels)
+	if routesDiffer(have, merged) {
+		s.effectSize++
+	}
+	return merged
 }
 
 // OriginKey returns the key used for generic origin lookup.
@@ -307,36 +312,26 @@ func (s *FuncSummary) HasReceiver() bool {
 	return s.Func != nil && s.Func.Signature != nil && s.Func.Signature.Recv() != nil
 }
 
-// Changed reports whether two summaries differ.
-func (s *FuncSummary) Changed(other *FuncSummary) bool {
-	if s == nil || other == nil {
-		return s != other
+// size counts everything the summary records. A summary only ever grows, so an
+// equal size means that nothing was added.
+func (s *FuncSummary) size() int {
+	size := s.effectSize + len(s.ArgumentWrites) + len(s.SourceReturns) + len(s.Aliases)
+	for _, effects := range s.ParamReturn {
+		size += len(effects)
 	}
-	if s.effectSize != other.effectSize {
-		return true
+	for _, effects := range s.ParamSink {
+		size += len(effects)
 	}
-	if len(s.ParamReturn) != len(other.ParamReturn) {
-		return true
+	for _, params := range s.ReceiverFieldWrites {
+		size += len(params)
 	}
-	if len(s.ParamSink) != len(other.ParamSink) {
-		return true
+	for _, arguments := range s.ParamArgumentWrites {
+		size += len(arguments)
 	}
-	if len(s.ReceiverFieldWrites) != len(other.ReceiverFieldWrites) {
-		return true
+	for _, effects := range s.Sanitizes {
+		size += len(effects)
 	}
-	if len(s.ArgumentWrites) != len(other.ArgumentWrites) {
-		return true
-	}
-	if len(s.ParamArgumentWrites) != len(other.ParamArgumentWrites) {
-		return true
-	}
-	if len(s.SourceReturns) != len(other.SourceReturns) {
-		return true
-	}
-	if len(s.Sanitizes) != len(other.Sanitizes) {
-		return true
-	}
-	return false
+	return size
 }
 
 func stringsJoin(ss []string) string {

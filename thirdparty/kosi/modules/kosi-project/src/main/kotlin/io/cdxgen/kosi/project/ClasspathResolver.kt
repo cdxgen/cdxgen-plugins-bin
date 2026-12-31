@@ -57,7 +57,19 @@ object ClasspathResolver {
         override fun toString(): String = "$group:$artifact:${version ?: "?"}"
     }
 
-    data class ResolvedJar(val jar: Path, val purl: String, val coordinate: Coordinate?)
+    /**
+     * One attached jar. [purl] is the component the jar is, without a version
+     * when the build files do not state one. It is empty when the group and
+     * the artifact are not known for certain, as for a jar with no coordinate.
+     * [label] names the jar in every case. It orders the classpath and names
+     * the session's library modules, and it is never published as a purl.
+     */
+    data class ResolvedJar(
+        val jar: Path,
+        val purl: String,
+        val coordinate: Coordinate?,
+        val label: String = purl,
+    )
 
     /** One acquisition attempt; `jars > 0` means it fired. */
     data class Attempt(val strategy: String, val jars: Int, val note: String?)
@@ -66,6 +78,11 @@ object ClasspathResolver {
         val jars: List<ResolvedJar>,
         /** Coordinates named by the fired strategy but not found in any local cache. */
         val missing: List<String>,
+        /**
+         * Attached coordinates whose version no build file states, with the
+         * cached version that was analysed in its place.
+         */
+        val unknownVersions: List<String>,
         /** True when the classpath came from explicit flags rather than discovery. */
         val fromExplicitFlags: Boolean,
         /** The winning [ClasspathStrategy] id, or `none` when nothing attached. */
@@ -82,19 +99,45 @@ object ClasspathResolver {
     private class AttemptRun(private val allowedRoots: List<Path>?, val environment: Environment) {
         val jars = linkedMapOf<String, ResolvedJar>()
         val missing = mutableSetOf<String>()
+        val unknownVersions = sortedSetOf<String>()
 
         /**
          * Attaches [jar] when it is a regular file the run may read; otherwise
          * records [missingLabel]. A jar outside [allowedRoots] and a jar that
-         * does not exist produce the same record.
+         * does not exist produce the same record. [component] is the
+         * coordinate the jar is known to be, which becomes its purl.
          */
-        fun add(jar: Path, purl: String, coordinate: Coordinate?, missingLabel: String = jar.fileName.toString()) {
+        fun add(
+            jar: Path,
+            coordinate: Coordinate?,
+            component: Coordinate? = coordinate ?: cachedCoordinate(jar),
+            missingLabel: String = coordinate?.toString() ?: jar.fileName.toString(),
+        ) {
             if (!Files.isRegularFile(jar) || !permitted(jar)) {
                 missing.add(missingLabel)
                 return
             }
             val key = jar.toAbsolutePath().normalize().toString()
-            if (!jars.containsKey(key)) jars[key] = ResolvedJar(jar, purl, coordinate)
+            if (jars.containsKey(key)) return
+            val label = if (coordinate != null) {
+                GradleDiscovery.purl(coordinate.group, coordinate.artifact, coordinate.version)
+            } else {
+                GradleDiscovery.purl(null, jar.fileName.toString().removeSuffix(".jar"), null)
+            }
+            jars[key] = ResolvedJar(jar, purlOf(component), coordinate, label)
+        }
+
+        /** Locates [coordinate] in the local caches and attaches what it finds. */
+        fun addLocated(coordinate: Coordinate, root: Path, moduleDirs: Set<Path>) {
+            val found = find(coordinate, root, moduleDirs, environment)
+            if (found == null) {
+                missing.add(coordinate.toString())
+                return
+            }
+            add(found.jar, coordinate, found.component)
+            if (coordinate.version == null && jars.values.any { it.coordinate == coordinate }) {
+                unknownVersions.add("${coordinate.group}:${coordinate.artifact} (analysed ${found.cachedVersion ?: "a local build"})")
+            }
         }
 
         private fun permitted(jar: Path): Boolean {
@@ -102,6 +145,39 @@ object ClasspathResolver {
             val real = realPathOrNull(jar) ?: return false
             return roots.any { real.startsWith(it) }
         }
+    }
+
+    /** The purl of a component, without a version when none is stated, or an empty string when its group is not known. */
+    private fun purlOf(component: Coordinate?): String = when {
+        component == null || component.group.isBlank() -> ""
+        component.version.isNullOrBlank() -> "pkg:maven/${component.group}/${component.artifact}"
+        else -> GradleDiscovery.purl(component.group, component.artifact, component.version)
+    }
+
+    /**
+     * The coordinate a jar's place in a Gradle or Maven cache states:
+     * `files-2.1/<group>/<artifact>/<version>/<hash>/<file>` and
+     * `repository/<group path>/<artifact>/<version>/<artifact>-<version>.jar`.
+     * Null for a jar anywhere else, whose file name alone proves nothing.
+     */
+    private fun cachedCoordinate(jar: Path): Coordinate? {
+        val segments = jar.toAbsolutePath().normalize().map { it.toString() }
+        val gradle = segments.lastIndexOf("files-2.1")
+        if (gradle >= 0 && segments.size == gradle + 6) {
+            return Coordinate(segments[gradle + 1], segments[gradle + 2], segments[gradle + 3])
+        }
+        // A group may have a `repository` segment of its own, so only the one
+        // under `.m2`, or the only one, marks where the group starts.
+        val maven = segments.indices.singleOrNull { segments[it] == "repository" }
+            ?: segments.indices.firstOrNull { it > 0 && segments[it] == "repository" && segments[it - 1] == ".m2" }
+            ?: -1
+        if (maven >= 0 && segments.size >= maven + 5) {
+            val (artifact, version, file) = segments.takeLast(3)
+            if (file == "$artifact-$version.jar") {
+                return Coordinate(segments.subList(maven + 1, segments.size - 3).joinToString("."), artifact, version)
+            }
+        }
+        return null
     }
 
     private fun realPathOrNull(path: Path): Path? =
@@ -209,8 +285,9 @@ object ClasspathResolver {
         // attached would report a clean classpath-less run (the shape).
         val (winningStrategy, run) = winner ?: (ClasspathStrategy.NONE to (lastRun ?: AttemptRun(null, environment)))
         return Result(
-            jars = run.jars.values.sortedBy { it.purl },
+            jars = run.jars.values.sortedBy { it.label },
             missing = run.missing.toList().sorted(),
+            unknownVersions = run.unknownVersions.toList(),
             fromExplicitFlags = winningStrategy == ClasspathStrategy.EXPLICIT,
             strategy = winningStrategy.id,
             attempts = attempts,
@@ -230,7 +307,7 @@ object ClasspathResolver {
             return "no flags given"
         }
         for (p in explicitJars) {
-            run.add(p, GradleDiscovery.purl(null, p.fileName.toString().removeSuffix(".jar"), null), null, p.toString())
+            run.add(p, null, missingLabel = p.toString())
         }
         var lines = 0
         if (explicitFile != null && Files.isRegularFile(explicitFile)) {
@@ -264,7 +341,7 @@ object ClasspathResolver {
             val libs = eclipseLibEntries(eclipse)
             for (jar in libs) {
                 val resolved = if (jar.isAbsolute) jar else root.resolve(jar)
-                run.add(resolved, GradleDiscovery.purl(null, resolved.fileName.toString().removeSuffix(".jar"), null), null, jar.toString())
+                run.add(resolved, null, missingLabel = jar.toString())
             }
             notes.add(".classpath: ${libs.size} lib entries")
         }
@@ -315,23 +392,13 @@ object ClasspathResolver {
             }
         }
         for (p in jarLines) {
-            run.add(p, GradleDiscovery.purl(null, p.fileName.toString().removeSuffix(".jar"), null), null)
+            run.add(p, null)
         }
         for ((coordinate, jar) in boundCoordinates) {
-            run.add(
-                jar,
-                GradleDiscovery.purl(coordinate.group, coordinate.artifact, coordinate.version),
-                coordinate,
-                "${coordinate}=${jar.fileName}",
-            )
+            run.add(jar, coordinate, missingLabel = "${coordinate}=${jar.fileName}")
         }
         for (coordinate in fileCoordinates.keys) {
-            val found = locate(coordinate, root, moduleDirs, run.environment)
-            if (found == null) {
-                run.missing.add(coordinate.toString())
-            } else {
-                run.add(found, GradleDiscovery.purl(coordinate.group, coordinate.artifact, coordinate.version), coordinate, coordinate.toString())
-            }
+            run.addLocated(coordinate, root, moduleDirs)
         }
         return lines
     }
@@ -378,7 +445,7 @@ object ClasspathResolver {
                 .sorted()
             for (name in names) {
                 val jar = libs.resolve(name)
-                run.add(jar, GradleDiscovery.purl(null, name.removeSuffix(".jar"), null), null)
+                run.add(jar, null)
             }
         }
         if (jarDirs == 0) return "no libs/ directory at the root or a module"
@@ -388,12 +455,14 @@ object ClasspathResolver {
     // ---- the offline cache scan ----------------------------------------------
 
     private fun runCacheScan(run: AttemptRun, root: Path, moduleDirs: List<Path>): String? {
-        val coordinates = LinkedHashSet<Coordinate>()
+        val declared = LinkedHashSet<Coordinate>()
         val moduleSet = moduleDirs.toSet()
         for (dir in moduleDirs) {
-            collectBuildFiles(root, dir, moduleSet).forEach { file ->
-                coordinates.addAll(scan(file))
-            }
+            val files = collectBuildFiles(root, dir, moduleSet)
+            // The module's own pom comes before its parents' poms, the order
+            // in which Maven lets a property or a managed version win.
+            val poms = files.filter { it.fileName.toString() == "pom.xml" }
+            files.forEach { file -> declared.addAll(scan(file, poms)) }
         }
         // NESTED INDEPENDENT BUILDS. A repo whose root has no build file
         // (`koin`: `projects/` and `examples/` each carry their own
@@ -403,18 +472,20 @@ object ClasspathResolver {
         // the primary scan found NOTHING — a normal repo's nested samples
         // are not merged into its classpath.
         var nested = 0
-        if (coordinates.isEmpty() && collectBuildFiles(root, root, moduleSet).isEmpty()) {
+        if (declared.isEmpty() && collectBuildFiles(root, root, moduleSet).isEmpty()) {
             val nestedFiles = findNestedBuildFiles(root)
             nested = nestedFiles.size
-            nestedFiles.forEach { coordinates.addAll(scan(it)) }
+            nestedFiles.forEach { declared.addAll(scan(it)) }
         }
+        // One build file may name a library without the version that another
+        // one states, so only a library no file gives a version for is unknown.
+        val versioned = declared.filter { it.version != null }.mapTo(HashSet()) { it.group to it.artifact }
+        // Stated versions come first: when two names lead to one jar, the
+        // exact one is recorded.
+        val coordinates = declared.filter { it.version != null || (it.group to it.artifact) !in versioned }
+            .sortedBy { it.version == null }
         for (coordinate in coordinates) {
-            val found = locate(coordinate, root, moduleSet, run.environment)
-            if (found == null) {
-                run.missing.add(coordinate.toString())
-            } else {
-                run.add(found, GradleDiscovery.purl(coordinate.group, coordinate.artifact, coordinate.version), coordinate, coordinate.toString())
-            }
+            run.addLocated(coordinate, root, moduleSet)
         }
         // Project-local build outputs: jars this workspace itself produced.
         for (dir in moduleDirs) {
@@ -427,7 +498,7 @@ object ClasspathResolver {
                     .sorted()
                 for (name in names) {
                     val jar = libs.resolve(name)
-                    run.add(jar, GradleDiscovery.purl(null, name.removeSuffix(".jar"), null), null)
+                    run.add(jar, null)
                 }
             }
         }
@@ -508,20 +579,33 @@ object ClasspathResolver {
     /**
      * Scans one build file for dependency coordinates. This is a *parse*, not
      * an execution: string literals and XML elements only, so no build script
-     * code ever runs (02-ARCHITECTURE.md §10).
+     * code ever runs (02-ARCHITECTURE.md §10). [poms] are the module's pom
+     * and its parents' poms, nearest first, whose properties and managed
+     * versions a pom's dependencies may use.
      */
-    fun scan(file: Path): List<Coordinate> {
-        val text = try {
-            Files.readString(file)
-        } catch (_: Exception) {
-            return emptyList()
-        }
+    fun scan(file: Path, poms: List<Path> = listOf(file)): List<Coordinate> {
+        val text = readOrNull(file) ?: return emptyList()
         return when {
             file.fileName.toString().endsWith(".toml") -> scanVersionsToml(text)
-            file.fileName.toString() == "pom.xml" -> scanPom(text)
+            file.fileName.toString() == "pom.xml" -> scanPom(XmlElement.parse(text), poms.mapNotNull(::readOrNull).map(XmlElement::parse))
             else -> scanGradle(text)
         }
     }
+
+    private fun readOrNull(file: Path): String? =
+        try {
+            Files.readString(file)
+        } catch (_: Exception) {
+            null
+        }
+
+    /**
+     * The one version [text] states, or null when it names none: a property
+     * reference, a range (`[1.0,2.0)`), a dynamic version (`1.+`) or a
+     * placeholder such as `latest.release` leave the choice to the build.
+     */
+    private fun statedVersion(text: String?): String? =
+        text?.trim()?.takeIf { it.isNotEmpty() && VERSION_CHOICE.find(it) == null }
 
     /** `group:artifact:version` string literals in Gradle build scripts. */
     private fun scanGradle(text: String): List<Coordinate> {
@@ -529,9 +613,7 @@ object ClasspathResolver {
         for (match in GRADLE_COORDINATE.findAll(text)) {
             val parts = match.groupValues[1].split(':')
             if (parts.size < 2) continue
-            val version = parts.getOrNull(2)?.takeUnless { it.isEmpty() }
-                ?.takeIf { !it.contains('$') && !it.contains('{') }
-            out.add(Coordinate(parts[0], parts[1], version))
+            out.add(Coordinate(parts[0], parts[1], statedVersion(parts.getOrNull(2))))
         }
         return out
     }
@@ -540,7 +622,8 @@ object ClasspathResolver {
      * Version-catalog `[libraries]` entries in BOTH forms Gradle documents
      * (gradle docs, "Centralized declaration of versions": the short form
      * `name = "group:artifact:version"` and the map form
-     * `name = { group = "...", name = "...", version = "..." }`), with
+     * `name = { group = "...", name = "...", version = "..." }` or
+     * `name = { module = "group:artifact", version = "..." }`), with
      * `version.ref = "alias"` resolved against the catalog's `[versions]`
      * table. A `version.ref` whose alias carries no literal (rich versions,
      * `{ strictly = ... }` — found `exposed` declaring its whole
@@ -566,65 +649,89 @@ object ClasspathResolver {
                 val alias = line.substringBefore('=').trim()
                 val value = line.substringAfter('=', "").trim()
                 val literal = TOML_STRING.find(value)?.groupValues?.get(1)
-                if (literal != null && !literal.startsWith("{")) versionAliases[alias] = literal
+                statedVersion(literal)?.let { versionAliases[alias] = it }
                 continue
             }
             if (!inLibraries) continue
             val value = line.substringAfter('=', "").trim()
             // Short form: alias = "g:a[:v]" — a bare quoted string.
             if (value.startsWith("\"")) {
-                val literal = value.trim('"', '\'')
-                val parts = literal.split(':')
-                if (parts.size >= 2 && parts[0].contains('.')) {
-                    val version = parts.getOrNull(2)?.takeUnless { it.isEmpty() }
-                        ?.takeIf { !it.contains('$') && !it.contains('{') }
-                    out.add(Coordinate(parts[0], parts[1], version))
-                }
+                val parts = value.trim('"', '\'').split(':')
+                if (parts.size >= 2) out.add(Coordinate(parts[0], parts[1], statedVersion(parts.getOrNull(2))))
                 continue
             }
-            // Map form, module spelling: { module = "g:a[:v]", version = ... }
-            val moduleShort = TOML_MODULE.find(value)?.groupValues?.get(1)
-            if (moduleShort != null) {
-                val parts = moduleShort.split(':')
-                if (parts.size >= 2 && parts[0].contains('.')) {
-                    val version = parts.getOrNull(2)?.takeUnless { it.isEmpty() }
-                        ?: TOML_VERSION_REF.find(value)?.groupValues?.get(1)?.let { ref -> versionAliases[ref] }
-                    out.add(Coordinate(parts[0], parts[1], version))
-                }
+            // Map forms: { module = "g:a[:v]", version[.ref] = "..." } and
+            // { group = "...", name = "...", version[.ref] = "..." }
+            val version = statedVersion(TOML_VERSION.find(value)?.groupValues?.get(1))
+                ?: TOML_VERSION_REF.find(value)?.groupValues?.get(1)?.let { ref -> versionAliases[ref] }
+            val module = TOML_MODULE.find(value)?.groupValues?.get(1)?.split(':')
+            if (module != null) {
+                if (module.size >= 2) out.add(Coordinate(module[0], module[1], statedVersion(module.getOrNull(2)) ?: version))
                 continue
             }
-            // Map form, group/name spelling: { group = "...", name = "...", version[.ref] = "..." }
             val group = TOML_GROUP.find(value)?.groupValues?.get(1) ?: continue
             val name = TOML_NAME.find(value)?.groupValues?.get(1) ?: continue
-            if (!group.contains('.')) continue
-            val versionRef = TOML_VERSION_REF.find(value)?.groupValues?.get(1)
-            val versionLiteral = TOML_VERSION.find(value)?.groupValues?.get(1)
-            val version = when {
-                versionLiteral != null && versionLiteral.contains('.') -> versionLiteral
-                versionRef != null -> versionAliases[versionRef]
-                else -> null
-            }
             out.add(Coordinate(group, name, version))
         }
         return out
     }
 
-    /** `<dependency>` blocks in a pom, including `<dependencyManagement>`. */
-    private fun scanPom(text: String): List<Coordinate> {
-        val project = XmlElement.parse(text)
+    /**
+     * The dependencies of [project] and the ones its `<dependencyManagement>`
+     * names. A dependency with no version of its own takes the managed one,
+     * and `${...}` references are read from the properties of [poms], the
+     * module's own pom first, as Maven does.
+     */
+    private fun scanPom(project: XmlElement, poms: List<XmlElement>): List<Coordinate> {
+        val properties = pomProperties(poms)
+        fun managed(pom: XmlElement): List<Coordinate> =
+            coordinatesOf(pom.child("dependencyManagement")?.child("dependencies"), properties)
+        val managedVersions = poms.flatMap(::managed).asReversed().associate { (it.group to it.artifact) to it.version }
+        val direct = project.child("dependencies")
+            ?: project.findRecursive("dependencies").takeIf { project.child("dependencyManagement") == null }
+        return coordinatesOf(direct, properties).map {
+            it.copy(version = it.version ?: managedVersions[it.group to it.artifact])
+        } + managed(project)
+    }
+
+    private fun coordinatesOf(dependencies: XmlElement?, properties: Map<String, String>): List<Coordinate> {
         val out = mutableListOf<Coordinate>()
-        val dependencies = project.findRecursive("dependencies") ?: return emptyList()
-        for (dep in dependencies.childrenNamed("dependency")) {
-            val group = dep.textOr("groupId") ?: continue
-            val artifact = dep.textOr("artifactId") ?: continue
-            val version = dep.textOr("version")
+        for (dep in dependencies?.childrenNamed("dependency").orEmpty()) {
+            val group = interpolate(dep.textOr("groupId"), properties) ?: continue
+            val artifact = interpolate(dep.textOr("artifactId"), properties) ?: continue
             val scope = dep.textOr("scope")
             // test-scoped dependencies stay on the classpath: kosi analyses
             // test sources too, and resolution is read-only.
             if (scope == "provided" || scope == "import") continue
-            out.add(Coordinate(group, artifact, version?.takeIf { !it.contains('$') && !it.contains('{') }))
+            out.add(Coordinate(group, artifact, statedVersion(interpolate(dep.textOr("version"), properties))))
         }
         return out
+    }
+
+    /** The properties [poms] define, nearest pom first, with the `project.*` values of the first one. */
+    private fun pomProperties(poms: List<XmlElement>): Map<String, String> {
+        val out = HashMap<String, String>()
+        val project = poms.firstOrNull() ?: return out
+        val parent = project.child("parent")
+        for (name in listOf("groupId", "artifactId", "version")) {
+            parent?.textOr(name)?.let { out["project.parent.$name"] = it }
+            (project.textOr(name) ?: parent?.textOr(name))?.let { out["project.$name"] = it }
+        }
+        for (pom in poms) {
+            for (property in pom.child("properties")?.children.orEmpty()) out.putIfAbsent(property.name, property.text.trim())
+        }
+        return out
+    }
+
+    /** [text] with its `${...}` references replaced, or null when one of them has no value. */
+    private fun interpolate(text: String?, properties: Map<String, String>): String? {
+        var value = text?.trim() ?: return null
+        // A property may name another one. The bound ends a pair that name each other.
+        repeat(MAX_PROPERTY_DEPTH) {
+            val reference = POM_PROPERTY.find(value) ?: return value
+            value = value.replace(reference.value, properties[reference.groupValues[1]] ?: return null)
+        }
+        return null
     }
 
     // ---- cache locators ----------------------------------------------------
@@ -635,7 +742,7 @@ object ClasspathResolver {
      * (`kotlinx-coroutines-core`) while the caches store the JVM variant
      * under the `-jvm`-suffixed module name; without the fallback every
      * coroutines/ktor dependency read `classpath-partial` even against a
-     * warm cache. The DECLARED coordinate keeps naming the purl.
+     * warm cache.
      *
      * adds the next layer, both driven by nowinandroid's 266 named
      * unlocatable coordinates: (1) Gradle Module Metadata — a publisher may
@@ -655,7 +762,17 @@ object ClasspathResolver {
         root: Path,
         moduleDirs: Set<Path>,
         environment: Environment = SYSTEM_ENVIRONMENT,
-    ): Path? {
+    ): Path? = find(coordinate, root, moduleDirs, environment)?.jar
+
+    /**
+     * A located artifact. [component] is the coordinate its purl names, with
+     * a version only when it is the stated one, or null when the file may be
+     * another artifact. [cachedVersion] is the version the cache holds the
+     * file under, null for a project's own build output.
+     */
+    private class Found(val jar: Path, val component: Coordinate?, val cachedVersion: String?)
+
+    private fun find(coordinate: Coordinate, root: Path, moduleDirs: Set<Path>, environment: Environment): Found? {
         val artifactNames = if (coordinate.artifact.endsWith("-jvm")) {
             listOf(coordinate.artifact)
         } else {
@@ -675,8 +792,11 @@ object ClasspathResolver {
         for (suffix in VARIANT_SIBLING_SUFFIXES) {
             val sibling = base + suffix
             if (sibling == coordinate.artifact) continue
-            val found = locateArtifact(coordinate.copy(artifact = sibling), root, moduleDirs, environment)
-            if (found != null) return found
+            val found = locateArtifact(coordinate.copy(artifact = sibling), root, moduleDirs, environment) ?: continue
+            // The sibling stands in for the declared variant, which is the
+            // one the project uses, so the declared coordinate stays the
+            // component.
+            return Found(found.jar, found.component?.let { coordinate.copy(version = it.version) }, found.cachedVersion)
         }
         return null
     }
@@ -704,12 +824,12 @@ object ClasspathResolver {
         root: Path,
         moduleDirs: Set<Path>,
         environment: Environment,
-    ): Path? {
+    ): Found? {
         val version = coordinate.version
         if (version != null) {
             for (candidate in locatedByVersion(coordinate, version, root, environment)) {
                 if (!Files.isRegularFile(candidate)) continue
-                return usableArtifact(candidate)
+                return Found(usableArtifact(candidate), coordinate, version)
             }
         } else {
             // Unknown version (build-script indirection): pick the highest
@@ -723,7 +843,7 @@ object ClasspathResolver {
                     .maxWithOrNull { a, b -> compareVersions(a, b) }
                 if (best != null) {
                     for (candidate in gradleHashDirs(artifactDir.resolve(best), coordinate.artifact, best)) {
-                        if (Files.isRegularFile(candidate)) return candidate
+                        if (Files.isRegularFile(candidate)) return Found(usableArtifact(candidate), coordinate, best)
                     }
                 }
             }
@@ -736,7 +856,7 @@ object ClasspathResolver {
                     .maxWithOrNull { a, b -> compareVersions(a, b) }
                 if (best != null) {
                     val jar = m2ArtifactDir.resolve(best).resolve("${coordinate.artifact}-$best.jar")
-                    if (Files.isRegularFile(jar)) return jar
+                    if (Files.isRegularFile(jar)) return Found(jar, coordinate, best)
                 }
             }
         }
@@ -750,7 +870,16 @@ object ClasspathResolver {
                 .filter { !it.endsWith("-sources.jar") && !it.endsWith("-javadoc.jar") }
                 .sorted()
                 .firstOrNull()
-            if (match != null) return libs.resolve(match)
+            if (match != null) {
+                val built = match.removePrefix("${coordinate.artifact}-").removeSuffix(".jar")
+                val component = when {
+                    built == version -> coordinate
+                    // `lib-extra-1.0.jar` is another artifact than `lib`.
+                    built.firstOrNull()?.isDigit() == true -> coordinate.copy(version = null)
+                    else -> null
+                }
+                return Found(libs.resolve(match), component, null)
+            }
         }
         return null
     }
@@ -936,72 +1065,10 @@ object ClasspathResolver {
     private val TOML_NAME = Regex("""\bname\s*=\s*"([^"]+)"""")
     private val TOML_VERSION_REF = Regex("""version\.ref\s*=\s*"([^"]+)"""")
     private val TOML_VERSION = Regex("""\bversion\s*=\s*"([^"]+)"""")
+    private val VERSION_CHOICE = Regex("""[\[\](),${'$'}{}\s]|\+$|^latest\.|^LATEST$|^RELEASE$""")
+    private val POM_PROPERTY = Regex("""\$\{([^}]+)}""")
+    private const val MAX_PROPERTY_DEPTH = 16
     private val TOML_STRING = Regex("""^\s*"([^"]+)"\s*$""")
 
     private val GRADLE_COORDINATE = Regex("""["']([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.${'$'}{}-]+)?(?::[^"']*)?)["']""")
-
-    // ---- jar package index (for imports[].purl attribution) ---------------
-
-    /**
-     * Maps each resolved jar to the package prefixes it declares, so an
-     * import can be attributed to the purl of the library that ships it.
-     * Longest-prefix wins; the index is built from jar entries only.
-     */
-    fun packageIndex(jars: List<ResolvedJar>): Map<String, String> {
-        val index = mutableMapOf<String, String>()
-        for (resolved in jars) {
-            val prefix = packagePrefixOf(resolved.jar) ?: continue
-            val existing = index[prefix]
-            // Two jars can share a package prefix (a library split across
-            // artifacts). The tie-break is the lexicographically smallest
-            // purl: an arbitrary-but-stated rule, so attribution is the same
-            // on every machine. Comparing purl *lengths* — the previous rule
-            // — orders on nothing at all.
-            if (existing == null || resolved.purl < existing) {
-                index[prefix] = resolved.purl
-            }
-        }
-        return index
-    }
-
-    /**
-     * The deepest common package of a jar's classes. Computed as a running
-     * common prefix over EVERY class entry: sampling the first N packages
-     * would report a deeper prefix than the jar actually has, silently
-     * misattributing (or dropping) imports with no diagnostic to say so.
-     */
-    private fun packagePrefixOf(jar: Path): String? {
-        return try {
-            java.util.zip.ZipFile(jar.toFile()).use { zip ->
-                var prefix: String? = null
-                for (entry in zip.entries()) {
-                    val name = entry.name
-                    if (!name.endsWith(".class") || name.contains('$')) continue
-                    val pkg = name.removeSuffix(".class").substringBeforeLast('/').replace('/', '.')
-                    if (pkg.isEmpty()) continue
-                    var current = prefix ?: pkg
-                    while (!pkg.startsWith(current) || (pkg.getOrNull(current.length) ?: '.') != '.') {
-                        current = current.substringBeforeLast('.', "")
-                        if (current.isEmpty()) return null
-                    }
-                    prefix = current
-                }
-                prefix?.takeIf { it.isNotBlank() }
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /** Attributes an imported fully-qualified name to a purl, longest prefix wins. */
-    fun purlForImport(fqName: String, index: Map<String, String>): String? {
-        var best: Pair<Int, String>? = null
-        for ((prefix, purl) in index) {
-            if (fqName == prefix || fqName.startsWith("$prefix.")) {
-                val candidate = prefix.length
-                if (best == null || candidate > best.first) best = candidate to purl
-            }
-        }
-        return best?.second
-    }
 }

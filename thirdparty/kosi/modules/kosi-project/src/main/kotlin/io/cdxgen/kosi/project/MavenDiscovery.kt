@@ -103,6 +103,9 @@ class XmlElement(
  */
 object MavenDiscovery {
 
+    /** POMs can name each other as their parent. */
+    private const val MAX_PARENTS = 20
+
     fun discover(root: Path): DiscoveryResult {
         val modules = mutableListOf<DiscoveredModule>()
         val poms = mutableListOf(root.resolve("pom.xml"))
@@ -158,10 +161,30 @@ object MavenDiscovery {
                     jvmTarget = kotlinPluginSetting(text, "jvmTarget")
                         ?: props?.textOr("maven.compiler.target"),
                     purl = GradleDiscovery.purl(groupId, artifactId, version),
+                    published = published(root, pom, xml),
                 ),
             )
         }
         return DiscoveryResult(modules, buildSystem = "maven")
+    }
+
+    /** Reads the POMs above [pom] as far as they are in the workspace and asks [Publication]. */
+    private fun published(root: Path, pom: Path, xml: XmlElement): Boolean? {
+        val parents = mutableListOf<XmlElement>()
+        var place = pom
+        while (parents.size < MAX_PARENTS) {
+            val parent = (parents.lastOrNull() ?: xml).child("parent") ?: return Publication.ofMaven(xml, parents, isWhole = true)
+            val written = parent.child("relativePath")
+            val target = place.resolveSibling(written?.text?.trim() ?: "../pom.xml").normalize()
+            val file = if (written?.text?.isBlank() == true) null else target.takeIf { it.fileName.toString().endsWith(".xml") } ?: target.resolve("pom.xml")
+            val above = file?.takeIf { SafeFiles.isInside(root, it) && SafeFiles.isRegularFile(it) }?.let { SafeFiles.readString(it) }?.let { XmlElement.parse(it) }
+            if (above == null || above.textOr("artifactId")?.trim() != parent.textOr("artifactId")?.trim()) {
+                return Publication.ofMaven(xml, parents, Publication.isKnownParent(parent.textOr("artifactId")?.trim()))
+            }
+            parents.add(above)
+            place = file
+        }
+        return Publication.ofMaven(xml, parents, isWhole = false)
     }
 
     /**

@@ -1972,7 +1972,7 @@ fn stable_backend_resolves_context_impl_dispatch() -> Result<()> {
         .collect();
     assert_eq!(enc_nodes.len(), 1, "Client::enc is named by its crate");
     assert_eq!(
-        enc_nodes[0]["purl"], "pkg:cargo/context-impl-tojson",
+        enc_nodes[0]["purl"], "pkg:cargo/context-impl-tojson@0.1.0",
         "Client::enc carries the codec crate's purl"
     );
     let codec_nodes: Vec<&serde_json::Value> = report["call_graph"]["nodes"]

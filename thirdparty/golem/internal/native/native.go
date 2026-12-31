@@ -22,6 +22,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // Directions a boundary crossing can take.
@@ -497,7 +498,7 @@ func splitQualified(qualified string) (pkgPath, name string, ok bool) {
 // A single packages.Load silently picks one build configuration. On a hybrid
 // repository that means whole files — the CGO_ENABLED=0 fallbacks, the other
 // platform's syscalls — are invisible, and nothing in the report says so.
-func BuildShapeCheck(rootDir string, pkgs []*packages.Package) []model.BuildShapeDelta {
+func BuildShapeCheck(rootDir string, pkgs []*packages.Package, files *overlay.Files) []model.BuildShapeDelta {
 	known := map[string]bool{}
 	var deltas []model.BuildShapeDelta
 	for _, pkg := range pkgs {
@@ -521,7 +522,7 @@ func BuildShapeCheck(rootDir string, pkgs []*packages.Package) []model.BuildShap
 			if !strings.HasSuffix(file, ".go") {
 				continue
 			}
-			deltas = append(deltas, shapeDelta(file))
+			deltas = append(deltas, shapeDelta(file, files))
 		}
 	}
 
@@ -540,8 +541,12 @@ func BuildShapeCheck(rootDir string, pkgs []*packages.Package) []model.BuildShap
 		if !strings.HasSuffix(path, ".go") || known[path] {
 			return nil
 		}
-		if buildConstraintOf(path) != "" {
-			deltas = append(deltas, shapeDelta(path))
+		if files.Removed(path) {
+			deltas = append(deltas, model.BuildShapeDelta{Path: path, Reason: "removed-by-overlay"})
+			return nil
+		}
+		if buildConstraintOf(path, files) != "" {
+			deltas = append(deltas, shapeDelta(path, files))
 			return nil
 		}
 		deltas = append(deltas, model.BuildShapeDelta{Path: path, Reason: "not-in-any-loaded-package"})
@@ -555,8 +560,8 @@ func BuildShapeCheck(rootDir string, pkgs []*packages.Package) []model.BuildShap
 // shapeDelta classifies one excluded file. A test file is excluded because the
 // run did not ask for tests, which is a different thing from a platform or tag
 // constraint and should not be reported as one.
-func shapeDelta(path string) model.BuildShapeDelta {
-	constraintText := buildConstraintOf(path)
+func shapeDelta(path string, files *overlay.Files) model.BuildShapeDelta {
+	constraintText := buildConstraintOf(path, files)
 	if constraintText == "test-only" {
 		return model.BuildShapeDelta{Path: path, Reason: "test-only", Constraint: ""}
 	}
@@ -571,8 +576,8 @@ func skipDir(base string) bool {
 // constraint its name carries. Reading the real expression matters: guessing
 // from the filename cannot see `//go:build !cgo`, which is the single most
 // interesting exclusion in a hybrid project.
-func buildConstraintOf(path string) string {
-	if expr := goBuildLine(path); expr != "" {
+func buildConstraintOf(path string, files *overlay.Files) string {
+	if expr := goBuildLine(path, files); expr != "" {
 		return expr
 	}
 	base := strings.TrimSuffix(filepath.Base(path), ".go")
@@ -591,8 +596,8 @@ func buildConstraintOf(path string) string {
 	return ""
 }
 
-func goBuildLine(path string) string {
-	data, err := os.ReadFile(path)
+func goBuildLine(path string, files *overlay.Files) string {
+	data, err := files.ReadFile(path)
 	if err != nil {
 		return ""
 	}

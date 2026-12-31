@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -46,6 +47,8 @@ var securityCatalog = map[string]struct {
 	"net/http.ListenAndServe":    {"http-server", "medium", "Starts an HTTP server without TLS at this call site.", "Use TLS or document trusted network boundaries."},
 	"net/http.ListenAndServeTLS": {"http-server", "info", "Starts an HTTPS server.", "Review TLS certificate/key handling."},
 	"net/http.Get":               {"http-client", "medium", "Uses package-level HTTP client defaults.", "Prefer configured clients with timeouts and transport policy."},
+	"net/http.Head":              {"http-client", "medium", "Uses package-level HTTP client defaults.", "Prefer configured clients with timeouts and transport policy."},
+	"net/http.PostForm":          {"http-client", "medium", "Uses package-level HTTP client defaults.", "Prefer configured clients with timeouts and transport policy."},
 	"net/http.Post":              {"http-client", "medium", "Uses package-level HTTP client defaults.", "Prefer configured clients with timeouts and transport policy."},
 	"net/http.DefaultClient":     {"http-client", "medium", "References the default HTTP client.", "Prefer configured clients with explicit timeouts."},
 	"crypto/md5.*":               {"weak-crypto", "high", "Uses MD5 cryptographic primitives.", "Use SHA-256 or stronger algorithms unless this is non-security checksum logic."},
@@ -119,6 +122,7 @@ func normalizedCommentLines(raw string) []string {
 
 func (a *Analyzer) securitySignalsForFile(pkg *packages.Package, file *ast.File) []model.SecuritySignal {
 	var signals []model.SecuritySignal
+	built := builtNames(pkg, file)
 	for _, spec := range file.Imports {
 		path := strings.Trim(spec.Path.Value, "\"")
 		if path == "C" {
@@ -130,7 +134,7 @@ func (a *Analyzer) securitySignalsForFile(pkg *packages.Package, file *ast.File)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
-			if sig, ok := a.signalForSelector(pkg, x); ok {
+			if sig, ok := a.signalForSelector(pkg, x, built); ok {
 				signals = append(signals, sig)
 			}
 			if ident, ok := x.X.(*ast.Ident); ok && ident.Name == "C" {
@@ -149,18 +153,93 @@ func (a *Analyzer) securitySignalsForFile(pkg *packages.Package, file *ast.File)
 	return dedupeSignals(signals)
 }
 
-func (a *Analyzer) signalForSelector(pkg *packages.Package, sel *ast.SelectorExpr) (model.SecuritySignal, bool) {
+func (a *Analyzer) signalForSelector(pkg *packages.Package, sel *ast.SelectorExpr, built map[*ast.Ident]bool) (model.SecuritySignal, bool) {
 	obj := pkg.TypesInfo.Uses[sel.Sel]
 	if obj == nil || obj.Pkg() == nil {
 		return model.SecuritySignal{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
 	for pattern, meta := range securityCatalog {
-		if matchSecurityPattern(pattern, symbol) {
+		if matchSecurityPattern(pattern, symbol) && usesSecurityAPI(pattern, obj, built[sel.Sel]) {
 			return a.signal(pkg, meta.category, meta.severity, symbol, meta.description, meta.recommendation, sel, nil), true
 		}
 	}
 	return model.SecuritySignal{}, false
+}
+
+// usesSecurityAPI reports whether a name that matches a catalog pattern does
+// what the pattern describes. A package pattern stands for the calls of the
+// package and the values built from its types: a type in a signature, a
+// constant, a variable or an error does nothing. unsafe has no such calls,
+// every name of it is the use. An http-client name is the package function,
+// not the method of a header or of a configured client.
+func usesSecurityAPI(pattern string, obj types.Object, built bool) bool {
+	function, isFunction := obj.(*types.Func)
+	switch {
+	case pattern == "unsafe.*":
+		return true
+	case strings.HasSuffix(pattern, ".*"):
+		if !isFunction {
+			return built
+		}
+		if pattern == "crypto/tls.*" {
+			_, known := cryptoCatalogRow(function, "crypto/tls."+function.Name())
+			return known
+		}
+		return receiverSymbol(function) == "" || function.Name() != "Error" && function.Name() != "Unwrap"
+	case securityCatalog[pattern].category == "http-client" && isFunction:
+		return receiverSymbol(function) == ""
+	}
+	return true
+}
+
+// builtNames are the names of a file whose type is made into a value, by a
+// composite literal, new, a conversion or a declared variable, and the fields
+// written by an assignment.
+func builtNames(pkg *packages.Package, file *ast.File) map[*ast.Ident]bool {
+	built := map[*ast.Ident]bool{}
+	mark := func(expr ast.Expr) {
+		if selector, ok := ast.Unparen(expr).(*ast.SelectorExpr); ok {
+			built[selector.Sel] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CompositeLit:
+			// tls.Certificate{} stands for no certificate in a failed return.
+			if x.Type != nil && (len(x.Elts) > 0 || !emptyTLSValue(pkg, x)) {
+				mark(x.Type)
+			}
+		case *ast.CallExpr:
+			if isBuiltinNew(pkg, x) {
+				mark(x.Args[0])
+			} else if convertsValue(pkg, x) {
+				mark(x.Fun)
+			}
+		case *ast.ValueSpec:
+			if x.Type != nil && len(x.Values) == 0 {
+				mark(x.Type)
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				mark(lhs)
+			}
+		}
+		return true
+	})
+	return built
+}
+
+// convertsValue reports whether a call is a conversion that makes a value of
+// its type, as template.HTML(text) marks the text as safe. A conversion to a
+// number type, such as reflect.Kind(n), only names the number.
+func convertsValue(pkg *packages.Package, call *ast.CallExpr) bool {
+	target, ok := pkg.TypesInfo.Types[call.Fun]
+	if !ok || !target.IsType() {
+		return false
+	}
+	basic, isBasic := target.Type.Underlying().(*types.Basic)
+	return !isBasic || basic.Info()&types.IsNumeric == 0
 }
 
 func (a *Analyzer) signal(pkg *packages.Package, category string, severity string, symbol string, description string, recommendation string, node ast.Node, props map[string]string) model.SecuritySignal {

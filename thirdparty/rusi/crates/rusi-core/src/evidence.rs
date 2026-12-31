@@ -247,22 +247,22 @@ pub(crate) fn drop_stable_signals_the_compiler_raised(
 }
 
 pub(crate) fn extend_unique_usages(target: &mut Vec<LibraryUsage>, incoming: Vec<LibraryUsage>) {
-    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
-    for usage in incoming {
-        if seen.insert(usage.id.clone()) {
-            target.push(usage);
-        }
-    }
+    extend_unique(target, incoming, |usage| &usage.id);
 }
 
 pub(crate) fn extend_unique_security_signals(
     target: &mut Vec<SecuritySignal>,
     incoming: Vec<SecuritySignal>,
 ) {
-    let mut seen: HashSet<String> = target.iter().map(|entry| entry.id.clone()).collect();
-    for signal in incoming {
-        if seen.insert(signal.id.clone()) {
-            target.push(signal);
+    extend_unique(target, incoming, |signal| &signal.id);
+}
+
+/// Adds the items whose id the target does not have.
+fn extend_unique<T>(target: &mut Vec<T>, incoming: Vec<T>, id: impl Fn(&T) -> &String) {
+    let mut seen: HashSet<String> = target.iter().map(|entry| id(entry).clone()).collect();
+    for entry in incoming {
+        if seen.insert(id(&entry).clone()) {
+            target.push(entry);
         }
     }
 }
@@ -345,9 +345,10 @@ pub(crate) fn merge_data_flow_evidence(
 
 #[cfg(test)]
 mod tests {
-    use super::extend_unique_usages;
+    use super::{extend_unique, extend_unique_usages};
     use crate::LibraryUsage;
     use rusi_schema::Position;
+    use std::cell::Cell;
 
     fn usages(count: usize) -> Vec<LibraryUsage> {
         (0..count)
@@ -365,33 +366,25 @@ mod tests {
                 },
                 properties: Default::default(),
                 expanded_from: None,
+                cfg_disabled: false,
+                target_purl: String::new(),
             })
             .collect()
     }
 
-    fn elapsed_for(count: usize) -> std::time::Duration {
-        let mut best = std::time::Duration::from_secs(u64::MAX);
-        for _ in 0..3 {
-            let mut target = usages(count / 2);
-            let incoming = usages(count);
-            let started = std::time::Instant::now();
-            extend_unique_usages(&mut target, incoming);
-            let elapsed = started.elapsed();
-            assert_eq!(target.len(), count);
-            best = best.min(elapsed);
-        }
-        best
-    }
-
     #[test]
     fn merging_thousands_of_evidence_items_grows_linearly() {
-        let small = elapsed_for(2000);
-        let large = elapsed_for(8000);
-        let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
-        assert!(
-            ratio < 8.0,
-            "merge time grew superlinearly: 2000 items {small:?}, 8000 items {large:?}, ratio {ratio:.2}"
-        );
+        for count in [2000, 8000] {
+            let mut target = usages(count / 2);
+            let reads = Cell::new(0);
+            extend_unique(&mut target, usages(count), |usage| {
+                reads.set(reads.get() + 1);
+                &usage.id
+            });
+            assert_eq!(target.len(), count);
+            // Each item is looked at once, however many there are.
+            assert_eq!(reads.get(), count / 2 + count);
+        }
     }
 
     #[test]

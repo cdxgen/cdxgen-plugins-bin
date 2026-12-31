@@ -40,7 +40,7 @@ object AndroidManifestParser {
         val manifests = Files.walk(root).use { stream ->
             stream.filter { SafeFiles.isRegularFile(it) }
                 .filter { it.fileName.toString() == "AndroidManifest.xml" }
-                .filter { !it.toString().contains("/build/") }
+                .filter { path -> root.relativize(path).none { it.toString() == "build" } }
                 .sorted()
                 .toList()
         }

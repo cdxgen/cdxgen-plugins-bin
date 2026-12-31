@@ -74,7 +74,12 @@ use crate::{AnalyzedFile, HashMap};
 /// evidence stored before does not say.
 /// Version 8 carries the crate names each file uses and the iterator a
 /// closure's parameter is an element of.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 8;
+/// Version 9 carries which files a `#[cfg]` leaves out of the build on every
+/// target.
+/// Version 10 carries the kind of Cargo target that reaches each file, and
+/// takes a gate whose target facts exclude each other for one that is off.
+/// Version 11 shows at most 256 calls inside each other in the record of a call.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 12;
 
 /// The analysis values of one dependency package.
 ///
@@ -705,12 +710,15 @@ mod tests {
                 is_higher_order: false,
                 closure_id: None,
                 is_macro_call: false,
+                is_value: false,
                 qualified_trait_call: Some(QualifiedTraitCall {
                     self_type: Some("Product".to_string()),
                     trait_with_args: "ToJson<ApiCtx>".to_string(),
                     method: "to_json".to_string(),
                 }),
                 expanded_from: None,
+                receiver_crate_type: None,
+                local_targets: Default::default(),
             }],
             receiver_type: Some("Handler".to_string()),
             channel_pairs: vec![("tx".to_string(), "rx".to_string())],
@@ -730,7 +738,12 @@ mod tests {
                 source: SimpleExpr::Var("rows".to_string()),
                 outer_types: BTreeMap::from([("rows".to_string(), "Vec<Row>".to_string())]),
             }),
+            implemented_trait: None,
             has_body: true,
+            runs: None,
+            is_provided: false,
+            values: Vec::new(),
+            expanded_values: Vec::new(),
             expanded_from: None,
         };
         let analyzed = AnalyzedFile {
@@ -760,6 +773,8 @@ mod tests {
                     },
                     properties: IndexMap::from([("callee".to_string(), "put".to_string())]),
                     expanded_from: None,
+                    cfg_disabled: false,
+                    target_purl: String::new(),
                 }],
                 security_signals: vec![SecuritySignal {
                     id: "sig-1".to_string(),
@@ -780,6 +795,7 @@ mod tests {
                     expanded_from: None,
                 }],
                 crypto: None,
+                target_kind: None,
             },
             declarations: Vec::new(),
             usages: Vec::new(),
@@ -833,6 +849,9 @@ mod tests {
                 }),
             }],
             hygiene_renamed: true,
+            model: Default::default(),
+            expansions: Default::default(),
+            crate_uses: Default::default(),
             crate_names: FileNames {
                 items: BTreeSet::from(["util::".to_string(), "util".to_string()]),
                 bodies: BTreeMap::from([(
@@ -875,6 +894,8 @@ mod tests {
                 target_name: "app".to_string(),
                 target_kind: "lib".to_string(),
                 orphan: false,
+                reached_kind: None,
+                cfg_disabled: false,
             }],
             prepasses: vec![prepass],
             notes: vec![ModuleTreeNote {

@@ -49,6 +49,9 @@ func (s taintState) mergeInto(other taintState) bool {
 	changed := false
 	for value, labels := range other.values {
 		before := s.values[value]
+		if before.sharesLabels(labels) {
+			continue
+		}
 		merged := before.Merge(labels)
 		if routesDiffer(before, merged) {
 			s.values[value] = merged
@@ -57,6 +60,9 @@ func (s taintState) mergeInto(other taintState) bool {
 	}
 	for key, labels := range other.memory {
 		before := s.memory[key]
+		if before.sharesLabels(labels) {
+			continue
+		}
 		merged := before.Merge(labels)
 		if routesDiffer(before, merged) {
 			s.memory[key] = merged

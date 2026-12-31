@@ -626,6 +626,7 @@ pub(crate) fn load_metadata_cached_at(
     } else {
         None
     };
+    let mut kept = None;
     let key = cache.as_ref().map(|_| {
         let fingerprint = toolchain_fingerprint(dir, toolchain);
         metadata_key(dir, filter_platform, no_deps, &fingerprint)
@@ -634,9 +635,19 @@ pub(crate) fn load_metadata_cached_at(
         && let Some(bytes) = cache.get(key)
         && let Ok(metadata) = serde_json::from_slice::<Metadata>(&bytes)
     {
-        return Ok(metadata);
+        if missing_sources(&metadata).is_empty() {
+            return Ok(metadata);
+        }
+        // Cargo puts sources that were deleted back, when it can.
+        kept = Some(metadata);
     }
-    let metadata = run_cargo_metadata(dir, filter_platform, toolchain, no_deps)?;
+    let metadata = match (
+        run_cargo_metadata(dir, filter_platform, toolchain, no_deps),
+        kept,
+    ) {
+        (Ok(metadata), _) | (Err(_), Some(metadata)) => metadata,
+        (Err(error), None) => return Err(error),
+    };
     if let (Some(cache), Some(key)) = (cache.as_ref(), key.as_ref())
         && let Ok(bytes) = serde_json::to_vec(&metadata)
         && bytes.len() <= METADATA_MAX_BYTES as usize
@@ -644,6 +655,82 @@ pub(crate) fn load_metadata_cached_at(
         cache.put(key, &bytes);
     }
     Ok(metadata)
+}
+
+/// The dependencies, as `name@version`, whose sources are not where the
+/// metadata has them.
+pub(crate) fn missing_sources(metadata: &Metadata) -> BTreeSet<String> {
+    metadata
+        .packages
+        .iter()
+        .filter(|package| package.source.is_some() && !package.manifest_path.is_file())
+        .map(|package| format!("{}@{}", package.name, package.version))
+        .collect()
+}
+
+/// The direct dependencies of the workspace, as `name@version`.
+pub(crate) fn direct_dependencies(metadata: &Metadata) -> BTreeSet<String> {
+    let nodes = metadata
+        .resolve
+        .iter()
+        .flat_map(|resolve| &resolve.nodes)
+        .filter(|node| metadata.workspace_members.contains(&node.id));
+    let direct: BTreeSet<_> = nodes.flat_map(|node| &node.dependencies).collect();
+    metadata
+        .packages
+        .iter()
+        .filter(|package| direct.contains(&package.id))
+        .map(|package| format!("{}@{}", package.name, package.version))
+        .collect()
+}
+
+/// The registry packages of the lock file that the metadata leaves out and whose
+/// sources, or the archive with them, are not beside those of the others.
+pub(crate) fn left_out_sources(metadata: &Metadata) -> BTreeSet<String> {
+    let lock = metadata.workspace_root.join("Cargo.lock");
+    let lock = std::fs::read_to_string(lock).unwrap_or_default();
+    let known: BTreeSet<String> = metadata
+        .packages
+        .iter()
+        .map(|package| format!("{}@{}", package.name, package.version))
+        .collect();
+    // `registry/src/<index>/<name>-<version>`, and next to it
+    // `registry/cache/<index>/<name>-<version>.crate`.
+    let homes: BTreeSet<&Path> = metadata
+        .packages
+        .iter()
+        .filter(|package| package.source.is_some())
+        .filter_map(|package| package.manifest_path.parent()?.parent())
+        .map(|home| home.as_std_path())
+        .collect();
+    let is_there = |name: &str| {
+        homes.iter().any(|home| {
+            let archive = home.file_name().zip(home.ancestors().nth(2));
+            home.join(name).is_dir()
+                || archive.is_some_and(|(index, registry)| {
+                    let archives = registry.join("cache").join(index);
+                    archives.join(format!("{name}.crate")).is_file()
+                })
+        })
+    };
+    let value = |line: &str, key: &str| {
+        let value = line.strip_prefix(key)?.strip_prefix(" = \"")?;
+        Some(value.strip_suffix('"')?.to_string())
+    };
+    lock.split("[[package]]")
+        .skip(1)
+        .filter_map(|package| {
+            let of = |key| package.lines().find_map(|line| value(line, key));
+            let source = of("source")?;
+            if !source.starts_with("registry+") && !source.starts_with("sparse+") {
+                return None;
+            }
+            Some((of("name")?, of("version")?))
+        })
+        .filter(|(name, version)| !is_there(&format!("{name}-{version}")))
+        .map(|(name, version)| format!("{name}@{version}"))
+        .filter(|package| !known.contains(package))
+        .collect()
 }
 
 /// Loads metadata using the per-user cache directory when `use_cache` is set.

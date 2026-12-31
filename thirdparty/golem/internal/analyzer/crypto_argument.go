@@ -63,24 +63,44 @@ type selectingArgument struct {
 // selectingArguments are the catalog symbols whose call does not name all of
 // the algorithm. Every other algorithm symbol does.
 var selectingArguments = map[string]selectingArgument{
-	"crypto/rsa.GenerateKey":               {lastArgument, roleSize},
-	"crypto/rsa.GenerateMultiPrimeKey":     {lastArgument, roleSize},
-	"crypto/ecdsa.GenerateKey":             {0, roleCurve},
-	"crypto/ecdsa.SignASN1":                {1, roleKey},
-	"crypto/ecdh.GenerateKey":              {receiverArgument, roleCurve},
-	"crypto/ecdh.NewPrivateKey":            {receiverArgument, roleCurve},
-	"crypto/ecdh.NewPublicKey":             {receiverArgument, roleCurve},
-	"crypto/ecdh.ECDH":                     {receiverArgument, roleKey},
-	"crypto/hpke.DHKEM":                    {0, roleCurve},
-	"crypto/mldsa.GenerateKey":             {0, roleParameterSet},
-	"crypto/mldsa.NewPrivateKey":           {0, roleParameterSet},
-	"crypto/mldsa.NewPublicKey":            {0, roleParameterSet},
-	"crypto/mldsa.Sign":                    {receiverArgument, roleKey},
-	"crypto/mldsa.SignDeterministic":       {receiverArgument, roleKey},
-	"crypto/mldsa.Verify":                  {0, roleKey},
-	"crypto/hmac.New":                      {0, roleHash},
-	"crypto/x509.CreateCertificate":        {4, roleKey},
-	"crypto/x509.CreateCertificateRequest": {2, roleKey},
+	"crypto/rsa.GenerateKey":                  {lastArgument, roleSize},
+	"crypto/rsa.GenerateMultiPrimeKey":        {lastArgument, roleSize},
+	"crypto/ecdsa.GenerateKey":                {0, roleCurve},
+	"crypto/ecdsa.SignASN1":                   {1, roleKey},
+	"crypto/ecdsa.Sign":                       {1, roleKey},
+	"crypto/ecdsa.PrivateKey.Sign":            {receiverArgument, roleKey},
+	"crypto/ecdsa.Verify":                     {0, roleKey},
+	"crypto/ecdsa.VerifyASN1":                 {0, roleKey},
+	"crypto/ecdsa.ParseRawPrivateKey":         {0, roleCurve},
+	"crypto/ecdsa.ParseUncompressedPublicKey": {0, roleCurve},
+	"crypto/rsa.SignPKCS1v15":                 {1, roleKey},
+	"crypto/rsa.SignPSS":                      {1, roleKey},
+	"crypto/rsa.Sign":                         {receiverArgument, roleKey},
+	"crypto/rsa.VerifyPKCS1v15":               {0, roleKey},
+	"crypto/rsa.VerifyPSS":                    {0, roleKey},
+	"crypto/rsa.EncryptOAEP":                  {2, roleKey},
+	"crypto/rsa.EncryptOAEPWithOptions":       {1, roleKey},
+	"crypto/rsa.EncryptPKCS1v15":              {1, roleKey},
+	"crypto/rsa.DecryptOAEP":                  {2, roleKey},
+	"crypto/rsa.DecryptPKCS1v15":              {1, roleKey},
+	"crypto/rsa.DecryptPKCS1v15SessionKey":    {1, roleKey},
+	"crypto/rsa.Decrypt":                      {receiverArgument, roleKey},
+	"crypto/ecdh.GenerateKey":                 {receiverArgument, roleCurve},
+	"crypto/ecdh.NewPrivateKey":               {receiverArgument, roleCurve},
+	"crypto/ecdh.NewPublicKey":                {receiverArgument, roleCurve},
+	"crypto/ecdh.ECDH":                        {receiverArgument, roleKey},
+	"crypto/hpke.DHKEM":                       {0, roleCurve},
+	"crypto/mldsa.GenerateKey":                {0, roleParameterSet},
+	"crypto/mldsa.NewPrivateKey":              {0, roleParameterSet},
+	"crypto/mldsa.NewPublicKey":               {0, roleParameterSet},
+	"crypto/mldsa.Sign":                       {receiverArgument, roleKey},
+	"crypto/mldsa.SignDeterministic":          {receiverArgument, roleKey},
+	"crypto/mldsa.Verify":                     {0, roleKey},
+	"crypto/hmac.New":                         {0, roleHash},
+	"crypto/x509.CreateCertificate":           {4, roleKey},
+	"crypto/x509.CreateCertificateRequest":    {2, roleKey},
+	"crypto/x509.CreateRevocationList":        {3, roleKey},
+	"crypto/x509.CreateCRL":                   {1, roleKey},
 }
 
 // algorithmArgument states how the algorithm of a use of symbol was chosen.
@@ -89,8 +109,17 @@ var selectingArguments = map[string]selectingArgument{
 func (a *Analyzer) algorithmArgument(pkg *packages.Package, symbol string, selector *ast.SelectorExpr, call *ast.CallExpr) model.AlgorithmArgument {
 	var none model.AlgorithmArgument
 	selecting, ok := selectingArguments[symbol]
+	if selector != nil && pkg.TypesInfo != nil {
+		if method, found := selectingArguments[receiverSymbol(pkg.TypesInfo.Uses[selector.Sel])]; found {
+			selecting, ok = method, true
+		}
+	}
 	if !ok {
-		if cryptoSymbolCatalog[symbol].assetType != "algorithm" {
+		class, known := cryptoSymbolCatalog[symbol]
+		if !known && selector != nil && pkg.TypesInfo != nil {
+			class, _ = cryptoCatalogRow(pkg.TypesInfo.Uses[selector.Sel], symbol)
+		}
+		if class.assetType != "algorithm" {
 			return none
 		}
 		return model.AlgorithmArgument{AlgorithmArgumentKind: argLiteral}

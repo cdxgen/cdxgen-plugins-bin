@@ -23,6 +23,9 @@ pub(crate) struct FileAnalysisTask {
     pub(crate) path: PathBuf,
     pub(crate) module_path: Vec<String>,
     pub(crate) crate_path: String,
+    /// The program, test or example that the file belongs to, which is a crate of
+    /// its own beside the package's library.
+    pub(crate) own_crate: Option<String>,
     pub(crate) collect_bodies: bool,
     /// Position of the file's text in [`FileTexts`], where discovery left it.
     pub(crate) source_slot: usize,
@@ -253,6 +256,11 @@ pub(crate) fn plan_packages(
         cfg_options
             .insert_package_features_from_node(package, resolve_nodes.get(&package.id).copied());
         cfg_options.insert_build_script_cfgs(package);
+        // A `--deps` run reads the graph of the host's platform. The packages
+        // of a dependency are cached and stay as that graph has them.
+        if *workspace_member {
+            cfg_options.insert_other_platform_features(package, &metadata.packages);
+        }
         let evaluator = CfgEvaluator::new(cfg_options, include_tests);
         plans.push(PackageAnalysisPlan {
             package_ctx,
@@ -683,8 +691,26 @@ pub(crate) fn apply_import_resolution(
         rewrite_expr_paths(&mut initializer.value, resolution, &module_path);
     }
     for function in &mut analyzed.functions {
+        // An import gives a name to a function and not to a method, so
+        // `text.find('x')` has nothing to do with `use dep::find`. An operation
+        // can hold a method call in the form of a function call.
+        let is_method =
+            |call: &SimplifiedCall| call.method_name.as_ref() == Some(&call.callee_text);
+        let mut methods: HashSet<String> = function
+            .direct_calls
+            .iter()
+            .filter(|call| is_method(call))
+            .map(|call| call.callee_text.clone())
+            .collect();
+        for call in &function.direct_calls {
+            if call.method_name.is_none() {
+                methods.remove(&call.callee_text);
+            }
+        }
         for call in &mut function.direct_calls {
-            if let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text) {
+            if !is_method(call)
+                && let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text)
+            {
                 call.callee_text = resolved;
             }
             if let Some(parts) = &mut call.qualified_trait_call {
@@ -701,7 +727,7 @@ pub(crate) fn apply_import_resolution(
             }
         }
         for operation in &mut function.operations {
-            rewrite_operation_paths(operation, resolution, &module_path);
+            rewrite_operation_paths(operation, resolution, &module_path, &methods);
         }
         if let Some(element) = &mut function.closure_element {
             rewrite_expr_paths(&mut element.source, resolution, &module_path);
@@ -766,7 +792,16 @@ pub(crate) fn rewrite_operation_paths(
     operation: &mut Operation,
     resolution: &ImportResolution,
     module_path: &[String],
+    methods: &HashSet<String>,
 ) {
+    if let Operation::Expr(SimpleExpr::Call { callee, args, .. }) = operation
+        && methods.contains(callee)
+    {
+        for arg in args {
+            rewrite_expr_paths(arg, resolution, module_path);
+        }
+        return;
+    }
     match operation {
         Operation::Assign { value, .. }
         | Operation::AssignField { value, .. }

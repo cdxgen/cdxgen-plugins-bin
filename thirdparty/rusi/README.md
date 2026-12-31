@@ -44,7 +44,7 @@ A run is offline with `--offline`, which every analysing command accepts, or whe
 
 - `cargo metadata`, and in compiler mode `cargo check`, `cargo clean` and the wrapper build, run with `--offline`.
 - rustup installs nothing (`RUSTUP_AUTO_INSTALL=0`; its download servers are also pointed at a closed local port for rustup older than 1.28). A toolchain that `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN` or `--toolchain` names and that is not installed fails the run, naming it.
-- Crates come from the cargo home or a vendor directory. A crate in neither fails the run with its name and exit status 3. In compiler mode the wrapper's own dependencies must be in the cargo home too; when they are not, a `backend-error` diagnostic names the missing crate and the report carries the syntax evidence only.
+- Crates come from the cargo home or a vendor directory. A crate in neither fails the run with its name and exit status 3, unless no part of the build for the host needs it, such as a crate for Windows only on another system. The report then has the dependencies of the host only, with `host` as `options.platforms`. A `missing-source` diagnostic names the crates without sources, and `stats.missing_source_count` counts them. Calls into them can be without a purl. In compiler mode the wrapper's own dependencies must be in the cargo home too; when they are not, a `backend-error` diagnostic names the missing crate and the report carries the syntax evidence only.
 - `runtime.network_mode` is `offline`. A report merged from several directories says `offline` only when every directory's run was.
 
 Offline mode does not sandbox anything. The compiler backend's `cargo check` runs the project's build scripts and procedural macros, which can open connections themselves, and Cargo settings in the analysed tree can name other programs to run. Use `--backend stable`, a sandbox or a host without a network where that matters.
@@ -55,7 +55,7 @@ A caller can tell whether a build of rusi has the flag from `rusi analyze --help
 
 Rusi can analyze a tree it cannot write, and gives the report it would give for a writable copy at the same path. It still reads the manifests and sources where they are.
 
-Where the workspace has no `Cargo.lock`, or one that Cargo would have to update, `cargo metadata` fails to write it. Rusi then runs it again with `resolver.lockfile-path` pointing at a lock file in a private temporary directory, which starts as a copy of the workspace's own lock file where there is one and is removed afterwards. This needs Cargo 1.97 or newer. With an older Cargo, which a `rust-toolchain.toml` can select, the run fails and says so; `RUSTUP_TOOLCHAIN` selects a newer one, and an up-to-date `Cargo.lock` needs none. Offline behaves as it does on a writable tree: a crate that is not in the cargo home or a vendor directory fails the run with its name.
+Where the workspace has no `Cargo.lock`, or one that Cargo would have to update, `cargo metadata` fails to write it. Rusi then runs it again with `resolver.lockfile-path` pointing at a lock file in a private temporary directory, which starts as a copy of the workspace's own lock file where there is one and is removed afterwards. This needs Cargo 1.97 or newer. With an older Cargo, which a `rust-toolchain.toml` can select, the run fails and says so; `RUSTUP_TOOLCHAIN` selects a newer one, and an up-to-date `Cargo.lock` needs none. Offline behaves as it does on a writable tree: a crate that the host needs and that is not in the cargo home or a vendor directory fails the run with its name.
 
 The compiler backend builds in `target/` below the analyzed directory. When it cannot, it builds in `$CARGO_TARGET_DIR/rusi/<hash of the directory>` if that variable names a writable place, and otherwise in `builds/<hash of the directory>` under the rusi cache directory. The directory is kept for the next run, and `rusi cache prune --all` removes the ones under the cache directory. A build script that writes into its own source directory still fails there, as it does under `cargo build`.
 
@@ -76,7 +76,12 @@ The default `stable` backend:
 - treats a call on a known receiver type with no matching local impl as external, rather than guessing at every same-named local method
 - matches sinks on the receiver's type where the method name alone would be ambiguous, so `Command::new(..).arg(tainted)` is a process-exec sink while another builder's `arg` is not
 - recovers the Rust inside macro invocations, so calls in `write!`/`println!`/`assert!`/`vec![]`/`lazy_static!` arguments are visible
+- gives the code outside of functions (initializers of `static` and `const`, array lengths, discriminants, and what item macros such as `fuzz_target!` are given) a node as the caller, which says when that code runs
 - constructs a deterministic source-level call graph, capping the edge fan-out of ambiguous call sites (see `--max-call-candidates`)
+- gives each call into a dependency the package URL of the crate the calling package resolved, with its exact name and version, also for a renamed dependency and for two versions side by side
+- gives the receivers of method calls in the workspace the types that the sources declare, through chains of calls, `?`, `await`, loops, patterns, closures, fields and `Deref`, and names the crate of the method; for this it reads the sources of the dependencies that the code names, and of the crates that their types lead to
+- marks the calls, usages and flows of files that a `#[cfg]` leaves out of the build on every target, such as a `#[cfg(test)] mod tests;` file, and of files that belong to no crate, with `cfgDisabled`; a file for another platform is not marked
+- reports the derives and attribute macros of dependencies as usages, with the purl of the crate that provides them, also when the name comes in through a glob import or another file
 - emits a call graph whose edges are normalized against its nodes: an endpoint's name, purl, and file live on the node the edge references, not on every edge
 - performs a lightweight interprocedural data-flow analysis
 - emits heuristic crypto/CBOM evidence from imports, syntax-level API usage, and secret-looking identifiers
@@ -689,7 +694,7 @@ cargo build --release -p rusi-cli
 
 The stable analysis path parallelizes file analysis, summary inference, and per-function materialization. Set `RUSI_THREADS=<n>` to override automatic worker selection during benchmarking.
 
-Analysis threads run with a 16 MiB stack, the size rustc uses for its own compiler threads, so deeply nested expressions that rustc accepts (generated tables and parsers) do not overflow rusi. Set `RUST_MIN_STACK=<bytes>` to change it.
+Analysis threads run with a 16 MiB stack, the size rustc uses for its own compiler threads, so deeply nested expressions that rustc accepts (generated tables and parsers) do not overflow rusi. A file that is nested deeper than this stack allows is left out with a `parse` diagnostic. Set `RUST_MIN_STACK=<bytes>` to change the size, and with it the depth that is read.
 
 ## Debugging aids
 

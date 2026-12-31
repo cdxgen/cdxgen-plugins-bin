@@ -323,9 +323,9 @@ class JavaKirLoweringTest {
             static void inner(int c) {}
             static void afterInner() {}
             static void done() {}
-            static void lab(int[][] g) {
+            static void lab(java.util.List<java.util.List<Integer>> g) {
                 outer:
-                for (int[] r : g) {
+                for (java.util.List<Integer> r : g) {
                     for (int c : r) {
                         if (c == 0) { cont(); continue outer; }
                         if (c == 1) { brk(); break outer; }
@@ -493,7 +493,7 @@ class JavaKirLoweringTest {
             ),
         )
         assertEquals(
-            listOf("dev.t.Base.m", "dev.t.Derived.n"),
+            listOf("dev.t.Base.m", "dev.t.Derived.<init>", "dev.t.Derived.n"),
             lowered.functions.map { it.canonicalName }.filter { it.startsWith("dev.t.") }.sorted(),
         )
     }
@@ -696,7 +696,7 @@ class JavaKirLoweringTest {
                 public class T {
                     int field = 3;
                     int clean() { return field; }
-                    Object gap() { java.util.function.Supplier<Object> s = Object::new; return s; }
+                    Object gap() { return missing; }
                 }
                 """.trimIndent() + "\n",
             ),
@@ -704,7 +704,7 @@ class JavaKirLoweringTest {
         val report = io.cdxgen.kosi.front.Analyzer.analyze(root, AnalyzeOptions(backend = Backend.RESOLVED), commit = "test")
         assertEquals(1, report.stats.functionsLoweredJava, "only the callable with no failure counts")
         assertEquals(3, report.stats.javaFunctionsAttempted, "the method with a gap and the field initializer were attempted")
-        assertEquals(true, (report.stats.loweringFailures["method-reference"] ?: 0) >= 1, "${report.stats.loweringFailures}")
+        assertEquals(true, (report.stats.loweringFailures["unresolved-reference"] ?: 0) >= 1, "${report.stats.loweringFailures}")
     }
 
     // ---- the whole module validates -------------------------------------------------
@@ -818,7 +818,7 @@ class JavaKirLoweringTest {
 
                 public class T {
                     Object gap() {
-                        java.util.function.Supplier<Object> s = Object::new;
+                        Object s = missing;
                         Object a = new Object() { public String toString() { return "a"; } };
                         Object b = new Object() { public String toString() { return "b"; } };
                         return s;

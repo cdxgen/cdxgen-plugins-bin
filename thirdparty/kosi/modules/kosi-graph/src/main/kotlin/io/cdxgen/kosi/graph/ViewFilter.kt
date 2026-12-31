@@ -17,8 +17,10 @@ import io.cdxgen.kosi.schema.DependencyDetail
  *
  * Rules:
  *  - `--include-stdlib=false` omits stdlib nodes; paths through them bridge.
- *  - `--dependency-detail collapse` (default) omits dependency nodes and
- *    bridges them the same way; `full` keeps them; `drop` omits them WITHOUT
+ *  - `--dependency-detail collapse` (default) keeps the library functions
+ *    that project code calls directly, omits every other dependency node and
+ *    bridges those the same way; `full` keeps them all, including the nodes
+ *    that name workspace constructors and properties; `drop` omits them WITHOUT
  *    bridging — the consumer explicitly asked for the severance, and the
  *    option name says so.
  *  - A real edge between two kept nodes always wins over a collapsed bridge
@@ -40,13 +42,14 @@ internal object ViewFilter {
 
         fun keyToId(): Map<String, String> = idByKey
 
-        fun reachability(scopeNames: (String) -> List<String>): List<ReachabilityEntry> =
+        fun reachability(scopeNames: (String) -> List<String>, possibleCallers: Map<String, List<String>> = emptyMap()): List<ReachabilityEntry> =
             nodeKeys.map { key ->
                 ReachabilityEntry(
                     nodeId = idByKey.getValue(key),
                     reached = (distance[key] ?: -1) >= 0,
                     distance = distance[key] ?: -1,
                     roots = scopeNames(key),
+                    possibleCallers = possibleCallers[key],
                 )
             }
 
@@ -56,7 +59,7 @@ internal object ViewFilter {
             var dependencyNodes = 0
             var syntheticNodes = 0
             for (node in nodes) {
-                when (bucketOfNode(node)) {
+                when (bucketById.getValue(node.id)) {
                     Classification.Bucket.SYNTHETIC -> syntheticNodes++
                     Classification.Bucket.LOCAL -> localNodes++
                     Classification.Bucket.STDLIB -> stdlibNodes++
@@ -87,14 +90,6 @@ internal object ViewFilter {
             )
         }
 
-        /**
-         * The disjoint node partition the breakdown publishes: synthetic
-         * first, then local, then stdlib, then dependency — the parts must
-         * sum to the whole or the breakdown is not a result.
-         */
-        private fun bucketOfNode(node: CallGraphNode): Classification.Bucket =
-            Classification.bucketOf(node.canonicalName, node.local, node.synthetic)
-
         private fun bucketOfEdge(edge: CallGraphEdge): Classification.Bucket =
             bucketById[edge.targetId] ?: Classification.Bucket.DEPENDENCY
     }
@@ -107,11 +102,17 @@ internal object ViewFilter {
     ): View {
         val all = nodes.list()
         val byKey = all.associateBy { it.key }
-        val bucketByKey = all.associate { it.key to Classification.bucketOf(it.canonicalName, it.local, it.synthetic) }
+        val bucketByKey = all.associate { it.key to Classification.bucketOf(it) }
+
+        val calledDirectly = edges.filter { byKey.getValue(it.sourceKey).local }.mapTo(HashSet()) { it.targetKey }
 
         fun omitted(key: String): Boolean = when (bucketByKey.getValue(key)) {
             Classification.Bucket.STDLIB -> !options.includeStdlib
-            Classification.Bucket.DEPENDENCY -> options.dependencyDetail != DependencyDetail.FULL
+            Classification.Bucket.DEPENDENCY -> when (options.dependencyDetail) {
+                DependencyDetail.FULL -> false
+                DependencyDetail.COLLAPSE -> key !in calledDirectly || nodes.isWorkspaceName(byKey.getValue(key))
+                DependencyDetail.DROP -> true
+            }
             else -> false
         }
 
@@ -197,6 +198,7 @@ internal object ViewFilter {
                 kind = g.kind,
                 modulePath = g.modulePath,
                 purl = g.purl,
+                receiverPurl = g.receiverPurl,
                 filePath = g.relativePath,
                 local = g.local,
                 stdlib = bucketByKey.getValue(key) == Classification.Bucket.STDLIB,

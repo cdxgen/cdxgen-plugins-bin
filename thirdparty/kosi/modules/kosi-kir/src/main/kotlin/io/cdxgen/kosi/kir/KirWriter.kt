@@ -14,6 +14,9 @@ package io.cdxgen.kosi.kir
  */
 object KirWriter {
 
+    /** Before the receiver type of an implicit call, at the end of its line. */
+    internal const val RECEIVER_TYPE = " on="
+
     fun write(module: KirModule): String {
         val sink = java.io.StringWriter()
         write(module, sink)
@@ -49,6 +52,15 @@ object KirWriter {
         out.appendLine("  ownervisibility ${qn(f.ownerVisibility)}")
         out.appendLine("  synthetic ${qn(f.syntheticCause)}")
         out.appendLine("  returns ${qn(f.returnType)}")
+        // Emitted only when present, like the optional parts of a call.
+        f.initializes?.let { out.appendLine("  initializes ${q(it)}") }
+        for (call in f.implicitCalls) {
+            out.appendLine("  implicit ${writeCall(KirCallee(call.fqn, call.descriptor, call.kind), null, emptyList())}${lineSuffix(call.line)}" +
+                call.receiverType?.let { RECEIVER_TYPE + q(it) }.orEmpty())
+        }
+        for (value in f.handedValues) {
+            out.appendLine("  hands ${value.line} ${value.isExact} ${q(value.type)} ${qn(value.seenAs)} ${qn(value.called)}")
+        }
         for (p in f.params) {
             out.appendLine(
                 "  param ${p.register} name=${qn(p.name)} type=${qn(p.type)} resolved=${qn(p.resolvedType)} receiver=${p.receiver}" +

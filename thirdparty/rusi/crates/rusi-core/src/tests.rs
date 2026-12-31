@@ -4409,11 +4409,11 @@ fn macro_zoo_dependency_macros_become_calls_and_edges() {
     // `#[macro_use] extern crate`: four invocation shapes, each with the
     // resolved path and the crate it belongs to.
     let expected = [
-        ("serde_json::json!", "pkg:cargo/serde-json"),
-        ("anyhow::bail!", "pkg:cargo/anyhow"),
-        ("log::info!", "pkg:cargo/log"),
-        ("log::warn!", "pkg:cargo/log"),
-        ("log::trace!", "pkg:cargo/log"),
+        ("serde_json::json!", "pkg:cargo/serde_json@1.0.154"),
+        ("anyhow::bail!", "pkg:cargo/anyhow@1.0.104"),
+        ("log::info!", "pkg:cargo/log@0.4.35"),
+        ("log::warn!", "pkg:cargo/log@0.4.35"),
+        ("log::trace!", "pkg:cargo/log@0.4.35"),
     ];
     for (name, _) in &expected {
         assert!(
@@ -6327,6 +6327,7 @@ fn compiler_coverage_replaces_the_stable_macro_call_and_drops_its_note() {
             usages: Vec::new(),
             security_signals: Vec::new(),
             crypto: None,
+            target_kind: None,
         }],
         usages: vec![compiler_call],
         ..CompilerBackendPayload::default()
@@ -6543,6 +6544,7 @@ fn compiler_payload_merges_source_evidence_into_report() {
             usages: Vec::new(),
             security_signals: Vec::new(),
             crypto: None,
+            target_kind: None,
         }],
         imports: Vec::new(),
         declarations: vec![Declaration {

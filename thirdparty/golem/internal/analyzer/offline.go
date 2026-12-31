@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 // The values of runtime.networkMode in a report.
@@ -134,7 +135,7 @@ var missingModulePattern = regexp.MustCompile(`([^\s:@(]+)@(v[0-9A-Za-z.+\-]+)(?
 
 // missingModuleDiagnostics names the modules an offline load needed and did
 // not find in the module cache, one diagnostic each.
-func missingModuleDiagnostics(dir string, env []string, pkgs []*packages.Package, loadErr error) []model.Diagnostic {
+func missingModuleDiagnostics(dir string, env []string, files *overlay.Files, pkgs []*packages.Package, loadErr error) []model.Diagnostic {
 	missing := map[string]bool{}
 	var unnamed, unsummed []string
 	named := func(message string) bool {
@@ -162,7 +163,7 @@ func missingModuleDiagnostics(dir string, env []string, pkgs []*packages.Package
 		}
 	})
 	if len(unnamed)+len(unsummed) > 0 {
-		requirements := moduleRequirements(dir)
+		requirements := moduleRequirements(dir, files)
 		for _, path := range unnamed {
 			missing[requirementProviding(requirements, path)] = true
 		}
@@ -191,19 +192,19 @@ func missingModuleDiagnostics(dir string, env []string, pkgs []*packages.Package
 // moduleRequirements maps each module required by the go.mod that applies to
 // dir, or by the modules of its go.work, to the path@version the go command
 // would download for it.
-func moduleRequirements(dir string) map[string]string {
+func moduleRequirements(dir string, files *overlay.Files) map[string]string {
 	var goMods []string
-	if path := enclosingFile(dir, "go.mod"); path != "" {
+	if path := enclosingFile(dir, "go.mod", files); path != "" {
 		goMods = append(goMods, path)
 	}
-	if path := enclosingFile(dir, "go.work"); path != "" {
-		for _, used := range readWorkspace(path).uses {
+	if path := enclosingFile(dir, "go.work", files); path != "" {
+		for _, used := range readWorkspace(path, files).uses {
 			goMods = append(goMods, filepath.Join(used, "go.mod"))
 		}
 	}
 	requirements := map[string]string{}
 	for _, path := range goMods {
-		data, err := os.ReadFile(path)
+		data, err := files.ReadFile(path)
 		if err != nil {
 			continue
 		}

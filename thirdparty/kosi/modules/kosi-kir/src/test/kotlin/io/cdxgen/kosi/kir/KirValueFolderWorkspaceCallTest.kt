@@ -33,6 +33,7 @@ class KirValueFolderWorkspaceCallTest {
         visibility: String = "public",
         ownerFlags: Set<String> = setOf(),
         descriptor: String? = null,
+        overrides: List<String> = listOf(),
     ): KirFunction = KirFunction(
         canonicalName = canonicalName,
         jvmDescriptor = descriptor,
@@ -45,7 +46,7 @@ class KirValueFolderWorkspaceCallTest {
         modifiers = modifiers,
         visibility = visibility,
         enclosingClass = enclosingClass,
-        overrides = listOf(),
+        overrides = overrides,
         overriddenBy = listOf(),
         annotations = listOf(),
         syntheticCause = null,
@@ -59,7 +60,8 @@ class KirValueFolderWorkspaceCallTest {
         vararg args: String,
         kind: CallKind = CallKind.STATIC,
         descriptor: String? = null,
-    ) = KirCall(result, KirCallee(fqn, descriptor, kind), null, args.toList())
+        receiver: String? = null,
+    ) = KirCall(result, KirCallee(fqn, descriptor, kind), receiver, args.toList())
 
     private fun folder(vararg functions: KirFunction, constValues: Map<String, String> = emptyMap()): KirValueFolder =
         KirValueFolder(KirModule(functions.toList()), constValues = constValues)
@@ -150,11 +152,30 @@ class KirValueFolderWorkspaceCallTest {
         )
         val caller = fn(
             "probe.use",
-            entryBlock("b0", call("t1", "probe.Impl.name", kind = CallKind.VIRTUAL), call("t2", "sink", "t1")),
+            entryBlock("b0", call("t1", "probe.Impl.name", kind = CallKind.VIRTUAL, receiver = "%0"), call("t2", "sink", "t1")),
         )
         val folded = folder(caller, callee).valueAt(caller, caller.body!!.blocks.first(), 1, "t1")!!
         assertFalse(folded.resolved, "an open virtual dispatch can hide an override outside the workspace")
         assertEquals(KirValueFolder.FoldFailure.PRODUCER, folded.failure)
+    }
+
+    @Test
+    fun aCallOnTheImplicitThisFoldsUntilTheProjectOverridesIt() {
+        fun name(owner: String, value: String, overrides: List<String> = listOf()) = fn(
+            "$owner.name",
+            entryBlock("b0", KirLoad("t0", KirConstant.Str("\"$value\"")), KirReturn("t0")),
+            enclosingClass = owner,
+            modifiers = setOf("open"),
+            overrides = overrides,
+        )
+        val caller = fn(
+            "probe.Impl.use",
+            entryBlock("b0", call("t1", "probe.Impl.name", kind = CallKind.VIRTUAL), call("t2", "sink", "t1")),
+            enclosingClass = "probe.Impl",
+        )
+        fun fold(vararg functions: KirFunction) = folder(caller, *functions).valueAt(caller, caller.body!!.blocks.first(), 1, "t1")!!
+        assertEquals("v", fold(name("probe.Impl", "v")).value)
+        assertFalse(fold(name("probe.Impl", "v"), name("probe.Sub", "w", listOf("probe.Impl.name"))).resolved)
     }
 
     @Test

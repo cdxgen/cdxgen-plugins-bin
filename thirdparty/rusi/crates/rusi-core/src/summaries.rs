@@ -1378,10 +1378,9 @@ pub(crate) fn eval_abstract_expr(
             ..
         } => {
             let callee = method.clone();
-            let all_args = std::iter::once(receiver.as_ref())
+            let all_args: Vec<&SimpleExpr> = std::iter::once(receiver.as_ref())
                 .chain(args.iter())
-                .cloned()
-                .collect::<Vec<_>>();
+                .collect();
             if forwarded_method_source(&callee, receiver, args).is_some() {
                 return BTreeSet::from([AbstractOrigin::Source(
                     tables.categories.id("proxy-derived"),

@@ -124,38 +124,31 @@ class ViewFilterTest {
 
     @Test
     fun dependencyDropSeversOnPurposeWhileCollapseBridges() {
-        // Same through-path shape through a DEPENDENCY node: collapse
-        // re-bridges, drop severs (the consumer asked for it).
-        fun moduleWithDependency(): Pair<GraphNodes, List<InternalEdge>> {
-            val nodes = GraphNodes(CallGraphBuilder.Attribution.NONE)
-            nodes.localNode(GraphFixtures.function(canonicalName = "t.callback"))
-            nodes.localNode(
-                GraphFixtures.function(
-                    canonicalName = "t.caller",
-                    body = listOf(GraphFixtures.call("t0", "com.example.dep.mid", CallKind.STATIC)),
-                ),
-            )
-            nodes.externalNode("com.example.dep.mid", null)
-            val caller = nodes.list().first { it.canonicalName == "t.caller" }.key
-            val mid = nodes.list().first { it.canonicalName == "com.example.dep.mid" }.key
-            val callback = nodes.list().first { it.canonicalName == "t.callback" }.key
-            val edges = listOf(
-                InternalEdge(caller, mid, "static", 1, "mid", null),
-                InternalEdge(mid, callback, "static", 0, null, null),
-            )
-            return nodes to edges
-        }
-        val (nodes, edges) = moduleWithDependency()
-        val collapse = apply(nodes, edges, options(includeStdlib = true, dependencyDetail = DependencyDetail.COLLAPSE))
-        val drop = apply(nodes, edges, options(includeStdlib = true, dependencyDetail = DependencyDetail.DROP))
-        assertTrue(
-            collapse.edges.any { it.callType == "collapsed" },
-            "collapse re-bridges the path through the dependency",
+        // caller -> library function -> library internals -> callback.
+        // Collapse keeps the function the project calls and bridges what the
+        // library does inside; drop severs (the consumer asked for it).
+        val nodes = GraphNodes(CallGraphBuilder.Attribution.NONE)
+        nodes.localNode(GraphFixtures.function(canonicalName = "t.callback"))
+        nodes.localNode(GraphFixtures.function(canonicalName = "t.caller"))
+        nodes.externalNode("com.example.dep.entry", null)
+        nodes.externalNode("com.example.dep.inner", null)
+        fun key(name: String) = nodes.list().first { it.canonicalName == name }.key
+        val edges = listOf(
+            InternalEdge(key("t.caller"), key("com.example.dep.entry"), "static", 1, "entry", null),
+            InternalEdge(key("com.example.dep.entry"), key("com.example.dep.inner"), "static", 0, null, null),
+            InternalEdge(key("com.example.dep.inner"), key("t.callback"), "static", 0, null, null),
         )
-        assertTrue(
-            drop.edges.none { it.callType == "collapsed" },
-            "drop severs: no bridge is built for dependencies",
+        val collapse = apply(nodes, edges, options(dependencyDetail = DependencyDetail.COLLAPSE))
+        val drop = apply(nodes, edges, options(dependencyDetail = DependencyDetail.DROP))
+        val full = apply(nodes, edges, options(dependencyDetail = DependencyDetail.FULL))
+        assertEquals(
+            listOf("com.example.dep.entry", "t.callback", "t.caller"),
+            collapse.nodes.map { it.canonicalName }.sorted(),
         )
+        assertEquals(listOf("collapsed", "static"), collapse.edges.map { it.callType }.sorted())
+        assertEquals(listOf("t.callback", "t.caller"), drop.nodes.map { it.canonicalName }.sorted())
+        assertTrue(drop.edges.isEmpty(), "drop severs: no bridge is built for dependencies")
+        assertEquals(4, full.nodes.size)
     }
 
     @Test

@@ -31,6 +31,9 @@ func Analyze(options Options) (*model.Report, error) {
 		return nil, err
 	}
 	options.Dir = absDir
+	if err := resolveBuildSettings(&options, absDir); err != nil {
+		return nil, err
+	}
 	if len(options.Patterns) == 0 {
 		options.Patterns = []string{"./..."}
 	}
@@ -115,12 +118,9 @@ func Analyze(options Options) (*model.Report, error) {
 		// the default every existing consumer relies on.
 		Env: loadEnv,
 	}
-	if len(options.BuildTags) > 0 {
-		cfg.BuildFlags = []string{"-tags=" + strings.Join(options.BuildTags, ",")}
-	}
 
 	progress.Memoryf("loading packages")
-	pkgs, loadErr := packages.Load(cfg, options.Patterns...)
+	pkgs, loadErr := loadPackages(cfg, options)
 	progress.Memoryf("loaded %d package roots", len(pkgs))
 	a := &Analyzer{
 		fset:           fset,
@@ -195,6 +195,10 @@ func Analyze(options Options) (*model.Report, error) {
 			TargetGOOS:      target.GOOS,
 			TargetGOARCH:    target.GOARCH,
 			NetworkMode:     networkMode,
+			ModFlag:         options.ModFlag,
+			Overlay:         options.overlayName,
+			BuildSettings:   hasBuildSettings(options),
+			CgoEnabled:      cgoMode == "enabled",
 		},
 		Options: model.AnalysisOptions{
 			Directory:                       absDir,
@@ -221,15 +225,25 @@ func Analyze(options Options) (*model.Report, error) {
 			IncludeSSA:                      options.IncludeSSA,
 			IncludeSources:                  options.IncludeSources,
 		},
-		Cgo:         cgoReport,
-		LoadFailure: loadFailure(pkgs, loadErr),
+		Cgo:            cgoReport,
+		LoadFailure:    loadFailure(pkgs, loadErr),
+		LoadIncomplete: !a.loadAnswered(pkgs, loadErr) || len(options.planDiagnostics) > 0,
+		LoadedPackages: map[string]bool{},
+	}
+	for path := range a.packageByPath {
+		report.LoadedPackages[path] = true
+	}
+	if cgoMode != "enabled" {
+		imports, complete := a.cgoOnlyImports(absDir, loadEnv, options)
+		report.Runtime.CgoOnlyImports = imports
+		report.LoadIncomplete = report.LoadIncomplete || !complete
 	}
 	report.Diagnostics = append(report.Diagnostics, options.planDiagnostics...)
 	if loadErr != nil {
 		report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "load", Message: loadErr.Error()})
 	}
 	if options.Offline {
-		report.Diagnostics = append(report.Diagnostics, missingModuleDiagnostics(absDir, loadEnv, pkgs, loadErr)...)
+		report.Diagnostics = append(report.Diagnostics, missingModuleDiagnostics(absDir, loadEnv, options.overlay, pkgs, loadErr)...)
 	}
 	// The crypto evidence proves argument values on the SSA form, so it is
 	// built before the packages are read when a package needs that.
@@ -286,11 +300,11 @@ func Analyze(options Options) (*model.Report, error) {
 		report.SecuritySignals = append(report.SecuritySignals, cgoAttach.signalsByPackage[pkgPath]...)
 		byFile := map[string]*model.FileEvidence{}
 		for _, directive := range directives {
-			file := ensureTextualFile(byFile, directive.Range.Start.Filename, pkgPath)
+			file := a.ensureTextualFile(byFile, directive.Range.Start.Filename, pkgPath)
 			file.BuildDirectives = append(file.BuildDirectives, directive)
 		}
 		for _, signal := range cgoAttach.signalsByPackage[pkgPath] {
-			file := ensureTextualFile(byFile, signal.Range.Start.Filename, pkgPath)
+			file := a.ensureTextualFile(byFile, signal.Range.Start.Filename, pkgPath)
 			file.SecuritySignals = append(file.SecuritySignals, signal)
 		}
 		for _, file := range byFile {
@@ -337,7 +351,7 @@ func Analyze(options Options) (*model.Report, error) {
 		a.resolveHandlers(report.APIEndpoints, resolver)
 		report.Services = servicesFromEndpointFacts(report.APIEndpoints, report.ExternalURLs)
 	}
-	report.BuildShapeDeltas = native.BuildShapeCheck(absDir, pkgs)
+	report.BuildShapeDeltas = native.BuildShapeCheck(absDir, pkgs, options.overlay)
 	if options.CallGraphMode != "none" {
 		progress.Memoryf("building call graph mode=%s", options.CallGraphMode)
 		report.CallGraph = a.buildCallGraph(ssaCtx)
@@ -358,6 +372,8 @@ func Analyze(options Options) (*model.Report, error) {
 			report.Diagnostics = append(report.Diagnostics, model.Diagnostic{Kind: "memsafe", Message: diagnostic})
 		}
 	}
+	// Without a package there is no build to say a module is absent from.
+	report.Runtime.ModulesComplete = !report.LoadIncomplete && len(report.Packages) > 0
 	applyReportView(report, options)
 	a.populateStats(report)
 	sortReport(report)

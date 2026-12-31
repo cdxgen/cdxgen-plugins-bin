@@ -6,7 +6,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,11 +13,14 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/model"
+	"github.com/cdxgen/cdxgen-plugins-bin/thirdparty/golem/internal/overlay"
 )
 
 type cryptoClassification struct {
-	assetType       string
-	name            string
+	assetType string
+	name      string
+	// symbol names the use when the syntax node is not a name.
+	symbol          string
 	primitive       string
 	strength        string
 	standard        string
@@ -33,7 +35,7 @@ type cryptoClassification struct {
 	summary         string
 	recommendation  string
 	// properties are what the call proves beyond the algorithm: curve,
-	// keySize, parameterSet, signerKeyType, isCA.
+	// keySize, parameterSet, signerKeyType, isCA, signatureAlgorithm, cipher.
 	properties map[string]string
 	argument   model.AlgorithmArgument
 }
@@ -102,10 +104,10 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/ecdsa.GenerateKey": {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "key-generation", materialType: "private-key"},
 	// The ecdh curve constructors name the algorithm and hold no key; the
 	// methods of the curve and of the key make the material.
-	"crypto/ecdh.X25519":                   {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", properties: map[string]string{"curve": "X25519", "curveOid": "1.3.101.110"}},
-	"crypto/ecdh.P256":                     {assetType: "algorithm", name: "ECDH-P256", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-agreement", properties: map[string]string{"curve": "P-256", "curveOid": "1.2.840.10045.3.1.7"}},
-	"crypto/ecdh.P384":                     {assetType: "algorithm", name: "ECDH-P384", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-agreement", properties: map[string]string{"curve": "P-384", "curveOid": "1.3.132.0.34"}},
-	"crypto/ecdh.P521":                     {assetType: "algorithm", name: "ECDH-P521", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-agreement", properties: map[string]string{"curve": "P-521", "curveOid": "1.3.132.0.35"}},
+	"crypto/ecdh.X25519":                   {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "parameter-set", properties: map[string]string{"curve": "X25519", "curveOid": "1.3.101.110"}},
+	"crypto/ecdh.P256":                     {assetType: "algorithm", name: "ECDH-P256", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parameter-set", properties: map[string]string{"curve": "P-256", "curveOid": "1.2.840.10045.3.1.7"}},
+	"crypto/ecdh.P384":                     {assetType: "algorithm", name: "ECDH-P384", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parameter-set", properties: map[string]string{"curve": "P-384", "curveOid": "1.3.132.0.34"}},
+	"crypto/ecdh.P521":                     {assetType: "algorithm", name: "ECDH-P521", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parameter-set", properties: map[string]string{"curve": "P-521", "curveOid": "1.3.132.0.35"}},
 	"crypto/ecdh.GenerateKey":              {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "key-generation", materialType: "private-key"},
 	"crypto/ecdh.NewPrivateKey":            {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parse", materialType: "private-key"},
 	"crypto/ecdh.NewPublicKey":             {assetType: "algorithm", name: "ECDH", primitive: "key-agree", strength: "strong", oid: "1.3.132.1.12", operationType: "parse", materialType: "public-key"},
@@ -134,13 +136,49 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/hpke.AES256GCM":                {assetType: "algorithm", name: "AES-256-GCM", primitive: "ae", strength: "strong", standard: "FIPS 197", oid: "2.16.840.1.101.3.4.1.46", operationType: "parameter-set"},
 	"crypto/hpke.ChaCha20Poly1305":         {assetType: "algorithm", name: "ChaCha20-Poly1305", primitive: "ae", strength: "strong", standard: "RFC 8439", oid: "1.2.840.113549.1.9.16.3.18", operationType: "parameter-set"},
 	"crypto/pbkdf2.Key":                    {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
+	// crypto/x509: only the functions and methods that work on a certificate
+	// make a certificate asset. A certificate request counts as one: it states
+	// the subject and the public key of the certificate it asks for. A
+	// revocation list does not, so its rows name an operation; the calls that
+	// also take the issuer's certificate add its use in revocationVariants. A
+	// row names the receiver type when types share a method name.
+	"crypto/x509.ParseCertificates":                 {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.Verify":                            {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.VerifyHostname":                    {assetType: "certificate", name: "X.509 certificate", operationType: "verify"},
+	"crypto/x509.CheckSignature":                    {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.CheckSignatureFrom":                {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.AppendCertsFromPEM":                {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.AddCert":                           {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.AddCertWithConstraint":             {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.SystemCertPool":                    {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.SetFallbackRoots":                  {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.ParseCertificateRequest":           {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.CertificateRequest.CheckSignature": {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.CreateRevocationList":              {name: "X.509 revocation list", operationType: "sign", materialType: "private-key"},
+	"crypto/x509.CreateCRL":                         {name: "X.509 revocation list", operationType: "sign", materialType: "private-key"},
+	"crypto/x509.ParseRevocationList":               {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.ParseCRL":                          {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.ParseDERCRL":                       {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.RevocationList.CheckSignatureFrom": {name: "X.509 revocation list", operationType: "verify"},
+	"crypto/x509.CheckCRLSignature":                 {name: "X.509 revocation list", operationType: "verify"},
+	"crypto/x509.ParsePKCS8PrivateKey":              {assetType: "related-crypto-material", name: "PKCS#8 private key", operationType: "parse", materialType: "private-key"},
+	"crypto/x509.ParseECPrivateKey":                 {assetType: "related-crypto-material", name: "EC private key", operationType: "parse", materialType: "private-key"},
+	"crypto/x509.ParsePKCS1PublicKey":               {assetType: "related-crypto-material", name: "PKCS#1 public key", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.ParsePKIXPublicKey":                {assetType: "related-crypto-material", name: "PKIX public key", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.MarshalPKCS1PrivateKey":            {assetType: "related-crypto-material", name: "PKCS#1 private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalPKCS8PrivateKey":            {assetType: "related-crypto-material", name: "PKCS#8 private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalECPrivateKey":               {assetType: "related-crypto-material", name: "EC private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalPKCS1PublicKey":             {assetType: "related-crypto-material", name: "PKCS#1 public key", operationType: "use", materialType: "public-key"},
+	"crypto/x509.MarshalPKIXPublicKey":              {assetType: "related-crypto-material", name: "PKIX public key", operationType: "use", materialType: "public-key"},
+	"crypto/x509.EncryptPEMBlock":                   {name: "encrypted PEM block", operationType: "encrypt", materialType: "password"},
+	"crypto/x509.DecryptPEMBlock":                   {name: "encrypted PEM block", operationType: "decrypt", materialType: "password"},
 	// Post-quantum: crypto/mlkem shipped in Go 1.24, crypto/mldsa in Go 1.27.
 	// A CBOM consumer needs these to tell a quantum-ready build from a
 	// classical one, so they are catalogued per parameter set.
 	"crypto/mlkem.GenerateKey768":          {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "key-generation", materialType: "private-key"},
 	"crypto/mlkem.GenerateKey1024":         {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "key-generation", materialType: "private-key"},
-	"crypto/mlkem.NewEncapsulationKey768":  {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "public-key"},
-	"crypto/mlkem.NewEncapsulationKey1024": {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "public-key"},
+	"crypto/mlkem.NewEncapsulationKey768":  {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "parse", materialType: "public-key"},
+	"crypto/mlkem.NewEncapsulationKey1024": {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "parse", materialType: "public-key"},
 	// The crypto/mldsa constructors take the parameter set as an argument,
 	// so their OID, when the code states one, comes from mldsaParameterSets;
 	// with the set unstated the asset stays family-level without an OID,
@@ -157,6 +195,134 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/rc4.NewCipher":                  {assetType: "algorithm", name: "rc4", primitive: "stream-cipher", strength: "weak", oid: "1.2.840.113549.3.4", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-RC4", severity: "high", summary: "RC4 cryptographic primitive detected.", recommendation: "Use AES-GCM or ChaCha20-Poly1305 instead."},
 	"golang.org/x/crypto/pbkdf2.Key":        {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
 	"golang.org/x/crypto/curve25519.X25519": {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+	// The other sizes, modes and operations of the families above.
+	"crypto/sha256.New224":                              {assetType: "algorithm", name: "sha-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.4", operationType: "hash"},
+	"crypto/sha256.Sum224":                              {assetType: "algorithm", name: "sha-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.4", operationType: "hash"},
+	"crypto/sha512.New":                                 {assetType: "algorithm", name: "sha-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.3", operationType: "hash"},
+	"crypto/sha512.New384":                              {assetType: "algorithm", name: "sha-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.2", operationType: "hash"},
+	"crypto/sha512.Sum384":                              {assetType: "algorithm", name: "sha-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.2", operationType: "hash"},
+	"crypto/sha512.New512_224":                          {assetType: "algorithm", name: "sha-512/224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.5", operationType: "hash"},
+	"crypto/sha512.Sum512_224":                          {assetType: "algorithm", name: "sha-512/224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.5", operationType: "hash"},
+	"crypto/sha512.New512_256":                          {assetType: "algorithm", name: "sha-512/256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.6", operationType: "hash"},
+	"crypto/sha512.Sum512_256":                          {assetType: "algorithm", name: "sha-512/256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.6", operationType: "hash"},
+	"crypto/sha3.New224":                                {assetType: "algorithm", name: "sha3-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.7", operationType: "hash"},
+	"crypto/sha3.Sum224":                                {assetType: "algorithm", name: "sha3-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.7", operationType: "hash"},
+	"crypto/sha3.New384":                                {assetType: "algorithm", name: "sha3-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.9", operationType: "hash"},
+	"crypto/sha3.Sum384":                                {assetType: "algorithm", name: "sha3-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.9", operationType: "hash"},
+	"crypto/sha3.New512":                                {assetType: "algorithm", name: "sha3-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.10", operationType: "hash"},
+	"crypto/sha3.Sum512":                                {assetType: "algorithm", name: "sha3-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.10", operationType: "hash"},
+	"crypto/sha3.NewSHAKE128":                           {assetType: "algorithm", name: "SHAKE128", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.11", operationType: "hash"},
+	"crypto/sha3.SumSHAKE128":                           {assetType: "algorithm", name: "SHAKE128", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.11", operationType: "hash"},
+	"crypto/sha3.NewSHAKE256":                           {assetType: "algorithm", name: "SHAKE256", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.12", operationType: "hash"},
+	"crypto/sha3.SumSHAKE256":                           {assetType: "algorithm", name: "SHAKE256", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.12", operationType: "hash"},
+	"golang.org/x/crypto/sha3.New224":                   {assetType: "algorithm", name: "sha3-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.7", operationType: "hash"},
+	"golang.org/x/crypto/sha3.Sum224":                   {assetType: "algorithm", name: "sha3-224", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.7", operationType: "hash"},
+	"golang.org/x/crypto/sha3.New256":                   {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
+	"golang.org/x/crypto/sha3.Sum256":                   {assetType: "algorithm", name: "sha3-256", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.8", operationType: "hash"},
+	"golang.org/x/crypto/sha3.New384":                   {assetType: "algorithm", name: "sha3-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.9", operationType: "hash"},
+	"golang.org/x/crypto/sha3.Sum384":                   {assetType: "algorithm", name: "sha3-384", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.9", operationType: "hash"},
+	"golang.org/x/crypto/sha3.New512":                   {assetType: "algorithm", name: "sha3-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.10", operationType: "hash"},
+	"golang.org/x/crypto/sha3.Sum512":                   {assetType: "algorithm", name: "sha3-512", primitive: "hash", strength: "strong", oid: "2.16.840.1.101.3.4.2.10", operationType: "hash"},
+	"golang.org/x/crypto/sha3.NewShake128":              {assetType: "algorithm", name: "SHAKE128", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.11", operationType: "hash"},
+	"golang.org/x/crypto/sha3.ShakeSum128":              {assetType: "algorithm", name: "SHAKE128", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.11", operationType: "hash"},
+	"golang.org/x/crypto/sha3.NewShake256":              {assetType: "algorithm", name: "SHAKE256", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.12", operationType: "hash"},
+	"golang.org/x/crypto/sha3.ShakeSum256":              {assetType: "algorithm", name: "SHAKE256", primitive: "xof", strength: "strong", standard: "FIPS 202", oid: "2.16.840.1.101.3.4.2.12", operationType: "hash"},
+	"golang.org/x/crypto/md4.New":                       {assetType: "algorithm", name: "md4", primitive: "hash", strength: "weak", oid: "1.2.840.113549.2.4", operationType: "hash"},
+	"golang.org/x/crypto/ripemd160.New":                 {assetType: "algorithm", name: "ripemd-160", primitive: "hash", strength: "weak", oid: "1.3.36.3.2.1", operationType: "hash"},
+	"crypto/des.NewTripleDESCipher":                     {assetType: "algorithm", name: "3des", primitive: "block-cipher", strength: "weak", oid: "1.2.840.113549.3.7", operationType: "encrypt/decrypt", ruleID: "GOLEM-CRYPTO-WEAK-DES", severity: "high", summary: "Triple DES cryptographic primitive detected.", recommendation: "Use AES-GCM or another modern authenticated encryption mode."},
+	"golang.org/x/crypto/chacha20poly1305.New":          {assetType: "algorithm", name: "ChaCha20-Poly1305", primitive: "ae", strength: "strong", standard: "RFC 8439", oid: "1.2.840.113549.1.9.16.3.18", operationType: "encrypt/decrypt"},
+	"golang.org/x/crypto/chacha20poly1305.NewX":         {assetType: "algorithm", name: "XChaCha20-Poly1305", primitive: "ae", strength: "strong", operationType: "encrypt/decrypt"},
+	"crypto/rsa.SignPKCS1v15":                           {assetType: "algorithm", name: "rsa", primitive: "signature", strength: "acceptable", oid: "2.5.8.1.1", operationType: "sign", materialType: "private-key"},
+	"crypto/rsa.SignPSS":                                {assetType: "algorithm", name: "rsa", primitive: "signature", strength: "acceptable", oid: "2.5.8.1.1", operationType: "sign", materialType: "private-key"},
+	"crypto/rsa.Sign":                                   {assetType: "algorithm", name: "rsa", primitive: "signature", strength: "acceptable", oid: "2.5.8.1.1", operationType: "sign", materialType: "private-key"},
+	"crypto/rsa.VerifyPKCS1v15":                         {assetType: "algorithm", name: "rsa", primitive: "signature", strength: "acceptable", oid: "2.5.8.1.1", operationType: "verify", materialType: "public-key"},
+	"crypto/rsa.VerifyPSS":                              {assetType: "algorithm", name: "rsa", primitive: "signature", strength: "acceptable", oid: "2.5.8.1.1", operationType: "verify", materialType: "public-key"},
+	"crypto/rsa.EncryptOAEP":                            {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "encrypt", materialType: "public-key"},
+	"crypto/rsa.EncryptOAEPWithOptions":                 {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "encrypt", materialType: "public-key"},
+	"crypto/rsa.EncryptPKCS1v15":                        {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "encrypt", materialType: "public-key"},
+	"crypto/rsa.DecryptOAEP":                            {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "decrypt", materialType: "private-key"},
+	"crypto/rsa.DecryptPKCS1v15":                        {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "decrypt", materialType: "private-key"},
+	"crypto/rsa.DecryptPKCS1v15SessionKey":              {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "decrypt", materialType: "private-key"},
+	"crypto/rsa.Decrypt":                                {assetType: "algorithm", name: "rsa", primitive: "pke", strength: "acceptable", oid: "2.5.8.1.1", operationType: "decrypt", materialType: "private-key"},
+	"crypto/ecdsa.Sign":                                 {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "sign", materialType: "private-key"},
+	"crypto/ecdsa.Verify":                               {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "verify", materialType: "public-key"},
+	"crypto/ecdsa.VerifyASN1":                           {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "verify", materialType: "public-key"},
+	"crypto/ecdsa.ParseRawPrivateKey":                   {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "parse", materialType: "private-key"},
+	"crypto/ecdsa.ParseUncompressedPublicKey":           {assetType: "algorithm", name: "ecdsa", primitive: "signature", strength: "strong", oid: "1.2.840.10045.2.1", operationType: "parse", materialType: "public-key"},
+	"crypto/ed25519.GenerateKey":                        {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "key-generation", materialType: "private-key"},
+	"crypto/ed25519.NewKeyFromSeed":                     {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "parse", materialType: "private-key"},
+	"crypto/ed25519.Verify":                             {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "verify", materialType: "public-key"},
+	"crypto/ed25519.VerifyWithOptions":                  {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "verify", materialType: "public-key"},
+	"golang.org/x/crypto/ed25519.GenerateKey":           {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "key-generation", materialType: "private-key"},
+	"golang.org/x/crypto/ed25519.NewKeyFromSeed":        {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "parse", materialType: "private-key"},
+	"golang.org/x/crypto/ed25519.Sign":                  {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "sign", materialType: "private-key"},
+	"golang.org/x/crypto/ed25519.Verify":                {assetType: "algorithm", name: "Ed25519", primitive: "signature", strength: "strong", oid: "1.3.101.112", operationType: "verify", materialType: "public-key"},
+	"crypto/dsa.GenerateKey":                            {assetType: "algorithm", name: "dsa", primitive: "signature", strength: "weak", oid: "1.2.840.10040.4.1", operationType: "key-generation", materialType: "private-key"},
+	"crypto/dsa.Sign":                                   {assetType: "algorithm", name: "dsa", primitive: "signature", strength: "weak", oid: "1.2.840.10040.4.1", operationType: "sign", materialType: "private-key"},
+	"crypto/dsa.Verify":                                 {assetType: "algorithm", name: "dsa", primitive: "signature", strength: "weak", oid: "1.2.840.10040.4.1", operationType: "verify", materialType: "public-key"},
+	"crypto/mlkem.NewDecapsulationKey768":               {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "parse", materialType: "private-key"},
+	"crypto/mlkem.EncapsulationKey768.Encapsulate":      {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "encapsulate", materialType: "shared-secret"},
+	"crypto/mlkem.DecapsulationKey768.Decapsulate":      {assetType: "algorithm", name: "ML-KEM-768", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.2", operationType: "decapsulate", materialType: "shared-secret"},
+	"crypto/mlkem.NewDecapsulationKey1024":              {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "parse", materialType: "private-key"},
+	"crypto/mlkem.EncapsulationKey1024.Encapsulate":     {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "encapsulate", materialType: "shared-secret"},
+	"crypto/mlkem.DecapsulationKey1024.Decapsulate":     {assetType: "algorithm", name: "ML-KEM-1024", primitive: "kem", strength: "strong", standard: "FIPS 203", oid: "2.16.840.1.101.3.4.4.3", operationType: "decapsulate", materialType: "shared-secret"},
+	"crypto/hpke.GenerateKey":                           {assetType: "algorithm", name: "HPKE", primitive: "kem", strength: "strong", standard: "RFC 9180", operationType: "key-generation", materialType: "private-key"},
+	"crypto/hpke.DeriveKeyPair":                         {assetType: "algorithm", name: "HPKE", primitive: "kem", strength: "strong", standard: "RFC 9180", operationType: "key-derivation", materialType: "private-key"},
+	"crypto/hpke.NewPrivateKey":                         {assetType: "algorithm", name: "HPKE", primitive: "kem", strength: "strong", standard: "RFC 9180", operationType: "parse", materialType: "private-key"},
+	"crypto/hpke.NewPublicKey":                          {assetType: "algorithm", name: "HPKE", primitive: "kem", strength: "strong", standard: "RFC 9180", operationType: "parse", materialType: "public-key"},
+	"crypto/rand.Int":                                   {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
+	"crypto/rand.Prime":                                 {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
+	"crypto/rand.Text":                                  {assetType: "algorithm", name: "CSPRNG", primitive: "drbg", strength: "strong", operationType: "random"},
+	"golang.org/x/crypto/hkdf.New":                      {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/hkdf.Extract":                  {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/hkdf.Expand":                   {assetType: "algorithm", name: "HKDF", primitive: "kdf", strength: "strong", standard: "RFC 5869", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/scrypt.Key":                    {assetType: "algorithm", name: "scrypt", primitive: "kdf", strength: "strong", standard: "RFC 7914", oid: "1.3.6.1.4.1.11591.4.11", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/argon2.IDKey":                  {assetType: "algorithm", name: "Argon2id", primitive: "kdf", strength: "strong", standard: "RFC 9106", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/argon2.Key":                    {assetType: "algorithm", name: "Argon2i", primitive: "kdf", strength: "strong", standard: "RFC 9106", operationType: "key-derivation", materialType: "key"},
+	"golang.org/x/crypto/bcrypt.GenerateFromPassword":   {assetType: "algorithm", name: "bcrypt", primitive: "kdf", strength: "acceptable", operationType: "hash", materialType: "password"},
+	"golang.org/x/crypto/bcrypt.CompareHashAndPassword": {assetType: "algorithm", name: "bcrypt", primitive: "kdf", strength: "acceptable", operationType: "verify", materialType: "password"},
+	"golang.org/x/crypto/curve25519.ScalarMult":         {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "shared-secret"},
+	"golang.org/x/crypto/curve25519.ScalarBaseMult":     {assetType: "algorithm", name: "curveX25519", primitive: "key-agree", strength: "strong", oid: "1.3.101.110", operationType: "key-agreement", materialType: "public-key"},
+	// crypto/tls: the functions and methods that make, accept or drive a
+	// connection, load its key pair or change its configuration. A function
+	// that names one side of the connection states it in role. The
+	// configurations that are written as literals or field by field are read
+	// in crypto_tls_use.go. The net/http rows serve TLS without a mention of
+	// crypto/tls.
+	"crypto/tls.Dial":                     {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "client"}},
+	"crypto/tls.DialWithDialer":           {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "client"}},
+	"crypto/tls.DialContext":              {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "client"}},
+	"crypto/tls.Client":                   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "client"}},
+	"crypto/tls.QUICClient":               {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "client"}},
+	"crypto/tls.Listen":                   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"crypto/tls.NewListener":              {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"crypto/tls.Server":                   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"crypto/tls.QUICServer":               {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"net/http.ListenAndServeTLS":          {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"net/http.ServeTLS":                   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use", properties: map[string]string{"role": "server"}},
+	"crypto/tls.Handshake":                {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.HandshakeContext":         {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.Read":                     {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.Write":                    {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.Start":                    {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.HandleData":               {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.NextEvent":                {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.SetTransportParameters":   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.SendSessionTicket":        {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.StoreSession":             {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.NewResumptionState":       {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.ResumptionState":          {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.Bytes":                    {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"},
+	"crypto/tls.VerifyHostname":           {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "verify"},
+	"crypto/tls.ParseSessionState":        {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "parse"},
+	"crypto/tls.EncryptTicket":            {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "encrypt"},
+	"crypto/tls.DecryptTicket":            {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "decrypt"},
+	"crypto/tls.ExportKeyingMaterial":     {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "key-derivation", materialType: "key"},
+	"crypto/tls.X509KeyPair":              {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "load-certificate-key-pair", materialType: "private-key"},
+	"crypto/tls.Clone":                    {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "configure"},
+	"crypto/tls.BuildNameToCertificate":   {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "configure"},
+	"crypto/tls.NewLRUClientSessionCache": {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "configure"},
+	"crypto/tls.SetSessionTicketKeys":     {assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "configure", materialType: "key"},
 }
 
 // hmacHashClasses names the HMAC each standard hash constructor builds, with
@@ -287,6 +453,13 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 				return true
 			}
 		}
+		record := func(node ast.Node, classes ...cryptoClassification) {
+			for _, class := range classes {
+				if class.name != "" {
+					a.addCryptoClassification(crypto, pkg, node, class, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
+				}
+			}
+		}
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
 			if class, ok := a.cryptoClassificationForSelector(pkg, x, calls); ok {
@@ -307,22 +480,32 @@ func (a *Analyzer) cryptoEvidenceForFile(pkg *packages.Package, file *ast.File) 
 				}
 			}
 		case *ast.KeyValueExpr:
+			record(x, a.tlsFieldUse(pkg, x))
 			if ident, ok := x.Key.(*ast.Ident); ok && ident.Name == "InsecureSkipVerify" && insecureValue(pkg, x.Value) {
 				a.addCryptoClassification(crypto, pkg, x, insecureSkipVerifyClass, function, seenAssets, seenOperations, seenMaterials, seenProtocols, seenFindings)
 			}
 		case *ast.CompositeLit:
+			record(x, a.tlsLiteralUse(pkg, x))
 			a.addTrustCustomisationFindings(crypto, pkg, x, seenFindings)
 			a.addTLSConfigSiteEvidence(crypto, pkg, x, seenProtocols, seenFindings)
 		case *ast.CallExpr:
 			a.addEmbeddedPoolFinding(crypto, pkg, x, seenFindings)
+			record(x, tlsNewUse(pkg, x), a.tlsArgumentUse(pkg, x))
+			if source := randomReaderUse(pkg, x); source != nil {
+				class := cryptoSymbolCatalog["crypto/rand.Read"]
+				class.argument = model.AlgorithmArgument{AlgorithmArgumentKind: argLiteral}
+				record(source, class)
+			}
 		case *ast.FuncDecl:
 			functions = append(functions, cryptoFunctionScope{symbol: cryptoDeclSymbol(pkg, x, initIndices[x]), end: x.End()})
 			if x.Body != nil {
 				a.addTrustAssignmentFindings(crypto, pkg, x.Body, seenFindings)
 			}
 		case *ast.ValueSpec:
+			record(x, tlsVariableUse(pkg, x))
 			a.addLiteralCryptoMaterials(crypto, pkg, x.Names, x.Values, seenMaterials, seenFindings)
 		case *ast.AssignStmt:
+			record(x, a.tlsAssignmentUse(pkg, x))
 			// cfg.InsecureSkipVerify = true, set after construction.
 			if len(x.Lhs) == len(x.Rhs) {
 				for i, lhs := range x.Lhs {
@@ -1026,8 +1209,8 @@ type godebugEntry struct {
 // goModGodebugEntries reads the name=value settings of a go.mod's godebug
 // lines, in the single-line and the block form. A file that cannot be read
 // yields nothing: the setting is reported only where it can be read.
-func goModGodebugEntries(path string) []godebugEntry {
-	data, err := os.ReadFile(path)
+func goModGodebugEntries(path string, files *overlay.Files) []godebugEntry {
+	data, err := files.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -1108,7 +1291,7 @@ func (a *Analyzer) applyCryptoGodebugSettings(report *model.Report) {
 			continue
 		}
 		mainGoMods[module.GoMod] = true
-		for _, entry := range goModGodebugEntries(module.GoMod) {
+		for _, entry := range goModGodebugEntries(module.GoMod, a.options.overlay) {
 			record(entry.name, entry.value, fmt.Sprintf("%s:%d", module.GoMod, entry.line))
 		}
 	}
@@ -1471,22 +1654,48 @@ func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *a
 		return cryptoClassification{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
-	if class, ok := cryptoSymbolCatalog[symbol]; ok {
+	if class, ok := cryptoCatalogRow(obj, symbol); ok {
 		return refineCryptoClassification(pkg, symbol, calls[sel.Sel], class), true
-	}
-	pkgPath := obj.Pkg().Path()
-	if strings.HasPrefix(pkgPath, "crypto/tls") {
-		return cryptoClassification{assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"}, true
-	}
-	if strings.HasPrefix(pkgPath, "crypto/x509") {
-		return cryptoClassification{assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"}, true
 	}
 	return cryptoClassification{}, false
 }
+
+// cryptoCatalogRow is the catalog row of a function or method. A row that
+// names the receiver type of a method comes before the row of the bare symbol.
+func cryptoCatalogRow(obj types.Object, symbol string) (cryptoClassification, bool) {
+	function, ok := obj.(*types.Func)
+	if !ok {
+		return cryptoClassification{}, false
+	}
+	if class, ok := cryptoSymbolCatalog[receiverSymbol(function)]; ok {
+		return class, true
+	}
+	class, ok := cryptoSymbolCatalog[symbol]
+	return class, ok
+}
+
+// receiverSymbol names a method with its receiver type,
+// crypto/x509.Certificate.Verify, and is empty for a function.
+func receiverSymbol(obj types.Object) string {
+	function, ok := obj.(*types.Func)
+	if !ok {
+		return ""
+	}
+	signature, ok := function.Type().(*types.Signature)
+	if !ok || signature.Recv() == nil {
+		return ""
+	}
+	receiver, ok := namedTypePath(signature.Recv().Type())
+	if !ok {
+		return ""
+	}
+	return receiver + "." + function.Name()
+}
+
 func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *packages.Package, node ast.Node, class cryptoClassification, function string, seenAssets map[string]bool, seenOperations map[string]bool, seenMaterials map[string]bool, seenProtocols map[string]bool, seenFindings map[string]bool) {
 	r := a.nodeRange(node)
 	usageScope := fileRole(r.Start.Filename)
-	symbol := cryptoNodeSymbol(pkg, node)
+	symbol := firstNonEmptyCrypto(class.symbol, cryptoNodeSymbol(pkg, node))
 	// A certificate record names no algorithm; the signing key's record does.
 	argument := class.argument
 	if class.assetType == "certificate" {

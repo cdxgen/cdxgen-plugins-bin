@@ -41,41 +41,44 @@ object GradleDiscovery {
             m.buildFile?.let { bf -> TextScan.assignment(readText(bf) ?: "", "version") }
         } ?: versionFromProperties(root)
 
+        val publication = Publication(root, settingsText.orEmpty(), members.associate { member -> member.gradlePath to member.buildFile?.let { readText(it) }.orEmpty() })
         val modules = mutableListOf<DiscoveredModule>()
         for (member in members) {
             val buildText = member.buildFile?.let { readText(it) } ?: ""
-            modules.addAll(memberModules(root, member, buildText, group, version))
+            val published = publication.ofGradle(member.gradlePath)
+            modules.addAll(memberModules(root, member, buildText, group, version).map { it.copy(published = published) })
         }
         return DiscoveryResult(modules, buildSystem = "gradle")
     }
 
-    private fun collectMembers(root: Path, settingsText: String?, rootName: String): List<Member> {
+    private fun collectMembers(root: Path, settings: String?, rootName: String): List<Member> {
         val members = mutableListOf(Member(root, ":", rootName, findBuildFile(root)))
-        if (settingsText != null) {
+        if (settings != null) {
+            val settingsText = Publication.withoutComments(settings)
+            // `project(":web").projectDir = file("frontend/web")`
+            val moved = Regex("""project\s*\(\s*["']([^"'$]+)["']\s*\)\.projectDir\s*=\s*(?:new\s+File\s*\(\s*\w+\s*,|file\s*\()\s*["']([^"'$]+)["']""")
+                .findAll(settingsText).associate { it.groupValues[1].removePrefix(":") to it.groupValues[2] }
             // `include(...)` plus the helper spellings real settings files
             // use — `includeProject(":path", "dir")` (dagger) passes the
             // project DIRECTORY as the second argument, and a member whose
             // declaration shape kosi cannot see is a member whose sources
             // are never collected (dagger's 396 files, zero modules).
             val includeRegex = Regex(
-                """include[A-Za-z]*\s*\(\s*(\"[^\"]+\"(?:\s*,\s*\"[^\"]+\")*)\s*\)""",
+                """\b(include[A-Za-z]*)(?:\s*\(\s*|[ \t]+)((?:"[^"]+"|'[^']+')(?:\s*,\s*(?:"[^"]+"|'[^']+'))*)""",
             )
             for (match in includeRegex.findAll(settingsText)) {
-                val quoted = Regex("\"([^\"]+)\"").findAll(match.groupValues[1]).map { it.groupValues[1] }.toList()
-                if (quoted.isEmpty()) continue
-                val gradlePath = quoted[0]
-                if (gradlePath.isEmpty()) continue
-                val rel = gradlePath.removePrefix(":").replace(':', '/')
-                // The second argument, when present, names the project dir
-                // directly (Gradle's includeBuild/helper convention).
-                val dir = if (quoted.size > 1 && quoted[1].isNotEmpty()) {
-                    root.resolve(quoted[1])
+                val quoted = Regex("""["']([^"']+)["']""").findAll(match.groupValues[2]).map { it.groupValues[1] }.toList()
+                // `include` names projects only. The second argument of a helper is the directory of the first.
+                val named = if (match.groupValues[1] == "include" || quoted.size == 1) {
+                    quoted.map { it to (moved[it.removePrefix(":")] ?: it.removePrefix(":").replace(':', '/')) }
                 } else {
-                    root.resolve(rel)
+                    listOf(quoted[0] to quoted[1])
                 }
-                if (!Files.isDirectory(dir)) continue
-                val name = gradlePath.substringAfterLast(':')
-                members.add(Member(dir, gradlePath, name, findBuildFile(dir)))
+                for ((gradlePath, relativeDir) in named) {
+                    val dir = root.resolve(relativeDir)
+                    if (!Files.isDirectory(dir) || members.any { it.dir.normalize() == dir.normalize() }) continue
+                    members.add(Member(dir, gradlePath, gradlePath.substringAfterLast(':').substringAfterLast('/'), findBuildFile(dir)))
+                }
             }
             // a settings file may include its members through a LOCAL
             // HELPER —

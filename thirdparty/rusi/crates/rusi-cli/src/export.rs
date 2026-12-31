@@ -959,6 +959,7 @@ mod tests {
                         line: 1,
                         column: 1,
                     },
+                    runs: None,
                 },
                 CallGraphNode {
                     id: "dst".to_string(),
@@ -977,6 +978,7 @@ mod tests {
                         line: 1,
                         column: 1,
                     },
+                    runs: None,
                 },
             ],
             edges: vec![CallGraphEdge {
@@ -991,10 +993,12 @@ mod tests {
                 method: None,
                 candidate_count: None,
                 emitted_candidate_count: None,
+                matched_by_name: false,
                 dispatch_trait: None,
                 properties: Default::default(),
                 target_purl: String::new(),
                 expanded_from: None,
+                cfg_disabled: false,
             }],
             diagnostics: vec![Diagnostic {
                 kind: "note".to_string(),
@@ -1093,6 +1097,7 @@ mod tests {
                 rule_name: "env-to-process-exec".to_string(),
                 description: "env can reach exec".to_string(),
                 properties: Default::default(),
+                cfg_disabled: false,
             }],
             summaries: Vec::new(),
             diagnostics: Vec::new(),

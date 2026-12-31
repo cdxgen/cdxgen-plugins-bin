@@ -155,6 +155,47 @@ func TestAnalyzeDataFlowSliceReachabilityLibrary(t *testing.T) {
 	}
 }
 
+// TestReachableStandardPackages covers a client that reaches crypto/tls and
+// crypto/x509 only through the RoundTripper interface and a function field.
+// The program uses nothing but a constant of encoding/xml.
+func TestReachableStandardPackages(t *testing.T) {
+	hermeticGo(t)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod": goMod("example.com/client"),
+		"main.go": `package main
+
+import (
+	"encoding/xml"
+	"net/http"
+)
+
+func main() {
+	http.Get("https://example.com/" + xml.Header)
+}
+`,
+	})
+	analyze := func(includeStdlib bool) *model.DataFlowSliceReachability {
+		report := analyzeTree(t, Options{Dir: dir, IncludeStdlib: includeStdlib, DataFlowMode: "all", CallGraphMode: "none"})
+		return report.DataFlow.SliceReachability
+	}
+	info := analyze(true)
+	if info.Status != "computed" || !slices.Equal(info.ReachablePackages, []string{"example.com/client"}) {
+		t.Fatalf("the standard library must stay out of reachablePackages, got %#v", info)
+	}
+	for _, pkg := range []string{"net/http", "crypto/tls", "crypto/x509"} {
+		if !slices.Contains(info.ReachableStandardPackages, pkg) {
+			t.Errorf("%s missing from %v", pkg, info.ReachableStandardPackages)
+		}
+	}
+	if slices.Contains(info.ReachableStandardPackages, "encoding/xml") {
+		t.Error("encoding/xml is listed although only its constant is used")
+	}
+	if got := analyze(false).ReachableStandardPackages; len(got) != 0 {
+		t.Errorf("without --include-stdlib the list must be empty, got %v", got)
+	}
+}
+
 // TestSliceReachabilityCountsSerializeZero guards the tri-state: zero rooted
 // slices is an answer and must appear in the JSON, not vanish like "not
 // computed" does.
@@ -185,6 +226,15 @@ func TestMergeSliceReachability(t *testing.T) {
 	}
 	if strings.Join(merged.RootKinds, ",") != "init,main" {
 		t.Fatalf("expected unioned root kinds, got %v", merged.RootKinds)
+	}
+	if len(merged.ReachableStandardPackages) != 0 {
+		t.Fatalf("no child listed standard packages, got %v", merged.ReachableStandardPackages)
+	}
+	c.ReachableStandardPackages = []string{"os", "fmt"}
+	merged = mergeSliceReachability(merged, c)
+	merged = mergeSliceReachability(merged, &model.DataFlowSliceReachability{ReachableStandardPackages: []string{"io", "os"}})
+	if got := strings.Join(merged.ReachableStandardPackages, ","); got != "fmt,io,os" {
+		t.Fatalf("expected unioned standard packages, got %s", got)
 	}
 	if a.Status != "computed" {
 		t.Fatal("merge must not mutate the first child's metadata")

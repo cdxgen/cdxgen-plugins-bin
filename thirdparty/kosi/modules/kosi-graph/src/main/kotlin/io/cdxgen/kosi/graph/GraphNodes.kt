@@ -11,7 +11,8 @@ import io.cdxgen.kosi.kir.KirFunction
  * Identity: `canonicalName` plus the JVM descriptor when one is known
  * (overloads). An external callee with no descriptor merges its overloads
  * into one node — call evidence, not declaration evidence — which the
- * `null` jvmDescriptor on the emitted node states plainly.
+ * `null` jvmDescriptor on the emitted node states plainly. Workspace functions
+ * that agree in both are told apart by their position.
  */
 internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution) {
 
@@ -32,12 +33,17 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
         val modulePath: String,
         val purl: String,
         val ownerless: Boolean,
-        val enclosingClass: String?,
+        /** The full name of the class of a workspace function. */
+        val ownerClass: String?,
         val supertypes: List<String>,
         val annotations: List<String>,
         val ownerAnnotations: List<String>,
         val ownerVisibility: String?,
         val positionKnown: Boolean,
+        /** The library of the type a library function extends, when it is another one than its own. */
+        val receiverPurl: String?,
+        /** A library jar of the classpath holds this callee. */
+        val library: Boolean,
         val function: KirFunction?,
     )
 
@@ -45,8 +51,10 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
     private val localByKey = HashMap<String, String>()
 
     fun localNode(f: KirFunction): String {
-        val key = localKey(f)
-        if (localByKey.containsKey(key)) return localByKey.getValue(key)
+        val identity = identityOf(f)
+        localByKey[identity]?.let { return it }
+        // Two applications can declare one name, and so can the private functions of two files.
+        val key = localKey(f).let { if (it in byKey) identity else it }
         val attr = attribution.byAbsoluteFilePath[f.file]
         val relativePath = attr?.first ?: f.file
         val modulePath = attr?.second ?: ""
@@ -67,22 +75,25 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             modulePath = modulePath,
             purl = attribution.purlByModulePath[modulePath] ?: f.purl,
             ownerless = f.enclosingClass == null,
-            enclosingClass = f.enclosingClass,
+            ownerClass = f.ownerClass,
             supertypes = f.supertypes,
             annotations = f.annotations,
             ownerAnnotations = f.ownerAnnotations,
             ownerVisibility = f.ownerVisibility,
             positionKnown = true,
+            receiverPurl = null,
+            library = false,
             function = f,
         )
         byKey[key] = node
-        localByKey[key] = key
+        localByKey[identity] = key
         return key
     }
 
     fun externalNode(fqn: String, descriptor: String?, kind: String? = null): String {
         val key = externalKey(fqn, descriptor)
         if (byKey.containsKey(key)) return key
+        val purl = attribution.libraryPurl(fqn)
         val node = GNode(
             key = key,
             canonicalName = fqn,
@@ -98,21 +109,70 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             line = 0,
             column = 0,
             modulePath = "",
-            purl = "",
+            purl = purl.orEmpty(),
             ownerless = false,
-            enclosingClass = null,
+            ownerClass = null,
             supertypes = emptyList(),
             annotations = emptyList(),
             ownerAnnotations = emptyList(),
             ownerVisibility = null,
             positionKnown = false,
+            receiverPurl = attribution.receiverPurl(fqn, descriptor)?.takeIf { it.isNotEmpty() && it != purl },
+            library = purl != null,
             function = null,
         )
         byKey[key] = node
         return key
     }
 
-    fun keyOf(f: KirFunction): String? = localByKey[localKey(f)]
+    /**
+     * The node of a class, object or file initialization that runs more than
+     * one function: the constructor of a class or object, or the initializer
+     * of a file or of the static members of a class.
+     */
+    fun initializationNode(name: String, members: List<KirFunction>): String {
+        val key = name + "\u0000I"
+        if (byKey.containsKey(key)) return key
+        val first = members.firstOrNull()
+        val (relativePath, modulePath) = first?.let { attribution.byAbsoluteFilePath[it.file] } ?: Pair(first?.file.orEmpty(), "")
+        byKey[key] = GNode(
+            key = key,
+            canonicalName = name,
+            name = name.substringAfterLast('.'),
+            jvmDescriptor = null,
+            kind = if (name.endsWith(".<clinit>") || members.any { it.enclosingClass == null }) "initializer" else "constructor",
+            local = true,
+            synthetic = true,
+            suspend = false,
+            visibility = "unknown",
+            filePath = first?.file.orEmpty(),
+            relativePath = relativePath,
+            line = 0,
+            column = 0,
+            modulePath = modulePath,
+            purl = attribution.purlByModulePath[modulePath].orEmpty(),
+            ownerless = false,
+            ownerClass = null,
+            supertypes = emptyList(),
+            annotations = emptyList(),
+            ownerAnnotations = emptyList(),
+            ownerVisibility = null,
+            positionKnown = false,
+            receiverPurl = null,
+            library = false,
+            function = null,
+        )
+        return key
+    }
+
+    fun isLibrary(fqn: String): Boolean = attribution.libraryPurl(fqn) != null
+
+    /** True for an external node that names workspace code, such as a workspace class for its constructor. */
+    fun isWorkspaceName(node: GNode): Boolean = isWorkspaceName(node.canonicalName)
+
+    fun isWorkspaceName(fqn: String): Boolean = attribution.isWorkspace(fqn)
+
+    fun keyOf(f: KirFunction): String? = localByKey[identityOf(f)]
 
     fun node(key: String): GNode? = byKey[key]
 
@@ -121,6 +181,8 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
     fun list(): List<GNode> = byKey.values.toList()
 
     fun keysSorted(): List<String> = byKey.keys.toSortedSet().toList()
+
+    private fun identityOf(f: KirFunction): String = localKey(f) + "\u0000${f.file}:${f.line}:${f.column}"
 
     private fun localKey(f: KirFunction): String =
         f.canonicalName + "\u0000" + (f.jvmDescriptor ?: paramSignature(f)) + "\u0000L"

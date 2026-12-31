@@ -44,6 +44,14 @@ func messages(public hpke.PublicKey, private hpke.PrivateKey, kdf hpke.KDF, aead
 	_, _ = hpke.Open(private, kdf, aead, nil, nil)                  // want: HPKE
 }
 
+func keys(kem hpke.KEM) {
+	_, _ = kem.GenerateKey()             // want: HPKE
+	_, _ = kem.DeriveKeyPair(nil)        // want: HPKE
+	private, _ := kem.NewPrivateKey(nil) // want: HPKE
+	_, _ = kem.NewPublicKey(nil)         // want: HPKE
+	_, _ = private.Bytes()               // none
+}
+
 func signatures() {
 	key, _ := mldsa.GenerateKey(mldsa.MLDSA44())          // want: ML-DSA-44
 	_, _ = mldsa.NewPrivateKey(mldsa.MLDSA65(), nil)      // want: ML-DSA-65
@@ -59,5 +67,6 @@ func main() {
 	kems()
 	suites()
 	messages(nil, nil, nil, nil)
+	keys(nil)
 	signatures()
 }

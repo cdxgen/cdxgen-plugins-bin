@@ -37,9 +37,15 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `runtime.targetGoos`                                     | string, optional           | Effective `GOOS` the packages were loaded for, from the same `go env` call. Unlike `runtime.goos` — golem's own platform — this names the load target and differs when `GOOS` was set for the analysis. | Cross-architecture analysis review; explaining arch-specific file inclusion. |
 | `runtime.targetGoarch`                                   | string, optional           | Effective `GOARCH` the packages were loaded for; same relationship to `runtime.goarch` as `targetGoos` has to `goos`. | Confirming which architecture's code was actually analysed (e.g. amd64-only SIMD). |
 | `runtime.networkMode`                                    | string, optional           | `offline` when the load ran with `--offline`, `default` when it used the environment's go settings. Absent in reports from builds without the flag. | Confirming that a run could not download modules. |
+| `runtime.modFlag`                                        | string, optional           | Value of `--mod` (`vendor`, `readonly` or `mod`). | Knowing how the go command resolved modules. |
+| `runtime.overlay`                                        | string, optional           | The `--overlay` file: its path relative to the analysis directory when it lies inside, else its base name. Overlaid files are reported under the path they replace, with the line numbers of the replacement. | Explaining line numbers that differ from the file on disk. |
+| `runtime.buildSettings`                                  | boolean, optional          | True when `--overlay`, `--mod`, `--tags` or `--goexperiment` was given; absent otherwise. | Telling a load of the described build from a default load. |
+| `runtime.modulesComplete`                                | boolean                    | True when every load was answered without an error, a missing module or a package that could not be loaded. Absent in reports from older builds. | A module absent from `modules` is not in the analysed build when this is true; when it is false or absent, nothing follows. |
+| `runtime.cgoEnabled`                                     | boolean                    | Effective `CGO_ENABLED` of the load. | Telling whether the report describes a build with cgo. |
+| `runtime.cgoOnlyImports`                                 | string[], optional         | For a load without cgo: import paths outside the standard library that the same build contains when cgo is on and that are not loaded, dependencies included. Absent when empty. | A release built with cgo can contain the modules of these packages although they are absent from `modules`. |
 | `options.*`                                              | object                     | Effective analysis options persisted in report. | Auditing and replay of analysis behavior.        |
 | `packages`, `files`, `imports`, `declarations`, `usages` | arrays                     | Core source and symbol evidence.                | Occurrence evidence and code ownership mapping.  |
-| `securitySignals`                                        | array                      | Security API pattern observations.              | Lightweight risk surfacing before taint review.  |
+| `securitySignals`                                        | array                      | Uses of security-relevant APIs: calls, and values built, converted (`template.HTML(text)`) or written. A type in a signature, a constant or an error of such a package is none; every name of `unsafe` is one. | Lightweight risk surfacing before taint review.  |
 | `memorySafetyFindings`                                   | array, optional            | Memory-safety findings when `--memory-safety` ran. | Unsafe, cgo and mmap rule findings with evidence flows; see the memory-safety reference below. |
 | `crypto`                                                 | object, optional           | Crypto-focused evidence extracted from source.  | CBOM-like enrichment and crypto policy checks.   |
 | `callGraph`                                              | object, optional           | Call graph section when enabled.                | Reachability and blast radius analysis.          |
@@ -319,6 +325,7 @@ Present whenever data flow ran. The counts are always serialized, so zero rooted
 | `algorithm`                              | string       | Graph the verdicts came from: `rta`, or `cha` when RTA panicked. Multi-module runs list distinct values comma-separated.          | Only act on `false` from a dispatch-aware graph.  |
 | `rootKinds[]` | string array | Distinct reasons the roots were selected (`main`, `init`, `exported`, `handler`, `synthetic-registration`). Without `--roots`, `exported` means that a module without a main function was judged from its exported API: its exported functions and methods, and the methods and function values it hands to its caller, outside `internal` packages. These roots are not added to `callGraph.roots`. In a multi-module run, library packages that an application in the tree loads are judged by that application instead, unless it lies below the library's directory. | Judging what "reachable" was measured against. |
 | `reachablePackages[]`                   | string array | Non-standard packages with a reached function other than an initializer, on the same graph. A blank-imported package appears only if the program dispatches into it (e.g. a registered `database/sql` driver). | Gating call-graph usage evidence without depending on `--callgraph`. |
+| `reachableStandardPackages[]` | string array, optional | Packages of the standard library by the same rule. Only with `--include-stdlib`. Older releases do not write it, so its absence does not say that no standard package is reached. In a multi-module run it is the union over the modules that have a verdict. | A package in the list can run, also through an interface or a function value. This tells it from a package that is only compiled in. |
 | `rootCount` | integer | Roots the verdict started from. | Sanity check. |
 | `rootedSliceCount`, `unrootedSliceCount` | integers     | Slices whose `reachableFromRoots` is true / false.                                                                               | Application-driven share of flows.                |
 
@@ -450,11 +457,11 @@ A function that names its algorithm (`sha256.New`, `md5.Sum`, `ecdh.P256`, `mlke
 | Call | Argument described |
 | ---- | ------------------ |
 | `rsa.GenerateKey`, `rsa.GenerateMultiPrimeKey` | the modulus length |
-| `ecdsa.GenerateKey`, `hpke.DHKEM` | the curve |
+| `ecdsa.GenerateKey`, `ParseRawPrivateKey` and `ParseUncompressedPublicKey`, `hpke.DHKEM` | the curve |
 | `GenerateKey`, `NewPrivateKey`, `NewPublicKey` of an `ecdh.Curve` | the receiver |
 | `mldsa.GenerateKey`, `NewPrivateKey`, `NewPublicKey` | the parameter set |
 | `hmac.New` | the hash |
-| `ecdsa.SignASN1`, `(*ecdh.PrivateKey).ECDH`, `mldsa.Sign`, `SignDeterministic` and `Verify`, the signer of `x509.CreateCertificate` and `CreateCertificateRequest` | the key: a key parameter, or the size, curve or parameter set argument of the call that generated it |
+| the functions and methods of `rsa` and `ecdsa` that sign, verify, encrypt or decrypt, `(*ecdh.PrivateKey).ECDH`, `mldsa.Sign`, `SignDeterministic` and `Verify`, the signer of `x509.CreateCertificate`, `CreateCertificateRequest`, `CreateRevocationList` and `Certificate.CreateCRL` | the key: a key parameter, or the size, curve or parameter set argument of the call that generated it |
 
 PBKDF2, HKDF and HPKE records name no hash or suite, so their use is `literal`; each HPKE suite constructor has a record of its own.
 
@@ -478,10 +485,57 @@ Where the source proves them, a crypto record names the size, curve or parameter
 | `algorithm`, `assetId` | materials              | The algorithm name and asset id the key belongs to. |
 | `signerKeyType` | the signing algorithm of an issuing call | `rsa`, `ecdsa`, `ed25519` or `mldsa`. |
 | `isCA`          | `crypto/x509.CreateCertificate` records | `true` or `false`, only when the template proves it. |
+| `signatureAlgorithm` | operations and materials of `crypto/x509` `Certificate.CheckSignature`, `CreateCertificate`, `CreateCertificateRequest` and `CreateRevocationList`, and the signing algorithm of the two certificate calls | The Go names of the `x509.SignatureAlgorithm` constants the argument or the template states, such as `SHA1WithRSA`, sorted and comma separated. Absent when a value is unknown or left to the package. |
+| `cipher`        | operations and materials of `crypto/x509.EncryptPEMBlock` | The Go names of the `x509.PEMCipher` constants, such as `PEMCipherDES`, in the same form. |
 
-`x509.CreateCertificate` and `x509.CreateCertificateRequest` are uses of an X.509 certificate and its public key. When the signing key's type is known, the signing algorithm also gets an asset and an operation of type `issue-certificate` or `request-certificate`. No key material or template content is recorded.
+`x509.CreateCertificate` and `x509.CreateCertificateRequest` are uses of an X.509 certificate and its public key. When the signing key's type is known, the signing algorithm also gets an asset and an operation of type `issue-certificate` or `request-certificate`. No key material is recorded, and of the template only `isCA` and `signatureAlgorithm`.
 
-A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm and holds no key.
+A `certificate` asset is made only by calls that work on a certificate, and its `symbol` is the first such call in the function. Types, fields, constants, variables and errors of `crypto/x509` and `crypto/x509/pkix` give no record, and neither do functions that only compare, print or convert names and identifiers, nor `NewCertPool`, which returns an empty pool. The import stays in `libraries`.
+
+| Functions and methods of `crypto/x509` | Asset | Operation | Material |
+| -------------------------------------- | ----- | --------- | -------- |
+| `ParseCertificate`, `ParseCertificates`, `CertPool.AppendCertsFromPEM` | `certificate` | `parse` | `public-key` |
+| `CreateCertificate`, `CreateCertificateRequest` | `certificate` | see above | `public-key` |
+| `Certificate.Verify`, `CheckSignature`, `CheckSignatureFrom` | `certificate` | `verify` | `public-key` |
+| `Certificate.VerifyHostname` | `certificate` | `verify` | none |
+| `CertPool.AddCert`, `AddCertWithConstraint`, `SystemCertPool`, `SetFallbackRoots` | `certificate` | `use` | `public-key` |
+| `ParseCertificateRequest`, `CertificateRequest.CheckSignature` | `certificate` | `parse`, `verify` | `public-key` |
+| `ParseRevocationList`, `ParseCRL`, `ParseDERCRL` | none | `parse` | none |
+| `RevocationList.CheckSignatureFrom`, `Certificate.CheckCRLSignature` | `certificate`, of the issuer | `use`, and `verify` of the list | `public-key` |
+| `CreateRevocationList`, `Certificate.CreateCRL` | `certificate`, of the issuer | `use`, and `sign` of the list | `public-key`, `private-key` |
+| `ParsePKCS1PrivateKey`, `ParsePKCS8PrivateKey`, `ParseECPrivateKey` | none | `parse` | `private-key` |
+| `ParsePKCS1PublicKey`, `ParsePKIXPublicKey` | none | `parse` | `public-key` |
+| `MarshalPKCS1PrivateKey`, `MarshalPKCS8PrivateKey`, `MarshalECPrivateKey` | none | `use` | `private-key` |
+| `MarshalPKCS1PublicKey`, `MarshalPKIXPublicKey` | none | `use` | `public-key` |
+| `EncryptPEMBlock`, `DecryptPEMBlock` | none | `encrypt`, `decrypt` | `password` |
+
+A call makes a `certificate` asset when it takes, returns or checks with a certificate, or with a request for one: the request states the subject and the public key of the certificate it asks for, and `CreateCertificateRequest` was always reported this way. A revocation list alone is no certificate, so parsing one makes no asset. The key that signs a list names the algorithm of the `sign` operation when its type is known, as it does for a certificate, and the operation then belongs to the asset of that algorithm.
+
+The `algorithm` of an operation without an asset names the object: `X.509 revocation list`, `PKCS#8 private key`, `encrypted PEM block` and so on.
+
+### Uses of TLS
+
+A use of TLS is an operation with the algorithm `TLS`, and one protocol record without properties stands for all of them. Types in signatures, constants, errors, fields that are only read, and functions that name or list something (`VersionName`, `CipherSuites`, `String`) give no record. Neither do the methods of a connection that read its state or addresses, set deadlines or close it.
+
+| Code | Operation | Properties |
+| ---- | --------- | ---------- |
+| `tls.Dial`, `DialWithDialer`, `Dialer.Dial`, `Dialer.DialContext`, `Client`, `QUICClient` | `use` | `role` is `client` |
+| `tls.Listen`, `NewListener`, `Server`, `QUICServer`, and `ListenAndServeTLS` and `ServeTLS` of `net/http` | `use` | `role` is `server` |
+| `Conn.Handshake`, `HandshakeContext`, `Read`, `Write`; `QUICConn.Start`, `HandleData`, `NextEvent`, `SetTransportParameters`, `SendSessionTicket`, `StoreSession`; `SessionState.Bytes`, `NewResumptionState`, `ClientSessionState.ResumptionState` | `use` | |
+| `Conn.VerifyHostname` | `verify` | |
+| `ParseSessionState`; `Config.EncryptTicket`; `Config.DecryptTicket` | `parse`; `encrypt`; `decrypt` | |
+| `ConnectionState.ExportKeyingMaterial` | `key-derivation`, with a `key` | |
+| `LoadX509KeyPair`, `X509KeyPair` | `load-certificate-key-pair` with a `private-key`, and `parse` of a `certificate` with its `public-key` | |
+| `Config.SetSessionTicketKeys` | `configure`, with a `key` | |
+| `Config.Clone`, `Config.BuildNameToCertificate`, `NewLRUClientSessionCache` | `configure` | |
+| a literal, `new` or a declared variable of `tls.Config`, `tls.Dialer` or `tls.QUICConfig`, also with no field set | `configure` | `settings`, `clientAuth` |
+| a literal of `tls.Certificate` or `tls.EncryptedClientHelloKey` that sets a field | `configure` | `settings` |
+| an assignment to a field of one of these types | `configure` | `settings`, `clientAuth` |
+| a `*tls.Config` given to a field or function of a library, such as `http.Server{TLSConfig: cfg}` or `credentials.NewTLS(cfg)` | `configure`; `symbol` names the field or function | |
+
+`settings` lists the fields that are set, sorted and comma separated. `clientAuth` is the Go name of the `tls.ClientAuthType` constant. Versions, groups and cipher suites have their values in the `crypto/tls.Config` record of the same place, described under `CryptoProtocol`. A field that a literal sets to `nil`, or that is overwritten before anything reads it, is left out.
+
+A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm, with the operation `parameter-set`, and holds no key. Reading bytes from `crypto/rand.Reader` through `io.ReadFull`, `io.ReadAtLeast`, `io.CopyN` or its `Read` method is a `random` operation like `rand.Read`; the reader given to a function that generates a key or signs is part of that use.
 
 ### `CryptoProtocol` fields
 
@@ -823,7 +877,7 @@ cache rather than its sources, so the check is made against `GoFiles` too.
 | Field        | Type   | Purpose                                                                                                                        |
 | ------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `path`       | string | File system path to the excluded file.                                                                                         |
-| `reason`     | string | `excluded-by-build-constraint`, `test-only`, or `not-in-any-loaded-package`.                                                   |
+| `reason`     | string | `excluded-by-build-constraint`, `test-only`, `removed-by-overlay`, or `not-in-any-loaded-package`.                             |
 | `constraint` | string | The file's parsed `//go:build` expression, or the constraint implied by its name (`GOOS=windows`). Empty when neither applies. |
 
 ## Memory-safety findings reference

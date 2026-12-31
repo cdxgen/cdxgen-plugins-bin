@@ -55,15 +55,19 @@ enum class CallKind {
     /** A resolved call: `fqn` is the callee's fully qualified name. */
     STATIC,
     VIRTUAL,
-    // No SUPER: a `super.foo()` call lowers as VIRTUAL on the reserved
-    // `v super` receiver register, and no consumer ever branched on the
-    // distinction — the vocabulary audit found the arm produced by
-    // neither tier and read by nothing.
+    // There is no kind for `super.foo()`. It is VIRTUAL on one of the
+    // [SUPER_REGISTERS].
     EXTENSION,
     OPERATOR,
 
     /** A constructor; `fqn` is the constructed class, `descriptor` the `<init>` signature. */
     CONSTRUCTOR,
+    ;
+
+    companion object {
+        /** The receivers of a `super.foo()` call, in Kotlin and in Java. */
+        val SUPER_REGISTERS = setOf("v super", "vsuper")
+    }
 }
 
 /** One callee reference: fully qualified name plus optional JVM descriptor. */

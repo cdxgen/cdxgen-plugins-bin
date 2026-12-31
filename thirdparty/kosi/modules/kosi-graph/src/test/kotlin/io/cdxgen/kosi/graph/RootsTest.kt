@@ -58,4 +58,27 @@ class RootsTest {
         }.toSet()
         assertEquals(union, all)
     }
+
+    @Test
+    fun aStaticMainInsideAClassIsAnEntryPoint() {
+        fun main(owner: String, parameters: String, modifiers: Set<String> = emptySet(), annotations: List<String> = emptyList()) =
+            GraphFixtures.function("t.$owner.main", enclosingClass = "t.$owner", modifiers = modifiers, annotations = annotations)
+                .copy(jvmDescriptor = "($parameters)V")
+        val args = "[Ljava/lang/String;"
+        val jvmStatic = listOf("kotlin.jvm.JvmStatic")
+        val nodes = GraphNodes(CallGraphBuilder.Attribution.NONE)
+        for (function in listOf(
+            main("App", args, annotations = jvmStatic),
+            main("App.Companion", "", annotations = jvmStatic),
+            main("JavaApp", args, modifiers = setOf("static")),
+            main("NotStatic", args),
+            main("OtherParameters", "I", annotations = jvmStatic),
+            main("Private", args, annotations = jvmStatic).copy(visibility = "private"),
+        )) nodes.localNode(function)
+        val roots = Roots.select(listOf(io.cdxgen.kosi.schema.RootScope.MAIN to null), nodes.list()).first.values.single()
+        assertEquals(
+            listOf("t.App.Companion.main", "t.App.main", "t.JavaApp.main"),
+            nodes.list().filter { it.key in roots }.map { it.canonicalName }.sorted(),
+        )
+    }
 }

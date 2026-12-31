@@ -63,6 +63,10 @@ object EndpointDetector {
         val file: String? = null,
         /** Values written as references, not literals; see AnnotationEvidence.references. */
         val references: Set<String> = emptySet(),
+        /** Where the annotation is written, when the front end knows it. */
+        val position: Position? = null,
+        /** The class that an argument names, by the argument. */
+        val classes: Map<String, String> = emptyMap(),
     )
 
     /**
@@ -234,6 +238,8 @@ object EndpointDetector {
         val transport: String? = null,
         /** An enclosing method selector exists but its verb did not resolve: never "any method". */
         val methodSelectorUnresolved: Boolean = false,
+        /** The annotations that made this an endpoint. Empty when something else did. */
+        val routedBy: List<DeclAnnotation> = emptyList(),
     )
 
     fun detect(input: Input, pack: EndpointsPack = io.cdxgen.kosi.models.EndpointModels.loadBuiltin()): List<Candidate> {
@@ -298,8 +304,10 @@ object EndpointDetector {
         add: (Candidate) -> Unit,
     ) {
         if (fn.syntheticCause != null) return
-        fun isMapping(ann: DeclAnnotation) = pack.frameworks.any { f ->
-            f.kind == "annotation" && f.mappingAnnotations.any { matches(ann.fqn, it.pattern) }
+        fun isMapping(ann: DeclAnnotation) = (listOf(ann) + carriedBy(ann, input)).any { a ->
+            pack.frameworks.any { f ->
+                f.kind == "annotation" && (f.mappingAnnotations.any { matches(a.fqn, it.pattern) } || f.verbMetaAnnotations.any { matches(a.fqn, it) })
+            }
         }
         // An abstract member that an analysed class implements is the
         // implementation's endpoint, published there with the inherited
@@ -352,7 +360,7 @@ object EndpointDetector {
             val ownerAnnotations = (
                 (if (inherits) emptyList() else fn.ownerAnnotations) + markerSources.map { it.fqn } +
                     // A custom stereotype (`@ApiController` meta-annotated with @RestController).
-                    markerSources.flatMap { use -> input.annotationValues[use.fqn].orEmpty().map { it.fqn } }
+                    markerSources.flatMap { use -> carriedBy(use, input).map { it.fqn } }
                 ).distinct()
             val ownerDeclAnnotations = ownDeclAnnotations + inheritedOwnerAnnotations
 
@@ -385,6 +393,7 @@ object EndpointDetector {
                             exported = true,
                             permissions = emptyList(),
                             deepLinkHosts = emptyList(),
+                            routedBy = listOf(classMapping),
                         ),
                     )
                 }
@@ -393,12 +402,16 @@ object EndpointDetector {
 
             for (framework in pack.frameworks) {
                 if (framework.kind != "annotation") continue
+                // The framework's annotation by the name of the project's own verb that carries it.
+                val designators = HashMap<String, DeclAnnotation>()
                 val designated = framework.verbMetaAnnotations.takeIf { it.isNotEmpty() }?.let { metas ->
                     annotations.mapNotNull { use ->
-                        val verb = input.annotationValues[use.fqn].orEmpty()
-                            .firstOrNull { d -> metas.any { matches(d.fqn, it) } }
-                            ?.let { d -> d.namedValues["value"]?.firstOrNull() ?: d.value }
-                        verb?.let { MappingAnnotation(pattern = use.fqn, methods = listOf(it.uppercase())) }
+                        val designator = input.annotationValues[use.fqn].orEmpty().firstOrNull { d -> metas.any { matches(d.fqn, it) } }
+                        val verb = designator?.let { d -> d.namedValues["value"]?.firstOrNull() ?: d.value }
+                        verb?.let {
+                            designators[use.fqn] = designator
+                            MappingAnnotation(pattern = use.fqn, methods = listOf(it.uppercase()))
+                        }
                     }
                 }.orEmpty()
                 for (mapping in framework.mappingAnnotations + designated) {
@@ -419,9 +432,8 @@ object EndpointDetector {
                     // interfaces, then its superclass, recursively — never
                     // the declaring class's by default (Root("/root") ->
                     // Mid("/mid") -> Leaf serves /mid/.., not /root/..).
-                    val own = typeLevelPrefix(ownerCanonical, ownerFile, framework, ownDeclAnnotations + inheritedOwnerAnnotations, input)
-                        ?.let { pathsOf(it, framework.pathArguments) }
-                        ?: listOf("")
+                    val classPrefix = typeLevelPrefix(ownerCanonical, ownerFile, framework, ownDeclAnnotations + inheritedOwnerAnnotations, input)
+                    val own = classPrefix?.let { pathsOf(it, framework.pathArguments) } ?: listOf("")
                     // A root resource that a locator ALSO returns is served at
                     // both: its own @Path and every locator path.
                     val prefixes = when {
@@ -443,6 +455,8 @@ object EndpointDetector {
                         val methodPath = framework.methodPathAnnotations.takeIf { it.isNotEmpty() }?.let { patterns ->
                             annotations.firstOrNull { ann -> patterns.any { matches(ann.fqn, it) } }
                         }
+                        val route = designators[matched.fqn]?.copy(position = matched.position) ?: matched
+                        val routedBy = listOfNotNull(route, methodPath, classPrefix)
                         var rawPaths = methodPath?.let { pathsOf(it, framework.pathArguments) } ?: pathsOf(matched, framework.pathArguments)
                         // Quarkus @Route with neither path nor regex "match[es] a
                         // path derived from the method name".
@@ -471,6 +485,7 @@ object EndpointDetector {
                                         handlerSymbol = fn.canonicalName, foundBy = "annotation", position = Position(fn.file, fn.line, fn.line),
                                         exported = null, permissions = null, deepLinkHosts = null,
                                         anyMethod = methods.isEmpty() && mapping.anyMethod, pathUnresolved = unresolvedReference,
+                                        routedBy = routedBy,
                                     ),
                                 )
                                 continue
@@ -491,6 +506,7 @@ object EndpointDetector {
                                     anyMethod = methods.isEmpty() && mapping.anyMethod,
                                     queryParameters = uriTemplateQueryParameters(path),
                                     pathUnresolved = derivedPath,
+                                    routedBy = routedBy,
                                 ),
                             )
                         }
@@ -559,8 +575,9 @@ object EndpointDetector {
         ownAnnotations: List<DeclAnnotation>,
         input: Input,
     ): DeclAnnotation? {
+        fun isPrefix(ann: DeclAnnotation) = framework.pathPrefixAnnotations.any { matches(ann.fqn, it) }
         fun prefixIn(annotations: List<DeclAnnotation>) =
-            annotations.firstOrNull { ann -> framework.pathPrefixAnnotations.any { matches(ann.fqn, it) } }
+            annotations.firstOrNull(::isPrefix) ?: annotations.firstNotNullOfOrNull { ann -> carriedBy(ann, input).firstOrNull(::isPrefix) }
         prefixIn(ownAnnotations)?.let { return it }
         val seen = hashSetOf(owner)
         fun visit(type: String, file: String?): DeclAnnotation? {
@@ -1383,10 +1400,9 @@ object EndpointDetector {
         var authentication: List<String> = emptyList()
         val path: String
         val metaCall = producerOf(block, index, receiver)
-        // An INFIX call lowers as `kotlin.<name>` (the callee resolves, but
-        // the named-operator lowering keeps only the operation reference), so
-        // the meta infix is matched on its last segment — the same convention
-        // [matchesCallName] uses for the bind itself.
+        // An infix call has the name of its function when that is known, and
+        // `kotlin.<name>` otherwise, so the meta infix is matched on its last
+        // segment, as [matchesCallName] does for the bind itself.
         if (metaCall != null && framework.routeMetaDsl.any { metaCall.callee.fqn.substringAfterLast('.') == it.substringAfterLast('.') }) {
             val metaReceiver = metaCall.receiver
             path = metaReceiver?.let { input.folder.valueAt(fn, block, index, it)?.value ?: rawOf(fn, block, index, it, input) }
@@ -1499,9 +1515,10 @@ object EndpointDetector {
     /**
      * Whether [register] holds an http4k ROUTER PREDICATE (`queryPresent(..)`,
      * `header(..)`): produced by a call whose resolved descriptor returns
-     * `org.http4k.routing.Router`. The infix `bind` itself lowers with no
-     * descriptor, so the receiver's producer is the evidence; without the
-     * jar it does not resolve and the path stays unresolved.
+     * `org.http4k.routing.Router`. The infix `bind` itself says
+     * nothing about its receiver, so the receiver's producer is the
+     * evidence; without the jar it does not resolve and the path stays
+     * unresolved.
      */
     private fun isHttp4kRouter(fn: KirFunction, register: String): Boolean =
         http4kInstructions(fn).any { ins ->
@@ -1511,7 +1528,7 @@ object EndpointDetector {
     /**
      * True when [register]'s producer is a resolved call or constructor whose
      * TYPE is known and is none of the types an http4k HTTP `bind` has a
-     * receiver of (String, Method, the routing types). Unknown producers (no
+     * receiver of (String, Method, the routing and contract types). Unknown producers (no
      * jar, a parameter, a field) are not evidence either way.
      */
     private fun http4kNonRouteReceiver(fn: KirFunction, register: String): Boolean {
@@ -1523,7 +1540,7 @@ object EndpointDetector {
                 ?.removePrefix("L")?.removeSuffix(";") ?: return false
         }
         return type != "java/lang/String" && type != "org/http4k/core/Method" && !type.startsWith("org/http4k/routing/") &&
-            !type.startsWith("kotlin/") && type.startsWith("org/http4k/")
+            !type.startsWith("org/http4k/contract/") && !type.startsWith("kotlin/") && type.startsWith("org/http4k/")
     }
 
     /** One mount site's prefix, and the verb its `bind VERB to` filter admits (null: any). */
@@ -1748,21 +1765,81 @@ object EndpointDetector {
         }
 
     /**
-     * The mapping annotations a USE of a source-declared annotation implies:
-     * the annotations on that annotation's own declaration which the pack
-     * models as mappings, carrying the use site's path arguments (the
-     * composed annotation's `value` aliases the meta mapping's path).
+     * The mapping annotations a use of a composed annotation implies: the
+     * annotations on that annotation's own declaration which the pack models
+     * as mappings.
      */
     private fun metaAnnotationsOf(use: DeclAnnotation, input: Input, pack: EndpointsPack): List<DeclAnnotation> {
-        val meta = input.annotationValues[use.fqn].orEmpty()
+        val meta = carriedBy(use, input)
         if (meta.isEmpty()) return emptyList()
         val mappingPatterns = pack.frameworks.flatMap { f -> f.mappingAnnotations.map { it.pattern } }
-        return meta.filter { m -> mappingPatterns.any { matches(m.fqn, it) } }.map { m ->
-            val pathArgs = use.namedValues.filterKeys { it == "value" || it == "path" || it == "uri" }
-            if (pathArgs.isEmpty()) m.copy(line = use.line, file = use.file)
-            else m.copy(namedValues = m.namedValues + pathArgs, value = use.value ?: m.value, line = use.line, file = use.file)
-        }
+        return meta.filter { m -> mappingPatterns.any { matches(m.fqn, it) } }
     }
+
+    /**
+     * The annotations on the declaration of [use], on the declarations of
+     * those, and so on, the nearest first. Each has the arguments that the
+     * use gives it and the place of the use.
+     */
+    private fun carriedBy(use: DeclAnnotation, input: Input): List<DeclAnnotation> {
+        val seen = hashSetOf(use.fqn)
+        val out = mutableListOf<DeclAnnotation>()
+        var level = listOf(use)
+        while (level.isNotEmpty()) {
+            level = level.flatMap { outer -> input.annotationValues[outer.fqn].orEmpty().map { withArgumentsOf(outer, it, input) } }.filter { seen.add(it.fqn) }
+            out.addAll(level)
+        }
+        return out
+    }
+
+    /**
+     * [meta] as the use of the annotation it is written on applies it.
+     * `@AliasFor` names the argument of [meta] that an argument of [use]
+     * sets. Without it, a path argument sets the path when [meta] has none.
+     */
+    private fun withArgumentsOf(use: DeclAnnotation, meta: DeclAnnotation, input: Input): DeclAnnotation {
+        val placed = meta.copy(line = use.line, file = use.file, position = use.position)
+        val hasPath = PATH_ARGUMENTS.any { !meta.namedValues[it].isNullOrEmpty() }
+        val given = LinkedHashMap<String, List<String>>()
+        for ((name, values) in use.namedValues) {
+            val target = if (aliasOf(use.fqn, name, input) != null) {
+                aliasedArgument(use.fqn, name, meta.fqn, input)
+            } else {
+                name.takeIf { it in PATH_ARGUMENTS && (it != "value" || !hasPath) }
+            }
+            if (target != null) given[target] = values
+        }
+        if (given.isEmpty()) return placed
+        // `value` and `path` are two names of one argument, so the given one replaces both.
+        val path = given.entries.firstOrNull { it.key in PATH_ARGUMENTS }?.value
+        return placed.copy(
+            namedValues = (if (path != null) meta.namedValues - PATH_ARGUMENTS else meta.namedValues) + given,
+            value = if (path != null) path.firstOrNull() else meta.value,
+            references = meta.references + use.references,
+        )
+    }
+
+    /** The argument of the annotation [meta] that `@AliasFor` on the argument [name] of [composed] names, or null when it is for another one. */
+    private fun aliasedArgument(composed: String, name: String, meta: String, input: Input): String? {
+        var current = name
+        // Two arguments of one annotation can be aliases of each other.
+        repeat(MAX_ALIASES) {
+            val alias = aliasOf(composed, current, input) ?: return current.takeIf { it in PATH_ARGUMENTS }
+            val argument = listOf("attribute", "value").firstNotNullOfOrNull { alias.namedValues[it]?.firstOrNull()?.takeIf(String::isNotEmpty) } ?: current
+            val named = alias.classes["annotation"]
+            if (named != null) return argument.takeIf { meta == named || meta.endsWith(".$named") }
+            current = argument
+        }
+        return current.takeIf { it in PATH_ARGUMENTS }
+    }
+
+    private fun aliasOf(annotation: String, argument: String, input: Input): DeclAnnotation? =
+        listOf("$annotation.$argument", "$annotation#$argument", "$annotation.<init>#$argument")
+            .flatMap { input.annotationValues[it].orEmpty() }.firstOrNull { it.fqn == ALIAS_FOR }
+
+    private const val ALIAS_FOR = "org.springframework.core.annotation.AliasFor"
+    private const val MAX_ALIASES = 4
+    private val PATH_ARGUMENTS = setOf("value", "path", "uri")
 
     /** A typed route's SHORT type name to the `@Resource` class it names, when exactly one analysed class matches. */
     private fun resourceTypeNamed(short: String, framework: FrameworkModel?, input: Input): String? {
@@ -2177,6 +2254,9 @@ object EndpointDetector {
     ) {
         val supertypes = fn.supertypes
         if (supertypes.isEmpty() || fn.syntheticCause != null) return
+        // A constructor or an initializer handles no request.
+        val method = fn.canonicalName.substringAfterLast('.')
+        if (method.startsWith("<") || fn.initializes != null) return
         // EVERY supertype framework, not just the first one in the pack:
         // with gRPC alone in this kind the `firstOrNull` was invisible, and
         // the moment a second one (AWS Lambda's RequestHandler) was added it
@@ -2201,8 +2281,6 @@ object EndpointDetector {
             // URL) — never `/<Supertype>/<method>`, which this published and
             // which matches no traffic. A DSL mount found elsewhere
             // supersedes this candidate; an unmounted one says so.
-            val method = fn.canonicalName.substringAfterLast('.')
-            if (method == "<init>") return
             add(
                 Candidate(
                     framework = grpc.id,
@@ -2236,8 +2314,6 @@ object EndpointDetector {
         val service = simple.ifEmpty {
             base.substringBeforeLast('.').substringAfterLast('.').removeSuffix("GrpcKt").removeSuffix("Grpc")
         }
-        val method = fn.canonicalName.substringAfterLast('.')
-        if (method == "<init>") return
         // Only an OVERRIDE of the generated base is an RPC: a helper or a
         // `close()` on the service class is not in the service descriptor.
         if (fn.overrides.isEmpty() && "override" !in fn.modifiers) return

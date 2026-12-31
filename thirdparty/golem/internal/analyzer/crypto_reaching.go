@@ -321,11 +321,11 @@ func instructionIndex(at ssa.Instruction) int {
 	return len(at.Block().Instrs)
 }
 
-// templateValues returns what the IsCA field of a certificate template can
-// hold when the call reads it, or when the function that builds the template
+// templateValues returns what a field of a certificate template can hold
+// when the call reads it, or when the function that builds the template
 // returns it, for a template nothing but certificate-creating calls can see.
-func templateValues(alloc *ssa.Alloc, use ssa.CallInstruction) (values []ssa.Value, zero bool, ok bool) {
-	field, ok := isCAField(alloc.Type())
+func templateValues(alloc *ssa.Alloc, name string, use ssa.CallInstruction) (values []ssa.Value, zero bool, ok bool) {
+	field, ok := fieldIndex(alloc.Type(), name)
 	if !ok {
 		return nil, false, false
 	}
@@ -359,7 +359,8 @@ func templateValues(alloc *ssa.Alloc, use ssa.CallInstruction) (values []ssa.Val
 	return values, zero, returned
 }
 
-func isCAField(typ types.Type) (int, bool) {
+// fieldIndex is the index of the named field of the struct typ points to.
+func fieldIndex(typ types.Type, name string) (int, bool) {
 	pointer, ok := typ.Underlying().(*types.Pointer)
 	if !ok {
 		return 0, false
@@ -369,7 +370,7 @@ func isCAField(typ types.Type) (int, bool) {
 		return 0, false
 	}
 	for i := range strct.NumFields() {
-		if strct.Field(i).Name() == "IsCA" {
+		if strct.Field(i).Name() == name {
 			return i, true
 		}
 	}

@@ -82,6 +82,53 @@ pub(crate) struct SimplifiedCall {
     pub(crate) qualified_trait_call: Option<QualifiedTraitCall>,
     /// Present when the call site was produced by a macro expansion.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,
+    /// Whether the function is given as a value (`map(dep::parse)`) and not
+    /// called here. Only the files of the workspace have such records, which
+    /// the package cache does not store.
+    #[serde(skip)]
+    pub(crate) is_value: bool,
+    /// The type or the trait of another crate whose function the call means
+    /// (see `typed_receivers`). Known once the dependency's source confirmed
+    /// it, which is after the package cache stored its files, so the cache does
+    /// not hold it.
+    #[serde(skip)]
+    pub(crate) receiver_crate_type: Option<String>,
+    /// Which functions of the analyzed code the call can still mean then.
+    #[serde(skip)]
+    pub(crate) local_targets: LocalTargets,
+}
+
+/// The functions of the analyzed code that a call of another crate's function
+/// can mean.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum LocalTargets {
+    /// Those that more than the name speaks for.
+    #[default]
+    Resolved,
+    /// Also the `impl` blocks of the trait: the receiver is a trait object or
+    /// of a generic type.
+    OfTrait(crate::type_names::Def),
+    /// The functions of the `impl` blocks of a trait, and the body that the trait
+    /// provides.
+    Provided(ProvidedBody),
+    /// One: the function whose name is at this line and column of a file.
+    One(String, (u32, u32)),
+    /// None. The type of the receiver has the function from another crate or from
+    /// the standard library.
+    None,
+}
+
+/// The body that a trait of the workspace provides for a function, as a target
+/// of a call that may run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvidedBody {
+    pub(crate) of: crate::type_names::Def,
+    /// The file, and the line and the column of the name in it.
+    pub(crate) file: String,
+    pub(crate) at: (u32, u32),
+    /// Whether the call means the function of the trait. Otherwise the type may
+    /// have another function of the name.
+    pub(crate) is_certain: bool,
 }
 
 /// The parts of a fully qualified call, as written at the call site.
@@ -105,6 +152,42 @@ pub(crate) struct StaticInitializer {
     pub(crate) value: SimpleExpr,
     pub(crate) position: Position,
     pub(crate) package_path: String,
+}
+
+/// A path that the expansion of a macro mentions as a value. It has the place
+/// of the invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpandedValue {
+    pub(crate) position: Position,
+    pub(crate) path: String,
+    pub(crate) expanded_from: rusi_schema::ExpandedFrom,
+}
+
+/// When the code of an item outside of functions runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Runs {
+    CompileTime,
+    /// On the first use of a lazy value.
+    FirstUse,
+    /// When the code that a macro makes of it says.
+    ByMacro,
+}
+
+impl Runs {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::CompileTime => "compile-time",
+            Self::FirstUse => "first-use",
+            Self::ByMacro => "macro",
+        }
+    }
+}
+
+impl FunctionRecord {
+    /// Whether a call can mean the record by its name.
+    pub(crate) fn has_callable_name(&self) -> bool {
+        self.runs.is_none() && !self.is_provided
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -155,6 +238,10 @@ pub(crate) struct FunctionRecord {
     /// what its parameter is an element of.
     #[serde(default)]
     pub(crate) closure_element: Option<ClosureElement>,
+    /// The trait whose `impl` block the function is in, where its name was
+    /// found (see `typed_receivers`).
+    #[serde(skip)]
+    pub(crate) implemented_trait: Option<crate::type_names::Def>,
     /// Whether this record's body was analyzed.
     ///
     /// False for a dependency at the lighter tier. Data flow must skip such a
@@ -162,6 +249,22 @@ pub(crate) struct FunctionRecord {
     /// function does nothing", so summarizing it would conclude that taint stops
     /// there and silently drop real flows through it.
     pub(crate) has_body: bool,
+    /// When the code runs, for the code of an item outside of functions.
+    /// Nothing calls such a record. Only the files of the workspace have them,
+    /// as with the two fields below, so the package cache does not store it.
+    #[serde(skip)]
+    pub(crate) runs: Option<Runs>,
+    /// Whether this is the body that a trait provides for a method. A call
+    /// means it only when the types say so, never by its name alone.
+    #[serde(skip)]
+    pub(crate) is_provided: bool,
+    /// Where the body mentions a path as a value: the line and the column.
+    /// Emptied when the paths that mean a function became calls.
+    #[serde(skip)]
+    pub(crate) values: Vec<(usize, usize)>,
+    /// The paths that an expansion mentions as values, emptied likewise.
+    #[serde(skip)]
+    pub(crate) expanded_values: Vec<ExpandedValue>,
     /// Present when the whole function was produced by a macro expansion;
     /// stamped onto the record's data-flow nodes.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,
@@ -1253,6 +1356,16 @@ pub(crate) struct AnalyzedFile {
     /// The names of the file that may stand for other crates.
     #[serde(default)]
     pub(crate) crate_names: crate::crate_reach::FileNames,
+    /// What a file of the workspace declares, until the uses of the
+    /// dependencies are known. The package cache holds no such file.
+    #[serde(skip)]
+    pub(crate) model: crate::item_model::FileModel,
+    /// What the macros of the workspace write in the file, until then.
+    #[serde(skip)]
+    pub(crate) expansions: crate::item_model::Expansions,
+    /// The calls and macros of a workspace file that belong to a dependency.
+    #[serde(skip)]
+    pub(crate) crate_uses: crate::type_inference::FileUses,
 }
 
 #[derive(Debug, Clone)]

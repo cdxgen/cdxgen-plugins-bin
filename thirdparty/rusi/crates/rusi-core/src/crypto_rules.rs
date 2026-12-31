@@ -343,6 +343,8 @@ struct Table {
     rules: HashMap<String, Rule>,
     /// The first segment of every rule, the crates a full path may start with.
     roots: HashSet<String>,
+    /// The paths that a rule or a re-exported prefix goes on from.
+    beginnings: HashSet<String>,
 }
 
 fn table() -> &'static Table {
@@ -365,7 +367,19 @@ fn build_table() -> Table {
         .keys()
         .map(|path| path.split("::").next().unwrap_or_default().to_string())
         .collect();
-    Table { rules, roots }
+    let mut beginnings = HashSet::default();
+    let reexported = REEXPORTS.iter().map(|(from, _)| from.join("::"));
+    for path in rules.keys().cloned().chain(reexported) {
+        beginnings.extend(
+            path.match_indices("::")
+                .map(|(at, _)| path[..at].to_string()),
+        );
+    }
+    Table {
+        rules,
+        roots,
+        beginnings,
+    }
 }
 
 /// The constants ring and aws-lc-rs share.
@@ -1109,6 +1123,14 @@ pub(crate) fn lookup(segments: &[String]) -> Option<RuleMatch> {
         return used.then_some(RuleMatch { rule, length });
     }
     None
+}
+
+/// Whether the segments behind a canonical path decide which rule it has: a rule
+/// has this path, or goes on from it.
+pub(crate) fn is_open(segments: &[String]) -> bool {
+    let table = table();
+    let path = segments.join("::");
+    table.rules.contains_key(&path) || table.beginnings.contains(&path)
 }
 
 /// The operation a call of an associated function performs, when its name
