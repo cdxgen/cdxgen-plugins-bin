@@ -643,6 +643,7 @@ mod tests {
                     method: None,
                     candidate_count: None,
                     emitted_candidate_count: None,
+                    matched_by_name: false,
                     dispatch_trait: None,
                     properties: IndexMap::new(),
                     cfg_disabled: false,

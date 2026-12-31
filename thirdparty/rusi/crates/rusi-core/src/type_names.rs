@@ -10,7 +10,7 @@
 //! [`Item::Unknown`]. It hides what else has the name, so it never turns into
 //! another item.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -133,6 +133,10 @@ struct ModuleNames {
     types: HashMap<String, Vec<Entry<usize>>>,
     values: HashMap<String, Vec<Declared<ValueItem>>>,
     children: HashMap<String, Vec<Entry<usize>>>,
+    /// The file that the module starts, if it does.
+    file: Option<String>,
+    /// The names that stand for a type in the file.
+    types_used: HashSet<String>,
 }
 
 /// The macros of the standard library, which write no items.
@@ -232,13 +236,23 @@ impl CrateItems {
         let mut items = Self::default();
         items.module_at(&[]);
         let rules = MacroRules::of_files(files.iter().map(|(_, file)| file));
+        // The modules that files of the workspace start.
+        let mut started = Vec::new();
         for (path, mut file) in files {
             apply_macros(&mut file, &rules);
             items.is_partial |= file.hidden.includes_file();
             items.hidden.append(file.hidden);
             note_macros(&mut items.macro_names, file.macros);
             let at = items.module_at(&path);
+            if file.path.is_some() && !path.is_empty() {
+                started.push(at);
+            }
+            items.modules[at].file = file.path;
+            items.modules[at].types_used = file.types_used;
             items.add_module(at, file.module, false);
+        }
+        for at in started {
+            items.add_turned_off(at);
         }
         for (index, entry) in items.impls.iter().enumerate() {
             let key = entry
@@ -272,6 +286,26 @@ impl CrateItems {
             }
         }
         items
+    }
+
+    /// Puts a module into the one around it, where a `cfg` that is off, such as
+    /// `test`, leaves its `mod` item out. The file is analyzed all the same.
+    fn add_turned_off(&mut self, at: usize) {
+        let Some((name, around)) = self.modules[at].path.split_last() else {
+            return;
+        };
+        let name = name.clone();
+        let Some(&around) = self.by_path.get(around) else {
+            return;
+        };
+        let children = &mut self.modules[around].children;
+        children.entry(name).or_insert_with(|| {
+            vec![Entry {
+                item: at,
+                is_public: false,
+                other_platform: false,
+            }]
+        });
     }
 
     /// A module that can name a macro: one that imports it, or the root.
@@ -426,6 +460,8 @@ struct Crate {
     root: Option<PathBuf>,
     /// The directory of the package.
     dir: Option<PathBuf>,
+    /// Whether the library is not in the place that the metadata names.
+    is_missing: bool,
     evaluator: Option<CfgEvaluator>,
     dependencies: BTreeMap<String, CrateId>,
     items: OnceLock<CrateItems>,
@@ -463,6 +499,7 @@ impl World {
             in_workspace: false,
             root: None,
             dir: None,
+            is_missing: false,
             evaluator: None,
             dependencies: BTreeMap::new(),
             items: OnceLock::new(),
@@ -487,6 +524,7 @@ impl World {
                 in_workspace: true,
                 root: None,
                 dir: None,
+                is_missing: false,
                 evaluator: None,
                 dependencies: BTreeMap::new(),
                 items: filled(CrateItems::assemble(member.files)),
@@ -507,15 +545,13 @@ impl World {
                 continue;
             }
             libraries.insert(&package.id, crates.len());
+            let library = package.targets.iter().find(|target| is_library(target));
             crates.push(Crate {
                 name,
+                is_missing: library.is_some_and(|target| !target.src_path.is_file()),
                 package: Some(package.id.clone()),
                 in_workspace: metadata.workspace_members.contains(&package.id),
-                root: package
-                    .targets
-                    .iter()
-                    .find(|target| is_library(target))
-                    .map(|target| target.src_path.as_std_path().to_path_buf()),
+                root: library.map(|target| target.src_path.as_std_path().to_path_buf()),
                 dir: package
                     .manifest_path
                     .parent()
@@ -639,6 +675,9 @@ impl World {
     /// Whether the library of a dependency is not in the directory of its
     /// package, as with `path = "../shared/lib.rs"`.
     fn is_outside(&self, id: CrateId) -> bool {
+        if self.crates[id].is_missing {
+            return false;
+        }
         match (&self.crates[id].root, &self.crates[id].dir) {
             (Some(root), Some(dir)) => {
                 !crate::canonical_path(root).starts_with(crate::canonical_path(dir))
@@ -753,7 +792,7 @@ impl World {
         let mut macros = HashMap::default();
         let mut models: HashMap<PathBuf, FileModel> = HashMap::default();
         // Macros may declare files that are not found from outside.
-        let mut has_unread = self.is_outside(id);
+        let mut has_unread = self.is_outside(id) || self.crates[id].is_missing;
         for (path, file) in files {
             has_unread |= file.is_unread;
             functions.extend(file.functions);
@@ -804,13 +843,22 @@ impl World {
         })
     }
 
+    /// The file of the workspace that a place is in.
+    pub(crate) fn file_of(&self, place: Place) -> Option<&str> {
+        let modules = &self.items(place.krate).modules;
+        let around = std::iter::successors(Some(place.module), |&at| modules[at].parent);
+        around
+            .into_iter()
+            .find_map(|at| modules[at].file.as_deref())
+    }
+
     /// The names of all functions of a dependency, or `None` when some of its
     /// files are not read.
     pub(crate) fn functions(&self, id: CrateId) -> Option<HashSet<String>> {
         if let Some(items) = self.crates[id].items.get() {
             return (!items.has_unread).then(|| items.functions.clone());
         }
-        if self.is_outside(id) {
+        if self.is_outside(id) || self.crates[id].is_missing {
             return None;
         }
         let mut functions = HashSet::default();
@@ -1035,8 +1083,10 @@ fn dependencies_of(node: Option<&cargo_metadata::Node>) -> BTreeMap<String, &Pac
 #[derive(Debug, Default)]
 pub(crate) struct TraitScope {
     pub(crate) traits: Vec<(Def, Option<Via>)>,
-    /// Whether an import that may be a trait is not understood.
+    /// Whether an import that may be a trait is not found.
     pub(crate) has_unknown: bool,
+    /// Whether such an import may be one of the workspace.
+    pub(crate) has_unknown_own: bool,
     /// The names that come from the standard library.
     pub(crate) of_std: BTreeSet<String>,
     /// Whether all names of a module of the standard library are imported.
@@ -1054,15 +1104,50 @@ pub(crate) struct Names<'w> {
     found: RefCell<HashMap<LookupKey, Rc<Vec<Found>>>>,
     scopes: RefCell<HashMap<Place, Rc<TraitScope>>>,
     imports: RefCell<HashMap<ImportKey, Vec<Found>>>,
-    /// What the lookup that is going on has found on its way.
-    partial: RefCell<HashMap<ImportKey, Vec<Found>>>,
-    /// The names being looked up, the outermost first.
-    trail: RefCell<Vec<ImportKey>>,
+    /// The lookup that is going on.
+    lookup: RefCell<Lookup>,
+    /// What the glob imports of a module stand for, in the order of its imports.
+    globs: RefCell<HashMap<Place, Rc<Vec<Vec<Found>>>>>,
+    open_globs: OpenGlobs,
     lineages: RefCell<HashMap<Def, Rc<Lineage>>>,
     /// The traits of `impl` blocks, by the address of the block.
     traits_of: RefCell<HashMap<*const ImplEntry, Option<Def>>>,
     type_names: RefCell<HashMap<Def, Rc<BTreeSet<String>>>>,
 }
+
+/// The lookup of a name through the imports of modules.
+#[derive(Default)]
+struct Lookup {
+    /// The names being looked up. Each one is asked for by one before it.
+    trail: HashSet<ImportKey>,
+    /// What was found on the way, with the outermost open module it rests on.
+    partial: HashMap<ImportKey, (Vec<Found>, usize)>,
+    /// The answers that hold for one pass over glob imports.
+    of_pass: HashMap<ImportKey, (Vec<Found>, usize)>,
+}
+
+/// The modules whose glob imports are being resolved. The first name of a glob
+/// import can come from another one, of the same module or in a circle of
+/// modules. The passes over the circle start with no targets, and end when
+/// one of them finds nothing new.
+struct OpenGlobs {
+    /// The modules from the outermost to the innermost.
+    places: RefCell<Vec<Place>>,
+    /// The targets as far as they are known, for the modules of the circle.
+    targets: RefCell<HashMap<Place, Rc<Vec<Vec<Found>>>>>,
+    /// The modules that this pass is done with, and the outermost open module
+    /// each one rests on.
+    done: RefCell<HashMap<Place, usize>>,
+    /// The outermost open module that the current answer rests on.
+    lowest: Cell<usize>,
+    has_changed: Cell<bool>,
+}
+
+/// The place in [`OpenGlobs`] of an answer that rests on no open module.
+const SETTLED: usize = usize::MAX;
+
+/// How many passes are made over a circle of glob imports.
+const MAX_PASSES: usize = 100;
 
 /// A trait and its supertraits.
 #[derive(Debug, Default)]
@@ -1073,6 +1158,22 @@ pub(crate) struct Lineage {
     pub(crate) has_unknown: bool,
 }
 
+impl OpenGlobs {
+    /// Notes that the current answer rests on an open module.
+    fn rest_on(&self, lowest: usize) {
+        self.lowest.set(self.lowest.get().min(lowest));
+    }
+
+    /// An answer, and the outermost open module that it rests on.
+    fn watch<T>(&self, find: impl FnOnce() -> T) -> (T, usize) {
+        let before = self.lowest.replace(SETTLED);
+        let found = find();
+        let lowest = self.lowest.get();
+        self.rest_on(before);
+        (found, lowest)
+    }
+}
+
 impl<'w> Names<'w> {
     pub(crate) fn new(world: &'w World) -> Self {
         Self {
@@ -1080,8 +1181,15 @@ impl<'w> Names<'w> {
             found: RefCell::default(),
             scopes: RefCell::default(),
             imports: RefCell::default(),
-            partial: RefCell::default(),
-            trail: RefCell::default(),
+            lookup: RefCell::default(),
+            globs: RefCell::default(),
+            open_globs: OpenGlobs {
+                places: RefCell::default(),
+                targets: RefCell::default(),
+                done: RefCell::default(),
+                lowest: Cell::new(SETTLED),
+                has_changed: Cell::new(false),
+            },
             lineages: RefCell::default(),
             traits_of: RefCell::default(),
             type_names: RefCell::default(),
@@ -1361,32 +1469,124 @@ impl<'w> Names<'w> {
         from: CrateId,
     ) -> Vec<Found> {
         let key = (place, name.to_string(), namespace, from == place.krate);
-        for known in [&self.imports, &self.partial] {
-            if let Some(found) = known.borrow().get(&key) {
+        if let Some(found) = self.imports.borrow().get(&key) {
+            return found.clone();
+        }
+        {
+            let lookup = self.lookup.borrow();
+            let known = lookup.partial.get(&key);
+            if let Some((found, lowest)) = known.or_else(|| lookup.of_pass.get(&key)) {
+                self.open_globs.rest_on(*lowest);
                 return found.clone();
             }
         }
-        if self.trail.borrow().contains(&key) {
+        if !self.lookup.borrow_mut().trail.insert(key.clone()) {
             return Vec::new();
         }
-        self.trail.borrow_mut().push(key);
-        let found = self.imported_items(place, name, namespace, from);
-        let key = self.trail.borrow_mut().pop();
+        let (found, lowest) = self
+            .open_globs
+            .watch(|| self.imported_items(place, name, namespace, from));
+        let mut lookup = self.lookup.borrow_mut();
+        lookup.trail.remove(&key);
         // An answer found within a circle may lack what the start of the
         // circle finds, so it counts for this lookup only.
-        let is_outermost = self.trail.borrow().is_empty();
-        if is_outermost {
-            self.partial.borrow_mut().clear();
+        if !lookup.trail.is_empty() {
+            lookup.partial.insert(key, (found.clone(), lowest));
+            return found;
         }
-        if let Some(key) = key {
-            let known = if is_outermost {
-                &self.imports
-            } else {
-                &self.partial
-            };
-            known.borrow_mut().insert(key, found.clone());
+        lookup.partial.clear();
+        if lowest == SETTLED {
+            self.imports.borrow_mut().insert(key, found.clone());
+        } else {
+            lookup.of_pass.insert(key, (found.clone(), lowest));
         }
         found
+    }
+
+    /// What each glob import of a module stands for, without what is unknown.
+    fn glob_targets(&self, place: Place) -> Rc<Vec<Vec<Found>>> {
+        if let Some(targets) = self.globs.borrow().get(&place) {
+            return Rc::clone(targets);
+        }
+        let open = &self.open_globs;
+        let known = || {
+            open.targets
+                .borrow()
+                .get(&place)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let at = open
+            .places
+            .borrow()
+            .iter()
+            .position(|&other| other == place);
+        if let Some(lowest) = at.or_else(|| open.done.borrow().get(&place).copied()) {
+            open.rest_on(lowest);
+            return known();
+        }
+        let own = open.places.borrow().len();
+        open.places.borrow_mut().push(place);
+        // The names on the way to this module have no part in its imports.
+        let outer = self.lookup.take();
+        let had_changed = open.has_changed.get();
+        for pass in 1.. {
+            open.has_changed.set(false);
+            self.lookup.take();
+            let (targets, lowest) = open.watch(|| self.find_glob_targets(place));
+            if *known() != targets {
+                open.has_changed.set(true);
+                open.targets.borrow_mut().insert(place, Rc::new(targets));
+            }
+            if lowest < own {
+                // A module further out makes the passes, also for those that rest
+                // on this one.
+                let mut done = open.done.borrow_mut();
+                done.values_mut()
+                    .filter(|other| **other >= own)
+                    .for_each(|other| *other = lowest);
+                done.insert(place, lowest);
+                open.has_changed.set(open.has_changed.get() || had_changed);
+                break;
+            }
+            let is_settled = lowest == SETTLED || !open.has_changed.get();
+            // The others of the circle rest on this module.
+            let circle: Vec<Place> = {
+                let mut done = open.done.borrow_mut();
+                let of_circle = done.iter().filter(|&(_, &lowest)| lowest >= own);
+                let of_circle = of_circle.map(|(&place, _)| place).collect();
+                done.retain(|_, lowest| *lowest < own);
+                of_circle
+            };
+            if is_settled || pass == MAX_PASSES {
+                let mut targets = open.targets.borrow_mut();
+                let mut globs = self.globs.borrow_mut();
+                globs.insert(place, targets.remove(&place).unwrap_or_default());
+                for other in circle {
+                    globs.insert(other, targets.remove(&other).unwrap_or_default());
+                }
+                open.has_changed.set(had_changed);
+                break;
+            }
+        }
+        self.lookup.replace(outer);
+        open.places.borrow_mut().pop();
+        self.globs
+            .borrow()
+            .get(&place)
+            .cloned()
+            .unwrap_or_else(known)
+    }
+
+    fn find_glob_targets(&self, place: Place) -> Vec<Vec<Found>> {
+        let uses = self.module(place).uses.iter();
+        uses.filter(|declared| declared.item.is_glob())
+            .map(|declared| {
+                let mut targets = self.import(place, &declared.item, Namespace::Type);
+                targets.retain(|target| !matches!(target.item, Item::Unknown));
+                targets
+            })
+            .collect()
     }
 
     fn imported_items(
@@ -1413,17 +1613,24 @@ impl<'w> Names<'w> {
                 return dedup(found);
             }
         }
+        let globs: Vec<_> = uses
+            .iter()
+            .filter(|declared| declared.item.is_glob())
+            .collect();
+        if globs.is_empty() {
+            return Vec::new();
+        }
+        let targets = self.glob_targets(place);
         for other_platform in [false, true] {
             let mut found = Vec::new();
-            for declared in &visible {
-                let import = &declared.item;
-                if !import.is_glob() || declared.other_platform != other_platform {
+            for (declared, targets) in globs.iter().zip(targets.iter()) {
+                if declared.other_platform != other_platform
+                    || !(declared.is_public || from == place.krate)
+                {
                     continue;
                 }
-                for target in self.import(place, import, Namespace::Type) {
-                    if !matches!(target.item, Item::Unknown) {
-                        found.extend(self.member(&target, name, namespace, place.krate));
-                    }
+                for target in targets {
+                    found.extend(self.member(target, name, namespace, place.krate));
                 }
             }
             if !found.is_empty() {
@@ -1463,9 +1670,12 @@ impl<'w> Names<'w> {
         if let Some(found) = self.found.borrow().get(&key) {
             return Rc::clone(found);
         }
-        let found = Rc::new(self.search(place, name, namespace));
+        let (found, lowest) = self
+            .open_globs
+            .watch(|| self.search(place, name, namespace));
+        let found = Rc::new(found);
         // Inside of a cycle an answer can be incomplete.
-        if self.trail.borrow().is_empty() {
+        if self.lookup.borrow().trail.is_empty() && lowest == SETTLED {
             self.found.borrow_mut().insert(key, Rc::clone(&found));
         }
         found
@@ -1669,6 +1879,7 @@ impl<'w> Names<'w> {
                 scope.of_std.extend(import.path.last().cloned());
             }
             for found in self.import(place, import, Namespace::Type) {
+                let is_foreign = found.via.as_ref().is_some_and(|via| self.is_foreign(via));
                 let found_via = match via {
                     Some(_) if import.is_glob() => via.cloned(),
                     Some(_) => extended(&via.cloned(), &import.name),
@@ -1690,13 +1901,32 @@ impl<'w> Names<'w> {
                     // needed: the names of its methods are known.
                     Item::Unknown => {
                         let last = import.path.last();
-                        scope.has_unknown |= !is_std
+                        let is_unknown = !is_std
+                            && !module.types_used.contains(&import.name)
                             && (import.is_glob() || last.is_some_and(|name| may_be_trait(name)));
+                        scope.has_unknown |= is_unknown;
+                        scope.has_unknown_own |= is_unknown && !is_foreign;
                     }
                     _ => {}
                 }
             }
         }
+    }
+
+    /// Whether a path leads into a crate that is not one of the workspace.
+    fn is_foreign(&self, via: &Via) -> bool {
+        let name = via.path.split("::").next().unwrap_or_default();
+        let krate = self.world.dependencies(via.krate).get(name);
+        krate.is_some_and(|&krate| !self.world.is_in_workspace(krate))
+    }
+
+    /// Whether a macro that a crate invokes may write a trait with a function of
+    /// the name.
+    pub(crate) fn may_write_trait(&self, krate: CrateId, name: &str) -> bool {
+        let items = self.world.items(krate);
+        let mut macros = items.hidden.macros_with("trait");
+        items.hidden.has_both("trait", name)
+            || macros.any(|by| self.may_write(items.importer_of(krate, by), by, name))
     }
 
     /// The trait of an `impl` block, whatever name the block has for it.

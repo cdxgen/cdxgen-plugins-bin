@@ -95,9 +95,47 @@ pub(crate) struct CallResolutionTables<'a> {
     pub(crate) method_candidates: HashMap<String, MethodCandidates>,
     /// The functions of the `impl` blocks of a trait, by the trait and the name.
     trait_functions: HashMap<(Def, &'a str), Vec<u32>>,
+    /// The functions by the file, the line and the column.
+    places: HashMap<(&'a str, usize, usize), u32>,
 }
 
 impl<'a> CallResolutionTables<'a> {
+    /// The target of a call of which the function is known. The same function
+    /// can be written again for another platform.
+    fn only(
+        &self,
+        file: &str,
+        (line, column): (u32, u32),
+        call: &SimplifiedCall,
+        mut candidates: Vec<ResolvedCall>,
+    ) -> Vec<ResolvedCall> {
+        let Some(&handle) = self.places.get(&(file, line as usize, column as usize)) else {
+            return candidates;
+        };
+        if let [found] = candidates.as_mut_slice()
+            && found.target_id == handle
+            && !matches!(
+                found.provenance,
+                CallProvenance::StaticOverapprox | CallProvenance::TraitOverapprox
+            )
+        {
+            found.by_name = false;
+            return candidates;
+        }
+        let name = |handle: u32| {
+            let position = self.interner.position(handle)?;
+            Some(self.name_facts[position].qualified_name)
+        };
+        let provenance = match call.method_name {
+            Some(_) => CallProvenance::ReceiverTyped,
+            None => CallProvenance::Static,
+        };
+        let mut handles: Vec<u32> = candidates.iter().map(|found| found.target_id).collect();
+        handles.retain(|&other| other != handle && name(other) == name(handle));
+        handles.push(handle);
+        resolutions(&handles, provenance)
+    }
+
     pub(crate) fn build(functions: &'a [FunctionRecord], trait_index: &'a TraitImplIndex) -> Self {
         let local_index = build_local_position_index(functions);
         let return_types = ReturnTypeIndex::build(functions);
@@ -181,8 +219,11 @@ impl<'a> CallResolutionTables<'a> {
                 (method, candidates)
             })
             .collect();
+        let mut places = HashMap::default();
         let mut trait_functions: HashMap<(Def, &str), Vec<u32>> = HashMap::default();
         for (handle, function) in functions.iter().enumerate() {
+            let at = &function.declaration.position;
+            places.insert((&*function.file_path, at.line, at.column), handle as u32);
             if let Some(of) = function.implemented_trait {
                 let key = (of, function.declaration.name.as_str());
                 trait_functions.entry(key).or_default().push(handle as u32);
@@ -190,6 +231,7 @@ impl<'a> CallResolutionTables<'a> {
         }
         Self {
             trait_functions,
+            places,
             local_index,
             return_types,
             interner,
@@ -296,6 +338,8 @@ struct CallSite {
     receiver: Option<String>,
     method: Option<String>,
     is_macro_call: bool,
+    /// Whether nothing but its name is known of the function.
+    has_name_only: bool,
     expanded_from: Option<rusi_schema::ExpandedFrom>,
 }
 
@@ -416,6 +460,8 @@ impl GraphOutput {
             // emitted edges as a sample.
             edge.emitted_candidate_count =
                 (emitted_count < candidate_count).then_some(emitted_count);
+            edge.matched_by_name =
+                site.has_name_only && candidate.by_name && candidate.dispatch_trait.is_none();
             edge.dispatch_trait = candidate.dispatch_trait.clone();
             self.edges.push(edge);
         }
@@ -464,6 +510,7 @@ impl CallSite {
             method: self.method.clone(),
             candidate_count: None,
             emitted_candidate_count: None,
+            matched_by_name: false,
             dispatch_trait: None,
             properties: IndexMap::new(),
             target_purl: String::new(),
@@ -621,14 +668,14 @@ impl<'a> CallGraphBuilder<'a> {
                             }
                         })
                     };
-                    match call.local_targets {
+                    match &call.local_targets {
                         LocalTargets::None => candidates.clear(),
                         LocalTargets::OfTrait(of) => {
-                            candidates.retain(|found| !found.by_name || implements(found, of));
+                            candidates.retain(|found| !found.by_name || implements(found, *of));
                             // An `impl` block that knows the trait by another
                             // name is not among those found by the name.
                             let name = call.method_name.as_deref().unwrap_or_default();
-                            let others = tables.trait_functions.get(&(of, name));
+                            let others = tables.trait_functions.get(&(*of, name));
                             for &handle in others.into_iter().flatten() {
                                 let qualified =
                                     &functions[handle as usize].declaration.qualified_name;
@@ -647,7 +694,7 @@ impl<'a> CallGraphBuilder<'a> {
                                 }
                             }
                         }
-                        LocalTargets::Resolved => {
+                        LocalTargets::Resolved | LocalTargets::One(..) => {
                             if candidates.iter().all(|found| found.by_name) {
                                 candidates.clear();
                             }
@@ -655,7 +702,11 @@ impl<'a> CallGraphBuilder<'a> {
                     }
                     candidates
                 }
-                None => candidates,
+                None => match &call.local_targets {
+                    LocalTargets::None => Vec::new(),
+                    LocalTargets::One(file, at) => tables.only(file, *at, call, candidates),
+                    LocalTargets::Resolved | LocalTargets::OfTrait(_) => candidates,
+                },
             };
 
             // A call on a value of a dependency's type, of a trait's function,
@@ -693,6 +744,8 @@ impl<'a> CallGraphBuilder<'a> {
                 receiver: call.receiver_text.clone(),
                 method: call.method_name.clone(),
                 is_macro_call: call.is_macro_call,
+                has_name_only: call.receiver_crate_type.is_none()
+                    && (call.method_name.is_some() || !call.callee_text.contains("::")),
                 expanded_from: call.expanded_from.clone(),
             };
             if candidates.is_empty() {

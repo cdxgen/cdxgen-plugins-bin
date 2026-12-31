@@ -172,3 +172,41 @@ fn test_code_is_reported_when_tests_are_included() {
         BTreeSet::from(["AES-256-GCM", "RSA"])
     );
 }
+
+#[test]
+fn thousands_of_glob_imports_are_followed_to_the_rules_only() {
+    let mut source = String::from(
+        "use tokio_rustls::*;\nuse rustls::client::*;\nuse aws_lc_rs::*;\nuse unstable::*;\n\
+         use kem::*;\n",
+    );
+    for at in 0..3000 {
+        source += &format!("use grid{at}::*;\n");
+    }
+    source += "fn run() {\n    let _ = ClientConfig::builder();\n    let _ = ML_KEM_768;\n";
+    for at in 0..300 {
+        source += &format!("    let _ = Name{at};\n");
+    }
+    source += "}\n";
+    let root = std::env::temp_dir().join(format!("rusi-crypto-globs-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("src")).expect("create the package");
+    let manifest = "[package]\nname = \"globs\"\nversion = \"1.0.0\"\n[workspace]\n";
+    std::fs::write(root.join("Cargo.toml"), manifest).expect("write the manifest");
+    std::fs::write(root.join("src/lib.rs"), source).expect("write the source");
+    let report = analyze(AnalyzeOptionsInput {
+        dir: root.clone(),
+        call_graph_mode: "none".to_string(),
+        data_flow_mode: "none".to_string(),
+        no_cache: true,
+        ..AnalyzeOptionsInput::default()
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    let crypto = report.expect("analysis succeeds").crypto;
+    // The first name goes through two of the imports, the second through three.
+    assert_eq!(
+        lines(&crypto.expect("crypto evidence"), "src/lib.rs"),
+        expected(&[
+            "src/lib.rs:3007 TLS tlsRole=client tlsConfig=3007:13",
+            "src/lib.rs:3008 ML-KEM-768",
+        ])
+    );
+}

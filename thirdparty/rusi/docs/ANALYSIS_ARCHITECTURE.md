@@ -154,6 +154,11 @@ unless the caller's module declares one: `drop(guard)` is an external call to
 proven. `static` means one target named by a path or a bare name; a method call whose
 receiver type is unknown matches by name alone, so it is `static-overapprox` even when
 only one method carries the name, and `trait-overapprox` when only trait impls do.
+Such an edge has `matchedByName`. The types that the sources of the workspace and of its
+dependencies declare keep most calls from it: when they name one function of the
+workspace, the call has an edge to that function only, and when they show that the
+receiver belongs to a dependency or to the standard library, no function of the workspace
+is a candidate unless one of its traits can add the method.
 Under `--deps` such a match enters a dependency crate only when the reached code can
 hold a value of that crate (section 3.6).
 

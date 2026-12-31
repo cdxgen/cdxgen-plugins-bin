@@ -22,7 +22,7 @@ use cargo_metadata::{Metadata, PackageId};
 
 use crate::cfg::CfgEvaluator;
 use crate::crate_purls::CratePurls;
-use crate::item_model::{Conditions, Expansions, FileModel, TypeKind, read_file};
+use crate::item_model::{Conditions, Expansions, FileModel, TypeKind, read_file, types_used};
 use crate::module_tree::DiscoveryPool;
 use crate::planning::FileAnalysisTask;
 use crate::type_inference::{CallUse, FileUses, Target, Use, file_uses};
@@ -102,7 +102,10 @@ pub(crate) fn read_model(
     evaluator: &CfgEvaluator,
     expansions: &Expansions,
 ) -> FileModel {
-    read_file(file, Conditions::Workspace(evaluator), expansions)
+    FileModel {
+        types_used: types_used(file),
+        ..read_file(file, Conditions::Workspace(evaluator), expansions)
+    }
 }
 
 /// Finds the uses of the dependencies in the files of the workspace, on the
@@ -119,6 +122,11 @@ pub(crate) fn find_uses(
         .filter(|task| task.package_ctx.workspace_member)
         .map(|task| (relative_display_path(analysis_root, &task.path), task))
         .collect();
+    let editions: HashMap<&PackageId, cargo_metadata::Edition> = metadata
+        .packages
+        .iter()
+        .map(|package| (&package.id, package.edition))
+        .collect();
     let mut crates: BTreeMap<(&PackageId, &Option<String>), WorkspaceCrate> = BTreeMap::new();
     let mut named: HashSet<String> = HashSet::default();
     // The files with the crate and the path of their module.
@@ -131,7 +139,13 @@ pub(crate) fn find_uses(
             named.extend(name.split("::").map(str::to_string));
         }
         let key = (&task.package_ctx.package_id, &task.own_crate);
-        let model = std::mem::take(&mut analyzed.model);
+        let mut model = std::mem::take(&mut analyzed.model);
+        model.path = Some(analyzed.file.path.clone());
+        // Older editions write a trait object without `dyn`.
+        let edition = editions.get(&task.package_ctx.package_id);
+        if edition.is_none_or(|edition| *edition < cargo_metadata::Edition::E2021) {
+            model.types_used.clear();
+        }
         let member = crates.entry(key).or_insert_with(|| WorkspaceCrate {
             package: task.package_ctx.package_id.clone(),
             is_library: task.own_crate.is_none(),
@@ -239,8 +253,8 @@ pub(crate) fn add_reached_crates(files: &[AnalyzedFile], world: &World, purls: &
                 Use::Inherited(target)
                 | Use::Dispatched(target, _)
                 | Use::Known(target)
-                | Use::Guess(target) => Some(target),
-                Use::Unknown => None,
+                | Use::Guess(target, _) => Some(target),
+                Use::Ours(..) | Use::Elsewhere | Use::Unknown => None,
             })
             .chain(uses.macros.iter().map(|used| &used.target));
         for target in targets {
@@ -251,6 +265,17 @@ pub(crate) fn add_reached_crates(files: &[AnalyzedFile], world: &World, purls: &
             }
         }
     }
+}
+
+/// What is known of a call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known<'c> {
+    /// The path of the type or the trait in another crate.
+    Path(&'c str),
+    /// The function of the workspace, by its file and its place there.
+    Ours(&'c str, (u32, u32)),
+    /// That no function of the workspace is meant.
+    Elsewhere,
 }
 
 /// What tells calls apart: the line, the column, the function and the receiver.
@@ -275,19 +300,25 @@ pub(crate) fn attribute_typed_receivers(
             function.implemented_trait = implementing.get(&at).copied();
         }
         let file = &analyzed.file.path;
-        let mut confirmed: HashMap<CallKey<'_>, &str> = HashMap::default();
+        let mut confirmed: HashMap<CallKey<'_>, Known<'_>> = HashMap::default();
         let mut local: HashMap<CallKey<'_>, LocalTargets> = HashMap::default();
         // All calls of an expansion have the position of the invocation, so a
         // name counts when each of those that look the same has it.
-        let mut expanded: HashMap<CallKey<'_>, (usize, Option<&str>)> = HashMap::default();
+        let mut expanded: HashMap<CallKey<'_>, (usize, Option<Known<'_>>)> = HashMap::default();
         for call in &analyzed.crate_uses.calls {
-            let path = match &call.target {
+            let known = match &call.target {
                 Use::Inherited(target) | Use::Dispatched(target, _) | Use::Known(target) => {
-                    Some(&*target.path)
+                    Some(Known::Path(&target.path))
                 }
-                Use::Guess(target) => attribution
-                    .is_certain(file, &call.method, target)
-                    .then_some(&*target.path),
+                Use::Guess(target, may_be_ours) => {
+                    if attribution.is_certain(file, &call.method, target) {
+                        Some(Known::Path(&target.path))
+                    } else {
+                        (!may_be_ours).then_some(Known::Elsewhere)
+                    }
+                }
+                Use::Ours(file, at) => Some(Known::Ours(file, *at)),
+                Use::Elsewhere => Some(Known::Elsewhere),
                 Use::Unknown => None,
             };
             let key = (call.line, call.column, &*call.method, &*call.receiver);
@@ -301,11 +332,11 @@ pub(crate) fn attribute_typed_receivers(
                 _ => {}
             }
             if call.is_expanded {
-                let (count, known) = expanded.entry(key).or_insert((0, path));
+                let (count, same) = expanded.entry(key).or_insert((0, known));
                 *count += 1;
-                *known = known.filter(|known| path == Some(*known));
-            } else if let Some(path) = path {
-                confirmed.insert(key, path);
+                *same = same.filter(|same| known == Some(*same));
+            } else if let Some(known) = known {
+                confirmed.insert(key, known);
             }
         }
         let mut records: HashMap<(usize, usize, String, String), usize> = HashMap::default();
@@ -322,12 +353,12 @@ pub(crate) fn attribute_typed_receivers(
                 *records.entry(key).or_default() += 1;
             }
         }
-        for ((line, column, method, receiver), (count, path)) in expanded {
+        for ((line, column, method, receiver), (count, known)) in expanded {
             let key = (line, column, method.to_string(), receiver.to_string());
-            if let Some(path) = path
+            if let Some(known) = known
                 && records.get(&key) == Some(&count)
             {
-                confirmed.insert((line, column, method, receiver), path);
+                confirmed.insert((line, column, method, receiver), known);
             }
         }
         if confirmed.is_empty() {
@@ -353,9 +384,16 @@ pub(crate) fn attribute_typed_receivers(
             }
             let (method, receiver) = called(call);
             let key = (call.position.line, call.position.column, method, receiver);
-            let path = confirmed.get(&key).map(|path| path.to_string());
-            call.local_targets = local.get(&key).copied().unwrap_or_default();
-            call.receiver_crate_type = path;
+            let known = confirmed.get(&key).copied();
+            call.local_targets = match known {
+                Some(Known::Ours(file, at)) => LocalTargets::One(file.to_string(), at),
+                Some(Known::Elsewhere) => LocalTargets::None,
+                _ => local.get(&key).cloned().unwrap_or_default(),
+            };
+            call.receiver_crate_type = match known {
+                Some(Known::Path(path)) => Some(path.to_string()),
+                _ => None,
+            };
         }
     }
 }
@@ -396,8 +434,13 @@ impl<'w> Attribution<'w> {
                 calls.map(move |call| (analyzed.file.path.as_str(), call))
             })
             .filter_map(|(file, call)| match &call.target {
-                Use::Guess(target) => Some((file, call, target)),
-                Use::Inherited(_) | Use::Dispatched(..) | Use::Known(_) | Use::Unknown => None,
+                Use::Guess(target, _) => Some((file, call, target)),
+                Use::Inherited(_)
+                | Use::Dispatched(..)
+                | Use::Known(_)
+                | Use::Ours(..)
+                | Use::Elsewhere
+                | Use::Unknown => None,
             })
             .collect();
         if guesses.is_empty() {

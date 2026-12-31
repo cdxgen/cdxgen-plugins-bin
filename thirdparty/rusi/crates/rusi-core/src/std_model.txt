@@ -95,6 +95,7 @@ pub mod primitive {
         pub fn windows(&self, n: usize) -> crate::iter::Iter<&[T]> {}
         pub fn chunks(&self, n: usize) -> crate::iter::Iter<&[T]> {}
         pub fn chunks_exact(&self, n: usize) -> crate::iter::Iter<&[T]> {}
+        pub fn as_chunks(&self) -> (&[[T]], &[T]) {}
         pub fn split_at(&self, n: usize) -> (&[T], &[T]) {}
         pub fn split<F: FnMut(&T) -> bool>(&self, f: F) -> crate::iter::Iter<&[T]> {}
         pub fn to_vec(&self) -> Vec<T> {}
@@ -711,6 +712,11 @@ pub mod io {
 }
 pub mod fs {
     pub struct File; pub struct Metadata; pub struct DirEntry; pub struct ReadDir; pub struct FileType; pub struct OpenOptions;
+    impl OpenOptions {
+        pub fn new() -> OpenOptions {} pub fn read(&mut self, b: bool) -> &mut OpenOptions {} pub fn write(&mut self, b: bool) -> &mut OpenOptions {} pub fn append(&mut self, b: bool) -> &mut OpenOptions {}
+        pub fn truncate(&mut self, b: bool) -> &mut OpenOptions {} pub fn create(&mut self, b: bool) -> &mut OpenOptions {} pub fn create_new(&mut self, b: bool) -> &mut OpenOptions {}
+        pub fn open<P>(&self, p: P) -> crate::io::Result<File> {}
+    }
     impl Iterator for ReadDir { type Item = crate::io::Result<DirEntry>; }
     impl DirEntry { pub fn path(&self) -> crate::path::PathBuf {} pub fn file_name(&self) -> crate::ffi::OsString {} pub fn metadata(&self) -> crate::io::Result<Metadata> {} pub fn file_type(&self) -> crate::io::Result<FileType> {} }
     impl Metadata { pub fn len(&self) -> u64 {} pub fn is_dir(&self) -> bool {} pub fn is_file(&self) -> bool {} pub fn file_type(&self) -> FileType {} }

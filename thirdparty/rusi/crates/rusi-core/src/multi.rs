@@ -326,6 +326,7 @@ fn absorb(mut into: Report, from: Report) -> Report {
     stats.crypto_component_count += other.crypto_component_count;
     stats.crypto_material_count += other.crypto_material_count;
     stats.crypto_finding_count += other.crypto_finding_count;
+    stats.missing_source_count += other.missing_source_count;
     stats.call_graph_node_count += other.call_graph_node_count;
     stats.call_graph_edge_count += other.call_graph_edge_count;
     stats.data_flow_node_count += other.data_flow_node_count;

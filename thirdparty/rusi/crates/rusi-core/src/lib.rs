@@ -269,6 +269,8 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
+mod call_target_tests;
+#[cfg(test)]
 mod crate_attribution_tests;
 #[cfg(test)]
 mod crypto_choice_tests;
@@ -427,6 +429,7 @@ fn analyze_on_this_thread(
     let metadata_cache_enabled = !options.no_cache && !package_store::disabled_by_env();
     let request_no_deps =
         metadata_no_deps && metadata_cache::single_package_manifest(&analysis_root);
+    let mut reduced_to = None;
     let mut metadata = match metadata_cache::load_metadata_cached(
         &analysis_root,
         platform_filter.as_deref(),
@@ -452,7 +455,28 @@ fn analyze_on_this_thread(
                 metadata_cache_enabled,
             )?
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            // Cargo wants the sources of the crates of every platform. Those of
+            // the host are enough for a report.
+            let host = (offline && network::is_missing_crate(&error))
+                .then(|| host_triple(toolchain.as_deref(), offline))
+                .flatten();
+            let Some(host) = host else {
+                return Err(error);
+            };
+            let Ok(metadata) = metadata_cache::load_metadata_cached(
+                &analysis_root,
+                Some(&host),
+                toolchain.as_deref(),
+                false,
+                metadata_cache_enabled,
+            ) else {
+                return Err(error);
+            };
+            platforms_planned = "host";
+            reduced_to = Some(host);
+            metadata
+        }
     };
     if request_no_deps
         && metadata_cache::metadata_requires_resolved(&metadata, options.include_tests)
@@ -468,6 +492,15 @@ fn analyze_on_this_thread(
     debug_log(options.debug, format_args!("pass=runtime-info"));
     let runtime_versions = collect_runtime_versions(compiler_payload.as_ref(), offline);
     let mut diagnostics = Vec::new();
+    let mut missing_sources = metadata_cache::missing_sources(&metadata);
+    if reduced_to.is_some() {
+        missing_sources.extend(metadata_cache::left_out_sources(&metadata));
+    }
+    diagnostics.extend(report::missing_sources_diagnostic(
+        &missing_sources,
+        &metadata_cache::direct_dependencies(&metadata),
+        reduced_to.as_deref(),
+    ));
     // The unsafe API inventory the stable backend's call matching runs
     // against. A config file that does not parse is a usage error, and the
     // memory-safety command rejects one before the analysis starts; a run
@@ -1439,6 +1472,7 @@ fn analyze_on_this_thread(
         stats::time_phase("export_canonical_names", || report.fill_canonical_names());
         debug_log(options.debug, format_args!("pass=stats"));
         report.stats = stats::time_phase("export_stats", || compute_stats(&report));
+        report.stats.missing_source_count = missing_sources.len();
     });
     debug_log(options.debug, format_args!("pass=done"));
     // A run that wrote entries tidies the directory behind itself: at most

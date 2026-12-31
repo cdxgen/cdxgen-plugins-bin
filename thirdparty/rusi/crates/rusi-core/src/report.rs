@@ -396,6 +396,52 @@ pub(crate) fn sort_data_flow_patterns(patterns: &mut DataFlowPatternSet) {
     patterns.passthroughs.sort_by_key(&key);
 }
 
+/// How many packages the diagnostic about missing sources names.
+const MAX_NAMED_PACKAGES: usize = 20;
+
+/// Says once for a report which dependencies have no sources, those that the
+/// workspace itself depends on first. With `platform` the report has the
+/// dependencies of that platform only.
+pub(crate) fn missing_sources_diagnostic(
+    packages: &BTreeSet<String>,
+    direct: &BTreeSet<String>,
+    platform: Option<&str>,
+) -> Option<Diagnostic> {
+    if packages.is_empty() && platform.is_none() {
+        return None;
+    }
+    let named: Vec<&str> = packages
+        .intersection(direct)
+        .chain(packages.difference(direct))
+        .take(MAX_NAMED_PACKAGES)
+        .map(String::as_str)
+        .collect();
+    let mut message = String::from(
+        "the sources of some dependencies are not in the cargo home or a vendor directory",
+    );
+    if !packages.is_empty() {
+        message.push_str(&format!(" ({}): {}", packages.len(), named.join(", ")));
+    }
+    if packages.len() > named.len() {
+        message.push_str(&format!(" and {} more", packages.len() - named.len()));
+    }
+    message.push_str(". Calls that lead into them can miss their crate.");
+    if let Some(platform) = platform {
+        message.push_str(&format!(
+            " Cargo cannot list the dependencies of every platform without them, so the report \
+             has only those of {platform}."
+        ));
+    }
+    message.push_str(" Run `cargo fetch` where the network is allowed.");
+    Some(Diagnostic {
+        kind: "missing-source".to_string(),
+        message,
+        package_path: None,
+        file_path: None,
+        position: None,
+    })
+}
+
 pub(crate) fn compute_stats(report: &Report) -> Stats {
     Stats {
         package_count: report.packages.len(),
@@ -424,6 +470,7 @@ pub(crate) fn compute_stats(report: &Report) -> Stats {
             .as_ref()
             .map(|crypto| crypto.findings.len())
             .unwrap_or(0),
+        missing_source_count: 0,
         memory_safety_finding_count: report.memory_safety_findings.len(),
         call_graph_node_count: report
             .call_graph
@@ -451,5 +498,29 @@ pub(crate) fn compute_stats(report: &Report) -> Stats {
             .map(|flow| flow.slices.len())
             .unwrap_or(0),
         api_endpoint_count: report.api_endpoints.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_sources_are_said_once_with_a_limited_list() {
+        let packages: BTreeSet<String> = (10..40).map(|at| format!("p{at}@1.0.0")).collect();
+        let direct = BTreeSet::from(["p39@1.0.0".to_string(), "other@1.0.0".to_string()]);
+        let diagnostic = missing_sources_diagnostic(&packages, &direct, None).expect("one");
+        assert_eq!(diagnostic.kind, "missing-source");
+        assert!(diagnostic.message.contains("(30): p39@1.0.0, p10@1.0.0, "));
+        assert!(diagnostic.message.contains("p28@1.0.0 and 10 more."));
+        assert!(!diagnostic.message.contains("p29"));
+
+        let few = BTreeSet::from(["a@1.0.0".to_string()]);
+        let diagnostic = missing_sources_diagnostic(&few, &direct, None).expect("one");
+        assert!(diagnostic.message.contains("(1): a@1.0.0."));
+        assert_eq!(
+            missing_sources_diagnostic(&BTreeSet::new(), &direct, None),
+            None
+        );
     }
 }

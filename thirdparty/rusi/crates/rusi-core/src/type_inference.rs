@@ -67,8 +67,9 @@ pub(crate) enum Ty {
     Var(String),
     Fn(Vec<Ty>, Box<Ty>),
     /// A type of a dependency that no source declares, because a macro writes
-    /// it (`sha2::Sha256`). Only its path is known.
-    Undeclared(Via),
+    /// it (`sha2::Sha256`), or because the sources of the crate are not there.
+    /// Only its path is known, and the arguments that are written.
+    Undeclared(Via, Vec<Ty>),
 }
 
 /// A struct or an enum with its type arguments.
@@ -122,6 +123,9 @@ struct Callee<'w> {
     /// Whether another function of the same crate may be meant, so that the
     /// result is unknown.
     is_opaque: bool,
+    /// Whether `function` is the function itself, and not what several that may
+    /// be meant have in common.
+    is_one: bool,
 }
 
 /// An `impl` block, or a derive, that gives a trait to a type.
@@ -207,8 +211,14 @@ pub(crate) enum Use {
     /// The function of a type or a trait of another crate.
     Known(Target),
     /// A method on a value whose type does not tell. One of the traits in
-    /// scope may have it.
-    Guess(Target),
+    /// scope may have it, and the flag says whether a function of the workspace may
+    /// be meant instead.
+    Guess(Target, bool),
+    /// A function of the workspace: its file, and the place of its name there.
+    Ours(String, (u32, u32)),
+    /// A function that is not one of the workspace, and whose crate is not
+    /// named: mostly one of the standard library.
+    Elsewhere,
     /// Nothing is known. Only recorded for calls that a macro writes.
     Unknown,
 }
@@ -282,6 +292,7 @@ pub(crate) fn file_uses(
         locals: Vec::new(),
         floor: 0,
         in_macro: false,
+        is_foreign: false,
         expansions,
         expansion: None,
         found: FileUses::default(),
@@ -317,7 +328,7 @@ fn limited(ty: Ty) -> Ty {
                         .iter()
                         .all(|(_, ty)| all(std::slice::from_ref(ty)))
             }),
-            Ty::Unknown | Ty::Never | Ty::Param(_) | Ty::Var(_) | Ty::Undeclared(_) => true,
+            Ty::Unknown | Ty::Never | Ty::Param(_) | Ty::Var(_) | Ty::Undeclared(..) => true,
         }
     }
     let mut left = MAX_TYPE_PARTS;
@@ -337,7 +348,7 @@ fn has_param(ty: &Ty) -> bool {
         Ty::Tuple(types) => types.iter().any(has_param),
         Ty::Fn(inputs, output) => inputs.iter().any(has_param) || has_param(output),
         Ty::Traits(bounds) => bounds.iter().flat_map(|bound| &bound.args).any(has_param),
-        Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => false,
+        Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(..) => false,
     }
 }
 
@@ -707,7 +718,8 @@ impl<'w> Types<'_, 'w> {
                 .target_of(via, STD)
                 .is_some_and(|target| !self.is_ours(target.krate)) =>
             {
-                return Ty::Undeclared(via.clone());
+                let args = path.args.iter().map(|ty| self.ty(ty, env, depth)).collect();
+                return Ty::Undeclared(via.clone(), args);
             }
             _ => return Ty::Unknown,
         };
@@ -950,7 +962,7 @@ impl<'w> Types<'_, 'w> {
         }
         let of_function = matches!(name, "Fn" | "FnMut" | "FnOnce") && of.krate == STD;
         let bounds = match ty {
-            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => return None,
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(..) => return None,
             Ty::Fn(..) if of_function => return Some(true),
             Ty::Traits(bounds) => bounds.clone(),
             Ty::Param(param) => self.param_bounds(param),
@@ -996,7 +1008,7 @@ impl<'w> Types<'_, 'w> {
                 .unwrap_or(Ty::Unknown)
         };
         match ty {
-            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => return Ty::Unknown,
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(..) => return Ty::Unknown,
             Ty::Traits(bounds) => return bound(bounds),
             Ty::Param(param) => return bound(&self.param_bounds(param)),
             // A trait of another crate can have an `Output` of its own.
@@ -1176,6 +1188,7 @@ impl<'w> Types<'_, 'w> {
             },
             is_certain: true,
             is_opaque: false,
+            is_one: true,
         })
     }
 
@@ -1273,7 +1286,9 @@ impl<'w> Types<'_, 'w> {
                     || if adt.def.krate == STD {
                         of.krate == STD && !lacks_std_trait(&of_type.name, name)
                     } else {
-                        (can_derive && self.names.has_macros(adt.def, false))
+                        // None of the known derives writes a `Deref`.
+                        let is_deref = of.krate == STD && name == "Deref";
+                        (can_derive && self.names.has_macros(adt.def, is_deref))
                             || self.names.may_be_written(adt.def, name)
                     }
             }
@@ -1344,7 +1359,7 @@ impl<'w> Types<'_, 'w> {
             }
             // A trait in scope that has it is the answer when code reaches both
             // through one dependency.
-            Ty::Undeclared(via) => {
+            Ty::Undeclared(via, _) => {
                 members.hidden = Some(Hidden::Of(
                     self.target_of(via, STD).map(|target| target.krate),
                 ));
@@ -1400,6 +1415,7 @@ impl<'w> Types<'_, 'w> {
                         owner: callee.owner,
                         is_certain: are_certain,
                         is_opaque: callee.is_opaque,
+                        is_one: false,
                         ..common
                     },
                     None => callee,
@@ -1466,6 +1482,7 @@ impl<'w> Types<'_, 'w> {
             },
             is_certain: true,
             is_opaque: false,
+            is_one: true,
         }
     }
 
@@ -1608,6 +1625,7 @@ impl<'w> Types<'_, 'w> {
                 Some(declared) => Callee {
                     owner: chosen.owner,
                     is_certain: chosen.is_certain && other.is_certain,
+                    is_one: false,
                     ..declared
                 },
                 None => Callee {
@@ -1755,6 +1773,8 @@ impl<'w> Types<'_, 'w> {
         let mut possible: Vec<Callee<'w>> = Vec::new();
         let mut hidden: Vec<Hidden> = Vec::new();
         let mut asked: Vec<(Ty, Members<'w>)> = Vec::new();
+        let mut is_later = false;
+        let has_unknown_trait = self.names.traits(self.here).has_unknown;
         for step in &steps {
             let mut by_value = vec![(step.clone(), &[Receiver::Value, Receiver::Other][..])];
             if let Ty::Ref(inner) = step {
@@ -1793,6 +1813,7 @@ impl<'w> Types<'_, 'w> {
                 let found = if inherent.is_empty() && certain.is_empty() {
                     possible.append(&mut uncertain);
                     hidden.append(&mut before);
+                    is_later = true;
                     continue;
                 } else if inherent.is_empty() {
                     hidden.append(&mut before);
@@ -1807,6 +1828,9 @@ impl<'w> Types<'_, 'w> {
                         .collect()
                 };
                 possible.extend(found);
+                // Its methods come first when they take the value as it is, or
+                // a value that this one is dereferenced from.
+                hidden.extend((has_unknown_trait && is_later).then_some(Hidden::Any));
                 return match self.settled(possible, name) {
                     Some(callee) => self.checked(callee, &hidden),
                     None => Lookup::Unknown,
@@ -1816,7 +1840,7 @@ impl<'w> Types<'_, 'w> {
         // An import that is not found may be one of a trait, and the last type may
         // dereference to one that is not known.
         let deref = self.std_trait("Deref");
-        let may_have_more = self.names.traits(self.here).has_unknown
+        let may_have_more = has_unknown_trait
             || self.may_be_of_std_trait(name, &traits)
             || steps.last().is_some_and(|step| {
                 matches!(step, Ty::Adt(adt) if adt.def.krate != STD)
@@ -1848,6 +1872,92 @@ impl<'w> Types<'_, 'w> {
             .into_iter()
             .find(|target| Some(target.krate) == krate)
             .map_or(Lookup::Unknown, Lookup::Undeclared)
+    }
+
+    /// The function of the workspace that a call certainly runs.
+    fn our_function(&self, callee: &Callee<'_>) -> Option<Use> {
+        // Any type with the trait may be behind a parameter or a trait object.
+        let is_dispatched = matches!(callee.owner, Owner::Trait { .. })
+            && !matches!(referent(&callee.self_type), Ty::Adt(_));
+        if !callee.is_certain || !callee.is_one || is_dispatched {
+            return None;
+        }
+        if !self.is_ours(callee.place.krate) {
+            return None;
+        }
+        let file = self.names.world.file_of(callee.place)?;
+        Some(Use::Ours(file.to_string(), callee.function.at))
+    }
+
+    /// Whether no type of the workspace is a part of a type, so that all of its
+    /// own methods are written elsewhere.
+    fn is_foreign(&self, ty: &Ty) -> bool {
+        let all = |types: &[Ty]| types.iter().all(|ty| self.is_foreign(ty));
+        match ty {
+            Ty::Adt(adt) => {
+                let params = &self.names.world.entry(adt.def).item.generics.params;
+                !self.is_ours(adt.def.krate) && adt.args.len() >= params.len() && all(&adt.args)
+            }
+            Ty::Undeclared(_, args) => all(args),
+            Ty::Ref(inner) | Ty::Slice(inner) => self.is_foreign(inner),
+            Ty::Tuple(types) => all(types),
+            _ => false,
+        }
+    }
+
+    /// Whether a trait of the workspace that is in scope may have a method.
+    fn may_be_of_our_trait(&self, name: &str) -> bool {
+        let of_trait = |(def, _, declared): &(Def, Option<Via>, Def)| {
+            self.is_ours(def.krate) || self.is_ours(declared.krate)
+        };
+        self.names.traits(self.here).has_unknown_own
+            || self.traits_with(name, true).iter().any(of_trait)
+            || self.names.may_write_trait(self.here.krate, name)
+    }
+
+    /// Whether a method call may mean a function of the workspace.
+    fn may_be_ours(&self, receiver: &Ty, name: &str, found: &Lookup<'w>) -> bool {
+        let is_ours = |callee: &Callee<'_>| {
+            self.is_ours(callee.place.krate)
+                || matches!(callee.owner, Owner::Type { written_by, .. } if self.is_ours(written_by))
+                // Any type of the workspace with the trait may be behind it.
+                || matches!(referent(&callee.self_type), Ty::Traits(_) | Ty::Param(_))
+        };
+        if let Lookup::Found(callee) = found
+            && callee.is_certain
+        {
+            return is_ours(callee);
+        }
+        let steps = self.derefs(receiver);
+        let is_complete = steps.len() < MAX_DEREFS
+            && self.steps.get() <= MAX_STEPS
+            && !self.names.traits(self.here).has_unknown_own;
+        let deref = self.std_trait("Deref");
+        let ends = steps.last().is_some_and(|step| {
+            !matches!(step, Ty::Adt(_))
+                || deref.is_some_and(|deref| self.has_trait(step, deref, 0) == Some(false))
+        });
+        if !is_complete || !ends {
+            return true;
+        }
+        let traits = self.traits_with(name, true);
+        steps.iter().any(|step| {
+            let is_of_type = match referent(step) {
+                Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Param(_) | Ty::Traits(_) => return true,
+                Ty::Adt(adt) => self.is_ours(adt.def.krate),
+                _ => false,
+            };
+            [step.clone(), reference(step.clone())].iter().any(|ty| {
+                let members = self.members(ty, name, true, &traits);
+                members
+                    .inherent
+                    .iter()
+                    .chain(&members.of_traits)
+                    .any(is_ours)
+                    || members.hidden == Some(Hidden::Any)
+                    || (is_of_type && members.hidden.is_some())
+            })
+        })
     }
 
     /// The path by which code here names a type or a trait of another crate.
@@ -1915,7 +2025,7 @@ impl<'w> Types<'_, 'w> {
     fn owner(&self, callee: &Callee<'_>) -> Option<Target> {
         let of_type = match &callee.self_type {
             Ty::Adt(adt) => self.target(adt.def, adt.via.as_ref()),
-            Ty::Undeclared(via) => self.target_of(via, STD),
+            Ty::Undeclared(via, _) => self.target_of(via, STD),
             _ => None,
         };
         match &callee.owner {
@@ -2049,6 +2159,9 @@ struct Walker<'n, 'w, 'e> {
     expansions: &'e Expansions,
     /// The invocation whose expansion is walked.
     expansion: Option<Site>,
+    /// Whether no type of the workspace can be a part of the result of the
+    /// method call that was walked last.
+    is_foreign: bool,
     found: FileUses,
 }
 
@@ -3111,10 +3224,51 @@ impl<'w> Walker<'_, 'w, '_> {
         }
     }
 
+    /// Whether no type of the workspace can be a part of an argument.
+    fn is_foreign_argument(&mut self, argument: &syn::Expr) -> bool {
+        match argument {
+            syn::Expr::Lit(_) => true,
+            syn::Expr::Paren(inner) => self.is_foreign_argument(&inner.expr),
+            syn::Expr::Reference(inner) => self.is_foreign_argument(&inner.expr),
+            syn::Expr::Path(path) => {
+                let name = path.path.get_ident().map(ToString::to_string);
+                let ty = name.and_then(|name| self.local(&name).cloned());
+                ty.is_some_and(|ty| self.types.is_foreign(&ty))
+            }
+            _ => false,
+        }
+    }
+
+    /// Calls a method, and notes whether no type of the workspace can be a part
+    /// of the result, even when its type is not known. Nothing but the call
+    /// tells the type of a value that is used at once.
     fn method_call(&mut self, call: &syn::ExprMethodCall, expected: &Ty) -> Ty {
         let receiver = self.expr(&call.receiver, &Ty::Unknown);
+        let is_foreign = self.types.is_foreign(&receiver)
+            || (receiver == Ty::Unknown && self.is_foreign && ends_in_call(&call.receiver));
+        let name = call.method.to_string();
+        let gives_foreign = is_foreign
+            && call.turbofish.is_none()
+            && call
+                .args
+                .iter()
+                .all(|argument| self.is_foreign_argument(argument))
+            && !self.types.may_be_of_our_trait(&name);
+        let result = self.method_result(call, (receiver, is_foreign), expected);
+        self.is_foreign = gives_foreign;
+        result
+    }
+
+    fn method_result(
+        &mut self,
+        call: &syn::ExprMethodCall,
+        (receiver, is_foreign): (Ty, bool),
+        expected: &Ty,
+    ) -> Ty {
         let name = call.method.to_string();
         let found = self.types.method(&receiver, &name);
+        let may_be_ours = self.types.may_be_ours(&receiver, &name, &found)
+            && (!is_foreign || self.types.may_be_of_our_trait(&name));
         let target = match &found {
             Lookup::Found(callee) => self.types.owner(callee).map(|target| {
                 match (&callee.owner, referent(&callee.self_type)) {
@@ -3130,8 +3284,18 @@ impl<'w> Walker<'_, 'w, '_> {
                 }
             }),
             Lookup::Undeclared(target) => Some(Use::Known(target.clone())),
-            Lookup::Missing | Lookup::Unknown => self.guess(&name).map(Use::Guess),
+            Lookup::Missing | Lookup::Unknown => self
+                .guess(&name)
+                .map(|target| Use::Guess(target, may_be_ours)),
         };
+        let target = target.or_else(|| {
+            if let Lookup::Found(callee) = &found
+                && let Some(ours) = self.types.our_function(callee)
+            {
+                return Some(ours);
+            }
+            (!may_be_ours).then_some(Use::Elsewhere)
+        });
         let written = crate::lowering::receiver_text(&call.receiver);
         self.record(
             crate::lowering::start_of_call(&call.attrs, &call.receiver),
@@ -3466,6 +3630,10 @@ impl<'w> Walker<'_, 'w, '_> {
             }
             _ => None,
         };
+        let target = target.or_else(|| match &value {
+            Value::Function(callee, _) => self.types.our_function(callee),
+            _ => None,
+        });
         if let Some(name) = path.path.segments.last() {
             let start = crate::lowering::start_of_call(&call.attrs, &call.func);
             self.record(start, &name.ident, String::new(), target);
@@ -3675,6 +3843,7 @@ impl<'w> Walker<'_, 'w, '_> {
                     owner: Owner::Module,
                     is_certain: true,
                     is_opaque: false,
+                    is_one: true,
                 }),
                 turbofish,
             );
@@ -3750,6 +3919,23 @@ fn referent_for(ty: &Ty) -> &Ty {
     match referent(ty) {
         function @ Ty::Fn(..) => function,
         _ => ty,
+    }
+}
+
+/// Whether the value of an expression comes from the method call that it ends
+/// in.
+fn ends_in_call(mut value: &syn::Expr) -> bool {
+    loop {
+        value = match value {
+            syn::Expr::MethodCall(_) => return true,
+            syn::Expr::Await(of) => &of.base,
+            syn::Expr::Field(of) => &of.base,
+            syn::Expr::Paren(of) => &of.expr,
+            syn::Expr::Reference(of) => &of.expr,
+            syn::Expr::Try(of) => &of.expr,
+            syn::Expr::Unary(of) => &of.expr,
+            _ => return false,
+        };
     }
 }
 

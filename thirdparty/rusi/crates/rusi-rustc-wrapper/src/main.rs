@@ -3815,6 +3815,7 @@ fn build_call_graph(
                             emitted_candidate_count: call
                                 .candidate_count
                                 .map(|_| call.target_ids.len()),
+                            matched_by_name: false,
                             dispatch_trait: call.dispatch_trait.clone(),
                             properties,
                             target_purl: String::new(),
@@ -3997,6 +3998,7 @@ fn build_call_graph(
                         .resolved
                         .candidate_count
                         .map(|_| call.resolved.target_ids.len()),
+                    matched_by_name: false,
                     dispatch_trait: call.resolved.dispatch_trait.clone(),
                     properties,
                     target_purl: String::new(),
@@ -4050,6 +4052,7 @@ fn build_call_graph(
                 method: None,
                 candidate_count: None,
                 emitted_candidate_count: None,
+                matched_by_name: false,
                 dispatch_trait: None,
                 properties: IndexMap::new(),
                 target_purl: String::new(),

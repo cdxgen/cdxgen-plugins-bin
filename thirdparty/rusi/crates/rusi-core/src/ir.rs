@@ -95,7 +95,7 @@ pub(crate) struct SimplifiedCall {
 
 /// The functions of the analyzed code that a call of another crate's function
 /// can mean.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum LocalTargets {
     /// Those that more than the name speaks for.
     #[default]
@@ -103,7 +103,10 @@ pub(crate) enum LocalTargets {
     /// Also the `impl` blocks of the trait: the receiver is a trait object or
     /// of a generic type.
     OfTrait(crate::type_names::Def),
-    /// None. The trait's own function runs for the type of the receiver.
+    /// One: the function whose name is at this line and column of a file.
+    One(String, (u32, u32)),
+    /// None. The type of the receiver has the function from another crate or from
+    /// the standard library.
     None,
 }
 

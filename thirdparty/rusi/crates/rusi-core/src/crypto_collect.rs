@@ -8,12 +8,14 @@
 //! followed only to names the rules know, and a re-export written in another
 //! file of the workspace is not followed.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::crypto_choice::{ChoiceScanner, Choices, Value};
 use super::crypto_rules::{
     Generic, Rule, TLS_CONFIG_OPERATION, TLS_GROUP_OPERATION, TLS_VERSION_OPERATION, apply_generic,
-    canonical_segments, classify_crypto_import_path, is_rule_root, lookup, member_operation,
+    canonical_segments, classify_crypto_import_path, is_open, is_rule_root, lookup,
+    member_operation,
 };
 use super::*;
 
@@ -57,6 +59,97 @@ pub(crate) struct Bindings {
     /// Name and imported path, nearest binding last.
     pub(crate) named: Vec<(String, Vec<String>)>,
     globs: Vec<Vec<String>>,
+    globs_read: OnceCell<Globs>,
+}
+
+/// How many imports are followed for one path.
+const MAX_EXPANSIONS: usize = 8;
+
+/// A path whose head is replaced by what the imports by name bind it to.
+#[derive(PartialEq)]
+struct Expanded {
+    path: Vec<String>,
+    /// How many imports were followed.
+    steps: usize,
+    /// Whether it starts with a crate. The head of others can come from a glob
+    /// import only.
+    is_full: bool,
+}
+
+/// The glob imports visible at one position.
+struct Globs {
+    all: Vec<Expanded>,
+    /// The paths that one or several of the globs, each importing the head of the
+    /// next one, lead to and that a rule can start with. Each one has the
+    /// smallest number of imports that it takes.
+    leads: HashMap<Vec<String>, usize>,
+    /// The smallest number of imports that lead to a path with a rule that
+    /// everything behind it belongs to.
+    any: Option<usize>,
+}
+
+impl Globs {
+    fn new(all: Vec<Expanded>) -> Self {
+        let mut leads: HashMap<Vec<String>, usize> = HashMap::default();
+        let mut any: Option<usize> = None;
+        let of_crates = all.iter().filter(|glob| glob.is_full);
+        let mut queue: Vec<(Vec<String>, usize)> = of_crates
+            .map(|glob| (glob.path.clone(), glob.steps + 1))
+            .collect();
+        while let Some((mut path, steps)) = queue.pop() {
+            canonical_segments(&mut path);
+            if steps > MAX_EXPANSIONS || leads.get(&path).is_some_and(|&known| known <= steps) {
+                continue;
+            }
+            if !is_open(&path) {
+                if lookup(&path).is_some() {
+                    any = Some(any.map_or(steps, |known| known.min(steps)));
+                }
+                continue;
+            }
+            for glob in all.iter().filter(|glob| !glob.is_full) {
+                let longer = [&*path, &*glob.path].concat();
+                queue.push((longer, steps + 1 + glob.steps));
+            }
+            leads.insert(path, steps);
+        }
+        Self { all, leads, any }
+    }
+
+    /// Whether [`Self::expand`] finds a rule.
+    fn has_rule(&self, segments: &[String], steps: usize) -> bool {
+        self.any.is_some_and(|more| steps + more <= MAX_EXPANSIONS)
+            || self.leads.iter().any(|(lead, more)| {
+                steps + more <= MAX_EXPANSIONS
+                    && canonical_rule([lead, segments].concat()).is_some()
+            })
+    }
+
+    /// Finds the rule that a path means whose head comes from a glob import, the
+    /// first one in the order of the imports.
+    fn expand(&self, segments: &[String], steps: usize) -> Option<Vec<String>> {
+        if !self.has_rule(segments, steps) {
+            return None;
+        }
+        self.all.iter().find_map(|glob| {
+            let steps = steps + 1 + glob.steps;
+            if steps > MAX_EXPANSIONS {
+                return None;
+            }
+            let path = [&*glob.path, segments].concat();
+            canonical_rule(if glob.is_full {
+                path
+            } else {
+                self.expand(&path, steps)?
+            })
+        })
+    }
+}
+
+/// A path as the rules name it, when one of them has it.
+fn canonical_rule(mut path: Vec<String>) -> Option<Vec<String>> {
+    canonical_segments(&mut path);
+    lookup(&path).is_some().then_some(path)
 }
 
 /// The crypto state of one file's walk.
@@ -242,44 +335,53 @@ impl SourceCollector {
 
     /// Replaces the head of a path by what the `use` declarations bind it to.
     /// `None` for a path into the analyzed crate or an unknown one.
-    fn expand_path(
-        &mut self,
-        segments: &[String],
-        bindings: &Bindings,
-        depth: usize,
-    ) -> Option<Vec<String>> {
-        let head = segments.first()?.clone();
-        if matches!(head.as_str(), "crate" | "self" | "super" | "Self") || depth > 8 {
-            return None;
+    fn expand_path(&mut self, segments: &[String], bindings: &Bindings) -> Option<Vec<String>> {
+        let expanded = self.expand_named(segments, bindings)?;
+        if expanded.is_full {
+            return Some(expanded.path);
         }
-        if let Some((_, path)) = bindings.named.iter().rev().find(|(name, _)| *name == head) {
-            let mut full = path.clone();
-            full.extend_from_slice(&segments[1..]);
-            return if path.first() == Some(&head) {
-                // `use ring;` or `use rsa::rsa`: the head is the crate.
-                Some(full)
-            } else {
-                self.expand_path(&full, bindings, depth + 1)
-            };
-        }
-        let module = self.file_ctx.module_path.clone();
-        let blocks = self.block_scopes.clone();
-        if self.declares(&module, &blocks, &head) {
-            return None;
-        }
-        if is_rule_root(&head) || classify_crypto_import_path(&head).is_some() {
-            return Some(segments.to_vec());
-        }
-        for glob in &bindings.globs {
-            let mut candidate = glob.clone();
-            candidate.extend_from_slice(segments);
-            let Some(mut full) = self.expand_path(&candidate, bindings, depth + 1) else {
-                continue;
-            };
-            canonical_segments(&mut full);
-            if lookup(&full).is_some() {
-                return Some(full);
+        let globs = bindings.globs_read.get_or_init(|| {
+            let mut globs: Vec<Expanded> = Vec::new();
+            for glob in &bindings.globs {
+                if let Some(glob) = self.expand_named(glob, bindings)
+                    && !globs.contains(&glob)
+                {
+                    globs.push(glob);
+                }
             }
+            Globs::new(globs)
+        });
+        globs.expand(&expanded.path, expanded.steps)
+    }
+
+    /// Like [`Self::expand_path`], without the glob imports.
+    fn expand_named(&self, segments: &[String], bindings: &Bindings) -> Option<Expanded> {
+        let mut path = segments.to_vec();
+        for steps in 0..=MAX_EXPANSIONS {
+            let head = path.first()?.clone();
+            if matches!(head.as_str(), "crate" | "self" | "super" | "Self") {
+                return None;
+            }
+            let bound = bindings.named.iter().rev().find(|(name, _)| *name == head);
+            let is_full = match bound {
+                Some((_, bound)) => {
+                    path.splice(..1, bound.iter().cloned());
+                    // `use ring;` or `use rsa::rsa`: the head is the crate.
+                    if bound.first() != Some(&head) {
+                        continue;
+                    }
+                    true
+                }
+                None if self.declares(&self.file_ctx.module_path, &self.block_scopes, &head) => {
+                    return None;
+                }
+                None => is_rule_root(&head) || classify_crypto_import_path(&head).is_some(),
+            };
+            return Some(Expanded {
+                path,
+                steps,
+                is_full,
+            });
         }
         None
     }
@@ -293,7 +395,7 @@ impl SourceCollector {
             let module = self.file_ctx.module_path.clone();
             let blocks = self.block_scopes.clone();
             let bindings = self.bindings_at(&module, &blocks);
-            self.expand_path(&segments, &bindings, 0)?
+            self.expand_path(&segments, &bindings)?
         };
         canonical_segments(&mut full);
         Some(full)

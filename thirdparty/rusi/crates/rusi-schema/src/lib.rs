@@ -740,6 +740,12 @@ pub struct CallGraphEdge {
     /// a sample of `candidate_count`, not the whole set".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitted_candidate_count: Option<usize>,
+    /// True when only the name of the function led to the target: the type of
+    /// the receiver is not known, or no import says where a bare function name
+    /// comes from. The call may just as well mean a function of a dependency or
+    /// of the standard library. Omitted otherwise.
+    #[serde(rename = "matchedByName", default, skip_serializing_if = "is_false")]
+    pub matched_by_name: bool,
     /// Trait whose vtable dispatches this call, when the receiver is a trait
     /// object (`&dyn Store`) and the target resolved through that trait's impls.
     /// A trait object carries one vtable — the principal trait's — so the trait
@@ -1037,6 +1043,10 @@ pub struct Stats {
     pub data_flow_slice_count: usize,
     #[serde(default)]
     pub api_endpoint_count: usize,
+    /// How many dependencies have no sources in the cargo home or a vendor
+    /// directory. Fewer calls into them can be named.
+    #[serde(default)]
+    pub missing_source_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

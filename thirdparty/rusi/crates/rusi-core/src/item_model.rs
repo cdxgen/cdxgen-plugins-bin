@@ -65,6 +65,8 @@ pub(crate) struct FunctionItem {
     pub(crate) is_public: bool,
     /// Whether it is written for another platform than the reference one.
     pub(crate) other_platform: bool,
+    /// The line and the column of its name in the file.
+    pub(crate) at: (u32, u32),
 }
 
 impl FunctionItem {
@@ -324,6 +326,10 @@ impl Hidden {
 /// The model of a source file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileModel {
+    /// The path of the file in the report, for a file of the workspace.
+    pub(crate) path: Option<String>,
+    /// The names that code of the workspace has for types: see [`types_used`].
+    pub(crate) types_used: HashSet<String>,
     pub(crate) module: Module,
     pub(crate) hidden: Hidden,
     /// What each `macro_rules!` item writes, by its name.
@@ -405,11 +411,57 @@ pub(crate) fn read_file(
     reader.read_items(file.items.iter(), false, &mut module);
     module.macro_rules = std::mem::take(&mut reader.rules);
     FileModel {
+        path: None,
+        types_used: HashSet::default(),
         module,
         hidden: reader.hidden,
 
         macros: reader.macros,
     }
+}
+
+/// The names that stand for a type wherever the file has them: in a signature, a
+/// field or before `::`. Since the 2021 edition a trait cannot be written there,
+/// so an import of the name is none of a trait. Inner modules and blocks with
+/// items have names of their own and are left out, and so is every name of a
+/// type parameter.
+pub(crate) fn types_used(file: &syn::File) -> HashSet<String> {
+    #[derive(Default)]
+    struct Used {
+        types: HashSet<String>,
+        params: HashSet<String>,
+    }
+    impl<'ast> Visit<'ast> for Used {
+        fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
+            if path.qself.is_none()
+                && let [segment] = path.path.segments.iter().collect::<Vec<_>>().as_slice()
+            {
+                self.types.insert(segment.ident.to_string());
+            }
+            syn::visit::visit_type_path(self, path);
+        }
+
+        fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+            self.params.insert(param.ident.to_string());
+            syn::visit::visit_type_param(self, param);
+        }
+
+        fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
+
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            if !block
+                .stmts
+                .iter()
+                .any(|stmt| matches!(stmt, syn::Stmt::Item(_)))
+            {
+                syn::visit::visit_block(self, block);
+            }
+        }
+    }
+    let mut used = Used::default();
+    used.visit_file(file);
+    used.types.retain(|name| !used.params.contains(name));
+    used.types
 }
 
 /// Puts what the invocations of macros write into the modules around them. A
@@ -1440,7 +1492,10 @@ pub(crate) fn read_function(
         syn::FnArg::Typed(typed) => Some(read_type(&typed.ty)),
         syn::FnArg::Receiver(_) => None,
     });
+    let start = signature.ident.span().start();
+    let number = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     FunctionItem {
+        at: (number(start.line), number(start.column + 1)),
         generics: read_generics(&signature.generics),
         receiver: signature.receiver().map_or(Receiver::None, read_receiver),
         inputs: exact(inputs),
