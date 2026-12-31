@@ -78,7 +78,8 @@ use crate::{AnalyzedFile, HashMap};
 /// target.
 /// Version 10 carries the kind of Cargo target that reaches each file, and
 /// takes a gate whose target facts exclude each other for one that is off.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 10;
+/// Version 11 shows at most 256 calls inside each other in the record of a call.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 11;
 
 /// The analysis values of one dependency package.
 ///
@@ -736,6 +737,7 @@ mod tests {
                 source: SimpleExpr::Var("rows".to_string()),
                 outer_types: BTreeMap::from([("rows".to_string(), "Vec<Row>".to_string())]),
             }),
+            implemented_trait: None,
             has_body: true,
             expanded_from: None,
         };

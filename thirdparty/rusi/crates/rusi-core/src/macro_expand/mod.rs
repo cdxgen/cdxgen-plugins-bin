@@ -205,7 +205,7 @@ pub(crate) enum ExpandError {
     IterationLimit,
     /// The definition could not be read as rules.
     Malformed(String),
-    /// The invocation nests deeper than the module reads.
+    /// The invocation, or what it writes, nests deeper than rusi reads.
     TooDeep,
     /// A rule matched but could not be transcribed.
     Transcribe(String),
@@ -279,6 +279,9 @@ pub(crate) fn expand_with_budget(
                 let renamed = hygiene::apply(&mut template, invocation);
                 let tokens = transcriber::transcribe(&template, &bindings, crate_name)
                     .map_err(ExpandError::Transcribe)?;
+                if crate::nesting::are_too_deep(&tokens) {
+                    return Err(ExpandError::TooDeep);
+                }
                 return Ok(Expansion {
                     tokens,
                     renamed,

@@ -632,8 +632,8 @@ pub(crate) fn analyze_file(
                 .with_context(|| format!("failed to read {}", file_path.display()))?
         }
     };
-    let syntax = syn::parse_file(&source)
-        .with_context(|| format!("failed to parse {}", file_path.display()))?;
+    let syntax = nesting::parse_file(&source)
+        .map_err(|reason| anyhow::anyhow!("failed to parse {}: {reason}", file_path.display()))?;
     phase.count_parsed();
     analyze_parsed(task, root, &syntax, macro_table)
 }

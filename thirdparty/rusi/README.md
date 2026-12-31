@@ -693,7 +693,7 @@ cargo build --release -p rusi-cli
 
 The stable analysis path parallelizes file analysis, summary inference, and per-function materialization. Set `RUSI_THREADS=<n>` to override automatic worker selection during benchmarking.
 
-Analysis threads run with a 16 MiB stack, the size rustc uses for its own compiler threads, so deeply nested expressions that rustc accepts (generated tables and parsers) do not overflow rusi. Set `RUST_MIN_STACK=<bytes>` to change it.
+Analysis threads run with a 16 MiB stack, the size rustc uses for its own compiler threads, so deeply nested expressions that rustc accepts (generated tables and parsers) do not overflow rusi. A file that is nested deeper than this stack allows is left out with a `parse` diagnostic. Set `RUST_MIN_STACK=<bytes>` to change the size, and with it the depth that is read.
 
 ## Debugging aids
 

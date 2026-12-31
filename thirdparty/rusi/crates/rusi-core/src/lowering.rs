@@ -205,7 +205,92 @@ pub(crate) fn expanded_value(mac: &syn::Macro) -> Option<SimpleExpr> {
     EXPANDED_VALUES.with(|values| values.borrow().get(&key).cloned())
 }
 
+/// How many calls inside each other a record of a call shows. Each call of a
+/// chain has a record with all the calls before it, so without a limit the
+/// records of a long chain grow with the square of its length.
+const MAX_NESTED_CALLS: usize = 256;
+
+/// The expression below `expr` that is written first, such as the receiver of a
+/// method call.
+fn first_operand(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::MethodCall(call) => Some(&call.receiver),
+        Expr::Call(call) => Some(&call.func),
+        Expr::Field(field) => Some(&field.base),
+        Expr::Try(inner) => Some(&inner.expr),
+        Expr::Await(inner) => Some(&inner.base),
+        Expr::Index(index) => Some(&index.expr),
+        _ => None,
+    }
+}
+
+/// Where a call starts, from its attributes and the expression it is written
+/// after. `Spanned::span` writes out the whole call to find that.
+pub(crate) fn start_of_call(attributes: &[syn::Attribute], mut first: &Expr) -> Span {
+    if let Some(attribute) = attributes.first() {
+        return attribute.span();
+    }
+    loop {
+        let attributes = match first {
+            Expr::MethodCall(call) => &call.attrs,
+            Expr::Call(call) => &call.attrs,
+            Expr::Field(field) => &field.attrs,
+            Expr::Try(inner) => &inner.attrs,
+            Expr::Await(inner) => &inner.attrs,
+            Expr::Index(index) => &index.attrs,
+            _ => return first.span(),
+        };
+        if let Some(attribute) = attributes.first() {
+            return attribute.span();
+        }
+        match first_operand(first) {
+            Some(operand) => first = operand,
+            None => return first.span(),
+        }
+    }
+}
+
+/// The text of the receiver of a method call. Of a very long chain of calls it
+/// has the first [`MAX_NESTED_CALLS`] only.
+pub(crate) fn receiver_text(receiver: &Expr) -> String {
+    let calls = |expr: &Expr| {
+        std::iter::successors(Some(expr), |expr| first_operand(expr))
+            .filter(|expr| matches!(expr, Expr::MethodCall(_)))
+            .count()
+    };
+    let mut shown = receiver;
+    let mut extra = calls(receiver).saturating_sub(MAX_NESTED_CALLS);
+    while extra > 0
+        && let Some(first) = first_operand(shown)
+    {
+        extra -= usize::from(matches!(shown, Expr::MethodCall(_)));
+        shown = first;
+    }
+    shown.to_token_stream().to_string()
+}
+
+thread_local! {
+    /// How many calls are around the expression that is being lowered.
+    static CALLS_AROUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The value of an expression, for the data flow analysis. What is inside more
+/// than [`MAX_NESTED_CALLS`] calls is unknown.
 pub(crate) fn simple_expr(expr: &Expr) -> SimpleExpr {
+    if !matches!(expr, Expr::Call(_) | Expr::MethodCall(_)) {
+        return lowered(expr);
+    }
+    let around = CALLS_AROUND.get();
+    if around >= MAX_NESTED_CALLS {
+        return SimpleExpr::Unknown;
+    }
+    CALLS_AROUND.set(around + 1);
+    let value = lowered(expr);
+    CALLS_AROUND.set(around);
+    value
+}
+
+fn lowered(expr: &Expr) -> SimpleExpr {
     match expr {
         Expr::Path(ExprPath { path, .. }) => SimpleExpr::Var(path_to_string(path)),
         Expr::Call(ExprCall { func, args, .. }) => {

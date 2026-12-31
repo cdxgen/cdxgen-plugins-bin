@@ -1104,7 +1104,10 @@ call sites inside dependency function bodies have their own ceiling,
 an expression rusi can take. Analysis runs on threads with 16 MiB of stack, the size
 rustc runs its compiler on since rust-lang/rust#160535, so source that rustc accepts does
 not overflow rusi. `RUST_MIN_STACK` overrides it. `fixtures/deep-nesting-app` holds an
-expression 800 levels deep.
+expression 800 levels deep. `nesting.rs` estimates the depth of a file from its tokens
+before the parse; a file above the limit is left out with a `parse` diagnostic. The record
+of a call shows at most 256 calls inside each other, so that the records of a long method
+chain grow with its length and not with the square of it.
 
 ## 6. Cryptography evidence
 

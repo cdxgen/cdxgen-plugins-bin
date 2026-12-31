@@ -919,10 +919,9 @@ impl<'a> DataFlowBuilder<'a> {
                 if is_sanitizer_call(method) {
                     return ConcreteTaint { paths: vec![] };
                 }
-                let all_args = std::iter::once(receiver.as_ref())
+                let all_args: Vec<&SimpleExpr> = std::iter::once(receiver.as_ref())
                     .chain(args.iter())
-                    .cloned()
-                    .collect::<Vec<_>>();
+                    .collect();
                 if self.tables.is_passthrough(method) {
                     let mut paths = Vec::new();
                     for arg in &all_args {

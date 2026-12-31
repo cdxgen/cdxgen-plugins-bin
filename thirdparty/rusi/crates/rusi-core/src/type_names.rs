@@ -14,16 +14,17 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId};
 
 use crate::cfg::{CfgEvaluator, CfgOptions};
 use crate::item_model::{
-    Conditions, Declared, Expansions, FileModel, FunctionItem, ImplItem, MacroRules, Module,
-    ModuleBody, TypeExpr, TypeItem, TypeKind, UseItem, ValueItem, apply_macros, read_file,
+    Conditions, Declared, Expansions, FileModel, FunctionItem, Hidden, ImplItem, MacroRules,
+    Module, ModuleBody, PathExpr, STD_DERIVES, TRAIT_DERIVES, TypeExpr, TypeItem, TypeKind,
+    UseItem, ValueItem, apply_macros, read_file,
 };
-use crate::source_scan::scan_source;
+use crate::source_scan::{COMPUTED_NAME, GIVEN_PATTERN, names_in_macro, scan_source};
 use crate::typed_receivers::std_model;
 use crate::{HashMap, HashSet, walk_rust_files};
 
@@ -134,6 +135,45 @@ struct ModuleNames {
     children: HashMap<String, Vec<Entry<usize>>>,
 }
 
+/// The macros of the standard library, which write no items.
+const STD_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "line",
+    "macro_rules",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "print",
+    "println",
+    "stringify",
+    "thread_local",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
 /// The items of one crate.
 #[derive(Debug, Default)]
 pub(crate) struct CrateItems {
@@ -144,12 +184,22 @@ pub(crate) struct CrateItems {
     /// The `impl` blocks by the last name of their type. A block for a type
     /// parameter is under the empty name.
     impls_of: HashMap<String, Vec<usize>>,
-    /// The names of the aliases of a type.
+    /// The `impl` blocks by the functions that they write.
+    impls_with: HashMap<String, BTreeSet<usize>>,
+    /// The other names of a type, by its last name: those of its aliases and
+    /// of the imports that rename it.
     aliases_of: HashMap<String, Vec<String>>,
     macros: BTreeSet<String>,
     macro_uses: Vec<(String, Vec<String>)>,
     /// Names that a macro may give to a function.
-    pub(crate) hidden: HashSet<String>,
+    pub(crate) hidden: Hidden,
+    /// What each `macro_rules!` item writes, by its name.
+    pub(crate) macro_names: HashMap<String, HashSet<String>>,
+    /// Whether a part of the crate could not be read, so that any type of it may
+    /// have more functions.
+    is_partial: bool,
+    /// Whether a file of the crate is not read, or may not be found.
+    has_unread: bool,
     /// The names of all functions.
     functions: HashSet<String>,
 }
@@ -157,6 +207,7 @@ pub(crate) struct CrateItems {
 /// The name under which the `impl` blocks of a type are kept.
 pub(crate) fn impl_key(ty: &TypeExpr, params: &[(String, Option<TypeExpr>)]) -> String {
     match ty {
+        TypeExpr::Path(path) if path.qself.is_some() => "_".to_string(),
         TypeExpr::Path(path) => match path.segments.last() {
             Some(last)
                 if path.segments.len() > 1 || params.iter().all(|(name, _)| name != last) =>
@@ -170,7 +221,7 @@ pub(crate) fn impl_key(ty: &TypeExpr, params: &[(String, Option<TypeExpr>)]) -> 
         TypeExpr::Tuple(_) => "()".to_string(),
         TypeExpr::Traits(_) => "dyn".to_string(),
         TypeExpr::Fn(..) => "fn".to_string(),
-        TypeExpr::Unknown => "_".to_string(),
+        TypeExpr::Never | TypeExpr::Unknown => "_".to_string(),
     }
 }
 
@@ -183,7 +234,9 @@ impl CrateItems {
         let rules = MacroRules::of_files(files.iter().map(|(_, file)| file));
         for (path, mut file) in files {
             apply_macros(&mut file, &rules);
-            items.hidden.extend(file.hidden);
+            items.is_partial |= file.hidden.includes_file();
+            items.hidden.append(file.hidden);
+            note_macros(&mut items.macro_names, file.macros);
             let at = items.module_at(&path);
             items.add_module(at, file.module, false);
         }
@@ -195,6 +248,10 @@ impl CrateItems {
                 .map(|ty| impl_key(ty, &entry.item.generics.params))
                 .unwrap_or_default();
             items.impls_of.entry(key).or_default().push(index);
+            for function in entry.item.functions.keys() {
+                let blocks = items.impls_with.entry(function.clone()).or_default();
+                blocks.insert(index);
+            }
         }
         for entry in &items.types {
             if let TypeKind::Alias(target) = &entry.item.kind {
@@ -205,7 +262,33 @@ impl CrateItems {
                 }
             }
         }
+        for import in items.modules.iter().flat_map(|module| &module.uses) {
+            if let Some(last) = import.item.path.last()
+                && !import.item.is_glob()
+                && *last != import.item.name
+            {
+                let aliases = items.aliases_of.entry(last.clone()).or_default();
+                aliases.push(import.item.name.clone());
+            }
+        }
         items
+    }
+
+    /// A module that can name a macro: one that imports it, or the root.
+    fn importer_of(&self, krate: CrateId, name: &str) -> Place {
+        let has_import = |module: &ModuleNames| {
+            let mut uses = module.uses.iter();
+            uses.any(|declared| declared.item.name == name)
+        };
+        let module = self.modules.iter().position(has_import).unwrap_or(0);
+        Place { krate, module }
+    }
+
+    /// Whether a macro of the crate, or an invocation in it, has the name.
+    pub(crate) fn has_macro_with(&self, name: &str) -> bool {
+        self.is_partial
+            || self.hidden.contains(name)
+            || self.macro_names.values().any(|names| names.contains(name))
     }
 
     fn module_at(&mut self, path: &[String]) -> usize {
@@ -299,19 +382,36 @@ impl CrateItems {
         self.find_module(&path)
     }
 
-    /// The `impl` blocks that may be for a type, by its name.
-    pub(crate) fn impls_of<'c>(&'c self, name: &str) -> impl Iterator<Item = &'c ImplEntry> {
-        let aliases = self.aliases_of.get(name).into_iter().flatten();
-        let mut keys: Vec<&str> = aliases.map(String::as_str).collect();
-        keys.push(name);
-        keys.sort_unstable();
-        keys.dedup();
-        keys.into_iter()
-            .filter_map(|key| self.impls_of.get(key))
+    /// The `impl` blocks that may be for a type, by its names.
+    pub(crate) fn impls_of<'c, 'n>(
+        &'c self,
+        names: impl IntoIterator<Item = &'n str>,
+    ) -> impl Iterator<Item = &'c ImplEntry> {
+        names
+            .into_iter()
+            .filter_map(|name| self.impls_of.get(name))
             .flatten()
             .map(|&index| &self.impls[index])
-            .collect::<Vec<_>>()
-            .into_iter()
+    }
+
+    /// Those of [`Self::impls_of`] that write a function of the name.
+    pub(crate) fn impls_with<'c>(&'c self, names: &[&str], function: &str) -> Vec<&'c ImplEntry> {
+        let Some(with) = self.impls_with.get(function) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for blocks in names.iter().filter_map(|name| self.impls_of.get(*name)) {
+            if blocks.len() <= with.len() {
+                found.extend(blocks.iter().filter(|index| with.contains(index)));
+            } else {
+                // Each list of blocks is in the order of the source.
+                found.extend(
+                    with.iter()
+                        .filter(|index| blocks.binary_search(index).is_ok()),
+                );
+            }
+        }
+        found.into_iter().map(|&index| &self.impls[index]).collect()
     }
 }
 
@@ -324,6 +424,8 @@ struct Crate {
     in_workspace: bool,
     /// The root file of a dependency's library, which is not read yet.
     root: Option<PathBuf>,
+    /// The directory of the package.
+    dir: Option<PathBuf>,
     evaluator: Option<CfgEvaluator>,
     dependencies: BTreeMap<String, CrateId>,
     items: OnceLock<CrateItems>,
@@ -342,6 +444,8 @@ pub(crate) struct WorkspaceCrate {
 #[derive(Debug)]
 pub(crate) struct World {
     crates: Vec<Crate>,
+    /// The files of dependencies that are not read, with the reason.
+    skipped: Mutex<BTreeSet<(CrateId, String, &'static str)>>,
 }
 
 impl World {
@@ -358,6 +462,7 @@ impl World {
             package: None,
             in_workspace: false,
             root: None,
+            dir: None,
             evaluator: None,
             dependencies: BTreeMap::new(),
             items: OnceLock::new(),
@@ -381,6 +486,7 @@ impl World {
                 package: Some(member.package),
                 in_workspace: true,
                 root: None,
+                dir: None,
                 evaluator: None,
                 dependencies: BTreeMap::new(),
                 items: filled(CrateItems::assemble(member.files)),
@@ -410,6 +516,10 @@ impl World {
                     .iter()
                     .find(|target| is_library(target))
                     .map(|target| target.src_path.as_std_path().to_path_buf()),
+                dir: package
+                    .manifest_path
+                    .parent()
+                    .map(|dir| dir.as_std_path().to_path_buf()),
                 evaluator: None,
                 dependencies: BTreeMap::new(),
                 items: OnceLock::new(),
@@ -438,7 +548,10 @@ impl World {
                 krate.evaluator = Some(CfgEvaluator::new(options, false));
             }
         }
-        Self { crates }
+        Self {
+            crates,
+            skipped: Mutex::default(),
+        }
     }
 
     /// Reads the sources of the dependencies that the workspace names, and of
@@ -512,20 +625,100 @@ impl World {
         let Some(dir) = self.crates[id].root.as_deref().and_then(Path::parent) else {
             return Vec::new();
         };
+        if self.is_outside(id) {
+            return self.declared_files(id);
+        }
         let mut paths = Vec::new();
         let allowed = crate::canonical_path(dir);
         // An unreadable directory leaves the files found before it.
         let _ = walk_rust_files(dir, &allowed, &mut HashSet::default(), &mut paths);
-        paths.retain(|path| {
-            std::fs::metadata(path).is_ok_and(|metadata| metadata.len() <= MAX_SOURCE_BYTES)
-        });
         paths.sort();
         paths
     }
 
+    /// Whether the library of a dependency is not in the directory of its
+    /// package, as with `path = "../shared/lib.rs"`.
+    fn is_outside(&self, id: CrateId) -> bool {
+        match (&self.crates[id].root, &self.crates[id].dir) {
+            (Some(root), Some(dir)) => {
+                !crate::canonical_path(root).starts_with(crate::canonical_path(dir))
+            }
+            _ => false,
+        }
+    }
+
+    /// The files that the `mod` items of a dependency name, from its root. The
+    /// directory around the root may be any directory of the host, so it is not
+    /// searched.
+    fn declared_files(&self, id: CrateId) -> Vec<PathBuf> {
+        let mut files = BTreeSet::new();
+        let mut queue = module_queue(self.crates[id].root.as_deref());
+        while let Some((path, dir, module_path)) = queue.pop_front() {
+            if !path.is_file() || !files.insert(path.clone()) {
+                continue;
+            }
+            if let Some(file) = self.read(id, &path) {
+                let file_dir = path.parent().unwrap_or(&dir);
+                let module = &file.model.module;
+                queue_modules(
+                    module,
+                    file_dir,
+                    &dir,
+                    &module_path,
+                    &Path::is_file,
+                    &mut queue,
+                );
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// Notes that a file of a dependency is not read. Its package counts as one
+    /// that is known in part only.
+    fn skip(&self, id: CrateId, path: &Path, reason: &'static str) -> SourceFile {
+        let dir = self.crates[id].dir.as_deref().map(crate::canonical_path);
+        let shown = dir.and_then(|dir| Some(path.strip_prefix(dir).ok()?.to_path_buf()));
+        let shown = shown.or_else(|| path.file_name().map(PathBuf::from));
+        let shown = shown
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Ok(mut skipped) = self.skipped.lock() {
+            skipped.insert((id, shown, reason));
+        }
+        SourceFile {
+            is_unread: true,
+            ..SourceFile::default()
+        }
+    }
+
+    /// What the report says about the files of dependencies that are not read.
+    pub(crate) fn skipped_files(&self) -> Vec<rusi_schema::Diagnostic> {
+        let skipped = self.skipped.lock().map(|skipped| skipped.clone());
+        let skipped = skipped.unwrap_or_default().into_iter();
+        skipped
+            .map(|(id, path, reason)| rusi_schema::Diagnostic {
+                kind: "parse".to_string(),
+                message: format!(
+                    "{path} of the dependency {} is not read for its types: {reason}",
+                    self.crates[id].name
+                ),
+                package_path: Some(self.crates[id].name.clone()),
+                file_path: Some(path),
+                position: None,
+            })
+            .collect()
+    }
+
     fn read(&self, id: CrateId, path: &Path) -> Option<SourceFile> {
         let evaluator = self.crates[id].evaluator.as_ref()?;
+        if std::fs::metadata(path).ok()?.len() > MAX_SOURCE_BYTES {
+            return Some(self.skip(id, path, "the file is too large"));
+        }
         let scanned = scan_source(&std::fs::read_to_string(path).ok()?);
+        if crate::nesting::is_too_deep(&scanned.text) {
+            return Some(self.skip(id, path, "the code is nested too deeply"));
+        }
         let pieces = crate::parallel_map_collect_local(&scanned.pieces(), |text| {
             let file = syn::parse_file(text).ok()?;
             let conditions = Conditions::Dependency(evaluator);
@@ -537,15 +730,18 @@ impl World {
             Some(whole)
         });
         let model = model.flatten();
-        let mut hidden = scanned.generated;
+        let mut hidden = Hidden::default();
+        hidden.add(None, scanned.generated);
         // A file that cannot be parsed hides everything it declares.
         if model.is_none() {
-            hidden.extend(scanned.functions.iter().cloned());
+            hidden.add(None, names_in_macro(&scanned.text));
         }
         Some(SourceFile {
             model: model.unwrap_or_default(),
             functions: scanned.functions,
             hidden,
+            macros: scanned.macros,
+            is_unread: false,
         })
     }
 
@@ -553,20 +749,21 @@ impl World {
     /// the path of its module.
     fn link(&self, id: CrateId, files: Vec<(PathBuf, SourceFile)>) -> CrateItems {
         let mut functions = HashSet::default();
-        let mut hidden = HashSet::default();
+        let mut hidden = Hidden::default();
+        let mut macros = HashMap::default();
         let mut models: HashMap<PathBuf, FileModel> = HashMap::default();
+        // Macros may declare files that are not found from outside.
+        let mut has_unread = self.is_outside(id);
         for (path, file) in files {
+            has_unread |= file.is_unread;
             functions.extend(file.functions);
-            hidden.extend(file.hidden);
+            hidden.append(file.hidden);
+            note_macros(&mut macros, file.macros);
             models.insert(path, file.model);
         }
         let rules = MacroRules::of_files(models.values());
         let mut placed = Vec::new();
-        let root = self.crates[id].root.as_deref().map(crate::canonical_path);
-        let mut queue: VecDeque<(PathBuf, PathBuf, Vec<String>)> = root
-            .and_then(|root| Some((root.clone(), root.parent()?.to_path_buf(), Vec::new())))
-            .into_iter()
-            .collect();
+        let mut queue = module_queue(self.crates[id].root.as_deref());
         while let Some((path, dir, module_path)) = queue.pop_front() {
             let Some(mut model) = models.remove(&path) else {
                 continue;
@@ -578,14 +775,17 @@ impl World {
                 &file_dir,
                 &dir,
                 &module_path,
-                &models,
+                &|path| models.contains_key(path),
                 &mut queue,
             );
             placed.push((module_path, model));
         }
         let mut items = CrateItems::assemble(placed);
         items.functions = functions;
-        items.hidden.extend(hidden);
+        items.has_unread = has_unread;
+        items.is_partial |= has_unread;
+        items.hidden.append(hidden);
+        note_macros(&mut items.macro_names, macros);
         items
     }
 
@@ -604,16 +804,27 @@ impl World {
         })
     }
 
-    /// The names of all functions of a dependency.
-    pub(crate) fn functions(&self, id: CrateId) -> HashSet<String> {
+    /// The names of all functions of a dependency, or `None` when some of its
+    /// files are not read.
+    pub(crate) fn functions(&self, id: CrateId) -> Option<HashSet<String>> {
         if let Some(items) = self.crates[id].items.get() {
-            return items.functions.clone();
+            return (!items.has_unread).then(|| items.functions.clone());
         }
-        let texts = self.files_of(id).into_iter();
-        texts
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .flat_map(|text| scan_source(&text).functions)
-            .collect()
+        if self.is_outside(id) {
+            return None;
+        }
+        let mut functions = HashSet::default();
+        for path in self.files_of(id) {
+            let length = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+            if length > MAX_SOURCE_BYTES {
+                return None;
+            }
+            // A file that is gone, or not text, has no functions.
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                functions.extend(scan_source(&text).functions);
+            }
+        }
+        Some(functions)
     }
 
     /// Whether a crate of the workspace has a macro of the name.
@@ -714,10 +925,35 @@ impl World {
 }
 
 /// What is read of one source file of a dependency.
+#[derive(Default)]
 struct SourceFile {
     model: FileModel,
     functions: HashSet<String>,
-    hidden: HashSet<String>,
+    hidden: Hidden,
+    macros: HashMap<String, HashSet<String>>,
+    is_unread: bool,
+}
+
+/// Adds the macros of a file to those of its crate.
+fn note_macros(
+    of_crate: &mut HashMap<String, HashSet<String>>,
+    of_file: HashMap<String, HashSet<String>>,
+) {
+    for (name, names) in of_file {
+        of_crate.entry(name).or_default().extend(names);
+    }
+}
+
+/// The files of modules that are still to be visited: each with the directory of
+/// the modules in it and its path.
+type ModuleQueue = VecDeque<(PathBuf, PathBuf, Vec<String>)>;
+
+/// The queue that starts at the root file of a crate.
+fn module_queue(root: Option<&Path>) -> ModuleQueue {
+    root.map(crate::canonical_path)
+        .and_then(|root| Some((root.clone(), root.parent()?.to_path_buf(), Vec::new())))
+        .into_iter()
+        .collect()
 }
 
 /// Adds the files that the `mod` items of a module name.
@@ -726,8 +962,8 @@ fn queue_modules(
     file_dir: &Path,
     dir: &Path,
     module_path: &[String],
-    models: &HashMap<PathBuf, FileModel>,
-    queue: &mut VecDeque<(PathBuf, PathBuf, Vec<String>)>,
+    is_file: &dyn Fn(&Path) -> bool,
+    queue: &mut ModuleQueue,
 ) {
     for declared in &module.modules {
         let mut path = module_path.to_vec();
@@ -735,7 +971,7 @@ fn queue_modules(
         let inside = dir.join(&declared.name);
         match &declared.item {
             ModuleBody::Inline(inner) => {
-                queue_modules(inner, &inside, &inside, &path, models, queue);
+                queue_modules(inner, &inside, &inside, &path, is_file, queue);
             }
             ModuleBody::File(Some(written)) => {
                 let file = crate::canonical_path(&file_dir.join(written));
@@ -744,7 +980,7 @@ fn queue_modules(
             }
             ModuleBody::File(None) => {
                 let flat = dir.join(format!("{}.rs", declared.name));
-                let file = if models.contains_key(&flat) {
+                let file = if is_file(&flat) {
                     flat
                 } else {
                     inside.join("mod.rs")
@@ -822,6 +1058,19 @@ pub(crate) struct Names<'w> {
     partial: RefCell<HashMap<ImportKey, Vec<Found>>>,
     /// The names being looked up, the outermost first.
     trail: RefCell<Vec<ImportKey>>,
+    lineages: RefCell<HashMap<Def, Rc<Lineage>>>,
+    /// The traits of `impl` blocks, by the address of the block.
+    traits_of: RefCell<HashMap<*const ImplEntry, Option<Def>>>,
+    type_names: RefCell<HashMap<Def, Rc<BTreeSet<String>>>>,
+}
+
+/// A trait and its supertraits.
+#[derive(Debug, Default)]
+pub(crate) struct Lineage {
+    /// The trait itself comes first, and each trait before its supertraits.
+    pub(crate) traits: Vec<Def>,
+    /// Whether one of them is not known, or gets functions from a macro.
+    pub(crate) has_unknown: bool,
 }
 
 impl<'w> Names<'w> {
@@ -833,6 +1082,9 @@ impl<'w> Names<'w> {
             imports: RefCell::default(),
             partial: RefCell::default(),
             trail: RefCell::default(),
+            lineages: RefCell::default(),
+            traits_of: RefCell::default(),
+            type_names: RefCell::default(),
         }
     }
 
@@ -1005,23 +1257,34 @@ impl<'w> Names<'w> {
         )
     }
 
+    /// The variant of an enum, which `def` may be another name of.
     fn variant(&self, def: Def, name: &str) -> Option<Found> {
-        let entry = self.world.entry(def);
-        match &entry.item.kind {
-            TypeKind::Enum(variants) => variants
-                .iter()
-                .position(|(variant, _)| variant == name)
-                .map(|at| Found::new(Item::Variant(def, at))),
-            TypeKind::Alias(TypeExpr::Path(path)) => {
-                let place = self.world.place_of(def);
-                let target = self.resolve(place, &path.segments, path.absolute, Namespace::Type);
-                target.iter().find_map(|found| match found.item {
-                    Item::Type(target) if target != def => self.variant(target, name),
-                    _ => None,
-                })
+        let mut seen = HashSet::default();
+        let mut queue = VecDeque::from([def]);
+        while let Some(def) = queue.pop_front() {
+            // The aliases of a crate that does not compile can form a circle.
+            if !seen.insert(def) {
+                continue;
             }
-            _ => None,
+            match &self.world.entry(def).item.kind {
+                TypeKind::Enum(variants) => {
+                    let at = variants.iter().position(|(variant, _)| variant == name);
+                    if let Some(at) = at {
+                        return Some(Found::new(Item::Variant(def, at)));
+                    }
+                }
+                TypeKind::Alias(TypeExpr::Path(path)) => {
+                    let place = self.world.place_of(def);
+                    let found = self.resolve(place, &path.segments, path.absolute, Namespace::Type);
+                    queue.extend(found.iter().filter_map(|found| match found.item {
+                        Item::Type(target) => Some(target),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
         }
+        None
     }
 
     /// The items a module declares itself.
@@ -1434,6 +1697,195 @@ impl<'w> Names<'w> {
                 }
             }
         }
+    }
+
+    /// The trait of an `impl` block, whatever name the block has for it.
+    pub(crate) fn trait_of(&self, krate: CrateId, entry: &'w ImplEntry) -> Option<Def> {
+        let key = std::ptr::from_ref(entry);
+        if let Some(found) = self.traits_of.borrow().get(&key) {
+            return *found;
+        }
+        let path = entry.item.of_trait.as_ref()?;
+        let place = Place {
+            krate,
+            module: entry.module,
+        };
+        let found = self.trait_at(place, path);
+        self.traits_of.borrow_mut().insert(key, found);
+        found
+    }
+
+    /// The trait that a path names.
+    pub(crate) fn trait_at(&self, place: Place, path: &PathExpr) -> Option<Def> {
+        let found = self.resolve(place, &path.segments, path.absolute, Namespace::Type);
+        match found.as_slice() {
+            [
+                Found {
+                    item: Item::Type(def),
+                    ..
+                },
+            ] if self.is_trait(*def) => Some(*def),
+            _ => None,
+        }
+    }
+
+    /// The last names that an `impl` block can have for a type: its own and
+    /// those of its aliases, in its crate and in the workspace. The name `_`
+    /// stands for a block whose type has no name.
+    pub(crate) fn names_of(&self, def: Def) -> Rc<BTreeSet<String>> {
+        if let Some(names) = self.type_names.borrow().get(&def) {
+            return Rc::clone(names);
+        }
+        let mut names = BTreeSet::from(["_".to_string()]);
+        let mut queue = vec![self.world.entry(def).name.clone()];
+        while let Some(name) = queue.pop() {
+            if !names.contains(&name) {
+                let crates = std::iter::once(def.krate).chain(self.world.workspace_crates());
+                for krate in crates {
+                    let aliases = self.world.items(krate).aliases_of.get(&name);
+                    queue.extend(aliases.into_iter().flatten().cloned());
+                }
+                names.insert(name);
+            }
+        }
+        let names = Rc::new(names);
+        self.type_names.borrow_mut().insert(def, Rc::clone(&names));
+        names
+    }
+
+    /// Whether a derive or an attribute that is not one of the standard library
+    /// is on a type. `of_functions` leaves out those that only implement traits.
+    pub(crate) fn has_macros(&self, def: Def, of_functions: bool) -> bool {
+        let item = &self.world.entry(def).item;
+        let place = self.world.place_of(def);
+        item.derives.iter().any(|name| {
+            let name = name.as_str();
+            !STD_DERIVES.contains(&name) && !(of_functions && TRAIT_DERIVES.contains(&name))
+        }) || item.attributes.iter().any(|name| {
+            name.contains("::") || !self.named(place, name, Namespace::Macro).is_empty()
+        })
+    }
+
+    /// Whether a macro of the type's crate may give it a function, or a trait, of
+    /// the name.
+    pub(crate) fn may_be_written(&self, def: Def, name: &str) -> bool {
+        let place = self.world.place_of(def);
+        let by_macro = self.world.entry(def).item.by_macro.as_ref();
+        by_macro.is_some_and(|by| self.may_write(place, by, name))
+            || self.may_be_written_in(def.krate, def, name)
+    }
+
+    /// Whether a macro that a crate invokes may give a type a function, or a
+    /// trait, of the name.
+    pub(crate) fn may_be_written_in(&self, krate: CrateId, def: Def, name: &str) -> bool {
+        let items = self.world.items(krate);
+        if items.is_partial {
+            return true;
+        }
+        self.names_of(def).iter().any(|of| {
+            of != "_"
+                && (items.hidden.has_both(of, name)
+                    || items
+                        .hidden
+                        .macros_with(of)
+                        .any(|by| self.may_write(items.importer_of(krate, by), by, name)))
+        })
+    }
+
+    /// Whether a macro may write the name that code at a place invokes.
+    pub(crate) fn may_write(&self, place: Place, by: &str, name: &str) -> bool {
+        let own = self.world.items(place.krate);
+        let path: Vec<String> = by.split("::").map(str::to_string).collect();
+        let by = path.last().map_or(by, String::as_str);
+        let is_own = matches!(path.as_slice(), [_]) || path[0] == "crate" || path[0] == "$crate";
+        let krate = if is_own && own.macro_names.contains_key(by) {
+            place.krate
+        } else {
+            match self
+                .resolve(place, &path, false, Namespace::Macro)
+                .as_slice()
+            {
+                [
+                    Found {
+                        item: Item::Macro(krate),
+                        ..
+                    },
+                ] => *krate,
+                _ => return !STD_MACROS.contains(&by),
+            }
+        };
+        let macros = &self.world.items(krate).macro_names;
+        let mut seen = BTreeSet::from([by]);
+        let mut queue = vec![by];
+        while let Some(by) = queue.pop() {
+            let Some(names) = macros.get(by) else {
+                if STD_MACROS.contains(&by) {
+                    continue;
+                }
+                return true;
+            };
+            if names.contains(name) || (name != GIVEN_PATTERN && names.contains(COMPUTED_NAME)) {
+                return true;
+            }
+            for invoked in names.iter().filter_map(|name| name.strip_suffix('!')) {
+                if seen.insert(invoked) {
+                    queue.push(invoked);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a place is in a module or in one of the modules inside of it.
+    pub(crate) fn is_inside(&self, mut place: Place, of: Place) -> bool {
+        loop {
+            if place == of {
+                return true;
+            }
+            match self.module(place).parent {
+                Some(parent) => place.module = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// A trait with all of its supertraits. Traits can share a supertrait, so
+    /// each is visited once.
+    pub(crate) fn lineage(&self, def: Def) -> Rc<Lineage> {
+        if let Some(lineage) = self.lineages.borrow().get(&def) {
+            return Rc::clone(lineage);
+        }
+        let mut lineage = Lineage::default();
+        let mut seen = HashSet::from_iter([def]);
+        let mut queue = vec![def];
+        while let Some(def) = queue.pop() {
+            let TypeKind::Trait(item) = &self.world.entry(def).item.kind else {
+                lineage.has_unknown = true;
+                continue;
+            };
+            lineage.traits.push(def);
+            lineage.has_unknown |= item.has_macro;
+            let place = self.world.place_of(def);
+            for path in item.supertraits.iter().rev() {
+                let found = self.resolve(place, &path.segments, path.absolute, Namespace::Type);
+                let [
+                    Found {
+                        item: Item::Type(def),
+                        ..
+                    },
+                ] = found.as_slice()
+                else {
+                    lineage.has_unknown = true;
+                    continue;
+                };
+                if seen.insert(*def) {
+                    queue.push(*def);
+                }
+            }
+        }
+        let lineage = Rc::new(lineage);
+        self.lineages.borrow_mut().insert(def, Rc::clone(&lineage));
+        lineage
     }
 
     pub(crate) fn is_trait(&self, def: Def) -> bool {

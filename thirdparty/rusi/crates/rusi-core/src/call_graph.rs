@@ -1,4 +1,5 @@
 use super::*;
+use crate::type_names::Def;
 
 pub(crate) fn build_trait_impl_index(analyzed_files: &[AnalyzedFile]) -> TraitImplIndex {
     let mut trait_to_impl_methods: HashMap<String, Vec<String>> =
@@ -92,6 +93,8 @@ pub(crate) struct CallResolutionTables<'a> {
     /// Method name -> its local and trait candidate handles, built once per
     /// call-graph build and shared by all workers.
     pub(crate) method_candidates: HashMap<String, MethodCandidates>,
+    /// The functions of the `impl` blocks of a trait, by the trait and the name.
+    trait_functions: HashMap<(Def, &'a str), Vec<u32>>,
 }
 
 impl<'a> CallResolutionTables<'a> {
@@ -178,7 +181,15 @@ impl<'a> CallResolutionTables<'a> {
                 (method, candidates)
             })
             .collect();
+        let mut trait_functions: HashMap<(Def, &str), Vec<u32>> = HashMap::default();
+        for (handle, function) in functions.iter().enumerate() {
+            if let Some(of) = function.implemented_trait {
+                let key = (of, function.declaration.name.as_str());
+                trait_functions.entry(key).or_default().push(handle as u32);
+            }
+        }
         Self {
+            trait_functions,
             local_index,
             return_types,
             interner,
@@ -596,17 +607,45 @@ impl<'a> CallGraphBuilder<'a> {
             let candidates = match &call.receiver_crate_type {
                 Some(path) => {
                     let mut candidates = candidates;
-                    let of_trait = |candidate: &ResolvedCall| {
+                    // Where the trait of an `impl` block is not known, its name counts.
+                    let implements = |candidate: &ResolvedCall, of| {
                         let position = interner.position(candidate.target_id);
                         position.is_some_and(|position| {
-                            implemented_trait(&functions[position].declaration.qualified_name)
-                                == path.rsplit("::").next()
+                            let function = &functions[position];
+                            match function.implemented_trait {
+                                Some(implemented) => implemented == of,
+                                None => {
+                                    implemented_trait(&function.declaration.qualified_name)
+                                        == path.rsplit("::").next()
+                                }
+                            }
                         })
                     };
                     match call.local_targets {
                         LocalTargets::None => candidates.clear(),
-                        LocalTargets::OfTrait => {
-                            candidates.retain(|found| !found.by_name || of_trait(found));
+                        LocalTargets::OfTrait(of) => {
+                            candidates.retain(|found| !found.by_name || implements(found, of));
+                            // An `impl` block that knows the trait by another
+                            // name is not among those found by the name.
+                            let name = call.method_name.as_deref().unwrap_or_default();
+                            let others = tables.trait_functions.get(&(of, name));
+                            for &handle in others.into_iter().flatten() {
+                                let qualified =
+                                    &functions[handle as usize].declaration.qualified_name;
+                                if implemented_trait(qualified) != path.rsplit("::").next()
+                                    && candidates.iter().all(|found| found.target_id != handle)
+                                {
+                                    candidates.extend(resolutions_by_name(
+                                        &[handle],
+                                        CallProvenance::TraitImpl,
+                                    ));
+                                }
+                            }
+                            if candidates.len() > 1 {
+                                for found in candidates.iter_mut().filter(|found| found.by_name) {
+                                    found.provenance = CallProvenance::TraitOverapprox;
+                                }
+                            }
                         }
                         LocalTargets::Resolved => {
                             if candidates.iter().all(|found| found.by_name) {

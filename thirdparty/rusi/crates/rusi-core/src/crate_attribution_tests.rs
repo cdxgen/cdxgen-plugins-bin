@@ -976,7 +976,9 @@ fn traits_app(main: &str) -> Report {
         .file(
             "sha/src/lib.rs",
             "pub use digest::{self, Digest};\npub struct Wrapper<T>(T);\n\
-             pub type Sha = Wrapper<u8>;\n",
+             pub type Sha = Wrapper<u8>;\n\
+             impl Digest for Wrapper<u8> { fn new() -> Self { todo!() } fn update(&mut self, _: &[u8]) {} \
+             fn finalize(self) -> Vec<u8> { todo!() } fn output_size() -> usize { 32 } }\n",
         )
         .package("words", "unicode-words", "1.12.0", "")
         .file(

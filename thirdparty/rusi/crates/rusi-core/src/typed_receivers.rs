@@ -53,6 +53,11 @@ static STD_TYPE_METHODS: LazyLock<HashMap<&str, HashSet<&str>>> = LazyLock::new(
         .collect()
 });
 
+/// Whether the functions of a type of the standard library are listed.
+pub(crate) fn has_std_list(ty: &str) -> bool {
+    STD_TYPE_METHODS.contains_key(ty)
+}
+
 /// Whether a type of the standard library may have a function of its own with
 /// the name.
 pub(crate) fn may_have_std_function(ty: &str, name: &str, methods: bool) -> bool {
@@ -232,7 +237,7 @@ pub(crate) fn add_reached_crates(files: &[AnalyzedFile], world: &World, purls: &
             .iter()
             .filter_map(|call| match &call.target {
                 Use::Inherited(target)
-                | Use::Dispatched(target)
+                | Use::Dispatched(target, _)
                 | Use::Known(target)
                 | Use::Guess(target) => Some(target),
                 Use::Unknown => None,
@@ -260,6 +265,15 @@ pub(crate) fn attribute_typed_receivers(
 ) {
     let attribution = Attribution::new(analyzed_files, purls, world);
     for analyzed in analyzed_files {
+        let implementing: HashMap<_, _> = std::mem::take(&mut analyzed.crate_uses.implementing)
+            .into_iter()
+            .collect();
+        for function in &mut analyzed.functions {
+            let declaration = &function.declaration;
+            let position = &declaration.position;
+            let at = (position.line, position.column, declaration.name.clone());
+            function.implemented_trait = implementing.get(&at).copied();
+        }
         let file = &analyzed.file.path;
         let mut confirmed: HashMap<CallKey<'_>, &str> = HashMap::default();
         let mut local: HashMap<CallKey<'_>, LocalTargets> = HashMap::default();
@@ -268,7 +282,7 @@ pub(crate) fn attribute_typed_receivers(
         let mut expanded: HashMap<CallKey<'_>, (usize, Option<&str>)> = HashMap::default();
         for call in &analyzed.crate_uses.calls {
             let path = match &call.target {
-                Use::Inherited(target) | Use::Dispatched(target) | Use::Known(target) => {
+                Use::Inherited(target) | Use::Dispatched(target, _) | Use::Known(target) => {
                     Some(&*target.path)
                 }
                 Use::Guess(target) => attribution
@@ -281,8 +295,8 @@ pub(crate) fn attribute_typed_receivers(
                 Use::Inherited(_) if !call.is_expanded => {
                     local.insert(key, LocalTargets::None);
                 }
-                Use::Dispatched(_) => {
-                    local.insert(key, LocalTargets::OfTrait);
+                Use::Dispatched(_, of) => {
+                    local.insert(key, LocalTargets::OfTrait(*of));
                 }
                 _ => {}
             }
@@ -383,7 +397,7 @@ impl<'w> Attribution<'w> {
             })
             .filter_map(|(file, call)| match &call.target {
                 Use::Guess(target) => Some((file, call, target)),
-                Use::Inherited(_) | Use::Dispatched(_) | Use::Known(_) | Use::Unknown => None,
+                Use::Inherited(_) | Use::Dispatched(..) | Use::Known(_) | Use::Unknown => None,
             })
             .collect();
         if guesses.is_empty() {
@@ -403,7 +417,11 @@ impl<'w> Attribution<'w> {
             let functions = world.functions(*krate);
             methods
                 .iter()
-                .filter(|method| functions.contains(**method))
+                .filter(|method| {
+                    functions
+                        .as_ref()
+                        .is_none_or(|functions| functions.contains(**method))
+                })
                 .map(|method| (*krate, method.to_string()))
                 .collect::<Vec<_>>()
         })
@@ -459,7 +477,7 @@ fn workspace_methods(files: &[AnalyzedFile], world: &World) -> HashSet<String> {
             });
         let of_types = items.impls.iter().map(|entry| &entry.item.functions);
         for (name, function) in of_traits.chain(of_types).flatten() {
-            if function.has_self {
+            if function.has_self() {
                 methods.insert(name.clone());
             }
         }

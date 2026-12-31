@@ -515,7 +515,10 @@ fields of a type that `syn` declares with a macro of its own, or
 `jsonschema::Uri`, which a macro of `fluent_uri` declares. The method of such a
 type has a crate only when nothing else can have it. A type that depends on the
 output of a build script is not known either, and neither is one that two
-branches give a different type.
+branches give a different type. A call also has no crate when several crates may
+declare the function that it means, for example when a macro may give the type a
+method that a trait of another crate has too, or when `impl` blocks of several
+crates fit the arguments.
 
 ### `CallGraphEdge`
 
@@ -534,7 +537,7 @@ already present on the node.
 | `line`                    | `number`  | Call-site line, 1-based, within the **source** node's `file_path`.                                                                                    |
 | `column`                  | `number`  | Call-site column, 1-based.                                                                                                                            |
 | `callee_text`             | `string?` | Callee path as written at the call site, after import resolution. Omitted when unknown.                                                               |
-| `receiver`                | `string?` | Receiver expression text, for method calls.                                                                                                           |
+| `receiver`                | `string?` | Receiver expression text, for method calls. Of a chain of more than 256 calls it has the first 256.                                                   |
 | `method`                  | `string?` | Bare method name, for method calls.                                                                                                                   |
 | `candidate_count`         | `number?` | Total local candidates the call site resolved to, when more than one. Always the true count, even when capped.                                        |
 | `emitted_candidate_count` | `number?` | Edges actually emitted for this site. **Present only when the site was capped**, so its presence means these edges are a sample of `candidate_count`. |
@@ -797,6 +800,14 @@ would call.
 | `package_path` | `string \| null`   | Package path if the diagnostic is package-scoped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `file_path`    | `string \| null`   | File path if file-scoped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `position`     | `Position \| null` | Position when available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+A `parse` diagnostic names a file that rusi does not read, with the reason: the
+code is not valid, or it is nested too deeply for the stack of an analysis thread
+(about 1,000 groups inside each other, or 4,000 operators or calls in one chain).
+The records of such a file are missing from the report. For a source file of a
+dependency, `file_path` is relative to the package of the dependency, and the
+file may also be too large (over 4 MiB). Its types are then not known, and a call
+that may mean a function in the file has no other crate.
 
 ### `Stats`
 

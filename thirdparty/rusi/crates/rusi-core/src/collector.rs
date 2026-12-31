@@ -527,9 +527,8 @@ impl SourceCollector {
     /// pointer-preserving methods on one (`p.add(1).add(2)`) have the type of
     /// that local; `self.buf` and `ptrs.len()` do not have the type of `self`
     /// or `ptrs`.
-    pub(crate) fn receiver_type_text(&self, receiver_text: Option<&str>) -> Option<String> {
-        let expr = syn::parse_str::<Expr>(receiver_text?).ok()?;
-        let root = pointer_chain_root(&expr)?;
+    pub(crate) fn receiver_type_text(&self, receiver: Option<&Expr>) -> Option<String> {
+        let root = pointer_chain_root(receiver?)?;
         let frame = self.current_function.as_ref()?;
         frame
             .param_type_texts
@@ -562,10 +561,11 @@ impl SourceCollector {
     pub(crate) fn record_memory_api_call(
         &mut self,
         call: &SimplifiedCall,
+        receiver: Option<&Expr>,
         position: Position,
         site_key: String,
     ) {
-        let receiver_type = self.receiver_type_text(call.receiver_text.as_deref());
+        let receiver_type = self.receiver_type_text(receiver);
         let imports = self.imports_in_scope();
         // The entry's data is copied out before the mutable borrows below:
         // the matcher's borrow of the inventory would otherwise hold across
@@ -1243,7 +1243,7 @@ impl SourceCollector {
                         format!("the definition of `{written_path}!` could not be read: {reason}")
                     }
                     macro_expand::ExpandError::TooDeep => format!(
-                        "the invocation of `{written_path}!` nests deeper than the expander reads"
+                        "the invocation of `{written_path}!`, or the code it writes, nests deeper than the expander reads"
                     ),
                     macro_expand::ExpandError::Transcribe(reason) => {
                         format!("transcription of `{written_path}!` failed: {reason}")
@@ -1967,6 +1967,7 @@ impl SourceCollector {
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
             closure_element: None,
+            implemented_trait: None,
             has_body: self.collect_bodies,
             expanded_from: self.current_expanded_from(),
         });
@@ -2116,6 +2117,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             declared_element_types: finished.declared_element_types.clone(),
             loop_iterables: finished.loop_iterables.clone(),
             closure_element: None,
+            implemented_trait: None,
             has_body: self.collect_bodies,
             expanded_from: self.current_expanded_from(),
         });
@@ -2302,6 +2304,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     declared_element_types: finished.declared_element_types.clone(),
                     loop_iterables: finished.loop_iterables.clone(),
                     closure_element: None,
+                    implemented_trait: None,
                     has_body: self.collect_bodies,
                     expanded_from: self.current_expanded_from(),
                 });
@@ -2471,6 +2474,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        let start = start_of_call(&node.attrs, &node.func);
         let callee_name = callee_text_from_expr(&node.func);
         let qualified_trait_call = qualified_trait_call_parts(&node.func);
         let in_tls_config = self.enter_tls(&Expr::Call(node.clone()));
@@ -2490,7 +2494,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
                 callee_name.clone()
             };
             if suffix == "env::set_var" || suffix == "env::remove_var" {
-                let evidence_key = self.evidence_span_key(node.span());
+                let evidence_key = self.evidence_span_key(start);
                 let path = self.file_ctx.relative_file_path.clone();
                 let signal_id =
                     self.path_dependent_id("signal", &[&path, "env-mutation", &evidence_key]);
@@ -2503,14 +2507,14 @@ impl<'ast> Visit<'ast> for SourceCollector {
                     package_path: self.file_ctx.package_path.clone(),
                     purl: String::new(),
                     file_path: self.file_ctx.relative_file_path.clone(),
-                    position: self.evidence_position(node.span()),
+                    position: self.evidence_position(start),
                     cfg_gate: self.current_cfg_gate(),
                     properties: IndexMap::new(),
                     expanded_from: self.current_expanded_from(),
                 });
             }
         }
-        let evidence_key = self.evidence_span_key(node.span());
+        let evidence_key = self.evidence_span_key(start);
         let path = self.file_ctx.relative_file_path.clone();
         let usage_id = self.path_dependent_id("usage", &[&path, &callee_name, &evidence_key]);
         self.usages.push(LibraryUsage {
@@ -2520,17 +2524,15 @@ impl<'ast> Visit<'ast> for SourceCollector {
             package_path: self.file_ctx.package_path.clone(),
             purl: String::new(),
             enclosing_declaration: self.current_declaration_id(),
-            position: self.evidence_position(node.span()),
+            position: self.evidence_position(start),
             properties: IndexMap::new(),
             expanded_from: self.current_expanded_from(),
             cfg_disabled: false,
             target_purl: String::new(),
         });
 
-        let (call_position, expanded_from) = (
-            self.evidence_position(node.span()),
-            self.current_expanded_from(),
-        );
+        let (call_position, expanded_from) =
+            (self.evidence_position(start), self.current_expanded_from());
         // A trait-form qualified call (`ToJson::<RpcCtx>::to_json(&id)`)
         // names no self type; its first argument is the receiver, and its
         // type narrows the impls the call can reach.
@@ -2564,7 +2566,8 @@ impl<'ast> Visit<'ast> for SourceCollector {
             call.position.clone(),
             self.evidence_span_key(node.func.span()),
         );
-        self.record_memory_api_call(&call, position, site_key);
+        let receiver = trait_form.then(|| node.args.first()).flatten();
+        self.record_memory_api_call(&call, receiver, position, site_key);
         if let Some(frame) = self.current_function.as_mut() {
             let args = node.args.iter().map(simple_expr).collect::<Vec<_>>();
             let expr = SimpleExpr::Call {
@@ -2591,13 +2594,14 @@ impl<'ast> Visit<'ast> for SourceCollector {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let callee_name = method_call_callee(&node.receiver, &node.method.to_string());
-        let receiver_text = node.receiver.to_token_stream().to_string();
+        let receiver_text = receiver_text(&node.receiver);
+        let start = start_of_call(&node.attrs, &node.receiver);
         let in_tls_config = self.enter_tls(&node.receiver);
         if in_tls_config {
             self.link_tls_arguments(node.args.iter());
         }
-        self.trusted_proxy_signal_for_receiver(&receiver_text, node.span());
-        let evidence_key = self.evidence_span_key(node.span());
+        self.trusted_proxy_signal_for_receiver(&receiver_text, start);
+        let evidence_key = self.evidence_span_key(start);
         let path = self.file_ctx.relative_file_path.clone();
         let usage_id = self.path_dependent_id("usage", &[&path, &callee_name, &evidence_key]);
         let mut properties = IndexMap::new();
@@ -2609,7 +2613,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             package_path: self.file_ctx.package_path.clone(),
             purl: String::new(),
             enclosing_declaration: self.current_declaration_id(),
-            position: self.evidence_position(node.span()),
+            position: self.evidence_position(start),
             properties,
             expanded_from: self.current_expanded_from(),
             cfg_disabled: false,
@@ -2634,7 +2638,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
         }));
         let (method_position, call_position, expanded_from) = (
             self.evidence_position(node.method.span()),
-            self.evidence_position(node.span()),
+            self.evidence_position(start),
             self.current_expanded_from(),
         );
         let simplified = SimplifiedCall {
@@ -2652,7 +2656,12 @@ impl<'ast> Visit<'ast> for SourceCollector {
             local_targets: Default::default(),
         };
         let site_key = self.evidence_span_key(node.method.span());
-        self.record_memory_api_call(&simplified, method_position.clone(), site_key);
+        self.record_memory_api_call(
+            &simplified,
+            Some(&node.receiver),
+            method_position.clone(),
+            site_key,
+        );
         if let Some(frame) = self.current_function.as_mut() {
             let call = SimpleExpr::Call {
                 callee: callee_name.clone(),
@@ -4188,6 +4197,10 @@ pub(crate) fn is_sanitizer_call(callee: &str) -> bool {
 }
 
 pub(crate) fn method_call_callee(receiver: &Expr, method: &str) -> String {
+    // The text of a long chain is only written out where it can matter.
+    if !matches!(method, "body" | "html") {
+        return method.to_string();
+    }
     let receiver_text = receiver.to_token_stream().to_string().replace(' ', "");
     if method == "body" && receiver_text.contains("HttpResponse") {
         return "HttpResponse::body".to_string();

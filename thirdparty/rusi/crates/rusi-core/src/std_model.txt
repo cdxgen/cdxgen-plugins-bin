@@ -180,6 +180,7 @@ pub mod borrow {
 }
 pub mod clone { pub trait Clone { fn clone(&self) -> Self {} fn clone_from(&mut self, o: &Self) {} } }
 pub mod default { pub trait Default { fn default() -> Self {} } }
+pub mod panic { pub fn resume_unwind<T>(t: T) -> ! {} pub fn panic_any<T>(t: T) -> ! {} }
 pub mod marker { pub struct PhantomData<T>; pub trait Send {} pub trait Sync {} pub trait Sized {} pub trait Copy {} pub trait Unpin {} }
 pub mod any { pub trait Any {} }
 pub mod hash { pub trait Hash {} pub trait Hasher {} pub trait BuildHasher {} }
@@ -742,6 +743,7 @@ pub mod env {
     pub fn temp_dir() -> crate::path::PathBuf {}
 }
 pub mod process {
+    pub fn exit(code: i32) -> ! {} pub fn abort() -> ! {}
     pub struct Command; pub struct Child; pub struct ExitStatus; pub struct ExitCode; pub struct Stdio;
     pub struct Output { pub status: ExitStatus, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
     impl Command {

@@ -14,19 +14,27 @@
 //! scope. A step at which another method may exist (one that a macro writes, or
 //! one of the standard library that the model leaves out) ends the search.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use proc_macro2::Span;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 
+use crate::HashMap;
 use crate::cfg::{CfgEvaluator, CfgExpr};
 use crate::item_attrs;
 use crate::item_model::{
-    Declared, Expansions, Fields, FunctionItem, GenericsItem, PathExpr, Site, TypeExpr, TypeKind,
-    ValueItem, block_name, expanded_block, items_of, named_type, read_generics, read_path,
-    read_type, site_of,
+    Declared, Expansions, Field, Fields, FunctionItem, GenericsItem, PathExpr, Receiver,
+    STD_DERIVES, Site, TypeExpr, TypeKind, ValueItem, Visibility, block_name, expanded_block,
+    items_of, named_type, names_of, read_generics, read_path, read_type, site_of,
 };
+use crate::source_scan::GIVEN_PATTERN;
 use crate::type_names::{Def, Found, ImplEntry, Item, Names, Namespace, Place, STD, Via};
-use crate::typed_receivers::{STD_METHODS, STD_TRAIT_FUNCTIONS, may_have_std_function};
+use crate::typed_receivers::{
+    STD_METHODS, STD_TRAIT_FUNCTIONS, has_std_list, may_have_std_function,
+};
 
 /// How often a type is dereferenced to find a method or a field.
 const MAX_DEREFS: usize = 8;
@@ -34,9 +42,18 @@ const MAX_DEREFS: usize = 8;
 /// How deep types and aliases are followed.
 const MAX_DEPTH: usize = 24;
 
+/// How many parts a type can have. A larger one is unknown, because a few lines
+/// of code can double a type on each line.
+const MAX_TYPE_PARTS: usize = 128;
+
+/// How many types can be read to find the type of one expression.
+const MAX_STEPS: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ty {
     Unknown,
+    /// What never returns has every type.
+    Never,
     Adt(Adt),
     Ref(Box<Ty>),
     /// A slice or an array.
@@ -102,6 +119,39 @@ struct Callee<'w> {
     /// Whether the type is known to have the function. Otherwise a derive or
     /// an `impl` block for many types may give it.
     is_certain: bool,
+    /// Whether another function of the same crate may be meant, so that the
+    /// result is unknown.
+    is_opaque: bool,
+}
+
+/// An `impl` block, or a derive, that gives a trait to a type.
+struct Implementation<'w> {
+    subst: Subst,
+    /// The block, and the crate that it is in. `None` for a derive.
+    entry: Option<(usize, &'w ImplEntry)>,
+    /// Whether it is certainly for the type, whatever is unknown in it.
+    is_certain: bool,
+}
+
+/// A type that may have a function which the model does not show, because a
+/// macro writes it or because the standard library's model leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hidden {
+    /// A function of the crate with this number. `None` stands for a crate that
+    /// calls do not name: one of the workspace, or the standard library.
+    Of(Option<usize>),
+    /// Any function.
+    Any,
+}
+
+/// The functions of one name that a type has itself.
+#[derive(Clone, Default)]
+struct Members<'w> {
+    /// Those of its own `impl` blocks, or of its bounds.
+    inherent: Vec<Callee<'w>>,
+    /// Those of the traits in scope.
+    of_traits: Vec<Callee<'w>>,
+    hidden: Option<Hidden>,
 }
 
 /// What a function belongs to.
@@ -123,6 +173,10 @@ enum Owner {
 }
 
 impl Callee<'_> {
+    fn receiver(&self) -> Receiver {
+        self.function.receiver
+    }
+
     fn trait_of_function(&self) -> Option<Def> {
         match &self.owner {
             Owner::Trait { def, .. } => Some(*def),
@@ -149,7 +203,7 @@ pub(crate) enum Use {
     /// that does not write the function itself.
     Inherited(Target),
     /// The function of a trait, on a trait object or a generic type.
-    Dispatched(Target),
+    Dispatched(Target, Def),
     /// The function of a type or a trait of another crate.
     Known(Target),
     /// A method on a value whose type does not tell. One of the traits in
@@ -198,6 +252,9 @@ pub(crate) struct MacroUse {
 pub(crate) struct FileUses {
     pub(crate) calls: Vec<CallUse>,
     pub(crate) macros: Vec<MacroUse>,
+    /// The functions of `impl` blocks with the trait: the line, the column and
+    /// the name.
+    pub(crate) implementing: Vec<((usize, usize, String), Def)>,
 }
 
 /// Walks over a file of the workspace.
@@ -215,6 +272,10 @@ pub(crate) fn file_uses(
             here: place,
             generics: Vec::new(),
             self_type: Ty::Unknown,
+            steps: Cell::new(0),
+            expanding: RefCell::default(),
+            std_traits: RefCell::default(),
+            known_members: RefCell::default(),
         },
         evaluator,
         file_path,
@@ -236,6 +297,57 @@ fn reference(ty: Ty) -> Ty {
     }
 }
 
+/// The type, or an unknown one when it is too large.
+fn limited(ty: Ty) -> Ty {
+    fn fits(ty: &Ty, left: &mut usize) -> bool {
+        let Some(rest) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = rest;
+        let mut all = |types: &[Ty]| types.iter().all(|ty| fits(ty, left));
+        match ty {
+            Ty::Adt(adt) => all(&adt.args),
+            Ty::Ref(inner) | Ty::Slice(inner) => fits(inner, left),
+            Ty::Tuple(types) => all(types),
+            Ty::Fn(inputs, output) => all(inputs) && fits(output, left),
+            Ty::Traits(bounds) => bounds.iter().all(|bound| {
+                all(&bound.args)
+                    && bound
+                        .bindings
+                        .iter()
+                        .all(|(_, ty)| all(std::slice::from_ref(ty)))
+            }),
+            Ty::Unknown | Ty::Never | Ty::Param(_) | Ty::Var(_) | Ty::Undeclared(_) => true,
+        }
+    }
+    let mut left = MAX_TYPE_PARTS;
+    if fits(&ty, &mut left) {
+        ty
+    } else {
+        Ty::Unknown
+    }
+}
+
+/// Whether a type has a parameter in it.
+fn has_param(ty: &Ty) -> bool {
+    match ty {
+        Ty::Param(_) => true,
+        Ty::Adt(adt) => adt.args.iter().any(has_param),
+        Ty::Ref(inner) | Ty::Slice(inner) => has_param(inner),
+        Ty::Tuple(types) => types.iter().any(has_param),
+        Ty::Fn(inputs, output) => inputs.iter().any(has_param) || has_param(output),
+        Ty::Traits(bounds) => bounds.iter().flat_map(|bound| &bound.args).any(has_param),
+        Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => false,
+    }
+}
+
+fn uncertain(callee: Callee<'_>) -> Callee<'_> {
+    Callee {
+        is_certain: false,
+        ..callee
+    }
+}
+
 /// The type behind any references.
 fn referent(mut ty: &Ty) -> &Ty {
     while let Ty::Ref(inner) = ty {
@@ -246,28 +358,85 @@ fn referent(mut ty: &Ty) -> &Ty {
 
 /// Fills what is unknown in one type from another one of the same expression.
 fn merge(first: Ty, second: Ty) -> Ty {
+    limited(filled(first, second))
+}
+
+fn filled(first: Ty, second: Ty) -> Ty {
     match (first, second) {
-        (Ty::Unknown, second) => second,
+        (Ty::Unknown | Ty::Never, second) => second,
         (Ty::Adt(first), Ty::Adt(second))
             if first.def == second.def && first.args.len() == second.args.len() =>
         {
             let args = first.args.into_iter().zip(second.args);
             Ty::Adt(Adt {
                 def: first.def,
-                args: args.map(|(first, second)| merge(first, second)).collect(),
+                args: args.map(|(first, second)| filled(first, second)).collect(),
                 via: first.via.or(second.via),
             })
         }
-        (Ty::Ref(first), Ty::Ref(second)) => Ty::Ref(Box::new(merge(*first, *second))),
-        (Ty::Slice(first), Ty::Slice(second)) => Ty::Slice(Box::new(merge(*first, *second))),
+        (Ty::Ref(first), Ty::Ref(second)) => Ty::Ref(Box::new(filled(*first, *second))),
+        (Ty::Slice(first), Ty::Slice(second)) => Ty::Slice(Box::new(filled(*first, *second))),
         (Ty::Tuple(first), Ty::Tuple(second)) if first.len() == second.len() => Ty::Tuple(
             first
                 .into_iter()
                 .zip(second)
-                .map(|(first, second)| merge(first, second))
+                .map(|(first, second)| filled(first, second))
                 .collect(),
         ),
         (first, _) => first,
+    }
+}
+
+/// The type of two branches, which must be the same one. Where they differ, the
+/// model is wrong about one of them, or both turn into a third type.
+fn join(first: Ty, second: Ty) -> Ty {
+    fn all(first: Vec<Ty>, second: Vec<Ty>) -> Vec<Ty> {
+        let pairs = first.into_iter().zip(second);
+        pairs.map(|(first, second)| joined(first, second)).collect()
+    }
+    fn joined(first: Ty, second: Ty) -> Ty {
+        match (first, second) {
+            (Ty::Unknown | Ty::Never, other) | (other, Ty::Unknown | Ty::Never) => other,
+            (Ty::Adt(first), Ty::Adt(second))
+                if first.def == second.def && first.args.len() == second.args.len() =>
+            {
+                Ty::Adt(Adt {
+                    args: all(first.args, second.args),
+                    ..first
+                })
+            }
+            (Ty::Ref(first), Ty::Ref(second)) => reference(joined(*first, *second)),
+            (Ty::Slice(first), Ty::Slice(second)) => Ty::Slice(Box::new(joined(*first, *second))),
+            (Ty::Tuple(first), Ty::Tuple(second)) if first.len() == second.len() => {
+                Ty::Tuple(all(first, second))
+            }
+            (first, second) if first == second => first,
+            _ => Ty::Unknown,
+        }
+    }
+    limited(joined(first, second))
+}
+
+/// Whether a type is certainly one of a pattern that it was matched with.
+fn is_exact(pattern: &Ty, actual: &Ty) -> bool {
+    let all = |patterns: &[Ty], types: &[Ty]| {
+        patterns.len() == types.len()
+            && patterns
+                .iter()
+                .zip(types)
+                .all(|(pattern, actual)| is_exact(pattern, actual))
+    };
+    match (pattern, actual) {
+        (Ty::Var(_), _) => true,
+        (Ty::Adt(pattern), Ty::Adt(actual)) => all(&pattern.args, &actual.args),
+        (Ty::Ref(pattern), Ty::Ref(actual)) | (Ty::Slice(pattern), Ty::Slice(actual)) => {
+            is_exact(pattern, actual)
+        }
+        (Ty::Tuple(pattern), Ty::Tuple(actual)) => all(pattern, actual),
+        (Ty::Fn(inputs, output), Ty::Fn(actual_inputs, actual_output)) => {
+            all(inputs, actual_inputs) && is_exact(output, actual_output)
+        }
+        (pattern, actual) => *actual != Ty::Unknown && pattern == actual,
     }
 }
 
@@ -283,7 +452,7 @@ fn lookup(subst: &Subst, name: &str) -> Option<Ty> {
 /// parameter stands for. An unknown type matches everything.
 fn unify(pattern: &Ty, actual: &Ty, subst: &mut Subst) -> bool {
     match (pattern, actual) {
-        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Unknown | Ty::Never, _) | (_, Ty::Unknown | Ty::Never) => true,
         (Ty::Var(name), actual) => {
             match subst.iter_mut().find(|(known, _)| known == name) {
                 Some((_, known)) => {
@@ -333,6 +502,13 @@ struct Types<'n, 'w> {
     /// The parameters of the items around the code, the innermost last.
     generics: Vec<GenericsItem>,
     self_type: Ty,
+    /// How many types were read for the expression that the walk is at.
+    steps: Cell<usize>,
+    /// The aliases and the types with default parameters being read, the
+    /// outermost first. One that names itself has no end.
+    expanding: RefCell<Vec<Def>>,
+    std_traits: RefCell<HashMap<String, Option<Def>>>,
+    known_members: RefCell<HashMap<String, Rc<Members<'w>>>>,
 }
 
 impl<'w> Types<'_, 'w> {
@@ -442,12 +618,18 @@ impl<'w> Types<'_, 'w> {
         self.ty(ty, &env, 0)
     }
 
+    /// Whether the search for a type can go on.
+    fn may_go_on(&self, depth: usize) -> bool {
+        self.steps.set(self.steps.get() + 1);
+        depth <= MAX_DEPTH && self.steps.get() <= MAX_STEPS
+    }
+
     fn ty(&self, ty: &TypeExpr, env: &Env<'_>, depth: usize) -> Ty {
-        if depth > MAX_DEPTH {
+        if !self.may_go_on(depth) {
             return Ty::Unknown;
         }
         let depth = depth + 1;
-        match ty {
+        limited(match ty {
             TypeExpr::Path(path) => self.path_type(path, env, depth),
             TypeExpr::Ref(inner) => reference(self.ty(inner, env, depth)),
             TypeExpr::Slice(inner) => Ty::Slice(Box::new(self.ty(inner, env, depth))),
@@ -464,21 +646,30 @@ impl<'w> Types<'_, 'w> {
                 inputs.iter().map(|ty| self.ty(ty, env, depth)).collect(),
                 Box::new(self.ty(output, env, depth)),
             ),
+            TypeExpr::Never => Ty::Never,
             TypeExpr::Unknown => Ty::Unknown,
-        }
+        })
     }
 
     fn path_type(&self, path: &PathExpr, env: &Env<'_>, depth: usize) -> Ty {
         let segments = &path.segments;
         if let Some(base) = &path.qself {
             let base = self.ty(base, env, depth);
-            let of_trait = segments
-                .len()
-                .checked_sub(2)
-                .map(|at| segments[at].as_str());
-            return segments.last().map_or(Ty::Unknown, |name| {
-                self.projection(&base, name, of_trait, depth)
-            });
+            let Some((name, of_trait)) = segments.split_last() else {
+                return Ty::Unknown;
+            };
+            if of_trait.is_empty() {
+                return self.projection(&base, name, None, depth);
+            }
+            let of_trait = PathExpr {
+                absolute: path.absolute,
+                segments: of_trait.to_vec(),
+                ..PathExpr::default()
+            };
+            return match self.names.trait_at(env.place, &of_trait) {
+                Some(of_trait) => self.projection(&base, name, Some(of_trait), depth),
+                None => Ty::Unknown,
+            };
         }
         let first = match segments.first() {
             Some(first) if first == "Self" => Some(env.self_type.clone()),
@@ -554,10 +745,23 @@ impl<'w> Types<'_, 'w> {
     }
 
     /// A struct or an enum, or what an alias stands for.
-    fn adt(&self, def: Def, mut args: Vec<Ty>, via: Option<Via>, depth: usize) -> Ty {
-        if depth > MAX_DEPTH {
+    fn adt(&self, def: Def, args: Vec<Ty>, via: Option<Via>, depth: usize) -> Ty {
+        let item = &self.names.world.entry(def).item;
+        let is_plain =
+            args.len() >= item.generics.params.len() && !matches!(item.kind, TypeKind::Alias(_));
+        if is_plain {
+            return self.applied(def, args, via, depth);
+        }
+        if !self.may_go_on(depth) || self.expanding.borrow().contains(&def) {
             return Ty::Unknown;
         }
+        self.expanding.borrow_mut().push(def);
+        let ty = self.applied(def, args, via, depth);
+        self.expanding.borrow_mut().pop();
+        limited(ty)
+    }
+
+    fn applied(&self, def: Def, mut args: Vec<Ty>, via: Option<Via>, depth: usize) -> Ty {
         let entry = self.names.world.entry(def);
         let params = &entry.item.generics.params;
         args.truncate(params.len());
@@ -600,16 +804,48 @@ impl<'w> Types<'_, 'w> {
         }
     }
 
+    /// A trait of the standard library by its name in the model.
+    fn std_trait(&self, name: &str) -> Option<Def> {
+        if let Some(def) = self.std_traits.borrow().get(name) {
+            return *def;
+        }
+        let types = &self.names.world.items(STD).types;
+        let index = types
+            .iter()
+            .position(|entry| entry.name == name && matches!(entry.item.kind, TypeKind::Trait(_)));
+        let def = index.map(|index| Def { krate: STD, index });
+        self.std_traits.borrow_mut().insert(name.to_string(), def);
+        def
+    }
+
+    fn is_of_function(&self, of: Def) -> bool {
+        of.krate == STD
+            && matches!(
+                self.names.world.entry(of).name.as_str(),
+                "Fn" | "FnMut" | "FnOnce"
+            )
+    }
+
     fn is_ours(&self, krate: usize) -> bool {
         self.names.world.is_in_workspace(krate)
     }
 
     /// The `impl` blocks that may be for a type: those of its own crate and of
-    /// the workspace, and those of the crate `also`.
-    fn impls(&self, ty: &Ty, also: Option<usize>) -> Vec<(usize, &'w ImplEntry)> {
+    /// the workspace, and those of the crate `also`. With `function`, only those
+    /// that write a function of the name.
+    fn impls(
+        &self,
+        ty: &Ty,
+        also: Option<usize>,
+        function: Option<&str>,
+    ) -> Vec<(usize, &'w ImplEntry)> {
         let world = self.names.world;
+        let mut names = Rc::default();
         let (key, own) = match referent(ty) {
-            Ty::Adt(adt) => (world.entry(adt.def).name.as_str(), adt.def.krate),
+            Ty::Adt(adt) => {
+                names = self.names.names_of(adt.def);
+                ("", adt.def.krate)
+            }
             Ty::Slice(_) => ("[]", STD),
             Ty::Tuple(_) => ("()", STD),
             Ty::Traits(_) => ("dyn", STD),
@@ -633,19 +869,27 @@ impl<'w> Types<'_, 'w> {
         );
         crates.sort_unstable();
         crates.dedup();
+        let mut keys: Vec<&str> = names.iter().map(String::as_str).collect();
+        if !key.is_empty() {
+            keys.push(key);
+        }
         crates
             .into_iter()
             .flat_map(|krate| {
-                world
-                    .items(krate)
-                    .impls_of(key)
-                    .map(move |entry| (krate, entry))
+                let items = world.items(krate);
+                let found = match function {
+                    Some(function) => items.impls_with(&keys, function),
+                    None => items.impls_of(keys.iter().copied()).collect(),
+                };
+                found.into_iter().map(move |entry| (krate, entry))
             })
             .collect()
     }
 
-    /// The parameters of an `impl` block, when it is for the type.
-    fn matches(&self, krate: usize, entry: &ImplEntry, ty: &Ty) -> Option<Subst> {
+    /// The parameters of an `impl` block, when it is for the type, and whether
+    /// that is certain. It is not when a part of the type is unknown that the
+    /// block asks for.
+    fn matches(&self, krate: usize, entry: &ImplEntry, ty: &Ty) -> Option<(Subst, bool)> {
         let vars = variables(&entry.item.generics, &Subst::new());
         let env = Env {
             place: Place {
@@ -656,16 +900,91 @@ impl<'w> Types<'_, 'w> {
             self_type: &Ty::Unknown,
         };
         let pattern = self.ty(entry.item.self_type.as_ref()?, &env, 0);
-        if pattern == Ty::Unknown {
+        let mut subst = Subst::new();
+        let is_exact = is_exact(&pattern, ty) && !entry.item.is_for_mut;
+        unify(&pattern, ty, &mut subst).then_some((subst, is_exact))
+    }
+
+    /// Whether a type has the bounds of an `impl` block. `None` says that it is
+    /// not known.
+    fn has_bounds(
+        &self,
+        krate: usize,
+        entry: &ImplEntry,
+        subst: &Subst,
+        depth: usize,
+    ) -> Option<bool> {
+        let place = Place {
+            krate,
+            module: entry.module,
+        };
+        let subst = completed(&entry.item.generics, subst.clone());
+        let env = Env {
+            place,
+            subst: &subst,
+            self_type: &Ty::Unknown,
+        };
+        let mut all = Some(true);
+        for (of, bounds) in &entry.item.generics.bounds {
+            let ty = self.ty(of, &env, depth);
+            for bound in bounds {
+                let has = match self.names.trait_at(place, bound) {
+                    Some(def) => self.has_trait(&ty, def, depth + 1),
+                    None => None,
+                };
+                match has {
+                    Some(true) => {}
+                    Some(false) => return Some(false),
+                    None => all = None,
+                }
+            }
+        }
+        all
+    }
+
+    /// Whether a type implements a trait. `None` says that it is not known.
+    fn has_trait(&self, ty: &Ty, of: Def, depth: usize) -> Option<bool> {
+        let name = self.names.world.entry(of).name.as_str();
+        if of.krate == STD && matches!(name, "Send" | "Sized" | "Sync" | "Unpin") {
+            return Some(true);
+        }
+        let of_function = matches!(name, "Fn" | "FnMut" | "FnOnce") && of.krate == STD;
+        let bounds = match ty {
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => return None,
+            Ty::Fn(..) if of_function => return Some(true),
+            Ty::Traits(bounds) => bounds.clone(),
+            Ty::Param(param) => self.param_bounds(param),
+            _ if of_function => return Some(false),
+            _ => Vec::new(),
+        };
+        let mut is_unknown = depth > MAX_DEREFS || !self.may_go_on(depth);
+        for bound in bounds {
+            let Some(def) = bound.def else {
+                is_unknown = true;
+                continue;
+            };
+            let lineage = self.names.lineage(def);
+            if lineage.traits.contains(&of) {
+                return Some(true);
+            }
+            is_unknown |= lineage.has_unknown;
+        }
+        if is_unknown {
             return None;
         }
-        let mut subst = Subst::new();
-        unify(&pattern, ty, &mut subst).then_some(subst)
+        let (found, may_have) = self.implementations(ty, of, depth);
+        if found.iter().any(|found| found.is_certain) {
+            Some(true)
+        } else if may_have || !found.is_empty() {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     /// The associated type `name` of a type.
-    fn projection(&self, ty: &Ty, name: &str, of_trait: Option<&str>, depth: usize) -> Ty {
-        if depth > MAX_DEPTH {
+    fn projection(&self, ty: &Ty, name: &str, of_trait: Option<Def>, depth: usize) -> Ty {
+        if !self.may_go_on(depth) {
             return Ty::Unknown;
         }
         let bound = |bounds: &[Bound]| {
@@ -677,32 +996,28 @@ impl<'w> Types<'_, 'w> {
                 .unwrap_or(Ty::Unknown)
         };
         match ty {
-            Ty::Unknown | Ty::Var(_) | Ty::Undeclared(_) => return Ty::Unknown,
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Undeclared(_) => return Ty::Unknown,
             Ty::Traits(bounds) => return bound(bounds),
             Ty::Param(param) => return bound(&self.param_bounds(param)),
             // A trait of another crate can have an `Output` of its own.
-            Ty::Fn(_, output) if of_trait.is_some_and(|of| of.starts_with("Fn")) => {
+            Ty::Fn(_, output) if of_trait.is_some_and(|of| self.is_of_function(of)) => {
                 return (**output).clone();
             }
             Ty::Ref(inner) if name == "Target" => return (**inner).clone(),
             _ => {}
         }
-        let mut found = Ty::Unknown;
-        for (krate, entry) in self.impls(ty, None) {
+        let mut found: Option<Ty> = None;
+        for (krate, entry) in self.impls(ty, of_trait.map(|of| of.krate), None) {
             let Some((_, target)) = entry.item.types.iter().find(|(known, _)| known == name) else {
                 continue;
             };
-            let last = entry
-                .item
-                .of_trait
-                .as_ref()
-                .and_then(|of| of.segments.last());
-            if of_trait.is_some_and(|of_trait| last.is_none_or(|last| last != of_trait)) {
+            if of_trait.is_some() && self.names.trait_of(krate, entry) != of_trait {
                 continue;
             }
-            let Some(subst) = self.matches(krate, entry, ty) else {
+            let Some((subst, _)) = self.matches(krate, entry, ty) else {
                 continue;
             };
+
             let subst = completed(&entry.item.generics, subst);
             let env = Env {
                 place: Place {
@@ -713,17 +1028,17 @@ impl<'w> Types<'_, 'w> {
                 self_type: ty,
             };
             let target = self.ty(target, &env, depth + 1);
-            if found != Ty::Unknown && target != Ty::Unknown && found != target {
+            // Two blocks that fit leave open which one is meant.
+            if found.is_some_and(|found| found != target) {
                 return Ty::Unknown;
             }
-            found = merge(found, target);
+            found = Some(target);
         }
-        match ty {
+        match (ty, found) {
+            (_, Some(found)) => found,
             // `&mut I` is an iterator as well.
-            Ty::Ref(inner) if found == Ty::Unknown => {
-                self.projection(inner, name, of_trait, depth + 1)
-            }
-            _ => found,
+            (Ty::Ref(inner), None) => self.projection(inner, name, of_trait, depth + 1),
+            _ => Ty::Unknown,
         }
     }
 
@@ -735,7 +1050,7 @@ impl<'w> Types<'_, 'w> {
         };
         let inputs = Ty::Tuple(inputs.clone());
         let mut found = Vec::new();
-        for entry in self.names.world.items(krate).impls_of("") {
+        for entry in self.names.world.items(krate).impls_of([""]) {
             let Some((_, target)) = entry.item.types.iter().find(|(known, _)| known == name) else {
                 continue;
             };
@@ -805,7 +1120,7 @@ impl<'w> Types<'_, 'w> {
     fn deref(&self, ty: &Ty) -> Option<Ty> {
         let target = match ty {
             Ty::Ref(inner) => return Some((**inner).clone()),
-            Ty::Adt(_) | Ty::Param(_) => self.projection(ty, "Target", Some("Deref"), 0),
+            Ty::Adt(_) | Ty::Param(_) => self.projection(ty, "Target", self.std_trait("Deref"), 0),
             _ => return None,
         };
         (target != Ty::Unknown).then_some(target)
@@ -822,35 +1137,13 @@ impl<'w> Types<'_, 'w> {
     }
 
     /// The function a trait or one of its supertraits declares.
-    fn trait_function(
-        &self,
-        def: Def,
-        name: &str,
-        depth: usize,
-    ) -> Option<(Def, &'w FunctionItem)> {
-        let TypeKind::Trait(item) = &self.names.world.entry(def).item.kind else {
-            return None;
-        };
-        if let Some(function) = item.functions.get(name) {
-            return Some((def, function));
-        }
-        if depth > MAX_DEREFS {
-            return None;
-        }
-        let place = self.names.world.place_of(def);
-        item.supertraits.iter().find_map(|path| {
-            let found = self
-                .names
-                .resolve(place, &path.segments, path.absolute, Namespace::Type);
-            match found.as_slice() {
-                [
-                    Found {
-                        item: Item::Type(def),
-                        ..
-                    },
-                ] => self.trait_function(*def, name, depth + 1),
-                _ => None,
-            }
+    fn trait_function(&self, def: Def, name: &str) -> Option<(Def, &'w FunctionItem)> {
+        let lineage = self.names.lineage(def);
+        lineage.traits.iter().find_map(|&def| {
+            let TypeKind::Trait(item) = &self.names.world.entry(def).item.kind else {
+                return None;
+            };
+            Some((def, item.functions.get(name)?))
         })
     }
 
@@ -862,7 +1155,7 @@ impl<'w> Types<'_, 'w> {
         args: &[Ty],
         self_type: &Ty,
     ) -> Option<Callee<'w>> {
-        let (declared, function) = self.trait_function(def, name, 0)?;
+        let (declared, function) = self.trait_function(def, name)?;
         let world = self.names.world;
         let outer = &world.entry(declared).item.generics;
         let subst = if declared == def {
@@ -882,15 +1175,20 @@ impl<'w> Types<'_, 'w> {
                 def: declared,
             },
             is_certain: true,
+            is_opaque: false,
         })
     }
 
     /// Whether a trait of the standard library that is in scope has a function
-    /// of the name.
-    fn may_be_of_std_trait(&self, name: &str) -> bool {
-        STD_TRAIT_FUNCTIONS
-            .keys()
-            .any(|of| self.is_of_std_trait(of, name))
+    /// of the name which the model does not have. `traits` are those with the
+    /// function that it has.
+    fn may_be_of_std_trait(&self, name: &str, traits: &[(Def, Option<Via>, Def)]) -> bool {
+        STD_TRAIT_FUNCTIONS.keys().any(|of| {
+            let is_known = traits.iter().any(|(.., declared)| {
+                declared.krate == STD && self.names.world.entry(*declared).name == *of
+            });
+            !is_known && self.is_of_std_trait(of, name)
+        })
     }
 
     /// Whether the trait `of` of the standard library is in scope and has a
@@ -910,364 +1208,518 @@ impl<'w> Types<'_, 'w> {
     /// library's prelude included.
     fn traits_in_scope(&self) -> Vec<(Def, Option<Via>)> {
         let mut traits = self.names.traits(self.here).traits.clone();
-        let prelude = self.names.world.items(STD);
         for name in PRELUDE_TRAITS {
-            let found = prelude.types.iter().position(|entry| entry.name == *name);
-            traits.extend(found.map(|index| (Def { krate: STD, index }, None)));
+            traits.extend(self.std_trait(name).map(|def| (def, None)));
         }
         traits
     }
 
-    /// Whether a type implements a trait, with the arguments of the trait. A
-    /// `None` inside says that it may.
-    fn implements(&self, ty: &Ty, of: Def) -> Option<Option<(Subst, &'w ImplEntry, usize)>> {
+    /// How a type gets a trait, and whether it may also have it in a way that
+    /// the model does not show.
+    fn implementations(&self, ty: &Ty, of: Def, depth: usize) -> (Vec<Implementation<'w>>, bool) {
         let world = self.names.world;
-        let by_reference = reference(ty.clone());
-        let is_same = |krate: usize, entry: &ImplEntry| {
-            let place = Place {
-                krate,
-                module: entry.module,
+        let name = &world.entry(of).name;
+        let mut found = Vec::new();
+        let mut may_have = false;
+        let blankets = [of.krate, self.here.krate].into_iter().flat_map(|krate| {
+            let blocks = world.items(krate).impls_of([""]);
+            blocks.map(move |entry| (krate, entry))
+        });
+        let mut blocks = self.impls(ty, Some(of.krate), None);
+        blocks.extend(blankets);
+        blocks.dedup_by_key(|(_, entry)| std::ptr::from_ref::<ImplEntry>(entry));
+        for (krate, entry) in blocks {
+            let Some(path) = &entry.item.of_trait else {
+                continue;
             };
-            entry.item.of_trait.as_ref().is_some_and(|path| {
-                // Comparing the last name first saves most lookups. A trait
-                // that an import renames is not found this way.
-                path.segments.last() == Some(&world.entry(of).name)
-                    && self
-                        .names
-                        .resolve(place, &path.segments, path.absolute, Namespace::Type)
-                        .iter()
-                        .any(|found| found.item == Item::Type(of))
-            })
-        };
-        for (krate, entry) in self.impls(ty, Some(of.krate)) {
-            if is_same(krate, entry)
-                && let Some(subst) = self
-                    .matches(krate, entry, ty)
-                    .or_else(|| self.matches(krate, entry, &by_reference))
-            {
-                return Some(Some((subst, entry, krate)));
+            match self.names.trait_of(krate, entry) {
+                Some(def) if def == of => {}
+                None if path.segments.last() == Some(name) => {
+                    may_have |= self.matches(krate, entry, ty).is_some();
+                    continue;
+                }
+                _ => continue,
+            }
+            let Some((subst, is_exact)) = self.matches(krate, entry, ty) else {
+                continue;
+            };
+            let has_bounds = self.has_bounds(krate, entry, &subst, depth);
+            if has_bounds != Some(false) {
+                found.push(Implementation {
+                    subst,
+                    entry: Some((krate, entry)),
+                    is_certain: is_exact && has_bounds == Some(true),
+                });
             }
         }
-        let is_for_all = [of.krate, self.here.krate].into_iter().any(|krate| {
-            let mut blankets = world.items(krate).impls_of("");
-            blankets.any(|entry| is_same(krate, entry) && self.may_have_bounds(krate, entry, ty))
-        });
-        // Only a macro of the workspace implements a trait of the workspace.
-        let can_be_derived = !self.is_ours(of.krate) || world.has_own_macro(&world.entry(of).name);
-        let may_derive = match ty {
-            Ty::Adt(adt) if adt.def.krate == STD => {
-                let hidden = &world.items(of.krate).hidden;
-                of.krate == STD || hidden.contains(&world.entry(adt.def).name)
+        may_have |= match ty {
+            Ty::Adt(adt) => {
+                let of_type = world.entry(adt.def);
+                let derives = &of_type.item.derives;
+                if of.krate == STD && STD_DERIVES.contains(&name.as_str()) && derives.contains(name)
+                {
+                    found.push(Implementation {
+                        subst: Subst::new(),
+                        entry: None,
+                        is_certain: true,
+                    });
+                }
+                // Only a macro of the workspace implements a trait of the
+                // workspace.
+                let can_derive = !self.is_ours(of.krate) || world.has_own_macro(name);
+                // The macro can be invoked in the crate of the trait as well.
+                let is_by_trait = self.names.may_be_written_in(of.krate, adt.def, name);
+                is_by_trait
+                    || if adt.def.krate == STD {
+                        of.krate == STD && !lacks_std_trait(&of_type.name, name)
+                    } else {
+                        (can_derive && self.names.has_macros(adt.def, false))
+                            || self.names.may_be_written(adt.def, name)
+                    }
             }
-            Ty::Adt(adt) if self.is_ours(adt.def.krate) => {
-                (world.entry(adt.def).item.has_macros && can_be_derived)
-                    || world
-                        .items(adt.def.krate)
-                        .hidden
-                        .contains(&world.entry(of).name)
+            // `&I` has the traits of an iterator when `I` has them.
+            Ty::Ref(inner) if of.krate == STD && is_of_iterators(name) => {
+                self.has_trait(inner, of, depth + 1) != Some(false)
             }
-            Ty::Adt(_) => true,
-            _ => of.krate == STD,
+            _ => of.krate == STD || world.items(of.krate).has_macro_with(name),
         };
-        (is_for_all || may_derive).then_some(None)
+        (found, may_have)
     }
 
-    /// Whether a type can have what an `impl` block for a type parameter asks
-    /// for. Of the standard library's traits only those of functions are
-    /// checked, as the model does not have every `impl` block.
-    fn may_have_bounds(&self, krate: usize, entry: &ImplEntry, ty: &Ty) -> bool {
-        let world = self.names.world;
-        let place = Place {
-            krate,
-            module: entry.module,
-        };
-        let is_self = |of: &TypeExpr| {
-            let mut itself = entry.item.self_type.as_ref();
-            while let Some(TypeExpr::Ref(inner)) = itself {
-                itself = Some(&**inner);
-            }
-            itself == Some(of)
-        };
-        let is_function = matches!(
-            ty,
-            Ty::Fn(..) | Ty::Param(_) | Ty::Traits(_) | Ty::Unknown | Ty::Undeclared(_)
-        );
-        let bounds = entry.item.generics.bounds.iter();
-        bounds
-            .filter(|(of, _)| is_self(of))
-            .flat_map(|(_, bounds)| bounds)
-            .all(|bound| {
-                let found =
-                    self.names
-                        .resolve(place, &bound.segments, bound.absolute, Namespace::Type);
-                let [
-                    Found {
-                        item: Item::Type(def),
-                        ..
-                    },
-                ] = found.as_slice()
-                else {
-                    return true;
-                };
-                is_function
-                    || def.krate != STD
-                    || !matches!(world.entry(*def).name.as_str(), "Fn" | "FnMut" | "FnOnce")
+    /// The traits in scope that have a function of the name, with the trait
+    /// that declares it.
+    fn traits_with(&self, name: &str, methods: bool) -> Vec<(Def, Option<Via>, Def)> {
+        let traits = self.traits_in_scope().into_iter();
+        let mut found: Vec<(Def, Option<Via>, Def)> = traits
+            .filter_map(|(def, via)| {
+                let (declared, function) = self.trait_function(def, name)?;
+                (function.has_self() || !methods).then_some((def, via, declared))
             })
+            .collect();
+        // A supertrait can come in by its own import as well.
+        let named: Vec<Def> = found.iter().map(|(def, ..)| *def).collect();
+        found.retain(|(def, _, declared)| def == declared || !named.contains(declared));
+        found
     }
 
-    /// The function `name` of a type itself, without what it dereferences to.
-    /// `methods` asks for functions with a `self` only.
-    fn own_function(&self, ty: &Ty, name: &str, methods: bool) -> Lookup<'w> {
+    /// The functions `name` of a type itself, without those of what it
+    /// dereferences to. `methods` asks for functions with a `self` only.
+    fn members(
+        &self,
+        ty: &Ty,
+        name: &str,
+        methods: bool,
+        traits: &[(Def, Option<Via>, Def)],
+    ) -> Rc<Members<'w>> {
+        // The bounds of a parameter depend on the item around the call.
+        if has_param(ty) {
+            return Rc::new(self.members_of(ty, name, methods, traits));
+        }
+        let key = format!("{:?} {methods} {name} {ty:?}", self.here);
+        if let Some(found) = self.known_members.borrow().get(&key) {
+            return Rc::clone(found);
+        }
+        let found = Rc::new(self.members_of(ty, name, methods, traits));
+        // An answer that the limit cut short does not count for other calls.
+        if self.steps.get() <= MAX_STEPS {
+            let mut known = self.known_members.borrow_mut();
+            known.insert(key, Rc::clone(&found));
+        }
+        found
+    }
+
+    fn members_of(
+        &self,
+        ty: &Ty,
+        name: &str,
+        methods: bool,
+        traits: &[(Def, Option<Via>, Def)],
+    ) -> Members<'w> {
         let world = self.names.world;
+        let mut members = Members::default();
         let bounds = match ty {
-            Ty::Unknown | Ty::Var(_) => return Lookup::Unknown,
-            Ty::Undeclared(via) => return self.undeclared_function(ty, via, name, methods),
+            Ty::Unknown | Ty::Never | Ty::Var(_) => {
+                members.hidden = Some(Hidden::Any);
+                return members;
+            }
+            // A trait in scope that has it is the answer when code reaches both
+            // through one dependency.
+            Ty::Undeclared(via) => {
+                members.hidden = Some(Hidden::Of(
+                    self.target_of(via, STD).map(|target| target.krate),
+                ));
+                for (def, via, _) in traits {
+                    let callee = self.trait_callee(*def, via.clone(), name, &[], ty);
+                    members.of_traits.extend(callee.map(uncertain));
+                }
+                return members;
+            }
             Ty::Traits(bounds) => bounds.clone(),
             Ty::Param(param) => self.param_bounds(param),
             _ => Vec::new(),
         };
-        let mut has_unknown_bound = false;
         for bound in bounds {
             let Some(def) = bound.def else {
-                has_unknown_bound = true;
+                members.hidden = Some(Hidden::Any);
                 continue;
             };
-            let callee = self.trait_callee(def, bound.via, name, &bound.args, ty);
-            if let Some(callee) = callee {
-                return Lookup::Found(Box::new(callee));
-            }
-        }
-        if has_unknown_bound {
-            return Lookup::Unknown;
-        }
-        let with = |krate, entry: &'w ImplEntry, function: &'w FunctionItem, subst, of_trait| {
-            Box::new(Callee {
-                place: Place {
-                    krate,
-                    module: entry.module,
-                },
-                function,
-                outer: &entry.item.generics,
-                subst,
-                self_type: ty.clone(),
-                owner: Owner::Type {
-                    written_by: krate,
-                    of_trait,
-                },
-                is_certain: true,
-            })
-        };
-        let mut other_platform = None;
-        for (krate, entry) in self.impls(ty, None) {
-            let Some(function) = entry.item.functions.get(name) else {
-                continue;
-            };
-            let is_visible = function.is_public || krate == self.here.krate;
-            if entry.item.of_trait.is_some() || !is_visible || (methods && !function.has_self) {
-                continue;
-            }
-            if let Some(subst) = self.matches(krate, entry, ty) {
-                let callee = with(krate, entry, function, subst, None);
-                if !entry.other_platform && !function.other_platform {
-                    return Lookup::Found(callee);
-                }
-                other_platform.get_or_insert(callee);
-            }
-        }
-        if let Some(callee) = other_platform {
-            return Lookup::Found(callee);
-        }
-        let mut certain: Vec<Box<Callee<'w>>> = Vec::new();
-        let mut possible: Vec<Box<Callee<'w>>> = Vec::new();
-        for (def, via) in self.traits_in_scope() {
-            let Some((_, function)) = self.trait_function(def, name, 0) else {
-                continue;
-            };
-            if methods && !function.has_self {
-                continue;
-            }
-            match self.implements(ty, def) {
-                Some(Some((subst, entry, krate))) => match entry.item.functions.get(name) {
-                    Some(function) => {
-                        certain.push(with(krate, entry, function, subst, Some((def, via))));
-                    }
-                    None => {
-                        let args = self.trait_args(krate, entry, &subst, ty);
-                        let callee = self.trait_callee(def, via, name, &args, ty);
-                        certain.extend(callee.map(Box::new));
-                    }
-                },
-                Some(None) => {
-                    let callee = self.trait_callee(def, via, name, &[], ty);
-                    possible.extend(callee.map(|callee| {
-                        Box::new(Callee {
-                            is_certain: false,
-                            ..callee
-                        })
-                    }));
+            match self.trait_callee(def, bound.via, name, &bound.args, ty) {
+                Some(callee) if methods && !callee.function.has_self() => {}
+                Some(callee) => members.inherent.push(callee),
+                None if self.names.lineage(def).has_unknown => {
+                    members.hidden = Some(Hidden::Any);
                 }
                 None => {}
             }
         }
+        self.add_inherent(&mut members, ty, name, methods);
+        for (def, via, declared) in traits {
+            // The path names the trait that is in scope.
+            let own_via = via.as_ref().filter(|_| def == declared);
+            let (found, may_have) = self.implementations(ty, *declared, 0);
+            let has_arguments = !world.entry(*declared).item.generics.params.is_empty();
+            if may_have && (has_arguments || !found.iter().any(|found| found.is_certain)) {
+                let callee = self.trait_callee(*def, via.clone(), name, &[], ty);
+                members.of_traits.extend(callee.map(uncertain));
+            }
+            let is_one = found.len() == 1;
+            let are_certain = found.iter().all(|found| found.is_certain);
+            let mut crates = BTreeSet::new();
+            for found in found {
+                // Of the blocks that one crate has for different arguments of the
+                // trait, the trait says what their functions have in common.
+                if !is_one && !crates.insert(found.entry.map(|(krate, _)| krate)) {
+                    continue;
+                }
+                let callee = self.callee_of(&found, *declared, own_via, name, ty);
+                let common = self
+                    .trait_callee(*declared, None, name, &[], ty)
+                    .filter(|_| !is_one);
+                members.of_traits.extend(callee.map(|callee| match common {
+                    Some(common) => Callee {
+                        owner: callee.owner,
+                        is_certain: are_certain,
+                        is_opaque: callee.is_opaque,
+                        ..common
+                    },
+                    None => callee,
+                }));
+            }
+        }
         // The model of the standard library does not have every function of its
         // traits, but the `impl` block of a type says what the type has.
-        if certain.is_empty() && possible.is_empty() {
-            for (krate, entry) in self.impls(ty, None) {
-                let last = entry.item.of_trait.as_ref();
-                let last = last.and_then(|path| path.segments.last());
-                if let Some(function) = entry.item.functions.get(name)
-                    && last.is_some_and(|of| self.is_of_std_trait(of, name))
-                    && let Some(subst) = self.matches(krate, entry, ty)
-                {
-                    return Lookup::Found(with(krate, entry, function, subst, None));
-                }
-            }
-        }
-        let std_type = match ty {
-            Ty::Adt(adt) if adt.def.krate != STD => None,
-            Ty::Adt(adt) => Some(world.entry(adt.def).name.as_str()),
-            Ty::Slice(_) => Some("[]"),
-            _ => Some(""),
-        };
-        let may_be_std = std_type.is_some_and(|std_type| {
-            may_have_std_function(std_type, name, methods) || self.may_be_of_std_trait(name)
-        });
-        if may_be_std {
-            possible.retain(
-                |callee| matches!(callee.owner, Owner::Trait { def, .. } if def.krate == STD),
-            );
-        }
-        // A macro may write a method of the name, which comes before the trait.
-        let is_hidden =
-            matches!(ty, Ty::Adt(adt) if world.items(adt.def.krate).hidden.contains(name));
-        if is_hidden {
-            let of_type = match ty {
-                Ty::Adt(adt) => self.target(adt.def, adt.via.as_ref()),
-                _ => None,
-            };
-            possible.retain(|callee| {
-                let of_trait = match &callee.owner {
-                    Owner::Trait { def, via } => self.target(*def, via.as_ref()),
-                    _ => None,
-                };
-                of_type
+        for (krate, entry) in self.impls(ty, None, Some(name)) {
+            if let Some(function) = entry.item.functions.get(name)
+                && let Some(last) = entry
+                    .item
+                    .of_trait
                     .as_ref()
-                    .zip(of_trait)
-                    .is_some_and(|(of_type, of_trait)| of_type.krate == of_trait.krate)
-            });
-        }
-        for mut found in [certain, possible] {
-            if let Some(callee) = found.pop() {
-                // The same function through two traits is still one.
-                let is_one = found.iter().all(|other| {
-                    other.owner == callee.owner && std::ptr::eq(other.function, callee.function)
+                    .and_then(|of| of.segments.last())
+                && self.is_of_std_trait(last, name)
+                && (function.has_self() || !methods)
+                && self
+                    .names
+                    .trait_of(krate, entry)
+                    .is_none_or(|def| self.trait_function(def, name).is_none())
+                && let Some((subst, is_certain)) = self.matches(krate, entry, ty)
+            {
+                let callee = self.function_of(krate, entry, function, subst, None, ty);
+                members.of_traits.push(Callee {
+                    is_certain,
+                    ..callee
                 });
-                return if is_one {
-                    Lookup::Found(callee)
-                } else {
-                    Lookup::Unknown
-                };
             }
         }
-        if may_be_std {
-            return Lookup::Unknown;
+        // A type has one function of a name of its own.
+        if members.inherent.is_empty() {
+            let has_std_trait = members.of_traits.iter().any(|callee| {
+                callee.is_certain && callee.trait_of_function().is_some_and(|of| of.krate == STD)
+            });
+            let hidden = self.may_hide(ty, name, methods, traits, has_std_trait);
+            members.hidden = members.hidden.or(hidden);
         }
-        if is_hidden {
-            Lookup::Unknown
-        } else {
-            Lookup::Missing
+        members
+    }
+
+    /// A function that an `impl` block writes.
+    fn function_of(
+        &self,
+        krate: usize,
+        entry: &'w ImplEntry,
+        function: &'w FunctionItem,
+        subst: Subst,
+        of_trait: Option<(Def, Option<Via>)>,
+        ty: &Ty,
+    ) -> Callee<'w> {
+        Callee {
+            place: Place {
+                krate,
+                module: entry.module,
+            },
+            function,
+            outer: &entry.item.generics,
+            subst,
+            self_type: ty.clone(),
+            owner: Owner::Type {
+                written_by: krate,
+                of_trait,
+            },
+            is_certain: true,
+            is_opaque: false,
         }
     }
 
-    /// The function of a type that only a macro declares. When a trait in scope
-    /// has it and code reaches both through one dependency, that is the answer.
-    fn undeclared_function(&self, ty: &Ty, via: &Via, name: &str, methods: bool) -> Lookup<'w> {
-        let of_type = self.target_of(via, STD);
-        let scope = self.names.traits(self.here);
-        let mut found = scope.traits.iter().filter(|(def, _)| {
-            self.trait_function(*def, name, 0)
-                .is_some_and(|(_, function)| function.has_self || !methods)
-        });
-        if let (Some((def, via)), None) = (found.next(), found.next())
-            && let Some(of_type) = of_type
-            && let Some(of_trait) = self.target(*def, via.as_ref())
-            && of_type.krate == of_trait.krate
-            && let Some(callee) = self.trait_callee(*def, via.clone(), name, &[], ty)
-        {
+    /// Adds the functions of the type's own `impl` blocks. One that is written
+    /// for another platform counts when there is no other.
+    fn add_inherent(&self, members: &mut Members<'w>, ty: &Ty, name: &str, methods: bool) {
+        let mut others = Vec::new();
+        let mut has_own = false;
+        for (krate, entry) in self.impls(ty, None, Some(name)) {
+            let Some(function) = entry.item.functions.get(name) else {
+                continue;
+            };
+            let is_visible = function.is_public || krate == self.here.krate;
+            if entry.item.of_trait.is_some() || !is_visible || (methods && !function.has_self()) {
+                continue;
+            }
+            let Some((subst, is_exact)) = self.matches(krate, entry, ty) else {
+                continue;
+            };
+            let has_bounds = self.has_bounds(krate, entry, &subst, 0);
+            if has_bounds == Some(false) {
+                continue;
+            }
+            let callee = Callee {
+                is_certain: is_exact && has_bounds == Some(true),
+                ..self.function_of(krate, entry, function, subst, None, ty)
+            };
+            if entry.other_platform || function.other_platform {
+                others.push(callee);
+            } else {
+                has_own = true;
+                members.inherent.push(callee);
+            }
+        }
+        if !has_own {
+            members.inherent.extend(others.into_iter().next());
+        }
+    }
+
+    /// The function that a type has by a trait.
+    fn callee_of(
+        &self,
+        found: &Implementation<'w>,
+        of: Def,
+        via: Option<&Via>,
+        name: &str,
+        ty: &Ty,
+    ) -> Option<Callee<'w>> {
+        let callee = match found.entry {
+            Some((krate, entry)) => match entry.item.functions.get(name) {
+                Some(function) => {
+                    let of_trait = Some((of, via.cloned()));
+                    self.function_of(krate, entry, function, found.subst.clone(), of_trait, ty)
+                }
+                None => {
+                    let args = self.trait_args(krate, entry, &found.subst, ty);
+                    let callee = self.trait_callee(of, via.cloned(), name, &args, ty)?;
+                    // The macro may write the function that is not there.
+                    let is_known = !entry.item.has_macro;
+                    Callee {
+                        is_certain: is_known,
+                        is_opaque: !is_known,
+                        ..callee
+                    }
+                }
+            },
+            None => self.trait_callee(of, via.cloned(), name, &[], ty)?,
+        };
+        Some(Callee {
+            is_certain: callee.is_certain && found.is_certain,
+            ..callee
+        })
+    }
+
+    /// Whether a type may have a function of the name that the model does not
+    /// show. With `has_std_trait`, the model has it as the function of a trait
+    /// of the standard library.
+    fn may_hide(
+        &self,
+        ty: &Ty,
+        name: &str,
+        methods: bool,
+        traits: &[(Def, Option<Via>, Def)],
+        has_std_trait: bool,
+    ) -> Option<Hidden> {
+        let world = self.names.world;
+        let std_type = match ty {
+            Ty::Adt(adt) if adt.def.krate != STD => {
+                // The functions that a derive of the standard library gives do not
+                // get a second one of the name.
+                let is_hidden = self.names.may_be_written(adt.def, name)
+                    || (!has_std_trait && self.names.has_macros(adt.def, true));
+                return is_hidden.then(|| {
+                    let target = self.target(adt.def, adt.via.as_ref());
+                    Hidden::Of(target.map(|target| target.krate))
+                });
+            }
+            Ty::Adt(adt) => world.entry(adt.def).name.as_str(),
+            Ty::Slice(_) => "[]",
+            Ty::Ref(_) => return None,
+            _ => "",
+        };
+        // The list of all methods does not tell those of a type from those of a
+        // trait. For some types there is a list of their own.
+        let is_explained = has_std_trait && !has_std_list(std_type);
+        let may_hide = (!is_explained && may_have_std_function(std_type, name, methods))
+            || (!has_std_trait && self.may_be_of_std_trait(name, traits));
+        may_hide.then_some(Hidden::Of(None))
+    }
+
+    /// The number of the crate that a call of a function names.
+    fn crate_of(&self, callee: &Callee<'_>) -> Option<usize> {
+        self.owner(callee).map(|target| target.krate)
+    }
+
+    /// One answer for functions of which any may be meant. All of them must
+    /// name the same crate.
+    fn settled(&self, found: Vec<Callee<'w>>, name: &str) -> Option<Callee<'w>> {
+        let mut found = found.into_iter();
+        let mut chosen = found.next()?;
+        for other in found {
+            let is_same = std::ptr::eq(chosen.function, other.function)
+                && chosen.owner == other.owner
+                && chosen.self_type == other.self_type;
+            if is_same {
+                continue;
+            }
+            if self.crate_of(&chosen) != self.crate_of(&other) {
+                return None;
+            }
+            // The trait says what the functions of its `impl` blocks have in
+            // common.
+            let of_trait = chosen
+                .trait_of_function()
+                .filter(|_| chosen.trait_of_function() == other.trait_of_function());
+            let output = of_trait
+                .filter(|_| chosen.self_type == other.self_type)
+                .and_then(|def| self.trait_callee(def, None, name, &[], &chosen.self_type));
+            chosen = match output {
+                Some(declared) => Callee {
+                    owner: chosen.owner,
+                    is_certain: chosen.is_certain && other.is_certain,
+                    ..declared
+                },
+                None => Callee {
+                    is_certain: false,
+                    is_opaque: chosen.is_opaque
+                        || other.is_opaque
+                        || self.output(&chosen) != self.output(&other),
+                    ..chosen
+                },
+            };
+        }
+        Some(chosen)
+    }
+
+    /// The result of a function, as far as the type it belongs to tells.
+    fn output(&self, callee: &Callee<'_>) -> Ty {
+        let subst: Subst = [callee.outer, &callee.function.generics]
+            .into_iter()
+            .flat_map(|generics| completed(generics, callee.subst.clone()))
+            .collect();
+        let env = Env {
+            place: callee.place,
+            subst: &subst,
+            self_type: &callee.self_type,
+        };
+        self.ty(&callee.function.output, &env, 0)
+    }
+
+    /// Checks an answer against the functions that may be hidden before it.
+    fn checked(&self, callee: Callee<'w>, hidden: &[Hidden]) -> Lookup<'w> {
+        if hidden.is_empty() {
             return Lookup::Found(Box::new(callee));
         }
-        Lookup::Unknown
-    }
-
-    /// The type that must have a method which no source declares. The code
-    /// compiles, so the method exists; it is that of the type when nothing else
-    /// can have it: no trait in scope, and no type before or after it in the
-    /// chain of dereferences.
-    fn undeclared_method(&self, steps: &[Ty], name: &str) -> Option<Target> {
-        let world = self.names.world;
-        let traits = self.names.traits(self.here);
-        if traits.has_unknown || self.may_be_of_std_trait(name) {
-            return None;
+        let krate = self.crate_of(&callee);
+        if hidden.iter().any(|hidden| *hidden != Hidden::Of(krate)) {
+            return Lookup::Unknown;
         }
-        let is_written_by_macro = |adt: &Adt| {
-            world.entry(adt.def).item.by_macro.is_some()
-                || world.items(adt.def.krate).hidden.contains(name)
-        };
-        let of_a_trait = self
-            .traits_in_scope()
-            .into_iter()
-            .any(|(def, _)| self.trait_function(def, name, 0).is_some());
-        let last = match steps.last()? {
-            Ty::Adt(adt) if adt.def.krate != STD && !self.is_ours(adt.def.krate) => adt,
-            _ => return None,
-        };
-        let may_write_deref = |krate: usize| {
-            let hidden = &world.items(krate).hidden;
-            hidden.contains("Deref") || hidden.contains("deref")
-        };
-        // A macro adds `Deref` to a type that it is given or that it names.
-        let entry = world.entry(last.def);
-        let may_have_deref = match &entry.item.by_macro {
-            Some(name) => {
-                let place = world.place_of(last.def);
-                let found = self.names.named(place, name, Namespace::Macro);
-                let is_known = match found.as_slice() {
-                    [] => {
-                        let hidden = &world.items(last.def.krate).hidden;
-                        hidden.contains(&format!("{name}!"))
-                    }
-                    [
-                        Found {
-                            item: Item::Macro(krate),
-                            ..
-                        },
-                    ] => !may_write_deref(*krate),
-                    _ => false,
-                };
-                may_write_deref(last.def.krate) || !is_known
-            }
-            None => {
-                may_write_deref(last.def.krate)
-                    && world.items(last.def.krate).hidden.contains(&entry.name)
-            }
-        };
-        let is_last_step = !may_have_deref && !self.has_deref(steps.last()?);
-        let others = &steps[..steps.len() - 1];
-        let others_lack_it = others.iter().all(|step| {
-            matches!(step, Ty::Ref(_))
-                || matches!(self.own_function(step, name, true), Lookup::Missing)
-        });
-        (!of_a_trait && is_written_by_macro(last) && is_last_step && others_lack_it)
-            .then(|| self.target(last.def, last.via.as_ref()))
-            .flatten()
+        Lookup::Found(Box::new(Callee {
+            is_certain: false,
+            is_opaque: true,
+            ..callee
+        }))
     }
 
-    /// Whether a type has an `impl` block of `Deref`.
-    fn has_deref(&self, ty: &Ty) -> bool {
-        self.impls(ty, None).iter().any(|(_, entry)| {
-            let of_trait = entry.item.of_trait.as_ref();
-            of_trait.is_some_and(|path| path.segments.last().is_some_and(|last| last == "Deref"))
-        })
+    /// The function that `Type::name` means. `is_inferred` says that the path
+    /// leaves the arguments of the type out, so that every `impl` block is for it.
+    fn own_function(&self, ty: &Ty, name: &str, is_inferred: bool) -> Lookup<'w> {
+        let members = self.members(ty, name, false, &self.traits_with(name, false));
+        let members = Members::clone(&members);
+        let (certain, possible): (Vec<_>, Vec<_>) = members
+            .of_traits
+            .into_iter()
+            .partition(|callee| callee.is_certain);
+        let is_known = is_inferred || members.inherent.iter().all(|callee| callee.is_certain);
+        let of_traits = if certain.is_empty() {
+            possible
+        } else {
+            certain
+        };
+        let (found, hidden) = if members.inherent.is_empty() {
+            (of_traits, members.hidden)
+        } else if is_known {
+            (members.inherent, None)
+        } else {
+            (
+                members.inherent.into_iter().chain(of_traits).collect(),
+                None,
+            )
+        };
+        if found.is_empty() {
+            return match hidden {
+                Some(_) => Lookup::Unknown,
+                None => Lookup::Missing,
+            };
+        }
+        match self.settled(found, name) {
+            Some(callee) => self.checked(callee, hidden.as_slice()),
+            None => Lookup::Unknown,
+        }
+    }
+
+    /// The function that `<Type as Trait<Args>>::name` means.
+    fn function_by_trait(
+        &self,
+        ty: &Ty,
+        of: (Def, Option<Via>),
+        args: &[Ty],
+        name: &str,
+    ) -> Option<Callee<'w>> {
+        let (def, via) = of;
+        let (declared, _) = self.trait_function(def, name)?;
+        let of_trait = self.trait_callee(def, via.clone(), name, args, ty)?;
+        if declared != def {
+            return Some(of_trait);
+        }
+        let (found, may_have) = self.implementations(ty, def, 0);
+        let mut found = found.into_iter().filter(|found| match found.entry {
+            Some((krate, entry)) => {
+                let given = self.trait_args(krate, entry, &found.subst, ty);
+                given
+                    .iter()
+                    .zip(args)
+                    .all(|(given, wanted)| unify(given, wanted, &mut Subst::new()))
+            }
+            None => true,
+        });
+        match (found.next(), found.next()) {
+            (Some(one), None) if one.is_certain && !may_have => {
+                self.callee_of(&one, def, via.as_ref(), name, ty)
+            }
+            _ => Some(uncertain(of_trait)),
+        }
     }
 
     /// The arguments an `impl` block gives to its trait.
@@ -1291,52 +1743,111 @@ impl<'w> Types<'_, 'w> {
     }
 
     /// The method a call on a value means, with the type that has it.
+    ///
+    /// At each step of the dereferences the compiler first looks for a method
+    /// that takes the value as it is, then for one that takes `&value`, and then
+    /// for one that takes `&mut value`. Each time the methods of the type come
+    /// before those of the traits.
     fn method(&self, receiver: &Ty, name: &str) -> Lookup<'w> {
-        let mut possible: Option<Box<Callee<'w>>> = None;
+        let traits = self.traits_with(name, true);
         let steps = self.derefs(receiver);
-        let undeclared = |otherwise| match self.undeclared_method(&steps, name) {
-            Some(target) => Lookup::Undeclared(target),
-            None => otherwise,
-        };
+        // What may be meant instead of a method that is found later.
+        let mut possible: Vec<Callee<'w>> = Vec::new();
+        let mut hidden: Vec<Hidden> = Vec::new();
+        let mut asked: Vec<(Ty, Members<'w>)> = Vec::new();
         for step in &steps {
-            // A reference has only what a trait implements on it.
-            if let Ty::Ref(_) = step {
-                continue;
+            let mut by_value = vec![(step.clone(), &[Receiver::Value, Receiver::Other][..])];
+            if let Ty::Ref(inner) = step {
+                by_value.push(((**inner).clone(), &[Receiver::Ref, Receiver::RefMut][..]));
             }
-            match self.own_function(step, name, true) {
-                Lookup::Found(callee) => {
-                    // A derive or a bound may give a trait of the standard
-                    // library to a pointer as well as to what it points to.
-                    let is_of_std = |callee: &Callee<'_>| matches!(callee.owner, Owner::Trait { def, .. } if def.krate == STD);
-                    let is_guess =
-                        (is_of_std(&callee) || !callee.is_certain) && self.deref(step).is_some();
-                    if !is_guess {
-                        return match possible {
-                            // An `impl` block for all types gives the same
-                            // function at both steps.
-                            Some(other)
-                                if other.trait_of_function().is_some()
-                                    && other.trait_of_function() == callee.trait_of_function() =>
-                            {
-                                Lookup::Found(other)
-                            }
-                            Some(other) if !is_of_std(&other) => Lookup::Unknown,
-                            _ => Lookup::Found(callee),
-                        };
+            let by_reference = vec![
+                (step.clone(), &[Receiver::Ref][..]),
+                (reference(step.clone()), &[Receiver::Value][..]),
+            ];
+            let by_mutable = vec![(step.clone(), &[Receiver::RefMut][..])];
+            for phase in [by_value, by_reference, by_mutable] {
+                let mut inherent = Vec::new();
+                let mut certain = Vec::new();
+                let mut uncertain = Vec::new();
+                let mut before = Vec::new();
+                for (ty, receivers) in phase {
+                    let at = asked.iter().position(|(known, _)| *known == ty);
+                    let at = at.unwrap_or_else(|| {
+                        let members = Members::clone(&self.members(&ty, name, true, &traits));
+                        asked.push((ty, members));
+                        asked.len() - 1
+                    });
+                    let members = &mut asked[at].1;
+                    let is_asked = |callee: &Callee<'_>| receivers.contains(&callee.receiver());
+                    inherent.extend(members.inherent.extract_if(.., |callee| is_asked(callee)));
+                    before.extend(members.hidden.take());
+                    for callee in members.of_traits.extract_if(.., |callee| is_asked(callee)) {
+                        if callee.is_certain {
+                            certain.push(callee);
+                        } else {
+                            uncertain.push(callee);
+                        }
                     }
-                    possible.get_or_insert(callee);
                 }
-                Lookup::Missing => {}
-                Lookup::Unknown | Lookup::Undeclared(_) => return undeclared(Lookup::Unknown),
+                let is_known = inherent.iter().all(|callee| callee.is_certain);
+                let found = if inherent.is_empty() && certain.is_empty() {
+                    possible.append(&mut uncertain);
+                    hidden.append(&mut before);
+                    continue;
+                } else if inherent.is_empty() {
+                    hidden.append(&mut before);
+                    certain
+                } else if is_known {
+                    inherent
+                } else {
+                    inherent
+                        .into_iter()
+                        .chain(certain)
+                        .chain(uncertain)
+                        .collect()
+                };
+                possible.extend(found);
+                return match self.settled(possible, name) {
+                    Some(callee) => self.checked(callee, &hidden),
+                    None => Lookup::Unknown,
+                };
             }
         }
-        if let Some(callee) = possible {
-            return Lookup::Found(callee);
+        // An import that is not found may be one of a trait, and the last type may
+        // dereference to one that is not known.
+        let deref = self.std_trait("Deref");
+        let may_have_more = self.names.traits(self.here).has_unknown
+            || self.may_be_of_std_trait(name, &traits)
+            || steps.last().is_some_and(|step| {
+                matches!(step, Ty::Adt(adt) if adt.def.krate != STD)
+                    && deref.is_some_and(|deref| self.has_trait(step, deref, 0) != Some(false))
+            });
+        hidden.extend(may_have_more.then_some(Hidden::Any));
+        if !possible.is_empty() {
+            return match self.settled(possible, name) {
+                Some(callee) => self.checked(callee, &hidden),
+                None => Lookup::Unknown,
+            };
         }
-        if self.may_be_of_std_trait(name) || self.names.traits(self.here).has_unknown {
+        // The only function that can be meant is one that a macro writes.
+        let Some(Hidden::Of(krate)) = hidden.first().copied() else {
+            return if hidden.is_empty() {
+                Lookup::Missing
+            } else {
+                Lookup::Unknown
+            };
+        };
+        if hidden.iter().any(|hidden| *hidden != Hidden::Of(krate)) {
             return Lookup::Unknown;
         }
-        undeclared(Lookup::Missing)
+        let targets = steps.iter().filter_map(|step| match referent(step) {
+            Ty::Adt(adt) => self.target(adt.def, adt.via.as_ref()),
+            _ => None,
+        });
+        targets
+            .into_iter()
+            .find(|target| Some(target.krate) == krate)
+            .map_or(Lookup::Unknown, Lookup::Undeclared)
     }
 
     /// The path by which code here names a type or a trait of another crate.
@@ -1411,10 +1922,18 @@ impl<'w> Types<'_, 'w> {
             Owner::Module => None,
             // A trait of the workspace can add methods to a foreign type.
             Owner::Type { written_by, .. } if self.is_ours(*written_by) => None,
-            Owner::Type { of_trait, .. } => of_type.or_else(|| {
-                let (def, via) = of_trait.as_ref()?;
-                self.target(*def, via.as_ref())
-            }),
+            Owner::Type {
+                written_by,
+                of_trait,
+            } => {
+                // The crate of a trait can implement it for a type of another.
+                let is_of_type =
+                    matches!(&callee.self_type, Ty::Adt(adt) if adt.def.krate == *written_by);
+                of_type.filter(|_| is_of_type).or_else(|| {
+                    let (def, via) = of_trait.as_ref()?;
+                    self.target(*def, via.as_ref())
+                })
+            }
             Owner::Trait { def, via } => {
                 let of_trait = self.target(*def, via.as_ref())?;
                 // For a type and a trait of one crate, the type says more.
@@ -1450,6 +1969,40 @@ const PRELUDE_TRAITS: &[&str] = &[
 
 /// The traits of the prelude that the model has no functions of.
 const OTHER_PRELUDE_TRAITS: &[&str] = &["Drop", "Eq", "PartialEq", "PartialOrd"];
+
+/// Whether a trait is one of those about iterators.
+fn is_of_iterators(name: &str) -> bool {
+    matches!(
+        name,
+        "DoubleEndedIterator" | "ExactSizeIterator" | "IntoIterator" | "Iterator"
+    )
+}
+
+/// Whether a type of the standard library has no `impl` block for a trait of it.
+/// The model leaves most blocks out, and this names those that matter at a step
+/// of the dereferences.
+fn lacks_std_trait(ty: &str, of: &str) -> bool {
+    let is_guard = matches!(
+        ty,
+        "LazyCell"
+            | "LazyLock"
+            | "MutexGuard"
+            | "Ref"
+            | "RefMut"
+            | "RwLockReadGuard"
+            | "RwLockWriteGuard"
+    );
+    match of {
+        "DoubleEndedIterator" | "ExactSizeIterator" | "Iterator" => {
+            is_guard || matches!(ty, "Arc" | "Cow" | "Rc" | "String" | "Vec")
+        }
+        "IntoIterator" => is_guard || matches!(ty, "Arc" | "Cow" | "Rc" | "String"),
+        "Extend" => is_guard || matches!(ty, "Arc" | "Box" | "Rc"),
+        "AsMut" | "AsRef" | "Clone" | "Ord" | "ToOwned" => is_guard,
+        "Deref" | "DerefMut" => true,
+        _ => false,
+    }
+}
 
 fn named_args(params: &[(String, Option<TypeExpr>)], args: &[Ty]) -> Subst {
     params
@@ -1546,6 +2099,7 @@ impl<'w> Walker<'_, 'w, '_> {
     }
 
     fn item(&mut self, item: &syn::Item) {
+        self.types.steps.set(0);
         match item {
             syn::Item::Mod(item) => {
                 let Some((_, items)) = &item.content else {
@@ -1566,9 +2120,19 @@ impl<'w> Walker<'_, 'w, '_> {
             syn::Item::Impl(item) => self.in_item(Some(&item.generics), |walker| {
                 let self_type = walker.types.written(&item.self_ty);
                 let outer = std::mem::replace(&mut walker.types.self_type, self_type);
+                let of_trait = item.trait_.as_ref().and_then(|(path, _)| {
+                    let names = walker.types.names;
+                    names.trait_at(walker.types.here, &read_path(None, path))
+                });
                 for member in &item.items {
                     match member {
                         syn::ImplItem::Fn(function) => {
+                            if let Some(def) = of_trait {
+                                let name = &function.sig.ident;
+                                let start = name.span().start();
+                                let at = (start.line, start.column + 1, name.to_string());
+                                walker.found.implementing.push((at, def));
+                            }
                             walker.attributes(&function.attrs, &function.sig.ident.to_string());
                             walker.function(&function.sig, &function.block);
                         }
@@ -1728,6 +2292,7 @@ impl<'w> Walker<'_, 'w, '_> {
         let ty = self.scoped(|walker| {
             walker.items(items_of(block));
             let mut last = Types::unit();
+            let mut never_ends = false;
             for (at, statement) in block.stmts.iter().enumerate() {
                 let is_last = at + 1 == block.stmts.len();
                 last = match statement {
@@ -1743,15 +2308,18 @@ impl<'w> Walker<'_, 'w, '_> {
                             &Ty::Unknown
                         };
                         let ty = walker.expr(expr, wanted);
+                        never_ends |= ty == Ty::Never;
                         match semicolon {
                             None => ty,
-                            // The block may not be left here.
-                            Some(_) if diverges(expr) => Ty::Unknown,
+                            // What is called may never return.
+                            Some(_) if ty == Ty::Unknown && is_call(expr) => ty,
                             Some(_) => Types::unit(),
                         }
                     }
                     syn::Stmt::Macro(statement) => {
                         let ty = walker.macro_call(&statement.mac, &Ty::Unknown);
+                        never_ends |= ty == Ty::Never;
+                        walker.bind_again(&statement.mac);
                         if statement.semi_token.is_some() && ty != Ty::Unknown {
                             Types::unit()
                         } else {
@@ -1760,7 +2328,7 @@ impl<'w> Walker<'_, 'w, '_> {
                     }
                 };
             }
-            last
+            if never_ends { Ty::Never } else { last }
         });
         self.types.here = around;
         ty
@@ -1960,6 +2528,28 @@ impl<'w> Walker<'_, 'w, '_> {
         None
     }
 
+    /// Whether the name of a struct is a value: that of a tuple struct or of a
+    /// unit struct. A function can have the name of a struct with named fields.
+    fn is_value(&self, def: Def, path: &PathExpr) -> bool {
+        let Some(fields) = self.fields(def, None) else {
+            return false;
+        };
+        let has_names = fields
+            .first()
+            .is_some_and(|field| !field.name.starts_with(|first: char| first.is_ascii_digit()));
+        let names = self.types.names;
+        !has_names
+            && !names
+                .resolve(
+                    self.types.here,
+                    &path.segments,
+                    path.absolute,
+                    Namespace::Value,
+                )
+                .iter()
+                .any(|found| matches!(found.item, Item::Value(..)))
+    }
+
     fn fields(&self, def: Def, variant: Option<usize>) -> Option<&'w Fields> {
         match (&self.types.names.world.entry(def).item.kind, variant) {
             (TypeKind::Struct(fields), None) => Some(fields),
@@ -1977,13 +2567,20 @@ impl<'w> Walker<'_, 'w, '_> {
         self.fields(def, variant)
             .into_iter()
             .flatten()
-            .map(|(name, ty)| (name.clone(), self.types.ty(ty, &env, 0)))
+            .map(|field| (field.name.clone(), self.types.ty(&field.ty, &env, 0)))
             .collect()
     }
 
     /// The type of an expression. The walk goes through it once, and records
     /// the calls in it. `expected` is what the code around needs.
     fn expr(&mut self, expr: &syn::Expr, expected: &Ty) -> Ty {
+        self.types.steps.set(0);
+        let ty = self.expr_type(expr, expected);
+        self.types.steps.set(0);
+        limited(ty)
+    }
+
+    fn expr_type(&mut self, expr: &syn::Expr, expected: &Ty) -> Ty {
         let unknown = &Ty::Unknown;
         match expr {
             syn::Expr::Paren(paren) => self.expr(&paren.expr, expected),
@@ -2062,7 +2659,7 @@ impl<'w> Walker<'_, 'w, '_> {
                 match &branch.else_branch {
                     Some((_, otherwise)) => {
                         let otherwise = self.expr(otherwise, expected);
-                        merge(then, otherwise)
+                        join(then, otherwise)
                     }
                     None => Types::unit(),
                 }
@@ -2076,13 +2673,13 @@ impl<'w> Walker<'_, 'w, '_> {
             }
             syn::Expr::Match(choice) => {
                 let ty = self.expr(&choice.expr, unknown);
-                let mut result = Ty::Unknown;
+                let mut result = Ty::Never;
                 for arm in &choice.arms {
                     let arm = self.scoped(|walker| {
                         walker.pattern(&arm.pat, ty.clone());
                         walker.expr(&arm.body, expected)
                     });
-                    result = merge(result, arm);
+                    result = join(result, arm);
                 }
                 result
             }
@@ -2169,7 +2766,7 @@ impl<'w> Walker<'_, 'w, '_> {
                 };
                 let mut of = Ty::Unknown;
                 for element in &array.elems {
-                    of = merge(of, self.expr(element, wanted));
+                    of = join(of, self.expr(element, wanted));
                 }
                 Ty::Slice(Box::new(of))
             }
@@ -2181,7 +2778,7 @@ impl<'w> Walker<'_, 'w, '_> {
             syn::Expr::Range(range) => {
                 let mut of = Ty::Unknown;
                 for end in [&range.start, &range.end].into_iter().flatten() {
-                    of = merge(of, self.expr(end, unknown));
+                    of = join(of, self.expr(end, unknown));
                 }
                 self.types.std_type(&["ops", "Range"], vec![of])
             }
@@ -2193,13 +2790,13 @@ impl<'w> Walker<'_, 'w, '_> {
                 if let Some(value) = &result.expr {
                     self.expr(value, unknown);
                 }
-                Ty::Unknown
+                Ty::Never
             }
             syn::Expr::Break(result) => {
                 if let Some(value) = &result.expr {
                     self.expr(value, unknown);
                 }
-                Ty::Unknown
+                Ty::Never
             }
             syn::Expr::Yield(result) => {
                 if let Some(value) = &result.expr {
@@ -2207,6 +2804,7 @@ impl<'w> Walker<'_, 'w, '_> {
                 }
                 Ty::Unknown
             }
+            syn::Expr::Continue(_) => Ty::Never,
             _ => Ty::Unknown,
         }
     }
@@ -2289,10 +2887,20 @@ impl<'w> Walker<'_, 'w, '_> {
                         .unwrap_or(Ty::Unknown);
                 }
                 Ty::Adt(adt) => {
-                    let has_field = self
-                        .fields(adt.def, None)
-                        .is_some_and(|fields| fields.iter().any(|(known, _)| *known == name));
-                    if has_field {
+                    let fields = self.fields(adt.def, None).into_iter().flatten();
+                    let field = fields.into_iter().find(|field| field.name == name);
+                    let is_by_macro = self
+                        .types
+                        .names
+                        .world
+                        .entry(adt.def)
+                        .item
+                        .by_macro
+                        .is_some();
+                    if field.is_none() && is_by_macro {
+                        return Ty::Unknown;
+                    }
+                    if field.is_some_and(|field| self.is_visible(field, adt.def)) {
                         let params = &self.types.names.world.entry(adt.def).item.generics.params;
                         let types = self.field_types(adt.def, None, named_args(params, &adt.args));
                         return lookup(&types, &name).unwrap_or(Ty::Unknown);
@@ -2304,6 +2912,20 @@ impl<'w> Walker<'_, 'w, '_> {
         Ty::Unknown
     }
 
+    /// Whether the code here can name a field. The compiler passes over one that
+    /// it cannot, and goes on with what the type dereferences to.
+    fn is_visible(&self, field: &Field, of: Def) -> bool {
+        let here = self.types.here;
+        match field.visibility {
+            Visibility::Public => true,
+            Visibility::Crate => here.krate == of.krate,
+            Visibility::Module => {
+                let place = self.types.names.world.place_of(of);
+                here.krate == of.krate && self.types.names.is_inside(here, place)
+            }
+        }
+    }
+
     fn index(&self, base: &Ty, is_range: bool) -> Ty {
         for step in self.types.derefs(base) {
             match &step {
@@ -2311,7 +2933,9 @@ impl<'w> Walker<'_, 'w, '_> {
                 Ty::Slice(element) => return (**element).clone(),
                 Ty::Adt(_) if self.types.is_std(&step, "str") => return step,
                 Ty::Adt(_) => {
-                    let output = self.types.projection(&step, "Output", Some("Index"), 0);
+                    let output =
+                        self.types
+                            .projection(&step, "Output", self.types.std_trait("Index"), 0);
                     if output != Ty::Unknown {
                         return output;
                     }
@@ -2385,6 +3009,20 @@ impl<'w> Walker<'_, 'w, '_> {
             is_expanded,
             target,
         });
+    }
+
+    /// Forgets the types of the locals that a macro is given and may bind again,
+    /// as `($x:ident) => { let $x = ..; }` does.
+    fn bind_again(&mut self, call: &syn::Macro) {
+        let path = crate::lowering::path_to_string(&call.path);
+        let names = self.types.names;
+        if names.may_write(self.types.here, &path, GIVEN_PATTERN) {
+            for name in names_of(&call.tokens) {
+                if self.local(&name).is_some() {
+                    self.bind(name, Ty::Unknown);
+                }
+            }
+        }
     }
 
     fn macro_call(&mut self, call: &syn::Macro, expected: &Ty) -> Ty {
@@ -2462,12 +3100,13 @@ impl<'w> Walker<'_, 'w, '_> {
             "format" => self.types.std_type(&["string", "String"], Vec::new()),
             "matches" | "cfg" => self.types.primitive("bool"),
             "vec" => {
-                let of = types.into_iter().fold(Ty::Unknown, merge);
+                let of = types.into_iter().fold(Ty::Unknown, join);
                 self.types.std_type(&["vec", "Vec"], vec![of])
             }
             "dbg" if types.len() == 1 => types.into_iter().next().unwrap_or(Ty::Unknown),
             "println" | "eprintln" | "print" | "eprint" | "assert" | "assert_eq" | "assert_ne"
             | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" => Types::unit(),
+            "panic" | "todo" | "unimplemented" | "unreachable" => Ty::Never,
             _ => Ty::Unknown,
         }
     }
@@ -2484,15 +3123,22 @@ impl<'w> Walker<'_, 'w, '_> {
                     {
                         Use::Inherited(target)
                     }
-                    (Owner::Trait { .. }, Ty::Traits(_) | Ty::Param(_)) => Use::Dispatched(target),
+                    (Owner::Trait { def, .. }, Ty::Traits(_) | Ty::Param(_)) => {
+                        Use::Dispatched(target, *def)
+                    }
                     _ => Use::Known(target),
                 }
             }),
             Lookup::Undeclared(target) => Some(Use::Known(target.clone())),
             Lookup::Missing | Lookup::Unknown => self.guess(&name).map(Use::Guess),
         };
-        let written = quote::ToTokens::to_token_stream(&call.receiver).to_string();
-        self.record(call.span(), &call.method, written, target);
+        let written = crate::lowering::receiver_text(&call.receiver);
+        self.record(
+            crate::lowering::start_of_call(&call.attrs, &call.receiver),
+            &call.method,
+            written,
+            target,
+        );
         let args: Vec<&syn::Expr> = call.args.iter().collect();
         let Lookup::Found(callee) = found else {
             self.arguments(&args);
@@ -2524,8 +3170,8 @@ impl<'w> Walker<'_, 'w, '_> {
         let scope = self.types.names.traits(self.types.here);
         let mut found = scope.traits.iter().filter(|(def, _)| {
             self.types
-                .trait_function(*def, name, 0)
-                .is_some_and(|(_, function)| function.has_self)
+                .trait_function(*def, name)
+                .is_some_and(|(_, function)| function.has_self())
         });
         let (def, via) = found.next().filter(|_| found.next().is_none())?;
         self.types.target(*def, via.as_ref())
@@ -2612,7 +3258,7 @@ impl<'w> Walker<'_, 'w, '_> {
         }
         // `Type::method(&value, ..)` passes the value like an argument.
         let inputs: Vec<Option<&TypeExpr>> =
-            if function.has_self && args.len() == function.inputs.len() + 1 {
+            if function.has_self() && args.len() == function.inputs.len() + 1 {
                 std::iter::once(None)
                     .chain(function.inputs.iter().map(Some))
                     .collect()
@@ -2645,6 +3291,9 @@ impl<'w> Walker<'_, 'w, '_> {
                 }
                 self.unify_bounds(callee, &pattern, &actual, &mut subst);
             }
+        }
+        if callee.is_opaque {
+            return (Ty::Unknown, callee.self_type.clone());
         }
         let output = self.instance(callee, &function.output, &subst);
         // A result that nothing else tells is what the code around needs.
@@ -2767,7 +3416,7 @@ impl<'w> Walker<'_, 'w, '_> {
             let is_callable = bound.def.is_some_and(|def| {
                 def.krate == STD && self.types.names.world.entry(def).name.starts_with("Fn")
             });
-            let of_trait = is_callable.then_some("Fn");
+            let of_trait = self.types.std_trait("Fn").filter(|_| is_callable);
             for (name, wanted) in &bound.bindings {
                 let given = self
                     .types
@@ -2808,7 +3457,7 @@ impl<'w> Walker<'_, 'w, '_> {
                 self.types.owner(callee).map(|target| match &callee.owner {
                     // `Trait::function(value)` may run the function of any
                     // type with the trait.
-                    Owner::Trait { .. } => Use::Dispatched(target),
+                    Owner::Trait { def, .. } => Use::Dispatched(target, *def),
                     _ => Use::Known(target),
                 })
             }
@@ -2818,7 +3467,8 @@ impl<'w> Walker<'_, 'w, '_> {
             _ => None,
         };
         if let Some(name) = path.path.segments.last() {
-            self.record(call.span(), &name.ident, String::new(), target);
+            let start = crate::lowering::start_of_call(&call.attrs, &call.func);
+            self.record(start, &name.ident, String::new(), target);
         }
         match value {
             Value::Function(callee, turbofish) => {
@@ -2892,10 +3542,14 @@ impl<'w> Walker<'_, 'w, '_> {
                     .iter()
                     .map(|ty| self.types.ty(ty, &env, 0))
                     .collect();
-                if callee.function.has_self {
+                if callee.function.has_self() {
                     inputs.insert(0, Ty::Unknown);
                 }
-                let output = self.types.ty(&callee.function.output, &env, 0);
+                let output = if callee.is_opaque {
+                    Ty::Unknown
+                } else {
+                    self.types.ty(&callee.function.output, &env, 0)
+                };
                 Ty::Fn(inputs, Box::new(output))
             }
         }
@@ -2921,7 +3575,7 @@ impl<'w> Walker<'_, 'w, '_> {
         };
         if written.qself.is_none()
             && let Some((def, variant)) = self.constructed(&written)
-            && (variant.is_some() || self.fields(def, None).is_some())
+            && (variant.is_some() || self.is_value(def, &written))
         {
             let mut of = written.clone();
             of.args.clear();
@@ -2967,11 +3621,32 @@ impl<'w> Walker<'_, 'w, '_> {
                     None => Value::Other(Ty::Unknown),
                 };
             }
+            if written.qself.is_some() && segments.len() > 1 {
+                // `<Type as Trait>::function` means that trait, whatever else
+                // the type has.
+                let of = read_path(None, &of);
+                let args: Vec<Ty> = of.args.iter().map(|ty| types.ty(ty, &env, 0)).collect();
+                let bound = types.bound(&of, &env, 0);
+                let callee = bound
+                    .def
+                    .and_then(|def| types.function_by_trait(&base, (def, bound.via), &args, &name));
+                return match callee {
+                    Some(callee) => Value::Function(Box::new(callee), turbofish),
+                    None => Value::Other(Ty::Unknown),
+                };
+            }
             if base != Ty::Unknown {
-                if let Lookup::Found(callee) = types.own_function(&base, &name, false) {
-                    return Value::Function(callee, turbofish);
-                }
-                return Value::Other(types.constant(&base, &name));
+                // What the path leaves out is for the compiler to find.
+                let is_inferred = of.segments.last().is_some_and(|last| {
+                    last.arguments.is_empty()
+                        && matches!(&base, Ty::Adt(adt)
+                            if last.ident == types.names.world.entry(adt.def).name)
+                });
+                return match types.own_function(&base, &name, is_inferred) {
+                    Lookup::Found(callee) => Value::Function(callee, turbofish),
+                    Lookup::Missing => Value::Other(types.constant(&base, &name)),
+                    _ => Value::Other(Ty::Unknown),
+                };
             }
         }
         let found = types.names.resolve(
@@ -2999,6 +3674,7 @@ impl<'w> Walker<'_, 'w, '_> {
                     self_type: Ty::Unknown,
                     owner: Owner::Module,
                     is_certain: true,
+                    is_opaque: false,
                 }),
                 turbofish,
             );
@@ -3028,10 +3704,11 @@ static NO_GENERICS: GenericsItem = GenericsItem {
 impl Types<'_, '_> {
     /// The type of an associated constant.
     fn constant(&self, ty: &Ty, name: &str) -> Ty {
-        for (krate, entry) in self.impls(ty, None) {
+        let mut found: Option<Ty> = None;
+        for (krate, entry) in self.impls(ty, None, None) {
             let constant = entry.item.constants.iter().find(|(known, _)| known == name);
             if let Some((_, constant)) = constant
-                && let Some(subst) = self.matches(krate, entry, ty)
+                && let Some((subst, _)) = self.matches(krate, entry, ty)
             {
                 let subst = completed(&entry.item.generics, subst);
                 let env = Env {
@@ -3042,10 +3719,14 @@ impl Types<'_, '_> {
                     subst: &subst,
                     self_type: ty,
                 };
-                return self.ty(constant, &env, 0);
+                let constant = self.ty(constant, &env, 0);
+                if found.is_some_and(|found| found != constant) {
+                    return Ty::Unknown;
+                }
+                found = Some(constant);
             }
         }
-        Ty::Unknown
+        found.unwrap_or(Ty::Unknown)
     }
 }
 
@@ -3098,11 +3779,19 @@ fn has_unknown(ty: &Ty) -> bool {
     }
 }
 
-/// Whether the code behind an expression is not reached.
-fn diverges(expr: &syn::Expr) -> bool {
+/// Whether an expression runs code that is not here.
+fn is_call(expr: &syn::Expr) -> bool {
     matches!(
         expr,
-        syn::Expr::Return(_) | syn::Expr::Break(_) | syn::Expr::Continue(_)
+        syn::Expr::Await(_)
+            | syn::Expr::Block(_)
+            | syn::Expr::Call(_)
+            | syn::Expr::If(_)
+            | syn::Expr::Loop(_)
+            | syn::Expr::Macro(_)
+            | syn::Expr::Match(_)
+            | syn::Expr::MethodCall(_)
+            | syn::Expr::Unsafe(_)
     )
 }
 

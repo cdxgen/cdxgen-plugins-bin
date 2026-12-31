@@ -1030,17 +1030,18 @@ impl ParseJob {
                     };
                 }
             };
-            let syntax = match syn::parse_file(&source) {
+            let syntax = match crate::nesting::parse_file(&source) {
                 Ok(syntax) => {
                     crate::stats::FileWorkPhase::Discovery.count_parsed();
                     syntax
                 }
-                Err(_) => {
+                Err(reason) => {
+                    let message = format!("failed to parse {}: {reason}", path.display());
                     parsed_store.insert(
                         parse_id,
                         ParsedEntry {
                             syntax: None,
-                            analysis_error: Some(format!("failed to parse {}", path.display())),
+                            analysis_error: Some(message),
                         },
                     );
                     return ParsedFileMeta {

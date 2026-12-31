@@ -6,12 +6,14 @@
 //! faster. The result is still Rust: a body becomes `{}` and the value of a
 //! constant becomes `0`.
 
-use crate::HashSet;
+use crate::item_model::PLAIN_ATTRIBUTES;
+use crate::{HashMap, HashSet};
 
 /// Attributes that say whether, where or as what an item exists.
 const KEPT_ATTRIBUTES: &[&str] = &[
     "cfg",
     "cfg_attr",
+    "derive",
     "macro_export",
     "macro_use",
     "path",
@@ -27,9 +29,11 @@ pub(crate) struct ScannedSource {
     cuts: Vec<usize>,
     /// The names after `fn`, in the items and in the bodies of the macros.
     pub(crate) functions: HashSet<String>,
-    /// The functions that a `macro_rules!` body writes, and the types it
-    /// implements traits for.
+    /// The functions that an `impl` block inside of a body writes, and the types
+    /// it is for.
     pub(crate) generated: HashSet<String>,
+    /// What each `macro_rules!` item writes, by its name.
+    pub(crate) macros: HashMap<String, HashSet<String>>,
 }
 
 impl ScannedSource {
@@ -46,7 +50,7 @@ impl ScannedSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     /// White space or a comment.
     Space,
     Word,
@@ -55,7 +59,7 @@ enum Token {
     Punct(u8),
 }
 
-struct Scanner<'t> {
+pub(crate) struct Scanner<'t> {
     text: &'t str,
     bytes: &'t [u8],
     at: usize,
@@ -65,13 +69,33 @@ fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
 }
 
-impl Scanner<'_> {
+impl<'t> Scanner<'t> {
+    pub(crate) fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            bytes: text.as_bytes(),
+            at: 0,
+        }
+    }
+
+    /// Where the next token starts.
+    pub(crate) fn at(&self) -> usize {
+        self.at
+    }
+
     fn byte(&self, offset: usize) -> u8 {
         self.bytes.get(self.at + offset).copied().unwrap_or(0)
     }
 
-    /// Moves past the next token.
-    fn next(&mut self) -> Option<Token> {
+    /// Moves past the next token, and never past the end of the text.
+    pub(crate) fn next(&mut self) -> Option<Token> {
+        let token = self.read_token();
+        // An escape or a quote that the text ends in counts as whole.
+        self.at = self.at.min(self.bytes.len());
+        token
+    }
+
+    fn read_token(&mut self) -> Option<Token> {
         let first = *self.bytes.get(self.at)?;
         match first {
             b'/' if self.byte(1) == b'/' => {
@@ -299,11 +323,7 @@ const DEEPEST_ARGUMENT: usize = 6;
 const PIECE_BYTES: usize = 32 * 1024;
 
 pub(crate) fn scan_source(text: &str) -> ScannedSource {
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-    };
+    let mut scanner = Scanner::new(text);
     let mut scanned = ScannedSource {
         text: String::with_capacity(text.len() / 3),
         ..ScannedSource::default()
@@ -369,6 +389,16 @@ pub(crate) fn scan_source(text: &str) -> ScannedSource {
                     if KEPT_ATTRIBUTES.contains(&name) {
                         scanned.text.push_str(&text[start..scanner.at]);
                         has_attribute = true;
+                    } else if inner == 0
+                        && matches!(before, Token::Punct(b';' | b'}' | b'{'))
+                        && !name.is_empty()
+                        && !PLAIN_ATTRIBUTES.contains(&name)
+                    {
+                        // A macro on an item, which may add to it.
+                        scanned.text.push_str("#[");
+                        scanned.text.push_str(name);
+                        scanned.text.push(']');
+                        has_attribute = true;
                     }
                     continue;
                 }
@@ -378,7 +408,9 @@ pub(crate) fn scan_source(text: &str) -> ScannedSource {
                 (Within::Signature(depth), b')' | b']') => *depth = depth.saturating_sub(1),
                 (Within::Signature(0), b';') => within = Within::Items,
                 (Within::Signature(0), b'{') => {
+                    let body = scanner.at;
                     scanner.skip_group();
+                    note_blocks(&text[body..scanner.at], &mut scanned);
                     scanned.text.push_str("{}");
                     has_attribute = false;
                     within = Within::Items;
@@ -403,7 +435,9 @@ pub(crate) fn scan_source(text: &str) -> ScannedSource {
                 (Within::Alias(_), b';' | b'{' | b'}') => within = Within::Items,
                 (Within::Constant(0), b';') => within = Within::Items,
                 (Within::Constant(0), b'=') => {
+                    let value = scanner.at;
                     scanner.skip_to_semicolon();
+                    note_blocks(&text[value..scanner.at], &mut scanned);
                     scanned.text.push_str("= 0;");
                     has_attribute = false;
                     within = Within::Items;
@@ -458,14 +492,125 @@ fn starts_constant(scanner: &mut Scanner<'_>, before: Token) -> bool {
     is_constant
 }
 
+/// Notes the functions of the `impl` blocks in a body that is left out, as in
+/// `const _: () = { impl A { fn b() {} } };`.
+fn note_blocks(body: &str, scanned: &mut ScannedSource) {
+    if body.contains("impl") {
+        note_names(body, &mut scanned.functions, &mut scanned.generated);
+    }
+}
+
+/// What stands for a function whose name a macro puts together, as in
+/// `fn [<get_ $name>]()`.
+pub(crate) const COMPUTED_NAME: &str = "fn[]";
+
+/// What stands for a `let` whose pattern a macro is given.
+pub(crate) const GIVEN_PATTERN: &str = "let$";
+
+/// What a macro writes, as far as its text tells: the names after `fn`, those
+/// between `impl` and its block, and the macros it invokes, each with a `!`.
+pub(crate) fn names_in_macro(text: &str) -> HashSet<String> {
+    let mut names = HashSet::default();
+    note_names(text, &mut HashSet::default(), &mut names);
+    names
+}
+
+/// Notes the functions of a text. `names` gets what the text writes, without the
+/// functions of traits, as these are found by the name of the trait.
+fn note_names(text: &str, functions: &mut HashSet<String>, names: &mut HashSet<String>) {
+    let mut scanner = Scanner::new(text);
+    let mut in_impl = false;
+    let mut has_trait = false;
+    let mut depth = 0usize;
+    // The depth outside of the `impl` block of a trait.
+    let mut around_trait = None;
+    let mut in_pattern = false;
+    loop {
+        let from = scanner.at;
+        let Some(token) = scanner.next() else {
+            return;
+        };
+        let word = &text[from..scanner.at];
+        match token {
+            Token::Word if word == "impl" => in_impl = true,
+            Token::Word if word == "fn" => {
+                if let Some((Token::Word, from)) = scanner.peek() {
+                    let name = word_at(text, from).to_string();
+                    if around_trait.is_none() {
+                        names.insert(name.clone());
+                    }
+                    functions.insert(name);
+                } else if let Some((Token::Punct(b'['), _)) = scanner.peek() {
+                    names.insert(COMPUTED_NAME.to_string());
+                }
+            }
+            Token::Word if in_impl => {
+                // `for<'a>` belongs to a bound.
+                has_trait |=
+                    word == "for" && !matches!(scanner.peek(), Some((Token::Punct(b'<'), _)));
+                names.insert(word.to_string());
+            }
+            Token::Word if word == "let" => in_pattern = true,
+            Token::Word if !BEFORE_NOT.contains(&word) && invokes_macro(&mut scanner) => {
+                names.insert(format!("{word}!"));
+            }
+            Token::Punct(b'$') if in_pattern => {
+                names.insert(GIVEN_PATTERN.to_string());
+            }
+            Token::Punct(b'=') => in_pattern = false,
+            Token::Punct(b'{') => {
+                in_pattern = false;
+                if in_impl && has_trait && around_trait.is_none() {
+                    around_trait = Some(depth);
+                }
+                depth += 1;
+                in_impl = false;
+                has_trait = false;
+            }
+            Token::Punct(b'}') => {
+                depth = depth.saturating_sub(1);
+                if around_trait.is_some_and(|around| depth <= around) {
+                    around_trait = None;
+                }
+            }
+            Token::Punct(b';') => {
+                in_pattern = false;
+                in_impl = false;
+                has_trait = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Words that a negation can follow, as in `if !(a)`.
+const BEFORE_NOT: &[&str] = &["break", "if", "in", "match", "return", "while"];
+
+/// Whether the word that was read is the name of an invoked macro.
+fn invokes_macro(scanner: &mut Scanner<'_>) -> bool {
+    let Some((Token::Punct(b'!'), mark)) = scanner.peek() else {
+        return false;
+    };
+    let start = std::mem::replace(&mut scanner.at, mark + 1);
+    let next = scanner.peek();
+    scanner.at = start;
+    matches!(next, Some((Token::Punct(b'(' | b'[' | b'{'), _)))
+}
+
 /// Leaves the body of a `macro_rules!` item out, unless it puts a `cfg` on what
 /// it is given, and notes the functions it writes.
 fn read_macro(scanner: &mut Scanner<'_>, start: usize, scanned: &mut ScannedSource) {
     scanner.at += 1;
     let mut name_end = scanner.at;
-    while let Some(token) = scanner.next() {
+    let mut name = "";
+    loop {
+        let from = scanner.at;
+        let Some(token) = scanner.next() else {
+            return;
+        };
         if token == Token::Word {
             name_end = scanner.at;
+            name = &scanner.text[from..name_end];
         }
         if let Token::Punct(open @ (b'{' | b'(' | b'[')) = token {
             let body = scanner.at;
@@ -476,28 +621,8 @@ fn read_macro(scanner: &mut Scanner<'_>, start: usize, scanned: &mut ScannedSour
                 scanner.at = from + 1;
             }
             let end = scanner.at;
-            let mut inside = Scanner {
-                text: &scanner.text[..end],
-                bytes: &scanner.bytes[..end],
-                at: body,
-            };
-            loop {
-                let from = inside.at;
-                let Some(token) = inside.next() else {
-                    break;
-                };
-                let word = &inside.text[from..inside.at];
-                if token == Token::Word
-                    && matches!(word, "fn" | "for")
-                    && let Some((Token::Word, from)) = inside.peek()
-                {
-                    let name = word_at(inside.text, from).to_string();
-                    if word == "fn" {
-                        scanned.functions.insert(name.clone());
-                    }
-                    scanned.generated.insert(name);
-                }
-            }
+            let names = scanned.macros.entry(name.to_string()).or_default();
+            note_names(&scanner.text[body..end], &mut scanned.functions, names);
             if scanner.text[body..end].contains("cfg(") {
                 scanned.text.push_str(&scanner.text[start..end]);
             } else {
@@ -563,6 +688,91 @@ mod tests {
              trait R { const K: u8; fn b(&self) -> Option<fn(u8) -> u8>; } macro_rules! m {} fn c() {}"
         );
         assert!(syn::parse_file(&scanned.text).is_ok());
-        assert!(scanned.generated.contains("made") && scanned.functions.contains("b"));
+        assert!(scanned.macros["m"].contains("made"));
+        assert!(scanned.functions.contains("made") && scanned.functions.contains("b"));
+    }
+
+    /// What a scan of any text has to hold: it ends, and its pieces are the
+    /// whole result.
+    fn check_scan(text: &str) {
+        let scanned = scan_source(text);
+        assert_eq!(scanned.pieces().concat(), scanned.text);
+    }
+
+    #[test]
+    fn a_text_that_ends_anywhere_is_scanned() {
+        let sources = [
+            "fn a(x: &'a u8) -> char { '\\'' } const B: char = '\\u{1F600}'; static C: &str = \"\\\"é\";",
+            "macro_rules! m { ($x:ident) => { fn $x() { '\\é' } #[cfg(unix)] impl A for B {} } }",
+            "#![allow(x)] #[path = \"é.rs\"] mod r#type; type T<'a> = V<V<V<V<V<V<V<V<é>>>>>>>>; /* /* é */ */ // é",
+            "const _: () = { impl A { pub fn b() { r##\"\"#\"## } } }; b'\\'' br#\"é\"# c\"\\\" 'é' '\\",
+            "#!/usr/bin/env é\nuse a::{b, c}; static mut D: [u8; 2] = [b'a', b'\\n']; r#\"",
+        ];
+        for source in sources {
+            for (end, _) in source.char_indices() {
+                check_scan(&source[..end]);
+            }
+            for (start, _) in source.char_indices() {
+                check_scan(&source[start..]);
+            }
+            check_scan(source);
+        }
+    }
+
+    #[test]
+    fn a_text_of_random_parts_is_scanned() {
+        let parts = [
+            "'",
+            "\\",
+            "\"",
+            "r",
+            "b",
+            "#",
+            "!",
+            "é",
+            "\u{1F600}",
+            "/*",
+            "*/",
+            "//",
+            "\n",
+            "{",
+            "}",
+            "(",
+            ")",
+            "[",
+            "]",
+            "<",
+            ">",
+            ";",
+            "=",
+            "->",
+            " fn ",
+            " const ",
+            " type ",
+            " impl ",
+            " for ",
+            "macro_rules!",
+            " a",
+            ":",
+            "\0",
+            " cfg(",
+            "static ",
+            ",",
+        ];
+        // A fixed generator, so that a failure can be repeated.
+        let mut state = 1u64;
+        let mut random = move |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        for _ in 0..20_000 {
+            let length = random(24);
+            let text: String = (0..length).map(|_| parts[random(parts.len())]).collect();
+            check_scan(&text);
+            let bytes: Vec<u8> = (0..length).map(|_| random(256) as u8).collect();
+            check_scan(&String::from_utf8_lossy(&bytes));
+        }
     }
 }

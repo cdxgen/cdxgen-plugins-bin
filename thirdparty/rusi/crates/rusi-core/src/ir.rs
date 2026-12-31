@@ -102,7 +102,7 @@ pub(crate) enum LocalTargets {
     Resolved,
     /// Also the `impl` blocks of the trait: the receiver is a trait object or
     /// of a generic type.
-    OfTrait,
+    OfTrait(crate::type_names::Def),
     /// None. The trait's own function runs for the type of the receiver.
     None,
 }
@@ -178,6 +178,10 @@ pub(crate) struct FunctionRecord {
     /// what its parameter is an element of.
     #[serde(default)]
     pub(crate) closure_element: Option<ClosureElement>,
+    /// The trait whose `impl` block the function is in, where its name was
+    /// found (see `typed_receivers`).
+    #[serde(skip)]
+    pub(crate) implemented_trait: Option<crate::type_names::Def>,
     /// Whether this record's body was analyzed.
     ///
     /// False for a dependency at the lighter tier. Data flow must skip such a

@@ -55,6 +55,7 @@ mod metadata_cache;
 mod modeling;
 mod module_tree;
 pub mod multi;
+mod nesting;
 pub mod network;
 mod package_cache;
 mod package_key;
@@ -310,6 +311,8 @@ mod taint_bound_tests;
 mod tests;
 #[cfg(test)]
 mod typed_call_tests;
+#[cfg(test)]
+mod typed_limits_tests;
 
 /// Analyze a Cargo workspace or package directory and emit a deterministic report.
 pub fn analyze(options: AnalyzeOptionsInput) -> Result<Report> {
@@ -344,7 +347,12 @@ pub fn fuzz_expand_macro(input: &str) {
 /// thread's 8 MiB (1 MiB on Windows) was not much better. `RUST_MIN_STACK`
 /// overrides the size, as it does for rustc.
 pub fn analysis_stack_size() -> usize {
-    const DEFAULT_STACK_SIZE: usize = 16 * 1024 * 1024;
+    // Code without optimizations needs several times the stack.
+    const DEFAULT_STACK_SIZE: usize = if cfg!(debug_assertions) {
+        96 * 1024 * 1024
+    } else {
+        16 * 1024 * 1024
+    };
     std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -1010,6 +1018,7 @@ fn analyze_on_this_thread(
             typed_receivers::attribute_typed_receivers(&mut analyzed_files, &crate_purls, &world)
         });
     }
+    diagnostics.extend(world.skipped_files());
     drop(world);
 
     // Everything that needs the whole set of analyzed files is derived first, so

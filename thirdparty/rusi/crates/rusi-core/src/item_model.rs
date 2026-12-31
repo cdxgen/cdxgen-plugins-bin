@@ -9,8 +9,10 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+use crate::BTreeSet;
 use crate::cfg::CfgEvaluator;
 use crate::import_resolution::collect_use_records;
+use crate::source_scan::names_in_macro;
 use crate::{HashMap, HashSet, item_attrs};
 
 /// A type as the source writes it.
@@ -26,6 +28,8 @@ pub(crate) enum TypeExpr {
     Traits(Vec<PathExpr>),
     /// `fn(A) -> B`.
     Fn(Vec<TypeExpr>, Box<TypeExpr>),
+    /// `!`, the type of what never returns.
+    Never,
     /// `_`, or a type this model does not describe.
     Unknown,
 }
@@ -53,7 +57,7 @@ pub(crate) struct GenericsItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FunctionItem {
     pub(crate) generics: GenericsItem,
-    pub(crate) has_self: bool,
+    pub(crate) receiver: Receiver,
     /// The types of the parameters without `self`.
     pub(crate) inputs: Vec<TypeExpr>,
     pub(crate) output: TypeExpr,
@@ -63,7 +67,45 @@ pub(crate) struct FunctionItem {
     pub(crate) other_platform: bool,
 }
 
-pub(crate) type Fields = Vec<(String, TypeExpr)>;
+impl FunctionItem {
+    pub(crate) fn has_self(&self) -> bool {
+        self.receiver != Receiver::None
+    }
+}
+
+/// How a function takes the value it is called on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Receiver {
+    None,
+    /// `self`.
+    Value,
+    /// `&self`.
+    Ref,
+    /// `&mut self`.
+    RefMut,
+    /// `self: Box<Self>` and the like.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Field {
+    /// The name, or the place in a tuple struct.
+    pub(crate) name: String,
+    pub(crate) ty: TypeExpr,
+    pub(crate) visibility: Visibility,
+}
+
+/// Which code can name a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Public,
+    /// The code of the crate, for any kind of `pub(..)`.
+    Crate,
+    /// The code of the module.
+    Module,
+}
+
+pub(crate) type Fields = Vec<Field>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TypeKind {
@@ -78,16 +120,18 @@ pub(crate) enum TypeKind {
 pub(crate) struct TraitItem {
     pub(crate) supertraits: Vec<PathExpr>,
     pub(crate) functions: Functions,
-    /// The associated types with their bounds.
-    pub(crate) types: Vec<(String, Vec<PathExpr>)>,
+    /// Whether a macro may add functions.
+    pub(crate) has_macro: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TypeItem {
     /// The macro that is given the type, and may add to it.
     pub(crate) by_macro: Option<String>,
-    /// Whether a derive or another attribute may implement traits on it.
-    pub(crate) has_macros: bool,
+    /// The names of its derives.
+    pub(crate) derives: Vec<String>,
+    /// The attributes that may be macros. The helper of a derive looks the same.
+    pub(crate) attributes: Vec<String>,
     pub(crate) generics: GenericsItem,
     pub(crate) kind: TypeKind,
 }
@@ -103,6 +147,10 @@ pub(crate) struct ImplItem {
     pub(crate) functions: Functions,
     pub(crate) types: Vec<(String, TypeExpr)>,
     pub(crate) constants: Vec<(String, TypeExpr)>,
+    /// Whether a macro may add functions.
+    pub(crate) has_macro: bool,
+    /// Whether it is for `&mut T`. The types do not tell this from `&T`.
+    pub(crate) is_for_mut: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,13 +261,73 @@ impl MacroRules {
     }
 }
 
+/// The names in code that is not read: in the invocation of a macro, or in a
+/// function that a condition of the build script leaves open. Any of them may be
+/// the name of a function, and the types among them may be those that get it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    /// The groups that a name is in. A group is one piece of code.
+    groups_of: HashMap<String, Vec<u32>>,
+    /// The macro that each group is given to.
+    macros: Vec<Option<String>>,
+}
+
+impl Hidden {
+    pub(crate) fn add(&mut self, by: Option<String>, names: impl IntoIterator<Item = String>) {
+        let group = self.macros.len() as u32;
+        self.macros.push(by);
+        for name in names {
+            self.groups_of.entry(name).or_default().push(group);
+        }
+    }
+
+    pub(crate) fn append(&mut self, other: Hidden) {
+        let before = self.macros.len() as u32;
+        self.macros.extend(other.macros);
+        for (name, groups) in other.groups_of {
+            let groups = groups.into_iter().map(|group| before + group);
+            self.groups_of.entry(name).or_default().extend(groups);
+        }
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.groups_of.contains_key(name)
+    }
+
+    fn groups(&self, name: &str) -> &[u32] {
+        self.groups_of.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether one piece of code has both names.
+    pub(crate) fn has_both(&self, first: &str, second: &str) -> bool {
+        let others = self.groups(second);
+        !others.is_empty()
+            && self
+                .groups(first)
+                .iter()
+                .any(|group| others.contains(group))
+    }
+
+    /// The macros that are given a name.
+    pub(crate) fn macros_with(&self, name: &str) -> impl Iterator<Item = &String> {
+        self.groups(name)
+            .iter()
+            .filter_map(|&group| self.macros[group as usize].as_ref())
+    }
+
+    /// Whether code of another file is put in here.
+    pub(crate) fn includes_file(&self) -> bool {
+        self.macros.iter().flatten().any(|name| name == "include")
+    }
+}
+
 /// The model of a source file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileModel {
     pub(crate) module: Module,
-    /// Names in macro invocations whose items are not read. Any of them may be
-    /// the name of a function.
-    pub(crate) hidden: HashSet<String>,
+    pub(crate) hidden: Hidden,
+    /// What each `macro_rules!` item writes, by its name.
+    pub(crate) macros: HashMap<String, HashSet<String>>,
 }
 
 impl FileModel {
@@ -230,7 +338,8 @@ impl FileModel {
         self.module.macro_rules.bodies.extend(rules.bodies);
         self.module.macro_rules.types.extend(rules.types);
         self.module.absorb(next.module, false);
-        self.hidden.extend(next.hidden);
+        self.hidden.append(next.hidden);
+        self.macros.extend(next.macros);
     }
 }
 
@@ -287,7 +396,8 @@ pub(crate) fn read_file(
         conditions,
         expansions,
         expansion: None,
-        hidden: HashSet::default(),
+        hidden: Hidden::default(),
+        macros: HashMap::default(),
         rules: MacroRules::default(),
         macro_name: None,
     };
@@ -297,6 +407,8 @@ pub(crate) fn read_file(
     FileModel {
         module,
         hidden: reader.hidden,
+
+        macros: reader.macros,
     }
 }
 
@@ -305,47 +417,97 @@ pub(crate) fn read_file(
 /// files of the crate.
 pub(crate) fn apply_macros(file: &mut FileModel, others: &MacroRules) {
     let own = std::mem::take(&mut file.module.macro_rules);
-    apply_to(&mut file.module, &[&own, others]);
+    let mut writer = MacroWriter {
+        rules: [&own, others],
+        depth: 0,
+        items: MAX_WRITTEN_ITEMS,
+    };
+    writer.apply_to(&mut file.module);
 }
 
-fn apply_to(module: &mut Module, rules: &[&MacroRules; 2]) {
-    module.modules.retain_mut(|declared| {
-        let Some(name) = declared.name.strip_suffix('!') else {
-            if let ModuleBody::Inline(inner) = &mut declared.item {
-                apply_to(inner, rules);
+/// How many macros can be inside of each other.
+const MAX_MACRO_DEPTH: usize = 8;
+
+/// How many items the macros of one file can write. The names of the functions
+/// that are left out count as hidden, as those of every macro do.
+const MAX_WRITTEN_ITEMS: usize = 20_000;
+
+struct MacroWriter<'m> {
+    rules: [&'m MacroRules; 2],
+    depth: usize,
+    /// How many items can still be written.
+    items: usize,
+}
+
+impl MacroWriter<'_> {
+    /// A copy of what a macro writes, as long as there is room for it.
+    fn copy(&mut self, items: &Module) -> Option<Module> {
+        self.items = self.items.checked_sub(items.size())?;
+        Some(items.clone())
+    }
+
+    fn apply_to(&mut self, module: &mut Module) {
+        let rules = self.rules;
+        module.modules.retain_mut(|declared| {
+            let Some(name) = declared.name.strip_suffix('!') else {
+                if let ModuleBody::Inline(inner) = &mut declared.item {
+                    self.apply_to(inner);
+                }
+                return true;
+            };
+            let (here, anywhere) = rules
+                .iter()
+                .find_map(|rules| rules.gates.get(name))
+                .copied()
+                .unwrap_or((true, true));
+            declared.other_platform |= !here;
+            anywhere
+        });
+        let (invocations, modules) = std::mem::take(&mut module.modules)
+            .into_iter()
+            .partition::<Vec<_>, _>(|declared| declared.name.ends_with('!'));
+        module.modules = modules;
+        for invocation in invocations {
+            if let ModuleBody::Inline(mut inner) = invocation.item {
+                let name = invocation.name.trim_end_matches('!');
+                if *inner == Module::default()
+                    && self.depth < MAX_MACRO_DEPTH
+                    && let Some(body) = rules.iter().find_map(|rules| rules.bodies.get(name))
+                    && let Some(body) = self.copy(body)
+                {
+                    *inner = body;
+                }
+                if let Some(types) = rules.iter().find_map(|rules| rules.types.get(name))
+                    && let Some(types) = self.copy(types)
+                {
+                    module.absorb(types, invocation.other_platform);
+                }
+                self.depth += 1;
+                self.apply_to(&mut inner);
+                self.depth -= 1;
+                module.absorb(*inner, invocation.other_platform);
             }
-            return true;
-        };
-        let (here, anywhere) = rules
-            .iter()
-            .find_map(|rules| rules.gates.get(name))
-            .copied()
-            .unwrap_or((true, true));
-        declared.other_platform |= !here;
-        anywhere
-    });
-    let (invocations, modules) = std::mem::take(&mut module.modules)
-        .into_iter()
-        .partition::<Vec<_>, _>(|declared| declared.name.ends_with('!'));
-    module.modules = modules;
-    for invocation in invocations {
-        if let ModuleBody::Inline(mut inner) = invocation.item {
-            let name = invocation.name.trim_end_matches('!');
-            if *inner == Module::default()
-                && let Some(body) = rules.iter().find_map(|rules| rules.bodies.get(name))
-            {
-                *inner = body.clone();
-            }
-            if let Some(types) = rules.iter().find_map(|rules| rules.types.get(name)) {
-                module.absorb(types.clone(), invocation.other_platform);
-            }
-            apply_to(&mut inner, rules);
-            module.absorb(*inner, invocation.other_platform);
         }
     }
 }
 
 impl Module {
+    /// How many items it has, those of the modules inside included.
+    fn size(&self) -> usize {
+        let inside = self.modules.iter().map(|declared| match &declared.item {
+            ModuleBody::Inline(inner) => 1 + inner.size(),
+            ModuleBody::File(_) => 1,
+        });
+        let blocks = self.blocks.iter().map(|(_, block)| 1 + block.size());
+        self.uses.len()
+            + self.types.len()
+            + self.values.len()
+            + self.macros.len()
+            + self.impls.len()
+            + inside.sum::<usize>()
+            + blocks.sum::<usize>()
+    }
+
     fn absorb(&mut self, inner: Module, other_platform: bool) {
         fn add<T>(to: &mut Vec<Declared<T>>, from: Vec<Declared<T>>, other_platform: bool) {
             to.extend(from.into_iter().map(|declared| Declared {
@@ -369,32 +531,99 @@ struct Reader<'e> {
     expansions: &'e Expansions,
     /// The invocation whose expansion is read.
     expansion: Option<Site>,
-    hidden: HashSet<String>,
+    hidden: Hidden,
+    macros: HashMap<String, HashSet<String>>,
     rules: MacroRules,
     /// The macro whose tokens are read.
     macro_name: Option<String>,
+}
+
+/// Every name in the tokens of a macro.
+pub(crate) fn names_of(tokens: &TokenStream) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(name) => {
+                names.insert(name.to_string());
+            }
+            TokenTree::Group(group) => names.append(&mut names_of(&group.stream())),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The name of the type that an `impl` block is for.
+fn name_of(block: &ImplItem) -> Option<String> {
+    match &block.self_type {
+        Some(TypeExpr::Path(of)) => of.segments.last().cloned(),
+        _ => None,
+    }
+}
+
+/// The derives of a type, and its attributes that may be macros.
+fn read_macros_on(metas: &[syn::Meta]) -> (Vec<String>, Vec<String>) {
+    let mut derives = Vec::new();
+    let mut attributes = Vec::new();
+    for meta in metas {
+        if !meta.path().is_ident("derive") {
+            let path = crate::lowering::path_to_string(meta.path());
+            let first = path.split("::").next().unwrap_or_default();
+            if !PLAIN_ATTRIBUTES.contains(&first) {
+                attributes.push(path);
+            }
+            continue;
+        }
+        let syn::Meta::List(list) = meta else {
+            continue;
+        };
+        let mut name = String::new();
+        for token in list.tokens.clone().into_iter().chain(quote::quote!(,)) {
+            match token {
+                TokenTree::Ident(word) => name = word.to_string(),
+                TokenTree::Punct(punct) if punct.as_char() == ',' && !name.is_empty() => {
+                    derives.push(std::mem::take(&mut name));
+                }
+                _ => {}
+            }
+        }
+    }
+    (derives, attributes)
 }
 
 /// Adds the structs and enums that the tokens of a macro name.
 fn declare_types(tokens: &TokenStream, by: &str, module: &mut Module) {
     let mut is_public = false;
     let mut keyword: Option<bool> = None;
+    // The attributes since the last item.
+    let mut attrs = Vec::new();
     for token in tokens.clone() {
         let TokenTree::Ident(word) = token else {
             // The parentheses of `pub(crate)`.
             is_public &= !matches!(token, TokenTree::Group(_));
             if let TokenTree::Group(group) = &token {
+                if group.delimiter() == Delimiter::Bracket
+                    && let Ok(attr) = syn::parse2::<syn::Meta>(group.stream())
+                {
+                    attrs.push(attr);
+                    continue;
+                }
                 declare_types(&group.stream(), by, module);
+                if group.delimiter() == Delimiter::Brace {
+                    attrs.clear();
+                }
             }
             keyword = None;
             continue;
         };
         if let Some(is_enum) = keyword.take() {
+            let (derives, attributes) = read_macros_on(&std::mem::take(&mut attrs));
             module.types.push(Declared {
                 name: word.to_string(),
                 item: TypeItem {
                     by_macro: Some(by.to_string()),
-                    has_macros: true,
+                    derives,
+                    attributes,
                     generics: GenericsItem::default(),
                     kind: if is_enum {
                         TypeKind::Enum(Vec::new())
@@ -443,6 +672,82 @@ fn plain_body(tokens: TokenStream) -> Option<TokenStream> {
     };
     let has_more = tokens.any(|token| !matches!(token, TokenTree::Punct(_)));
     (pattern.stream().is_empty() && !has_more).then(|| body.stream())
+}
+
+/// The derives of the standard library. Each implements the trait of its name.
+pub(crate) const STD_DERIVES: &[&str] = &[
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Eq",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+];
+
+/// The derives of other crates that implement traits and add no function to the
+/// type itself.
+pub(crate) const TRAIT_DERIVES: &[&str] = &[
+    "Arbitrary",
+    "AsRefStr",
+    "Args",
+    "Deserialize",
+    "Display",
+    "EnumCount",
+    "EnumIter",
+    "EnumString",
+    "Error",
+    "FromPrimitive",
+    "IntoStaticStr",
+    "JsonSchema",
+    "Parser",
+    "Pod",
+    "Serialize",
+    "Subcommand",
+    "ToPrimitive",
+    "ValueEnum",
+    "Zeroable",
+    "Zeroize",
+    "ZeroizeOnDrop",
+];
+
+/// The attributes that add nothing to an item.
+pub(crate) const PLAIN_ATTRIBUTES: &[&str] = &[
+    "allow",
+    "cfg",
+    "clippy",
+    "cold",
+    "deny",
+    "deprecated",
+    "diagnostic",
+    "doc",
+    "expect",
+    "forbid",
+    "inline",
+    "macro_export",
+    "must_use",
+    "non_exhaustive",
+    "path",
+    "repr",
+    "rustfmt",
+    "stable",
+    "track_caller",
+    "unstable",
+    "warn",
+];
+
+fn read_field(name: String, field: &syn::Field) -> Field {
+    Field {
+        name,
+        ty: read_type(&field.ty),
+        visibility: match field.vis {
+            syn::Visibility::Public(_) => Visibility::Public,
+            syn::Visibility::Restricted(_) => Visibility::Crate,
+            syn::Visibility::Inherited => Visibility::Module,
+        },
+    }
 }
 
 fn is_public(visibility: &syn::Visibility) -> bool {
@@ -507,17 +812,14 @@ impl Reader<'_> {
         module: &mut Module,
     ) {
         let macro_name = self.macro_name.clone();
+        let (derives, attributes) = self.read_derives(attrs);
         let mut add_type = |ident: &syn::Ident, vis: &syn::Visibility, generics, kind| {
             module.types.push(Declared {
                 name: ident.to_string(),
                 item: TypeItem {
                     by_macro: macro_name.clone(),
-                    has_macros: attrs.iter().any(|attr| {
-                        let path = attr.path();
-                        path.is_ident("derive")
-                            || path.is_ident("cfg_attr")
-                            || path.segments.len() > 1
-                    }),
+                    derives: derives.clone(),
+                    attributes: attributes.clone(),
                     generics: read_generics(generics),
                     kind,
                 },
@@ -531,17 +833,21 @@ impl Reader<'_> {
                 add_type(&item.ident, &item.vis, &item.generics, kind);
             }
             syn::Item::Union(item) => {
-                let fields = item.fields.named.iter().filter_map(|field| {
-                    Some((field.ident.as_ref()?.to_string(), read_type(&field.ty)))
-                });
+                let fields =
+                    item.fields.named.iter().filter_map(|field| {
+                        Some(read_field(field.ident.as_ref()?.to_string(), field))
+                    });
                 let kind = TypeKind::Struct(fields.collect());
                 add_type(&item.ident, &item.vis, &item.generics, kind);
             }
             syn::Item::Enum(item) => {
-                let variants = item
-                    .variants
-                    .iter()
-                    .map(|variant| (variant.ident.to_string(), self.read_fields(&variant.fields)));
+                let variants = item.variants.iter().map(|variant| {
+                    let mut fields = self.read_fields(&variant.fields);
+                    for field in &mut fields {
+                        field.visibility = Visibility::Public;
+                    }
+                    (variant.ident.to_string(), fields)
+                });
                 let kind = TypeKind::Enum(variants.collect());
                 add_type(&item.ident, &item.vis, &item.generics, kind);
             }
@@ -635,9 +941,14 @@ impl Reader<'_> {
                     .ident
                     .as_ref()
                     .map_or_else(|| index.to_string(), ToString::to_string);
-                (name, read_type(&field.ty))
+                read_field(name, field)
             })
             .collect()
+    }
+
+    /// The names of the derives on a type, and whether other macros are on it.
+    fn read_derives(&self, attrs: &[syn::Attribute]) -> (Vec<String>, Vec<String>) {
+        read_macros_on(&self.conditions.evaluator().applied_attrs(attrs))
     }
 
     fn read_trait(&mut self, item: &syn::ItemTrait) -> TraitItem {
@@ -653,11 +964,9 @@ impl Reader<'_> {
                         read.functions.insert(function.sig.ident.to_string(), item);
                     }
                 }
-                syn::TraitItem::Type(ty) => {
-                    let bounds = read_bounds(&ty.bounds);
-                    read.types.push((ty.ident.to_string(), bounds));
+                syn::TraitItem::Macro(_) => {
+                    read.has_macro = true;
                 }
-                syn::TraitItem::Macro(invocation) => self.hide(&invocation.mac.tokens),
                 _ => {}
             }
         }
@@ -669,9 +978,32 @@ impl Reader<'_> {
             generics: read_generics(&item.generics),
             of_trait: item.trait_.as_ref().map(|(path, _)| read_path(None, path)),
             self_type: Some(read_type(&item.self_ty)),
+            is_for_mut: match &*item.self_ty {
+                syn::Type::Reference(of) => of.mutability.is_some(),
+                syn::Type::Ptr(_) => true,
+                _ => false,
+            },
             ..ImplItem::default()
         };
-        for member in &item.items {
+        self.read_members(item, &item.items, other_platform, &mut read, module);
+        module.impls.push(Declared {
+            name: String::new(),
+            item: read,
+            is_public: true,
+            other_platform,
+        });
+    }
+
+    /// Reads the functions, types and constants of an `impl` block.
+    fn read_members(
+        &mut self,
+        item: &syn::ItemImpl,
+        members: &[syn::ImplItem],
+        other_platform: bool,
+        read: &mut ImplItem,
+        module: &mut Module,
+    ) {
+        for member in members {
             match member {
                 syn::ImplItem::Fn(function) => {
                     if let Some(other_function) = self.conditions.read(&function.attrs) {
@@ -696,7 +1028,9 @@ impl Reader<'_> {
                         }
                     } else if let Conditions::Dependency(_) = self.conditions {
                         // The build script of a crate can set the condition.
-                        self.hidden.insert(function.sig.ident.to_string());
+                        let name = function.sig.ident.to_string();
+                        self.hidden
+                            .add(None, name_of(read).into_iter().chain([name]));
                     }
                     self.read_body(&function.block, module);
                 }
@@ -707,16 +1041,26 @@ impl Reader<'_> {
                     read.constants
                         .push((constant.ident.to_string(), read_type(&constant.ty)));
                 }
-                syn::ImplItem::Macro(invocation) => self.hide(&invocation.mac.tokens),
+                syn::ImplItem::Macro(invocation) => {
+                    let site = site_of(&invocation.mac);
+                    if self.expansion.is_none()
+                        && let Some(text) = self.expansions.get(&site)
+                        && let Ok(written) =
+                            syn::parse_str::<syn::ItemImpl>(&format!("impl X {{ {text} }}"))
+                    {
+                        self.expansion = Some(site);
+                        self.read_members(item, &written.items, other_platform, read, module);
+                        self.expansion = None;
+                    } else {
+                        let by = crate::lowering::path_to_string(&invocation.mac.path);
+                        let names = names_of(&invocation.mac.tokens).into_iter();
+                        self.hidden.add(Some(by), names.chain(name_of(read)));
+                        read.has_macro = true;
+                    }
+                }
                 _ => {}
             }
         }
-        module.impls.push(Declared {
-            name: String::new(),
-            item: read,
-            is_public: true,
-            other_platform,
-        });
     }
 
     fn read_extern_crate(
@@ -796,7 +1140,11 @@ impl Reader<'_> {
         module: &mut Module,
     ) {
         if let Some(name) = &item.ident {
-            self.hidden.insert(format!("{name}!"));
+            let names = names_in_macro(&item.mac.tokens.to_string());
+            self.macros
+                .entry(name.to_string())
+                .or_default()
+                .extend(names);
             if let Some(items) = plain_body(item.mac.tokens.clone()) {
                 let mut inner = Module::default();
                 if self.read_tokens(items, &mut inner) {
@@ -827,7 +1175,6 @@ impl Reader<'_> {
                     other_platform,
                 });
             }
-            note_functions(item.mac.tokens.clone(), &mut self.hidden);
             return;
         }
         let Some(name) = item.mac.path.segments.last() else {
@@ -847,12 +1194,18 @@ impl Reader<'_> {
         }
         // Many macros only repeat the items they are given.
         let mut inner = Module::default();
-        let around = self.macro_name.replace(name.ident.to_string());
+        let path = crate::lowering::path_to_string(&item.mac.path);
+        let around = self.macro_name.replace(path.clone());
         let is_read = self.read_tokens(item.mac.tokens.clone(), &mut inner);
         self.macro_name = around;
-        if !is_read {
-            self.hide(&item.mac.tokens);
-            declare_types(&item.mac.tokens, &name.ident.to_string(), &mut inner);
+        let by = Some(path.clone());
+        if is_read {
+            let types = inner.types.iter().map(|declared| declared.name.clone());
+            let names = names_in_macro(&item.mac.tokens.to_string());
+            self.hidden.add(by, names.into_iter().chain(types));
+        } else {
+            self.hidden.add(by, names_of(&item.mac.tokens));
+            declare_types(&item.mac.tokens, &path, &mut inner);
         }
         if in_block {
             module.absorb(inner, other_platform);
@@ -936,19 +1289,6 @@ impl Reader<'_> {
         None
     }
 
-    /// Notes every name in the tokens of a macro that is not understood.
-    fn hide(&mut self, tokens: &TokenStream) {
-        for token in tokens.clone() {
-            match token {
-                TokenTree::Ident(name) => {
-                    self.hidden.insert(name.to_string());
-                }
-                TokenTree::Group(group) => self.hide(&group.stream()),
-                _ => {}
-            }
-        }
-    }
-
     fn read_body(&mut self, block: &syn::Block, module: &mut Module) {
         if !block.stmts.is_empty() {
             self.read_blocks(module, |blocks| blocks.visit_block(block));
@@ -1024,26 +1364,6 @@ impl syn::parse::Parse for ConditionAttribute {
     }
 }
 
-/// The names after `fn` in the tokens of a macro.
-fn note_functions(tokens: TokenStream, names: &mut HashSet<String>) {
-    // `impl Deref for Name` gives methods to the type.
-    let mut after_fn = false;
-    for token in tokens {
-        match token {
-            TokenTree::Ident(name) => {
-                if after_fn {
-                    names.insert(name.to_string());
-                }
-                after_fn = name == "fn" || name == "for";
-                continue;
-            }
-            TokenTree::Group(group) => note_functions(group.stream(), names),
-            _ => {}
-        }
-        after_fn = false;
-    }
-}
-
 fn read_use(record: &crate::import_resolution::UseRecord) -> UseItem {
     let path: Vec<String> = record
         .path
@@ -1096,7 +1416,10 @@ pub(crate) fn named_type(name: &str) -> TypeExpr {
 
 fn read_bounds<'b>(bounds: impl IntoIterator<Item = &'b syn::TypeParamBound>) -> Vec<PathExpr> {
     exact(bounds.into_iter().filter_map(|bound| match bound {
-        syn::TypeParamBound::Trait(bound) => Some(read_path(None, &bound.path)),
+        // `?Sized` asks for nothing.
+        syn::TypeParamBound::Trait(bound) if bound.maybe.is_none() => {
+            Some(read_path(None, &bound.path))
+        }
         _ => None,
     }))
 }
@@ -1119,12 +1442,31 @@ pub(crate) fn read_function(
     });
     FunctionItem {
         generics: read_generics(&signature.generics),
-        has_self: signature.receiver().is_some(),
+        receiver: signature.receiver().map_or(Receiver::None, read_receiver),
         inputs: exact(inputs),
         output: read_output(&signature.output),
         is_async: signature.asyncness.is_some(),
         is_public,
         other_platform,
+    }
+}
+
+fn read_receiver(receiver: &syn::Receiver) -> Receiver {
+    let is_self =
+        |ty: &syn::Type| matches!(ty, syn::Type::Path(path) if path.path.is_ident("Self"));
+    match &receiver.kind {
+        syn::ReceiverKind::Value => Receiver::Value,
+        syn::ReceiverKind::Reference(_, _, None) => Receiver::Ref,
+        syn::ReceiverKind::Reference(..) => Receiver::RefMut,
+        syn::ReceiverKind::Typed(_, ty) => match &**ty {
+            ty if is_self(ty) => Receiver::Value,
+            syn::Type::Reference(of) if is_self(&of.elem) => match of.mutability {
+                Some(_) => Receiver::RefMut,
+                None => Receiver::Ref,
+            },
+            _ => Receiver::Other,
+        },
+        _ => Receiver::Other,
     }
 }
 
@@ -1155,6 +1497,7 @@ pub(crate) fn read_type(ty: &syn::Type) -> TypeExpr {
                 .collect(),
             Box::new(read_output(&function.output)),
         ),
+        syn::Type::Never(_) => TypeExpr::Never,
         _ => TypeExpr::Unknown,
     }
 }
