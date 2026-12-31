@@ -115,6 +115,12 @@ class DispatchTest {
             enclosingClass = "t.Payroll",
             body = listOf(GraphFixtures.call("t0", "t.Payslip.net", CallKind.VIRTUAL, receiver = "%0")),
         )
+        val payslip = GraphFixtures.function(
+            canonicalName = "t.Payslip.net",
+            enclosingClass = "t.Payslip",
+            ownerFlags = setOf("interface"),
+            body = null,
+        )
         val salaried = GraphFixtures.function(
             canonicalName = "t.Salaried.net",
             enclosingClass = "t.Salaried",
@@ -126,7 +132,7 @@ class DispatchTest {
             overrides = listOf("t.Payslip.net"),
         )
         val result = GraphFixtures.build(
-            GraphFixtures.module(caller, salaried, hourly),
+            GraphFixtures.module(caller, payslip, salaried, hourly),
             GraphFixtures.options(mode = CallGraphMode.STATIC),
         )
         assertTrue(
@@ -135,7 +141,7 @@ class DispatchTest {
         )
         // ... and cha keeps both.
         val cha = GraphFixtures.build(
-            GraphFixtures.module(caller, salaried, hourly),
+            GraphFixtures.module(caller, payslip, salaried, hourly),
             GraphFixtures.options(mode = CallGraphMode.CHA),
         )
         assertEquals(

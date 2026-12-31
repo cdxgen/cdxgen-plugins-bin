@@ -27,7 +27,20 @@ object CallGraphBuilder {
     data class Attribution(
         val byAbsoluteFilePath: Map<String, Pair<String, String>>,
         val purlByModulePath: Map<String, String>,
+        /**
+         * The purl of the library that holds a callee: empty when a library
+         * holds it but its purl is not certain, null when no library does.
+         */
+        val libraryPurl: (String) -> String? = { null },
+        /** Canonical names the workspace declares: classes, functions and properties. */
+        val workspaceNames: Set<String> = emptySet(),
+        /** The properties and fields among them. */
+        val workspaceProperties: Set<String> = emptySet(),
     ) {
+        /** True for a workspace declaration, a member of one, or a name the lowering made up (`<object@1:2>`). */
+        fun isWorkspace(fqn: String): Boolean =
+            '<' in fqn || generateSequence(fqn) { it.substringBeforeLast('.', "").ifEmpty { null } }.any { it in workspaceNames }
+
         companion object {
             val NONE = Attribution(emptyMap(), emptyMap())
         }
@@ -38,6 +51,11 @@ object CallGraphBuilder {
         val algorithmUsed: String,
         val unresolvedCalls: Int,
         val collapsedEdgeCount: Int,
+        /**
+         * Ids of the unreached nodes that may run all the same, because
+         * something the graph does not see can call them ([UnseenCallers]).
+         */
+        val possiblyLiveNodeIds: Set<String>,
     )
 
     fun build(module: KirModule, options: GraphOptions, attribution: Attribution): Result {
@@ -54,6 +72,7 @@ object CallGraphBuilder {
         // ---- walk bodies: call sites + constructor evidence ------------------
         val sites = mutableListOf<Site>()
         var unresolvedCalls = 0
+        val unresolvedNames = HashSet<String>()
         for (f in functions) {
             val sourceKey = nodes.keyOf(f) ?: continue
             val body = f.body ?: continue
@@ -94,7 +113,10 @@ object CallGraphBuilder {
                                 ),
                             )
 
-                        is io.cdxgen.kosi.kir.KirDynamicCall -> unresolvedCalls++
+                        is io.cdxgen.kosi.kir.KirDynamicCall -> {
+                            unresolvedCalls++
+                            unresolvedNames.add(ins.name.substringBefore('(').substringAfterLast('.'))
+                        }
 
                         is io.cdxgen.kosi.kir.KirCall ->
                             if (ins.callee.kind == CallKind.CONSTRUCTOR) {
@@ -180,7 +202,18 @@ object CallGraphBuilder {
             stats = view.breakdown(),
             diagnostics = diagnostics,
         )
-        return Result(callGraph, dispatch.algorithmUsed, unresolvedCalls, view.collapsedEdgeCount)
+        val possiblyLive = UnseenCallers.possiblyLive(flatRoots, distance, nodes, index, attribution, unresolvedNames) { entries ->
+            for (key in entries) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
+            Dispatch(index, nodes, sites, rootClasses, flatRoots + entries, options).edges
+        }
+        val idByKey = view.keyToId()
+        return Result(
+            callGraph = callGraph,
+            algorithmUsed = dispatch.algorithmUsed,
+            unresolvedCalls = unresolvedCalls,
+            collapsedEdgeCount = view.collapsedEdgeCount,
+            possiblyLiveNodeIds = possiblyLive.mapNotNullTo(HashSet()) { idByKey[it] },
+        )
     }
 
     /** The retained scope-function evidence edges (§4's inlined lambda bodies). */
@@ -355,7 +388,43 @@ private class Dispatch(
             if (usesRta) seedRta()
             run(Long.MAX_VALUE)
         }
+        connectLibraryCalls()
         edges = InternalEdge.dedup(out.values.flatMap { it.values })
+    }
+
+    /**
+     * Every call from project code to a library has an edge to the library
+     * function it names, also when the calling function is not reached from a
+     * root and when a workspace class implements the called interface. The
+     * edges end in a leaf, so they add no reachable project code.
+     */
+    private fun connectLibraryCalls() {
+        for (site in sitesBySource.values.flatten()) {
+            if (index.workspaceCallee(site.calleeFqn, site.descriptor) != null) continue
+            val target = libraryLeaf(site) ?: continue
+            val callType = when {
+                site.isLambdaValue -> "lambda-value"
+                site.isScopeFunction -> "lambda-inlined"
+                site.kind == CallKind.VIRTUAL -> "receiver-typed"
+                else -> "static"
+            }
+            out.getOrPut(site.sourceKey) { LinkedHashMap() }
+                .putIfAbsent(target, InternalEdge(site.sourceKey, target, callType, site.line, site.method, null))
+        }
+    }
+
+    /**
+     * The external node a site's callee names. A function value whose target
+     * no library holds has none: it is the source text of a reference the
+     * lowering could not resolve, or a lambda body it did not extract.
+     */
+    private fun libraryLeaf(site: Site): String? = when {
+        site.isConstructor -> nodes.externalNode(site.calleeFqn, null, kind = "constructor")
+        !site.isLambdaValue -> nodes.externalNode(site.calleeFqn, site.descriptor)
+        // `::Name` refers to the constructor, which is called by its class name.
+        site.calleeFqn.endsWith(".<init>") -> site.calleeFqn.removeSuffix(".<init>")
+            .takeIf(nodes::isLibrary)?.let { nodes.externalNode(it, null, kind = "constructor") }
+        else -> site.calleeFqn.takeIf(nodes::isLibrary)?.let { nodes.externalNode(it, null) }
     }
 
     /** Classes alive without user code constructing them, plus root receivers. */

@@ -51,7 +51,7 @@ object KirDumper {
             is JdkModules.Resolution.NotFound -> null
         }
         val stdlibJar = Analyzer.stdlibJarForDump()
-        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.purl) } +
+        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.label) } +
             listOfNotNull(stdlibJar?.let { ResolvedPlan.ResolvedLibrary(it, "pkg:maven/org.jetbrains.kotlin/kotlin-stdlib") })
         val effectiveVersion = versionedModules.maxOfOrNull { CompilerInfo.bandRank(it.effective) }
         val plan = ResolvedPlan(

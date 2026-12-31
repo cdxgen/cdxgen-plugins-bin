@@ -128,6 +128,13 @@ object KirLowering {
          */
         val symbolFactFailures: Int = 0,
         /**
+         * The JVM classes that hold the library functions and properties the
+         * code uses which are declared outside any class, by canonical name.
+         * Several libraries may add functions to one package, so the name
+         * alone does not say which of them a function is from.
+         */
+        val topLevelOwners: Map<String, Set<String>> = emptyMap(),
+        /**
          * Files whose lowering was skipped whole — past the walk budget
          * (`psi-depth`), or after a `StackOverflowError` (`stack-overflow`)
          * — with the run completing for every other file. Surfaced as
@@ -188,6 +195,8 @@ object KirLowering {
          * — never showed it.
          */
         val isStatic: Boolean = false,
+        /** The class a constructor call creates; a type alias is followed to the class it names. */
+        val constructedClass: String? = null,
         /** Resolved type arguments in declaration order (`get<Article>()`). */
         val typeArguments: List<String> = emptyList(),
         /**
@@ -327,6 +336,7 @@ object KirLowering {
         val skippedFiles = mutableListOf<SkippedFile>()
         var functionCount = 0
         var symbolFactFailures = 0
+        val topLevelOwners = HashMap<String, MutableSet<String>>()
         var readArguments = emptyMap<io.cdxgen.kosi.crypto.AlgorithmCallSite, io.cdxgen.kosi.crypto.AlgorithmArgument>()
         analyze(module) {
             // resolveCall and the JVM-descriptor mapping are Analysis API
@@ -347,6 +357,13 @@ object KirLowering {
                         },
                     )
                 }
+
+            fun recordOwner(symbol: KaCallableSymbol) {
+                val id = symbol.callableId ?: return
+                if (id.classId != null || symbol.psi?.containingFile is org.jetbrains.kotlin.psi.KtFile) return
+                val owner = symbol.containingJvmClassName ?: return
+                topLevelOwners.getOrPut(id.asSingleFqName().asString()) { HashSet(1) }.add(owner)
+            }
 
             /**
              * A plain `a.b` name selector, resolved. Returns non-null when
@@ -393,6 +410,7 @@ object KirLowering {
                         // packs carry (`...ApplicationCall.parameters`), which
                         // is also how a Kotlin reader names it; the getter
                         // supplies the descriptor.
+                        recordOwner(symbol)
                         if (symbol.hasBackingField) {
                             null
                         } else {
@@ -512,9 +530,15 @@ object KirLowering {
                 null
             }
 
+            fun constructedClass(symbol: KaConstructorSymbol): String? {
+                val type = symbol.returnType.fullyExpandedType as? org.jetbrains.kotlin.analysis.api.types.KaClassType
+                return (type?.classId ?: symbol.containingClassId)?.asSingleFqName()?.asString()
+            }
+
             fun resolve(psi: KtCallExpression): CallInfo? = try {
                 val call = psi.resolveCall() ?: return null
                 val symbol = call.symbol as? KaCallableSymbol ?: return null
+                recordOwner(symbol)
                 val descriptor = (symbol as? KaFunctionSymbol)?.let {
                     JvmSignatures.methodDescriptor(
                         Type.getType(it.returnType.mapToJvmTypeDescriptor()),
@@ -534,6 +558,7 @@ object KirLowering {
                     isSuspend = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isSuspend == true,
                     isOperator = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isOperator == true,
                     isStatic = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isStatic == true,
+                    constructedClass = (symbol as? KaConstructorSymbol)?.let { constructedClass(it) },
                     typeArguments = call.typeArgumentsMapping.values.mapNotNull { type ->
                         (type as? org.jetbrains.kotlin.analysis.api.types.KaClassType)
                             ?.classId?.asSingleFqName()?.asString()
@@ -744,9 +769,10 @@ object KirLowering {
                 val call: org.jetbrains.kotlin.analysis.api.resolution.KaSingleCall<*, *> =
                     psi.resolveCall() ?: return@resolveReference null
                 val symbol = call.signature.symbol as? KaCallableSymbol
+                symbol?.let(::recordOwner)
                 when (symbol) {
                     is KaConstructorSymbol ->
-                        symbol.containingClassId?.asSingleFqName()?.asString()?.let { "$it.<init>" }
+                        constructedClass(symbol)?.let { "$it.<init>" }
 
                     // A LOCAL function has no callableId — locals are not
                     // addressable from outside — but the lowering hoists its
@@ -869,7 +895,7 @@ object KirLowering {
             functions.addAll(lambdaContext.functions)
             readArguments = algorithmArguments.result()
         }
-        return Result(functions, failures, functionCount, symbolFactFailures, skippedFiles, algorithmArguments = readArguments)
+        return Result(functions, failures, functionCount, symbolFactFailures, topLevelOwners, skippedFiles, algorithmArguments = readArguments)
     }
 
     /**
@@ -3430,7 +3456,7 @@ object KirLowering {
             when (symbol) {
                 is KaConstructorSymbol -> {
                     kind = CallKind.CONSTRUCTOR
-                    fqn = symbol.containingClassId?.asSingleFqName()?.asString() ?: "<constructor>"
+                    fqn = info.constructedClass ?: "<constructor>"
                 }
                 is KaPropertySymbol -> {
                     kind = if (receiver != null) CallKind.VIRTUAL else CallKind.STATIC

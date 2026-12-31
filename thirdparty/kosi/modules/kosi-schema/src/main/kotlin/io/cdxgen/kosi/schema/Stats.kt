@@ -227,6 +227,8 @@ data class ClasspathStats(
     val entries: Int = 0,
     /** Coordinates or files a fired strategy named but could not attach. */
     val missing: Int = 0,
+    /** Attached jars whose version no build file states: the highest cached version stands in. */
+    val versionUnknown: Int = 0,
     val attempts: List<ClasspathAttempt> = emptyList(),
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
@@ -243,6 +245,7 @@ data class ClasspathStats(
         w.num("entries", entries.toLong())
         w.num("missing", missing.toLong())
         w.str("strategy", strategy)
+        w.num("versionUnknown", versionUnknown.toLong())
         w.endObject()
     }
 }

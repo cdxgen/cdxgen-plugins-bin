@@ -74,6 +74,20 @@ names the winner on every run:
    in `$GRADLE_USER_HOME/caches/modules-2` (when set),
    `~/.gradle/caches/modules-2` and `~/.m2/repository`.
 
+The `cache` strategy uses the version the build files state: a literal, a
+catalog `version` or `version.ref`, or a pom `<version>` with its `${...}`
+properties and `<dependencyManagement>` read from the pom and its parents in
+the tree. When none states one, the highest cached version is analysed, the
+report says so with `classpath-version-unknown` and
+`stats.classpath.versionUnknown`, and nothing in the report carries a purl for
+that jar.
+
+A library purl is always the coordinate of the jar that was attached. It is
+left out when that coordinate is not certain, for example for a jar passed by a
+path outside a Gradle or Maven cache, or for a class that two jars hold. A
+multiplatform library resolves to its JVM artifact, so the purl names that one
+(`ktor-client-core-jvm`).
+
 Only the `explicit` flags are taken as given. The `file`, `jars` and `cache`
 strategies read paths that the analysed project wrote, so a jar they find is
 attached only when its real path, after symbolic links, lies inside one of
@@ -101,18 +115,21 @@ directory they wrote or checked, never at one the analysed project supplied.
 The report's `options.classpathRoots` records the `--classpath-root` values
 when any were given.
 
-`stats.classpath` publishes `{strategy, entries, missing, attempts[]}` —
+`stats.classpath` publishes
+`{strategy, entries, missing, versionUnknown, attempts[]}` —
 `attempts[]` records every strategy the chain tried and whether it fired,
 `strategy` is the winner or **`none`, stated explicitly**: a classpath-less
 run and a run that found nothing produce the same sparse graph and are
 opposite facts, and the report is where you tell them apart. Three numbers
 tell you how well the attached classpath did:
 
-- `stats.classpath.entries` / `missing` — how much of it attached.
+- `stats.classpath.entries` / `missing` / `versionUnknown` — how much of it
+  attached, and how much of that has an exact version.
 - `stats.resolvedCallRatio` — the share of call sites whose callee kosi
   resolved. Below roughly 0.9 the call graph is partial, and everything
   downstream of it (reachability, interprocedural taint) is partial with it.
-- `diagnostics[]` with `classpath-partial`, `classpath-file`,
+- `diagnostics[]` with `classpath-partial`, `classpath-version-unknown`,
+  `classpath-file`,
   `deps-class-not-found` — the specific things that were missing.
 
 `--classpath-file` pins the classpath explicitly. A relative path resolves
@@ -147,7 +164,9 @@ reachability from `--roots` (`main`, `exported`, `handlers`, `tests`,
 `android`, `all`, `symbol:<regex>`). Reachability is always computed on the
 complete graph; `--include-stdlib` and `--dependency-detail` shape only the
 view, and a path a filter cuts survives as one `collapsed` edge carrying the
-hop count and packages traversed. `auto` tries vta and falls back down the
+hop count and packages traversed. The default view keeps every library function
+that project code calls, with the purl of its jar, and omits what the library
+does inside. `auto` tries vta and falls back down the
 chain on a deterministic work budget, recorded as `callgraph-timeout`.
 
 **Taint.** `--dataflow none|security|crypto|reachable|all` runs a

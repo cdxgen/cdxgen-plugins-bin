@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtClassInitializer
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtImportDirective
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
@@ -75,7 +76,11 @@ class SyntaxAnalyzer(
         val name: String,
         val usageKind: String,
         val position: Position,
+        /** The functions and lambdas around the usage, innermost first. */
+        val enclosing: List<EnclosingFunction> = emptyList(),
     )
+
+    data class EnclosingFunction(val position: Position, val isLambda: Boolean)
 
     fun analyze(text: String): FileResult = analyze(env.parseFile(text))
 
@@ -405,7 +410,7 @@ class SyntaxAnalyzer(
                 } else {
                     calleeName(normalizeName(callee.text))
                 }
-                usages.add(RawUsage(name, "call", pos(callee)))
+                usages.add(RawUsage(name, "call", pos(callee), enclosingFunctions(callee)))
             }
             super.visitCallExpression(expression)
         }
@@ -429,7 +434,7 @@ class SyntaxAnalyzer(
          */
         private fun emitOperator(ref: org.jetbrains.kotlin.psi.KtSimpleNameExpression) {
             val name = operatorFunctionName(ref.text) ?: return
-            usages.add(RawUsage(name, "operator", pos(ref)))
+            usages.add(RawUsage(name, "operator", pos(ref), enclosingFunctions(ref)))
         }
 
         override fun visitCallableReferenceExpression(expression: KtCallableReferenceExpression) {
@@ -440,6 +445,7 @@ class SyntaxAnalyzer(
                     name = receiver?.takeIf { it.isNotEmpty() }?.let { "$it::$name" } ?: name,
                     usageKind = "reference",
                     position = pos(expression),
+                    enclosing = enclosingFunctions(expression),
                 ),
             )
             super.visitCallableReferenceExpression(expression)
@@ -451,12 +457,21 @@ class SyntaxAnalyzer(
                     normalizeName(call.calleeExpression.text),
                     "call",
                     pos(call.calleeExpression),
+                    enclosingFunctions(call),
                 ),
             )
             super.visitSuperTypeCallEntry(call)
         }
 
         // ---- shared helpers -------------------------------------------------
+
+        private fun enclosingFunctions(element: PsiElement): List<EnclosingFunction> =
+            generateSequence(element.parent) { it.parent }
+                .filter {
+                    it is KtNamedFunction || it is KtPropertyAccessor || it is KtSecondaryConstructor || it is KtLambdaExpression
+                }
+                .map { EnclosingFunction(pos(it), it is KtLambdaExpression) }
+                .toList()
 
         private fun containerChainOf(element: PsiElement): List<String> {
             val chain = mutableListOf<String>()

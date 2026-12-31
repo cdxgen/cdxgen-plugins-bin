@@ -14,9 +14,16 @@ data class LibraryUsage(
     val purl: String,
     val filePath: String,
     val position: Position,
+    /**
+     * The id in `callGraph.nodes` of the innermost function, method or lambda
+     * around the usage. Null outside any function, in a run without a call
+     * graph, and when the node is not reached but may run all the same.
+     */
+    val enclosingFunctionId: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
+        enclosingFunctionId?.let { w.str("enclosingFunctionId", it) }
         w.str("filePath", filePath)
         w.str("id", id)
         w.str("modulePath", modulePath)

@@ -242,6 +242,25 @@ internal object JdkModules {
         return extractedModuleJars(home)
     }
 
+    /** The packages the JDK at [home] holds, or null when it cannot be read. */
+    fun packages(home: Path): Set<String>? = try {
+        val found = classify(home)
+        val classFiles = when {
+            found == null -> return null
+            found.exploded -> Files.list(home.resolve("modules")).use { modules ->
+                modules.filter { Files.isDirectory(it) }.toList()
+            }.flatMap { module ->
+                Files.walk(module).use { walk -> walk.map { module.relativize(it).toString().replace('\\', '/') }.toList() }
+            }.asSequence()
+
+            else -> JimageReader.open(home.resolve("lib").resolve("modules")).entries().map { it.path }
+        }
+        classFiles.filter { it.endsWith(".class") && '/' in it }
+            .mapTo(HashSet()) { it.substringBeforeLast('/').replace('/', '.') }
+    } catch (_: IOException) {
+        null
+    }
+
     // ---- image extraction ----------------------------------------------------
 
     /**

@@ -374,8 +374,6 @@ object TaintEngine {
          * to a run without the tier (the invariance the corpus asserts).
          */
         val depsModule: KirModule? = null,
-        /** Purls of the jars [depsModule] was lowered from — the cross-dependency marker set. */
-        val depsPurls: Set<String> = emptySet(),
         /** Demangled aliases (alias canonical name -> primary canonical names, tried in order). */
         val depsAliases: Map<String, List<String>> = emptyMap(),
         /** Classes lowered from the jars (the tier's published denominator). */
@@ -710,12 +708,14 @@ object TaintEngine {
         /** Keyed by [functionKey], exactly as the summariser published it. */
         val table: Map<String, FunctionSummary>,
         val aliases: Map<String, List<String>>,
-        val purls: Set<String>,
         val classCount: Int,
         val functionCount: Int,
         val bodylessRecords: Int,
         val summarised: Summarizer.Result,
     ) {
+        /** The class files the tier was lowered from, each named `<jar>!<class>`. */
+        val files: Set<String> = compiled.mapTo(HashSet()) { it.function.file }
+
         /**
          * The summaries joined by canonical NAME. There is deliberately no
          * descriptor parameter on [summaries]: Kotlin `vararg`/`Unit`-bridge
@@ -858,7 +858,6 @@ object TaintEngine {
                 callIndex = depCallIndex,
                 table = depSummary.table,
                 aliases = options.depsAliases,
-                purls = options.depsPurls,
                 classCount = options.depsClassCount,
                 functionCount = depsCompiled.size,
                 bodylessRecords = options.depsBodylessRecords,
@@ -2933,12 +2932,11 @@ object TaintEngine {
 
         // crossModule compares the two ENDS' module paths. CrossesDependency
         // is NOT its twin (the caveat resolved): it is set when
-        // the TRACE enters a real external jar — a dependency purl the --deps
-        // tier was lowered from — and stays false for a slice that only
-        // crosses workspace modules, whose Gradle purls differ per module.
+        // the TRACE enters a class file of a jar the --deps tier was lowered
+        // from, and stays false for a slice that only crosses workspace
+        // modules, whose Gradle purls differ per module.
         val crossesModule = sourceModulePath.isNotEmpty() && sinkModulePath.isNotEmpty() && sourceModulePath != sinkModulePath
-        val depPurls = context.deps?.purls ?: emptySet()
-        val crossesDependency = depPurls.isNotEmpty() && traceNodes.any { it.purl in depPurls }
+        val crossesDependency = context.deps?.files?.let { files -> traceNodes.any { it.filePath in files } } ?: false
 
         return SliceCandidate(
             owner = SliceOwner(compiled.function.canonicalName, compiled.function.jvmDescriptor),
@@ -3220,8 +3218,7 @@ object TaintEngine {
         // from the two ends' module paths, crossesDependency from the trace
         // entering a jar the --deps tier was lowered from.
         val crossesModule = sourceModulePath.isNotEmpty() && sinkModulePath.isNotEmpty() && sourceModulePath != sinkModulePath
-        val depPurls = context.deps?.purls ?: emptySet()
-        val crossesDependency = depPurls.isNotEmpty() && traceNodes.any { it.purl in depPurls }
+        val crossesDependency = context.deps?.files?.let { files -> traceNodes.any { it.filePath in files } } ?: false
 
         return SliceCandidate(
             owner = SliceOwner(compiled.function.canonicalName, compiled.function.jvmDescriptor),

@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  * The offline resolver is the resolved tier's honesty mechanism: a
  * classpath-partial diagnostic is only as trustworthy as the scan that feeds
  * it. These tests pin the text scanning (Gradle literals, version catalogs,
- * Maven XML), the project-local locator and the package-prefix index.
+ * Maven XML), the project-local locator and which jars get a purl.
  */
 class ClasspathResolverTest {
 
@@ -114,35 +114,6 @@ class ClasspathResolverTest {
             setOf(module),
         )
         assertNull(missing, "an absent coordinate must stay absent")
-    }
-
-    @Test
-    fun packageIndexAttributesImportsToTheLongestMatchingPrefix() {
-        val root = Files.createTempDirectory("kosi-cp-idx")
-        val libs = root.resolve("build/libs")
-        Files.createDirectories(libs)
-        val jar = libs.resolve("lib-1.0.jar")
-
-        // The index reads jar entries; the entries here are records of where
-        // classes live, not compiled code.
-        ZipOutputStream(Files.newOutputStream(jar)).use { zos ->
-            for (name in listOf(
-                "com/example/deep/Thing.class",
-                "com/example/Other.class",
-                "META-INF/MANIFEST.MF",
-            )) {
-                zos.putNextEntry(ZipEntry(name))
-                zos.write(ByteArray(0))
-                zos.closeEntry()
-            }
-        }
-
-        val index = ClasspathResolver.packageIndex(
-            listOf(ClasspathResolver.ResolvedJar(jar, "pkg:maven/dev.example/lib@1.0", null)),
-        )
-        assertEquals("pkg:maven/dev.example/lib@1.0", ClasspathResolver.purlForImport("com.example.Other", index))
-        assertEquals("pkg:maven/dev.example/lib@1.0", ClasspathResolver.purlForImport("com.example.deep.Tool", index))
-        assertNull(ClasspathResolver.purlForImport("org.other.Vector", index))
     }
 
     @Test
@@ -826,5 +797,146 @@ class ClasspathResolverTest {
                 result.missing.contains("org.koin:koin-core:3.5.6"),
             "the nested declaration is either attached or missing, never invisible; missing=${result.missing}",
         )
+    }
+
+    // ---- exact versions ------------------------------------------------------
+
+    @Test
+    fun catalogLibrariesKeepUndottedGroupsAndTheirOwnVersions() {
+        val toml = Files.createTempFile("kosi-cp-toml", ".versions.toml")
+        toml.writeText(
+            """
+            [versions]
+            io = "2.6"
+            major = "4"
+
+            [libraries]
+            short = "junit:junit:4.13.2"
+            module-literal = { module = "com.squareup.okhttp3:okhttp", version = "4.9.1" }
+            module-ref = { module = "commons-io:commons-io", version.ref = "io" }
+            map-literal = { group = "commons-fileupload", name = "commons-fileupload", version = "1.4" }
+            one-number = { module = "g:a", version.ref = "major" }
+            dynamic = { module = "g:b", version = "1.+" }
+            build-number = { module = "g:d", version = "1.0+7" }
+            none = { module = "g:c" }
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "junit:junit:4.13.2",
+                "com.squareup.okhttp3:okhttp:4.9.1",
+                "commons-io:commons-io:2.6",
+                "commons-fileupload:commons-fileupload:1.4",
+                "g:a:4",
+                "g:b:?",
+                "g:d:1.0+7",
+                "g:c:?",
+            ),
+            ClasspathResolver.scan(toml).map { it.toString() },
+        )
+    }
+
+    @Test
+    fun pomVersionsComeFromPropertiesAndManagedDependencies() {
+        val root = Files.createTempDirectory("kosi-cp-pom")
+        val module = Files.createDirectories(root.resolve("app"))
+        root.resolve("pom.xml").writeText(
+            """
+            <project>
+              <groupId>dev.example</groupId><artifactId>parent</artifactId><version>9</version>
+              <properties>
+                <jackson.version>2.9.8</jackson.version>
+                <yaml.version>1.0</yaml.version>
+                <spring.version>${'$'}{spring.line}.0</spring.version>
+                <spring.line>5.3</spring.line>
+              </properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>org.managed</groupId><artifactId>lib</artifactId><version>3.1</version></dependency>
+              </dependencies></dependencyManagement>
+            </project>
+            """.trimIndent(),
+        )
+        fun dependency(group: String, artifact: String, version: String?) =
+            "<dependency><groupId>$group</groupId><artifactId>$artifact</artifactId>" +
+                version?.let { "<version>$it</version>" }.orEmpty() + "</dependency>"
+        module.resolve("pom.xml").writeText(
+            """
+            <project>
+              <parent><groupId>dev.example</groupId><artifactId>parent</artifactId><version>9</version></parent>
+              <artifactId>app</artifactId>
+              <properties><yaml.version>1.26</yaml.version></properties>
+              <dependencies>
+                ${dependency("com.jackson", "databind", "\${jackson.version}")}
+                ${dependency("org.yaml", "snakeyaml", "\${yaml.version}")}
+                ${dependency("org.spring", "web", "\${spring.version}")}
+                ${dependency("\${project.groupId}", "core", "\${project.version}")}
+                ${dependency("org.managed", "lib", null)}
+                ${dependency("org.unset", "lib", "\${nowhere}")}
+                ${dependency("org.range", "lib", "[1.0,2.0)")}
+              </dependencies>
+            </project>
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "com.jackson:databind:2.9.8",
+                "org.yaml:snakeyaml:1.26",
+                "org.spring:web:5.3.0",
+                "dev.example:core:9",
+                "org.managed:lib:3.1",
+                "org.unset:lib:?",
+                "org.range:lib:?",
+            ),
+            ClasspathResolver.scan(module.resolve("pom.xml"), listOf(module.resolve("pom.xml"), root.resolve("pom.xml")))
+                .map { it.toString() },
+        )
+    }
+
+    /** The jar of an unstated version is analysed, but the report must not name a version it guessed. */
+    @Test
+    fun aJarOfAnUnstatedVersionIsReportedAndHasNoPurl() {
+        val root = Files.createTempDirectory("kosi-cp-unknown")
+        root.resolve("build.gradle.kts").writeText(
+            """
+            val v = "1.0"
+            dependencies {
+                implementation("io.example:guessed:${'$'}v")
+                implementation("io.example:stated:1.0")
+                implementation("io.example:stated:${'$'}v")
+            }
+            """.trimIndent(),
+        )
+        for ((artifact, version) in listOf("guessed" to "1.0", "guessed" to "2.0", "stated" to "1.0", "stated" to "2.0")) {
+            val dir = Files.createDirectories(root.resolve(".gradle/io.example/$artifact/$version/abc"))
+            writeJar(dir.resolve("$artifact-$version.jar"), "io/example/$artifact/Api.class")
+        }
+
+        val result = ClasspathResolver.resolve(root, emptyList(), null, listOf(root))
+        assertEquals(
+            mapOf("guessed-2.0.jar" to "", "stated-1.0.jar" to "pkg:maven/io.example/stated@1.0"),
+            result.jars.associate { it.jar.fileName.toString() to it.purl },
+        )
+        assertEquals(listOf("io.example:guessed (analysed 2.0)"), result.unknownVersions)
+        assertTrue(result.missing.isEmpty())
+    }
+
+    /** A jar given by path has a purl only when its place in a cache names the component. */
+    @Test
+    fun jarsGivenByPathTakeTheirPurlFromTheCacheLayout() {
+        val root = Files.createTempDirectory("kosi-cp-paths")
+        val expected = mapOf(
+            "modules-2/files-2.1/org.a/lib/1.0/abc/lib-1.0.jar" to "pkg:maven/org.a/lib@1.0",
+            "repository/org/b/lib/2.0/lib-2.0.jar" to "pkg:maven/org.b/lib@2.0",
+            ".m2/repository/org/repository/c/lib/2.1/lib-2.1.jar" to "pkg:maven/org.repository.c/lib@2.1",
+            "repository/org/repository/d/lib/2.2/lib-2.2.jar" to "",
+            "vendored/lib-3.0.jar" to "",
+        )
+        val jars = expected.keys.map { root.resolve(it) }
+        for (jar in jars) {
+            Files.createDirectories(jar.parent)
+            writePlainJar(jar)
+        }
+        val result = ClasspathResolver.resolve(root, jars, null, listOf(root))
+        assertEquals(expected, result.jars.associate { root.relativize(it.jar).toString().replace('\\', '/') to it.purl })
     }
 }

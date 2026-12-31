@@ -148,7 +148,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `name` | string | imported FQN, backtick-free (`kotlin.io.println`); `star` marks wildcard |
 | `alias` | string? | `import ... as x` |
 | `star` | boolean | wildcard import |
-| `purl` | string? | resolved tier: the purl of the library jar whose package prefix the import matches (longest prefix wins; null when no resolved jar contains it, and always null at the syntax tier) |
+| `purl` | string? | resolved tier: `pkg:maven/<group>/<artifact>@<version>` of the one resolved jar whose class files hold the imported class or function, or the package of a wildcard import. It is exact or null, never a guess: null when no resolved jar holds the name, when several do and nothing decides between them, when the workspace declares the name itself, when the jar's own coordinate or version is not known (`classpath-version-unknown`), and always at the syntax tier |
 | `filePath`, `position` | | occurrence |
 
 ## declarations — Declaration
@@ -200,6 +200,19 @@ by equality across two versions of a file.
 | `simpleName` | string | last segment |
 | `usageKind` | string | `call`, `operator`, `reference` |
 | `modulePath`, `purl`, `filePath`, `position` | | occurrence |
+| `enclosingFunctionId` | string? | the `id` in `callGraph.nodes[]` of the innermost function, method or lambda around the usage. A lambda inlined into its function has no node, so the function around it is named. Absent when it is not known, see below |
+
+`enclosingFunctionId` is absent when the usage is outside every function, as
+in the initializer of a top-level property or of a class property, when the
+run built no call graph, and when the enclosing function has no node. It is
+also absent when the function is not reached but may run all the same, because
+a caller is invisible to the graph: constructors, initializers, accessors and
+operator functions, overrides of library functions, functions with an
+annotation that a framework may act on, functions with the name of an
+unresolved call, Java methods, and everything that only these call. When no
+root was found (`callgraph-root-not-found`), every usage lacks it. A usage
+whose enclosing function is present with `reached: false` is therefore one for
+which kosi found no caller from any root.
 
 Property accesses that are not calls are not emitted at the syntax tier.
 
@@ -234,6 +247,7 @@ rather than a negative expectation that passes vacuously.
 | `stack-overflow-skipped` | error | analysing this file (or, in the dataflow tier, this function) threw `StackOverflowError`; the unit was skipped, the run completed for every other file, and the message names it. Previously, the same error took the whole report down |
 | `java-source-not-parsed` | warning | Java sources are in `files[]` but not parsed at the syntax tier; `count` is how many. Never emitted by the resolved tier, which parses Java PSI through the same symbols |
 | `classpath-partial` | warning | the resolved tier could not build a complete classpath: offline resolution names every missing `group:artifact:version` coordinate (`count` is how many), and a missing JDK home is reported the same way |
+| `classpath-version-unknown` | warning | the build files state no single version for a dependency (a property kosi cannot read, a range, a dynamic or rich version, or none at all). The highest cached version is analysed in its place and gets no purl anywhere in the report; the message names each `group:artifact` with the version that was analysed, and `count` is how many |
 | `resolution-errors` | warning | frontend resolution reported ERROR-severity diagnostics in a file; `message` summarises per-checker counts, `count` is the total. only ERROR-severity factories count (warning-severity ones like DEPRECATION used to be included, drowning the signal), and the bundled corpus entries ratchet their fixtures' error classes via corpus.toml `tolerated_resolution_errors` — an undeclared class fails the row (a stub that stopped typechecking passed every want) |
 | `symbol-resolution-failed` | warning | symbol operations threw during resolution (`count` is how many); the affected declarations carry text-derived evidence only, so a wholesale resolution breakage cannot look like a clean report |
 | `version-override` | info | an explicit `--language-version`/`--jvm-target` flag overrides a module's declared value; the message names both |
@@ -318,7 +332,8 @@ roots, in that order, before giving up),
 `classpath{}` (the acquisition record — `strategy` names the ONE
 strategy that produced the attached classpath or `none` when nothing
 attached, `entries` counts the attached jars, `missing` the coordinates a
-fired strategy could not locate, and `attempts[]` records every strategy
+fired strategy could not locate, `versionUnknown` the attached jars whose
+version no build file states (`classpath-version-unknown`), and `attempts[]` records every strategy
 the chain tried with whether it fired; the vocabulary is
 `explicit|file|jars|cache|none`, forced with `--classpath-strategy`. A
 classpath-less run and a run that found nothing are the same sparse graph
@@ -364,7 +379,11 @@ sealed) on a deterministic work budget, recording every fallback as a
 
 Reachability is computed on the COMPLETE graph; the `--include-stdlib` and
 `--dependency-detail` options then shape the VIEW that `nodes[]`/`edges[]`
-publish. A path a view filter cuts survives as one `collapsed` edge carrying
+publish. With the default, `collapse`, every library function that workspace
+code calls directly has a node, and every such call has an edge to it, also
+when the calling function is not reached from a root. What happens beyond that
+function, inside the library, is omitted. `full` also shows the external nodes
+that stand for workspace constructors and properties. A path a view filter cuts survives as one `collapsed` edge carrying
 `collapsedHops` and `collapsedPackages` — it never silently vanishes
 (`dependency-detail drop` is the exception a consumer chooses explicitly:
 dependency nodes are dropped and paths through them are severed, by
@@ -380,9 +399,10 @@ definition of the option).
 | `canonicalName` | string | the join key (`pkg.Class.method`, `kotlin.io.println`) |
 | `jvmDescriptor` | string? | erased descriptor when the resolved tier computed one; null never guessed |
 | `kind` | string | `function`, `method`, `getter`, `setter`, `constructor` |
-| `modulePath`, `purl`, `filePath` | string | attribution (empty for external nodes) |
+| `modulePath`, `filePath` | string | attribution (empty for external nodes) |
+| `purl` | string | the module's purl for a workspace node. For a library node, `pkg:maven/<group>/<artifact>@<version>` of the resolved jar that holds the function's class, under the same rule as `imports[].purl`: exact, or empty when it is not certain |
 | `local` | boolean | workspace function (every lowered function is a node, edges or not) |
-| `stdlib` | boolean | `kotlin.*` / JDK callee |
+| `stdlib` | boolean | `kotlin.*` / JDK callee; a `javax.*` class that a library jar holds and the JDK does not is a dependency |
 | `external` | boolean | not workspace (stdlib or dependency) |
 | `synthetic` | boolean | synthesized member (`copy`, `componentN`), attributed via the lowering |
 | `suspend` | boolean | `suspend` function |
@@ -396,7 +416,7 @@ definition of the option).
 | --- | --- | --- |
 | `id` | string | `edge-000001...` |
 | `sourceId`, `targetId` | string | caller -> callee; both always present in `nodes[]` |
-| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
+| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
 | `line` | int | the call site's line (0 for synthesized and collapsed edges) |
 | `method` | string? | callee simple name |
 | `candidateCount` | int? | dispatch target count when the site had more than one |
@@ -412,7 +432,8 @@ definition of the option).
 | `distance` | int | BFS distance on the complete graph; -1 when unreached |
 | `roots` | string[] | the root SCOPES (`main`, `exported`, `handlers`, `symbol:...`) from which the node is reachable |
 
-Root scopes: `main` (top-level `main`), `exported` (the public API: local,
+Root scopes: `main` (a top-level `main`, a public static `main` of a Java
+class, or a `@JvmStatic fun main` in an object or companion object), `exported` (the public API: local,
 non-synthetic, visibility public/protected, in a class that is itself
 public/protected), `handlers` (RESOLVED framework annotation FQNs on the
 function or its class, and overrides of Ratpack's `Handler.handle` —

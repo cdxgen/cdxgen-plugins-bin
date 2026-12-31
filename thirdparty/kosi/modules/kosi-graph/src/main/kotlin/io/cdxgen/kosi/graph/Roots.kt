@@ -8,7 +8,7 @@ import io.cdxgen.kosi.schema.Severity
 
 /**
  * Root selection (02-ARCHITECTURE.md §5). A root is always a WORKSPACE node:
- * `main` is the top-level `main` function, `exported` is the public API
+ * `main` is a `main` function the JVM can start, `exported` is the public API
  * (local, non-synthetic, visibility public or protected — the two
  * visibilities a library consumer can name), `handlers` is framework
  * registration (RESOLVED annotation FQNs matched in pattern notation, never
@@ -82,6 +82,21 @@ internal object Roots {
         "\\src\\test\\",
     )
 
+    /**
+     * A top-level `main`, or a public static one inside a class: a Java
+     * method, or a Kotlin function in an object or companion object that
+     * `@JvmStatic` compiles to one.
+     */
+    private fun isMain(node: GraphNodes.GNode): Boolean {
+        if (!node.local || node.name != "main") return false
+        if (node.ownerless) return true
+        val isStatic = "static" in node.function?.modifiers.orEmpty() || "kotlin.jvm.JvmStatic" in node.annotations
+        return isStatic && node.visibility == "public" && node.jvmDescriptor?.substringBefore(')') in MAIN_PARAMETERS
+    }
+
+    /** The parameters of a `main` in descriptor form. The lowering writes `vararg args: String` without the array. */
+    private val MAIN_PARAMETERS = setOf("([Ljava/lang/String;", "(Ljava/lang/String;", "(")
+
     fun isFrameworkAnnotated(annotations: List<String>): Boolean =
         annotations.any { a -> FRAMEWORK_ANNOTATIONS.any { p -> Classification.suffixMatches(p, a) } }
 
@@ -112,7 +127,7 @@ internal object Roots {
             val matched = sortedSetOf<String>()
             for (node in nodes) {
                 val hit = when (scope) {
-                    RootScope.MAIN -> node.local && node.ownerless && node.name == "main"
+                    RootScope.MAIN -> isMain(node)
                     RootScope.EXPORTED -> node.local && !node.synthetic &&
                         (node.visibility == "public" || node.visibility == "protected") &&
                         // A public member of a non-public class is not API;

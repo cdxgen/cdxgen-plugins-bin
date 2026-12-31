@@ -2,6 +2,7 @@ package io.cdxgen.kosi.front
 
 import io.cdxgen.kosi.project.ClasspathResolver
 import io.cdxgen.kosi.project.DiscoveredModule
+import io.cdxgen.kosi.project.LibraryIndex
 import io.cdxgen.kosi.project.ProjectDiscovery
 import io.cdxgen.kosi.project.SourceCollector
 import io.cdxgen.kosi.schema.AnalyzeOptions
@@ -477,6 +478,7 @@ object Analyzer {
             strategy = resolution.strategy,
             entries = resolution.jars.size,
             missing = resolution.missing.size,
+            versionUnknown = resolution.unknownVersions.size,
             attempts = resolution.attempts.map {
                 io.cdxgen.kosi.schema.ClasspathAttempt(it.strategy, it.jars, it.note)
             },
@@ -492,6 +494,19 @@ object Analyzer {
                             "calls into them resolve as unresolved",
                         position = Position(".", 1, 1),
                         count = resolution.missing.size,
+                    ),
+                )
+            }
+            if (resolution.unknownVersions.isNotEmpty()) {
+                add(
+                    Diagnostic(
+                        code = DiagnosticCodes.CLASSPATH_VERSION_UNKNOWN,
+                        severity = Severity.WARNING,
+                        message = "the build files state no single version for ${resolution.unknownVersions.size} " +
+                            "dependency(ies), so the highest cached version was analysed and is published without " +
+                            "a purl: ${resolution.unknownVersions.joinToString(", ")}",
+                        position = Position(".", 1, 1),
+                        count = resolution.unknownVersions.size,
                     ),
                 )
             }
@@ -525,12 +540,15 @@ object Analyzer {
         // The workspace's own kotlin-stdlib rides the classpath so stdlib
         // symbols resolve for projects that do not declare it explicitly.
         val stdlibJar = stdlibJar
-        val packageIndex = ClasspathResolver.packageIndex(resolution.jars)
+        val jdkPackages = jdkHome?.let(JdkModules::packages)
+        val libraryIndex = LibraryIndex.of(resolution.jars) { pkg ->
+            jdkPackages?.contains(pkg) ?: io.cdxgen.kosi.graph.Classification.isStdlib("$pkg.")
+        }
 
         // The offline resolver is project-global; the merged workspace module
         // sees the whole resolved classpath, plus the bundled stdlib so
         // implicit stdlib references resolve.
-        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.purl) } +
+        val libraries = resolution.jars.map { ResolvedPlan.ResolvedLibrary(it.jar, it.label) } +
             listOfNotNull(stdlibJar?.let { ResolvedPlan.ResolvedLibrary(it, STDLIB_PURL) })
         // The workspace module analyses at the highest effective version among
         // the discovered modules (each module's own effective version is still
@@ -612,6 +630,7 @@ object Analyzer {
                 failures = combinedFailures,
                 functionCount = kir.functionCount + javaKir.functionCount,
                 symbolFactFailures = kir.symbolFactFailures,
+                topLevelOwners = kir.topLevelOwners,
                 skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
                 algorithmArguments = kir.algorithmArguments + javaKir.algorithmArguments,
             )
@@ -674,6 +693,24 @@ object Analyzer {
             val sourceByRelPath = collected.associateBy { it.relativePath }
             val purlByModulePath = versionedModules.associate { it.module.modulePath to it.module.purl }
 
+            // Names a library holds and names the workspace declares can share
+            // a package, so a library is only asked for the names of others.
+            val attribution = io.cdxgen.kosi.graph.CallGraphBuilder.Attribution(
+                byAbsoluteFilePath = fileRelPathByAbsolute,
+                purlByModulePath = purlByModulePath,
+                libraryPurl = { fqn -> libraryIndex.ofSymbol(fqn, lowered.topLevelOwners[fqn].orEmpty()) },
+                workspaceNames = facts.flatMapTo(HashSet()) { fact -> fact.declarations.map { it.canonicalName } }.apply {
+                    for (function in lowered.functions) {
+                        add(function.canonicalName)
+                        function.enclosingClass?.let { add(it) }
+                    }
+                },
+                workspaceProperties = facts.flatMapTo(HashSet()) { fact ->
+                    fact.declarations.filter { it.kind == "property" }.map { it.canonicalName }
+                },
+            )
+            val workspacePackages = facts.mapTo(HashSet()) { it.packageName }
+
             // The call graph and reachability, built from the KIR in
             // kosi-graph (compiler types stop at this module's boundary).
             // `--callgraph none` publishes no graph at all — `options`
@@ -700,10 +737,7 @@ object Analyzer {
                                 maxPathsPerSymbol = options.maxPathsPerSymbol,
                                 timeoutSeconds = options.callgraphTimeoutSeconds,
                             ),
-                            io.cdxgen.kosi.graph.CallGraphBuilder.Attribution(
-                                byAbsoluteFilePath = fileRelPathByAbsolute,
-                                purlByModulePath = purlByModulePath,
-                            ),
+                            attribution,
                         )
                     } catch (t: Throwable) {
                         callgraphFailure = (t.message ?: t::class.simpleName ?: "error").take(300)
@@ -715,6 +749,8 @@ object Analyzer {
                 null
             }
 
+            val functionIds = graphResult?.let(::functionIdsByPosition).orEmpty()
+
             for (fact in facts) {
                 fileCount++
                 callsTotal += fact.callsTotal
@@ -722,7 +758,12 @@ object Analyzer {
                 symbolFailures += fact.symbolFailures
                 diagnostics.addAll(fact.diagnostics)
                 for (import in fact.imports) {
-                    imports.add(import.copy(purl = ClasspathResolver.purlForImport(import.name, packageIndex)))
+                    val purl = when {
+                        attribution.isWorkspace(import.name) || (import.star && import.name in workspacePackages) -> null
+                        import.star -> libraryIndex.ofWildcard(import.name)
+                        else -> attribution.libraryPurl(import.name)
+                    }
+                    imports.add(import.copy(purl = purl?.ifEmpty { null }))
                 }
                 for (raw in fact.usages) {
                     usages.add(
@@ -735,6 +776,7 @@ object Analyzer {
                             purl = purlByModulePath[fact.modulePath] ?: "",
                             filePath = fact.relativePath,
                             position = raw.position,
+                            enclosingFunctionId = enclosingFunctionId(raw.enclosing, functionIds),
                         ),
                     )
                 }
@@ -964,7 +1006,6 @@ object Analyzer {
                             emptyMap()
                         },
                         depsModule = depTier?.module,
-                        depsPurls = depTier?.purlsUsed ?: emptySet(),
                         depsAliases = depTier?.aliases ?: emptyMap(),
                         depsClassCount = depTier?.classCount ?: 0,
                         depsBodylessRecords = depTier?.bodylessRecords ?: 0,
@@ -1783,6 +1824,24 @@ object Analyzer {
         return Triple(out, diagnostics, overrides)
     }
 
+    /**
+     * The local functions of the graph by declaration site. The id is null for
+     * a function that is not reached although it may run.
+     */
+    private fun functionIdsByPosition(graph: io.cdxgen.kosi.graph.CallGraphBuilder.Result): Map<Position, String?> =
+        graph.callGraph.nodes.filter { it.local && !it.synthetic }.mapNotNull { node ->
+            node.position?.let { it to node.id.takeUnless { id -> id in graph.possiblyLiveNodeIds } }
+        }.toMap()
+
+    /**
+     * The node of the innermost enclosing function. A lambda that is inlined
+     * into the function around it has no node, so the next function answers.
+     */
+    private fun enclosingFunctionId(
+        enclosing: List<SyntaxAnalyzer.EnclosingFunction>,
+        ids: Map<Position, String?>,
+    ): String? = enclosing.firstOrNull { !it.isLambda || it.position in ids }?.let { ids[it.position] }
+
     private fun assemble(
         root: Path,
         options: AnalyzeOptions,
@@ -1978,7 +2037,6 @@ object Analyzer {
     private class DepTierBuild(
         val module: io.cdxgen.kosi.kir.KirModule,
         val classCount: Int,
-        val purlsUsed: Set<String>,
         val aliases: Map<String, List<String>>,
         val bodylessRecords: Int,
         val unlowered: Map<String, Int>,
@@ -2043,7 +2101,6 @@ object Analyzer {
         return DepTierBuild(
             module = result.module,
             classCount = result.classCount,
-            purlsUsed = result.purlsUsed,
             aliases = result.aliases,
             bodylessRecords = result.bodylessRecords,
             unlowered = result.unlowered,

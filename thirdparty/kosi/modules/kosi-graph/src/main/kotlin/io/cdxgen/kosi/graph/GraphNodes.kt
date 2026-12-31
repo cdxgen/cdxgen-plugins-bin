@@ -38,6 +38,8 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
         val ownerAnnotations: List<String>,
         val ownerVisibility: String?,
         val positionKnown: Boolean,
+        /** A library jar of the classpath holds this callee. */
+        val library: Boolean,
         val function: KirFunction?,
     )
 
@@ -73,6 +75,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             ownerAnnotations = f.ownerAnnotations,
             ownerVisibility = f.ownerVisibility,
             positionKnown = true,
+            library = false,
             function = f,
         )
         byKey[key] = node
@@ -83,6 +86,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
     fun externalNode(fqn: String, descriptor: String?, kind: String? = null): String {
         val key = externalKey(fqn, descriptor)
         if (byKey.containsKey(key)) return key
+        val purl = attribution.libraryPurl(fqn)
         val node = GNode(
             key = key,
             canonicalName = fqn,
@@ -98,7 +102,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             line = 0,
             column = 0,
             modulePath = "",
-            purl = "",
+            purl = purl.orEmpty(),
             ownerless = false,
             enclosingClass = null,
             supertypes = emptyList(),
@@ -106,11 +110,17 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             ownerAnnotations = emptyList(),
             ownerVisibility = null,
             positionKnown = false,
+            library = purl != null,
             function = null,
         )
         byKey[key] = node
         return key
     }
+
+    fun isLibrary(fqn: String): Boolean = attribution.libraryPurl(fqn) != null
+
+    /** True for an external node that names workspace code, such as a workspace class for its constructor. */
+    fun isWorkspaceName(node: GNode): Boolean = attribution.isWorkspace(node.canonicalName)
 
     fun keyOf(f: KirFunction): String? = localByKey[localKey(f)]
 

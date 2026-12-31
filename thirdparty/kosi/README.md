@@ -86,7 +86,8 @@ local/stdlib/dependency/synthetic. Reachability is computed on the complete
 graph; `--include-stdlib` and `--dependency-detail collapse|drop|full` then
 shape the VIEW: a path a filter cuts survives as one `collapsed` edge
 carrying the hop count and the packages traversed — it never silently
-vanishes. `auto` runs vta, falling back down the chain (rta, then sealed) on
+vanishes. The default, `collapse`, keeps every library function that project
+code calls, with the purl of its jar. `auto` runs vta, falling back down the chain (rta, then sealed) on
 a deterministic work budget recorded as `callgraph-timeout`.
 
 ### Taint analysis (resolved tier)

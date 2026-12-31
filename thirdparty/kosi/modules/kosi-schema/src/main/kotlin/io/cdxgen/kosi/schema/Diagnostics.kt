@@ -54,6 +54,9 @@ object DiagnosticCodes {
     const val KOTLIN_API_VERSION = "kotlin-api-version"
     const val VERSION_OVERRIDE = "version-override"
     const val CLASSPATH_PARTIAL = "classpath-partial"
+
+    /** A dependency's version is not stated; the highest cached one was analysed and has no purl. */
+    const val CLASSPATH_VERSION_UNKNOWN = "classpath-version-unknown"
     const val RESOLUTION_ERRORS = "resolution-errors"
     const val SYMBOL_RESOLUTION_FAILED = "symbol-resolution-failed"
 
@@ -275,6 +278,7 @@ object DiagnosticCodes {
         KOTLIN_API_VERSION,
         VERSION_OVERRIDE,
         CLASSPATH_PARTIAL,
+        CLASSPATH_VERSION_UNKNOWN,
         RESOLUTION_ERRORS,
         SYMBOL_RESOLUTION_FAILED,
         LOWERING_FAILED,

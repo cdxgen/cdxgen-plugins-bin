@@ -208,13 +208,13 @@ data class ResolvedPlan(
     val libraries: List<ResolvedLibrary>,
     val jdkHome: Path?,
 ) {
-    data class ResolvedLibrary(val jar: Path, val purl: String)
+    data class ResolvedLibrary(val jar: Path, val name: String)
 }
 
 /**
  * Lays out the standalone session's module provider from a [ResolvedPlan]:
  * a shared SDK module from the JDK home, one library module per classpath
- * jar (named by purl, so resolution failures are attributable), and ONE
+ * jar (named by its coordinate, so resolution failures are attributable), and ONE
  * source module carrying every workspace source file.
  *
  * Why one merged workspace module: the builder registers dependencies at
@@ -252,12 +252,12 @@ internal object ModuleProviderFactory {
         }
 
         val libraries = plan.libraries
-            .distinctBy { it.purl }
-            .sortedBy { it.purl }
+            .distinctBy { it.name }
+            .sortedBy { it.name }
             .map { lib ->
                 builder.buildKtLibraryModule {
                     platform = JvmPlatforms.defaultJvmPlatform
-                    libraryName = lib.purl
+                    libraryName = lib.name
                     addBinaryRoots(listOf(lib.jar))
                 }
             }
