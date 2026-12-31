@@ -73,7 +73,7 @@ internal class LibraryCallbacks(
     fun classesOf(value: KirHandedValue): List<String> =
         classesByType[value.type].orEmpty().filter { !value.isExact || it == value.type }
 
-    /** The class that has an instance as soon as [klass] has one, in the notation of [KirFunction.enclosingClass]. */
+    /** The class that has an instance as soon as [klass] has one, by its full name. */
     fun instanceOf(klass: String): String? = index.canonicalize(enumOfEntry[klass] ?: klass)
 
     private val members = HashMap<Pair<String, String?>, List<KirFunction>>()

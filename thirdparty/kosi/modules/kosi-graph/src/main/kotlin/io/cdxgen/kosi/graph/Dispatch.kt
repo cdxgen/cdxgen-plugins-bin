@@ -20,9 +20,25 @@ internal class DispatchIndex(
     private val moduleOf: (String) -> String? = { null },
 ) {
 
+    /** The direct supertypes of each workspace class. The classes here have their full names, as [KirFunction.ownerClass] gives them. */
+    private val parents: Map<String, Set<String>> = HashMap<String, java.util.TreeSet<String>>().apply {
+        for ((name, supertypes) in declaredSupertypes) getOrPut(name) { sortedSetOf() }.addAll(supertypes)
+        for (f in functions) f.ownerClass?.let { getOrPut(it) { sortedSetOf() }.addAll(f.supertypes) }
+    }
+
+    private val ancestors = HashMap<String, Set<String>>()
+
+    /** [name] and the types above it at any depth, as far as the workspace declares them. */
+    private fun ancestorsOf(name: String): Set<String> = ancestors.getOrPut(name) {
+        val seen = linkedSetOf(name)
+        val queue = ArrayDeque(seen)
+        while (queue.isNotEmpty()) for (parent in parents[queue.removeFirst()].orEmpty()) if (seen.add(parent)) queue.add(parent)
+        seen
+    }
+
     /** Canonical name of an overridden symbol -> workspace functions overriding it. */
     private val overriders: Map<String, List<KirFunction>> =
-        (functions.flatMap { f -> f.overrides.map { it to f } } + inheritedImplementations(functions, declaredSupertypes)).distinct()
+        (functions.flatMap { f -> f.overrides.map { it to f } } + inheritedImplementations(functions)).distinct()
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, fs) -> fs.sortedBy { it.canonicalName } }
 
@@ -42,48 +58,18 @@ internal class DispatchIndex(
     val defaultValues: Map<String, List<KirFunction>> =
         functions.filter { DEFAULT_VALUE in it.canonicalName }.groupBy { it.canonicalName.substringBefore(DEFAULT_VALUE) }
 
-    /** Workspace class fqn -> transitive supertype closure (workspace edges only). */
-    private val supertypeClosure: Map<String, Set<String>> = run {
-        val direct = HashMap<String, java.util.TreeSet<String>>()
-        for (f in functions) f.enclosingClass?.let { direct.getOrPut(it) { sortedSetOf() }.addAll(f.supertypes) }
-        // The classes that no function names have the name without the package, too.
-        val packages = functions.filter { it.enclosingClass != null }
-            .mapTo(HashSet()) { ownerName(it).removeSuffix(it.enclosingClass!!).removeSuffix(".") }
-        for ((name, parents) in declaredSupertypes) {
-            val pkg = generateSequence(name) { if (it.isEmpty()) null else it.substringBeforeLast('.', "") }.firstOrNull { it in packages }.orEmpty()
-            direct.getOrPut(name.removePrefix(pkg).removePrefix(".")) { sortedSetOf() }.addAll(parents)
-        }
-        val out = HashMap<String, Set<String>>()
-        fun closureOf(klass: String, seen: MutableSet<String>): Set<String> {
-            seen.add(klass)
-            val result = out[klass]
-            if (result != null) return result
-            val acc = sortedSetOf<String>()
-            for (superType in direct[klass].orEmpty()) {
-                acc.add(superType)
-                if (superType !in seen) acc.addAll(closureOf(superType, seen))
-            }
-            out[klass] = acc.toSet()
-            return out[klass]!!
-        }
-        for (klass in direct.keys.sorted()) closureOf(klass, mutableSetOf())
-        out
-    }
-
     /**
-     * Workspace class fqn -> the flags any of its members recorded. The key
-     * is a CLASS FQN, unique in the workspace population (one declaration
-     * per class; overloads are a FUNCTION-name problem — the sweep),
-     * so the string key is correct here.
+     * The flags that the members of each workspace class recorded, by the
+     * full name of the class.
      */
     val classFlags: Map<String, Set<String>> =
         functions.filter { it.enclosingClass != null }
-            .groupBy({ it.enclosingClass!! }) { it.ownerFlags }
+            .groupBy({ it.ownerClass!! }) { it.ownerFlags }
             .mapValues { (_, sets) -> sets.fold(emptySet()) { acc, s -> acc + s } }
 
-    /** The workspace classes above [klass] in the notation of [KirFunction.enclosingClass], with the class itself. */
+    /** The workspace classes above [klass] at any depth, with the class itself. */
     fun superclassesOf(klass: String): Set<String> = superclasses.getOrPut(klass) {
-        supertypeClosure[klass].orEmpty().mapNotNullTo(linkedSetOf(klass)) { canonicalize(it) }
+        ancestorsOf(klass).filterTo(linkedSetOf()) { it == klass || it in parents }
     }
 
     private val superclasses = HashMap<String, Set<String>>()
@@ -108,45 +94,20 @@ internal class DispatchIndex(
      * Matched on RESOLVED annotation FQNs by suffix segment (the rule
      * `Roots` already follows), never on short names.
      */
-    val diManagedClasses: Set<String> = io.cdxgen.kosi.kir.DiStereotypes.managedClasses(functions)
+    val diManagedClasses: Set<String> = io.cdxgen.kosi.kir.DiStereotypes.managedClasses(functions, KirFunction::ownerClass)
+
+    private val classesBySimpleName: Map<String, List<String>> = parents.keys.sorted().groupBy { it.substringAfterLast('.') }
 
     /**
-     * Workspace classes indexed by their last simple name, so a type FQN that
-     * arrives package-qualified (constructor callees, receiver types from
-     * resolution) can be canonicalized to the chain form the KIR uses for
-     * `enclosingClass`. Without this, `pkg.Ticket.Advance` and the KIR's
-     * `Ticket.Advance` are silently two different classes and RTA/VTA
-     * comparisons fail by naming, not by fact.
+     * The full name of the workspace class that [type] names, or null when
+     * it is none. A name without its package is taken for the first class it
+     * can mean.
      */
-    private val classesBySimpleName: Map<String, List<String>> = run {
-        val index = HashMap<String, MutableList<String>>()
-        for (klass in supertypeClosure.keys) {
-            index.getOrPut(klass.substringAfterLast('.')) { mutableListOf() }.add(klass)
-        }
-        index.mapValues { (_, list) -> list.sorted() }
-    }
+    fun canonicalize(type: String): String? =
+        type.takeIf { it in parents } ?: classesBySimpleName[type.substringAfterLast('.')]?.firstOrNull { it.endsWith(".$type") }
 
-    /** The workspace class [typeFqn] names, in chain form; null when foreign. */
-    fun canonicalize(typeFqn: String): String? {
-        val segments = typeFqn.split('.')
-        for (take in 1..segments.size) {
-            val candidate = segments.takeLast(take).joinToString(".")
-            for (klass in classesBySimpleName[candidate.substringAfterLast('.')].orEmpty()) {
-                if (typeFqn == klass || typeFqn.endsWith(".$klass")) return klass
-            }
-        }
-        return null
-    }
-
-    /**
-     * Subtyping in mixed notations: [klass] is the KIR chain form,
-     * [supertype] may be chain or package-qualified (resolved supertypes,
-     * receiver types). A class is its own subtype.
-     */
-    fun isSubtypeOf(klass: String, supertype: String): Boolean {
-        if (klass == supertype || klass.endsWith(".$supertype") || supertype.endsWith(".$klass")) return true
-        return supertypeClosure[klass].orEmpty().any { it == supertype || it.endsWith(".$supertype") }
-    }
+    /** Whether the workspace class [klass] is [supertype] or extends it at any depth. */
+    fun isSubtypeOf(klass: String, supertype: String): Boolean = (canonicalize(supertype) ?: supertype) in ancestorsOf(klass)
 
     /**
      * True when the workspace function can be the target of a virtual
@@ -198,7 +159,7 @@ internal class DispatchIndex(
         val named = objectMembers.getOrPut(name) {
             byCanonical.values.flatten().filter { it.enclosingClass != null && it.canonicalName.endsWith(".$name") && isObjectMember(it, name) }
         }
-        return named.filter { isSubtypeOf(it.enclosingClass!!, klass) }
+        return named.filter { isSubtypeOf(it.ownerClass!!, klass) }
     }
 
     private val objectMembers = HashMap<String, List<KirFunction>>()
@@ -247,37 +208,25 @@ internal class DispatchIndex(
         return actual.ifEmpty { named }
     }
 
-    private fun ownerName(f: KirFunction): String = f.canonicalName.substringBeforeLast('.')
-
     /**
      * The functions that implement a member of a supertype which their own
      * class does not extend: in `class C : Base(), Task` the `run` of `Base`
      * runs for `Task.run`. Each is given with the name of that member.
      */
-    private fun inheritedImplementations(functions: List<KirFunction>, declaredSupertypes: Map<String, Set<String>>): List<Pair<String, KirFunction>> {
-        val parents = HashMap<String, MutableSet<String>>()
-        for ((name, supertypes) in declaredSupertypes) parents.getOrPut(name) { sortedSetOf() }.addAll(supertypes)
+    private fun inheritedImplementations(functions: List<KirFunction>): List<Pair<String, KirFunction>> {
         val members = HashMap<String, MutableMap<String, MutableList<KirFunction>>>()
         for (f in functions) {
-            if (f.enclosingClass == null) continue
-            parents.getOrPut(ownerName(f)) { sortedSetOf() }.addAll(f.supertypes)
+            val owner = f.ownerClass ?: continue
             if (f.visibility == "private" || "static" in f.modifiers || f.initializes != null || f.canonicalName.endsWith(">")) continue
-            members.getOrPut(ownerName(f)) { sortedMapOf() }.getOrPut(f.canonicalName.substringAfterLast('.')) { mutableListOf() }.add(f)
-        }
-        val above = HashMap<String, Set<String>>()
-        fun ancestors(name: String): Set<String> = above.getOrPut(name) {
-            val seen = linkedSetOf(name)
-            val queue = ArrayDeque(seen)
-            while (queue.isNotEmpty()) for (parent in parents[queue.removeFirst()].orEmpty()) if (seen.add(parent)) queue.add(parent)
-            seen
+            members.getOrPut(owner) { sortedMapOf() }.getOrPut(f.canonicalName.substringAfterLast('.')) { mutableListOf() }.add(f)
         }
         fun arity(f: KirFunction) = f.params.count { !it.receiver }
         val found = LinkedHashSet<Pair<String, KirFunction>>()
         for ((_, supertypes) in parents.entries.filter { it.value.size > 1 }.sortedBy { it.key }) {
-            for (from in supertypes) for (owner in ancestors(from)) for ((name, implementations) in members[owner].orEmpty()) for (f in implementations) {
+            for (from in supertypes) for (owner in ancestorsOf(from)) for ((name, implementations) in members[owner].orEmpty()) for (f in implementations) {
                 if (f.body == null) continue
-                for (other in supertypes) if (other != from) for (type in ancestors(other)) {
-                    if (type in ancestors(owner) || owner in ancestors(type)) continue
+                for (other in supertypes) if (other != from) for (type in ancestorsOf(other)) {
+                    if (type in ancestorsOf(owner) || owner in ancestorsOf(type)) continue
                     // The members of a library type and the abstract ones of a Java type are not known, so the name is enough for them.
                     if (members[type]?.get(name)?.any { arity(it) == arity(f) } != false) found.add("$type.$name" to f)
                 }

@@ -157,11 +157,14 @@ object DiStereotypes {
      * construction site exists anywhere — `@Binds` never constructs; it only
      * declares that the container will — and the classes constructed inside
      * a Koin provider lambda count the same way.
+     *
+     * [nameOf] gives the name of the class of a function in the notation that
+     * the caller uses.
      */
-    fun managedClasses(functions: List<KirFunction>): Set<String> {
+    fun managedClasses(functions: List<KirFunction>, nameOf: (KirFunction) -> String? = KirFunction::enclosingClass): Set<String> {
         val out = sortedSetOf<String>()
         for (function in functions) {
-            val klass = function.enclosingClass ?: continue
+            val klass = nameOf(function) ?: continue
             val annotations = function.ownerAnnotations + function.annotations
             if (annotations.any { isStereotype(it) }) out.add(klass)
         }
@@ -170,8 +173,8 @@ object DiStereotypes {
         // keeps only the sites whose type argument named the bound
         // interface; a `single { Impl() }` written without one still
         // CONSTRUCTS, so its implementations are managed either way.
-        val koinSites = koinBindingSites(functions)
-        out.addAll(bindings(functions, koinSites).values.flatten())
+        val koinSites = koinBindingSites(functions, nameOf)
+        out.addAll(bindings(functions, koinSites, nameOf).values.flatten())
         out.addAll(koinSites.flatMap { it.second })
         return out
     }
@@ -193,8 +196,9 @@ object DiStereotypes {
     fun bindings(
         functions: List<KirFunction>,
         koinSites: List<Pair<String?, Set<String>>> = koinBindingSites(functions),
+        nameOf: (KirFunction) -> String? = KirFunction::enclosingClass,
     ): Map<String, Set<String>> {
-        val workspace = functions.mapNotNull { it.enclosingClass }.toSortedSet()
+        val workspace = functions.mapNotNull(nameOf).toSortedSet()
         // A resolved type FQN against the workspace's chain-form classes, by
         // the suffix rule every other type match here follows.
         fun canonicalClass(typeFqn: String?): String? {
@@ -236,8 +240,8 @@ object DiStereotypes {
      * lambda constructs nothing the workspace declares yields an empty set
      * and binds nothing the engine can dispatch to.
      */
-    fun koinBindingSites(functions: List<KirFunction>): List<Pair<String?, Set<String>>> {
-        val workspace = functions.mapNotNull { it.enclosingClass }.toSortedSet()
+    fun koinBindingSites(functions: List<KirFunction>, nameOf: (KirFunction) -> String? = KirFunction::enclosingClass): List<Pair<String?, Set<String>>> {
+        val workspace = functions.mapNotNull(nameOf).toSortedSet()
         val byName = functions.groupBy { it.canonicalName }
         val out = mutableListOf<Pair<String?, Set<String>>>()
         for (function in functions) {

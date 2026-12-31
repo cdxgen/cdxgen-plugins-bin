@@ -60,7 +60,21 @@ data class KirFunction(
     val implicitCalls: List<KirImplicitCall> = emptyList(),
     /** The objects the function gives to library code. */
     val handedValues: List<KirHandedValue> = emptyList(),
-)
+) {
+    /**
+     * The full name of the enclosing class, with the package that
+     * [enclosingClass] leaves out: two packages can each have a class of one name.
+     */
+    val ownerClass: String? = enclosingClass?.let { chain ->
+        val owner = canonicalName.substringBeforeLast('.')
+        val start = ".$canonicalName".lastIndexOf(".$chain.")
+        when {
+            owner == chain || owner.endsWith(".$chain") -> owner
+            start < 0 -> chain
+            else -> canonicalName.take(start + chain.length)
+        }
+    }
+}
 
 /**
  * An object that a function gives to a library: as an argument, as the

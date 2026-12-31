@@ -169,7 +169,7 @@ internal object Roots {
     ): Pair<Map<RootScope, Set<String>>, List<Diagnostic>> {
         val out = linkedMapOf<RootScope, MutableSet<String>>()
         val diagnostics = mutableListOf<Diagnostic>()
-        val managed = nodes.filter { node -> node.enclosingClass != null && node.ownerAnnotations.any { DiStereotypes.isStereotype(it) } }
+        val managed = nodes.filter { node -> node.ownerClass != null && node.ownerAnnotations.any { DiStereotypes.isStereotype(it) } }
             .mapTo(HashSet()) { it.canonicalName.removeSuffix(".${it.name}") }
         for ((scope, arg) in requested) {
             val matched = sortedSetOf<String>()

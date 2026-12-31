@@ -87,7 +87,7 @@ internal class PossibleCallers(
     }
 
     private val filesWithAnnotatedFunctions =
-        local.filter { it.enclosingClass == null && it.canonicalName in evidence.annotated }.mapTo(HashSet()) { it.relativePath }
+        local.filter { it.ownerClass == null && it.canonicalName in evidence.annotated }.mapTo(HashSet()) { it.relativePath }
 
     /** The classes with a function that `--roots handlers` or `--roots android` starts from. */
     private val frameworkClasses = local.filter { isFrameworkRoot(it) }.mapNotNullTo(HashSet()) { ownerOf(it.function!!) }

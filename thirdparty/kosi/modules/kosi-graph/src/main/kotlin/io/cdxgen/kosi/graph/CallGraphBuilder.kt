@@ -180,7 +180,7 @@ object CallGraphBuilder {
         val (rootsByScope, rootDiagnostics) = Roots.select(options.roots, nodes.list(), attribution.manifestClasses)
         val flatRoots = rootsByScope.values.flatten().toSortedSet()
         val rootClasses = sortedSetOf<String>()
-        for (key in flatRoots) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
+        for (key in flatRoots) nodes.node(key)?.ownerClass?.let { rootClasses.add(it) }
 
         // ---- dispatch ---------------------------------------------------------
         val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, attribution.objects, flatRoots, options, callbacks, handed)
@@ -202,7 +202,7 @@ object CallGraphBuilder {
         }
         fun dispatchWith(entries: Set<String>): Dispatch {
             val roots = flatRoots + entries
-            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, attribution.objects, roots, options, callbacks, handed)
+            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.ownerClass }, attribution.objects, roots, options, callbacks, handed)
         }
         val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
         var isOverBudget = false
@@ -284,7 +284,7 @@ object CallGraphBuilder {
     }
 
     private fun ownerOf(node: GraphNodes.GNode): String? =
-        node.canonicalName.removeSuffix(".${node.name}").takeIf { node.enclosingClass != null }
+        node.canonicalName.removeSuffix(".${node.name}").takeIf { node.ownerClass != null }
 
     /**
      * Every function, class and property the source calls, constructs or
@@ -664,7 +664,7 @@ internal class Dispatch(
             enqueueBody(target)
             // The edge proves the receiver class is live at run time: a call
             // that executes has a real instance under it.
-            nodes.node(target)?.enclosingClass?.let { instantiate(it) }
+            nodes.node(target)?.ownerClass?.let { instantiate(it) }
         }
 
         /**
@@ -951,8 +951,8 @@ internal class Dispatch(
         var waitingOn: Set<String> = emptySet()
         var diDecided = false
         if (usesRta) {
-            val ready = candidates.filter { it.enclosingClass == null || it.enclosingClass in rtaInstantiated }
-            waitingOn = candidates.mapNotNull { it.enclosingClass }.filter { it !in rtaInstantiated }.toSortedSet()
+            val ready = candidates.filter { it.ownerClass == null || it.ownerClass in rtaInstantiated }
+            waitingOn = candidates.mapNotNull { it.ownerClass }.filter { it !in rtaInstantiated }.toSortedSet()
             if (ready.isEmpty()) return Quad(emptyList(), callType = "", waitingOn = waitingOn)
             // The container's binding is what decided this site when
             // the survivors are DI-managed, something was dropped, and no
@@ -961,7 +961,7 @@ internal class Dispatch(
             // rests on a `new` — they are different evidence and a wrong
             // binding is a different bug from a wrong type.
             diDecided = ready.size < candidates.size &&
-                ready.all { it.enclosingClass != null && it.enclosingClass in index.diManagedClasses }
+                ready.all { it.ownerClass != null && it.ownerClass in index.diManagedClasses }
             effective = ready
         }
         if (algorithmUsed == "vta") {
@@ -982,8 +982,8 @@ internal class Dispatch(
 
     /** Those of [candidates] that an object of exactly the class [klass] runs: its own function or the one it inherits. */
     private fun implementationsIn(klass: String, candidates: List<KirFunction>): List<KirFunction> {
-        val inherited = candidates.filter { it.enclosingClass in index.superclassesOf(klass) }
-        return inherited.filter { f -> inherited.none { it.enclosingClass != f.enclosingClass && f.enclosingClass!! in index.superclassesOf(it.enclosingClass!!) } }
+        val inherited = candidates.filter { it.ownerClass in index.superclassesOf(klass) }
+        return inherited.filter { f -> inherited.none { it.ownerClass != f.ownerClass && f.ownerClass!! in index.superclassesOf(it.ownerClass!!) } }
     }
 
     companion object {

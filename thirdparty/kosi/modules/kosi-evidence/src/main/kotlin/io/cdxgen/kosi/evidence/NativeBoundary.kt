@@ -23,6 +23,7 @@ import io.cdxgen.kosi.schema.MemorySafetyRuleRegistry
 import io.cdxgen.kosi.schema.Position
 import io.cdxgen.kosi.schema.SecuritySignal
 import java.nio.file.Path
+import java.util.BitSet
 
 /**
  * The native-boundary memory-safety inventory (the kosi plan's fact passes):
@@ -62,7 +63,7 @@ object NativeBoundary {
 
     // ---- inventory -----------------------------------------------------------
 
-    private data class Api(
+    internal data class Api(
         val name: String,
         val path: String,
         val kind: String,
@@ -70,7 +71,7 @@ object NativeBoundary {
         val roles: Map<String, Int>,
     )
 
-    private class Inventory(private val apis: List<Api>) {
+    internal class Inventory(private val apis: List<Api>) {
 
         /** Longest path first: `nativeHeap.alloc` over a bare `alloc`. */
         private val byPath = apis.sortedByDescending { it.path.length }
@@ -90,7 +91,7 @@ object NativeBoundary {
         }
     }
 
-    private val inventory: Inventory by lazy {
+    internal val inventory: Inventory by lazy {
         val text = NativeBoundary::class.java.getResourceAsStream("/memsafe-apis.json")
             ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             ?: error("the native-boundary inventory memsafe-apis.json is missing from the build")
@@ -108,34 +109,43 @@ object NativeBoundary {
         )
     }
 
-    private val sourcePatterns: List<String> by lazy {
+    internal val sourcePatterns: List<String> by lazy {
         ModelPacks.loadBuiltin().sources.map { it.pattern }
     }
 
     // ---- provenance ------------------------------------------------------------
 
-    private const val TRACE_DEPTH_CAP = 12
-    private const val ADDRESS_FIELD = "address"
+    internal const val TRACE_DEPTH_CAP = 12
+    internal const val ADDRESS_FIELD = "address"
 
     /** Operator name heads whose result is arithmetic over their operands. */
-    private val OPERATORS = listOf("plus", "minus", "times", "div", "rem")
+    internal val OPERATORS = listOf("plus", "minus", "times", "div", "rem")
 
-    private val EXTENT_FIELD_NAMES = setOf("size", "length")
-    private val EXTENT_CALL_NAMES = setOf("size", "length", "remaining", "capacity", "byteSize", "limit")
+    internal val EXTENT_FIELD_NAMES = setOf("size", "length")
+    internal val EXTENT_CALL_NAMES = setOf("size", "length", "remaining", "capacity", "byteSize", "limit")
 
     /**
      * What the function proves about one register: where its value came
      * from. Every collection lists the roots the definition chain reaches;
      * an empty collection means the fact is unknown, and the rules stay
-     * silent on unknown.
+     * silent on unknown. A result that [trace] returns is kept and shared, so
+     * nothing may change it.
      */
-    private class Provenance {
-        val registers = mutableSetOf<String>()
-        val constants = mutableSetOf<Long>()
-        val strings = mutableSetOf<String>()
+    internal class Provenance {
+        /** The registers on the chain, by their [FunctionFacts.numberOf]. */
+        val registers = BitSet()
 
-        /** Registers whose `size`/`capacity`/`byteSize`-shaped read produced this value. */
-        val extentOf = mutableSetOf<String>()
+        /**
+         * The integer constants on the chain. The rules only ask for the one
+         * constant of a value, so a third one is not added.
+         */
+        val constants = mutableSetOf<Long>()
+
+        /** The chain reaches the string that names the address field. */
+        var namesAddressField = false
+
+        /** Registers whose `size`/`capacity`/`byteSize`-shaped read produced this value, by their number. */
+        val extentOf = BitSet()
 
         /** Taint-pack source APIs the chain roots at, with their call sites. */
         val sources = mutableMapOf<String, Int>()
@@ -165,18 +175,46 @@ object NativeBoundary {
         /** The value is a raw address read out of a direct ByteBuffer. */
         var rawAddress = false
         var rawAddressSite = 0
+
+        fun addConstant(value: Long) {
+            if (constants.size < 2) constants.add(value)
+        }
     }
 
-    private class FunctionFacts(val function: KirFunction) {
+    internal class FunctionFacts(val function: KirFunction) {
         val defs = HashMap<String, MutableList<Pair<Int, KirIns>>>()
         val instructions = mutableListOf<Pair<Int, KirIns>>()
+
+        private val numbers = HashMap<String, Int>()
+
+        /** The results of [trace] for each register, by depth. They last as long as the facts of this function. */
+        val traced = HashMap<String, Array<Provenance?>>()
+
+        /** How many definitions [trace] has followed. */
+        var tracedDefinitions = 0
+
+        /** The registers that a field write or a return takes out of the function, see [shallowRegisters]. */
+        val escaping: Set<String> by lazy {
+            shallowRegisters(
+                this,
+                instructions.mapNotNull { (_, ins) ->
+                    when (ins) {
+                        is KirFieldSet -> ins.value
+                        is KirReturn -> ins.value
+                        else -> null
+                    }
+                },
+            )
+        }
 
         fun addDef(register: String, index: Int, ins: KirIns) {
             defs.getOrPut(register) { mutableListOf() }.add(index to ins)
         }
+
+        fun numberOf(register: String): Int = numbers.getOrPut(register) { numbers.size }
     }
 
-    private fun factsOf(function: KirFunction): FunctionFacts {
+    internal fun factsOf(function: KirFunction): FunctionFacts {
         val facts = FunctionFacts(function)
         var index = 0
         val body = function.body ?: return facts
@@ -190,9 +228,21 @@ object NativeBoundary {
         return facts
     }
 
-    private fun trace(facts: FunctionFacts, register: String, depth: Int = 0): Provenance {
+    /**
+     * Where the value of [register] comes from, at most [TRACE_DEPTH_CAP]
+     * steps back. The answer depends on the register and the depth alone, and
+     * not on the way that led there, so each is found once per function. A
+     * loop such as `sum += next(sum)` with many writes would otherwise be
+     * followed anew from every write at every depth.
+     */
+    internal fun trace(facts: FunctionFacts, register: String, depth: Int = 0): Provenance {
+        val byDepth = facts.traced.getOrPut(register) { arrayOfNulls(TRACE_DEPTH_CAP + 1) }
+        return byDepth[depth] ?: traceDefinitions(facts, register, depth).also { byDepth[depth] = it }
+    }
+
+    private fun traceDefinitions(facts: FunctionFacts, register: String, depth: Int): Provenance {
         val out = Provenance()
-        out.registers.add(register)
+        out.registers.set(facts.numberOf(register))
         if (depth >= TRACE_DEPTH_CAP) return out
         val defs = facts.defs[register].orEmpty()
         if (defs.isEmpty()) {
@@ -200,16 +250,17 @@ object NativeBoundary {
             return out
         }
         for ((_, ins) in defs) {
+            facts.tracedDefinitions++
             merge(out, traceIns(facts, ins, depth, mutableSetOf(register)))
         }
         return out
     }
 
     private fun merge(out: Provenance, from: Provenance) {
-        out.registers.addAll(from.registers)
-        out.constants.addAll(from.constants)
-        out.strings.addAll(from.strings)
-        out.extentOf.addAll(from.extentOf)
+        out.registers.or(from.registers)
+        from.constants.forEach(out::addConstant)
+        if (from.namesAddressField) out.namesAddressField = true
+        out.extentOf.or(from.extentOf)
         for ((api, line) in from.sources) out.sources.putIfAbsent(api, line)
         for ((api, line) in from.allocs) out.allocs.putIfAbsent(api, line)
         out.news.addAll(from.news)
@@ -245,15 +296,15 @@ object NativeBoundary {
         }
         when (ins) {
             is KirLoad -> when (val constant = ins.constant) {
-                is KirConstant.IntConst -> out.constants.add(constant.value)
-                is KirConstant.Str -> out.strings.add(constant.value)
+                is KirConstant.IntConst -> out.addConstant(constant.value)
+                is KirConstant.Str -> if (constant.value.trim('"') == ADDRESS_FIELD) out.namesAddressField = true
                 else -> {}
             }
 
             is KirFieldGet -> {
                 val first = ins.path.elements.firstOrNull()
                 if (first is AccessPath.Element.Field && first.name in EXTENT_FIELD_NAMES) {
-                    out.extentOf.add(ins.receiver)
+                    out.extentOf.set(facts.numberOf(ins.receiver))
                 } else {
                     merge(out, deeper(ins.receiver))
                 }
@@ -265,7 +316,7 @@ object NativeBoundary {
                     "extent" -> {
                         val receiver: String? = ins.receiver
                         if (receiver != null && ins.callee.fqn.substringAfterLast('.') in EXTENT_CALL_NAMES) {
-                            out.extentOf.add(receiver)
+                            out.extentOf.set(facts.numberOf(receiver))
                         } else if (receiver != null) {
                             merge(out, deeper(receiver))
                         }
@@ -281,7 +332,7 @@ object NativeBoundary {
                         val lenIndex = api.roles["len"]?.minus(1)
                         if (lenIndex != null) {
                             val arg = ins.args.getOrNull(lenIndex)
-                            if (arg != null) out.constants.addAll(deeper(arg).constants)
+                            if (arg != null) deeper(arg).constants.forEach(out::addConstant)
                         }
                     }
 
@@ -290,7 +341,7 @@ object NativeBoundary {
                         // the reflection route to a direct buffer's address;
                         // a constant argument names the field. The lowered
                         // string constants carry their quotes.
-                        if (ins.args.any { prov -> deeper(prov).strings.any { it.trim('"') == ADDRESS_FIELD } }) {
+                        if (ins.args.any { deeper(it).namesAddressField }) {
                             out.addressFieldRef = true
                         }
                     }
@@ -623,7 +674,7 @@ object NativeBoundary {
                         // `dispose` frees it, any other call is a use.
                         val receiver = ins.receiver
                         val created = receiver?.let { value ->
-                            stableCreates.firstOrNull { trace(facts, value).registers.contains(it.register) }
+                            stableCreates.firstOrNull { trace(facts, value).registers[facts.numberOf(it.register)] }
                         }
                         if (created != null) {
                             if (ins.name == "dispose") {
@@ -666,7 +717,7 @@ object NativeBoundary {
             // no escape is the leak arm of UNSAFE-002 (CWE-401, low), and a
             // StableRef never disposed is KN-002's other arm.
             for (alloc in allocations) {
-                val freed = freedAt.keys.any { key -> trace(facts, key).registers.contains(alloc.register) }
+                val freed = freedAt.keys.any { key -> trace(facts, key).registers[facts.numberOf(alloc.register)] }
                 if (freed) continue
                 if (escapes(facts, alloc.register)) continue
                 registry.buildFinding(
@@ -676,7 +727,7 @@ object NativeBoundary {
                 )?.let { flagFinding(it, "${function.canonicalName}#${alloc.index}") }
             }
             for (create in stableCreates) {
-                val disposed = disposedAt.keys.any { key -> trace(facts, key).registers.contains(create.register) }
+                val disposed = disposedAt.keys.any { key -> trace(facts, key).registers[facts.numberOf(create.register)] }
                 if (disposed) continue
                 if (escapes(facts, create.register)) continue
                 registry.buildFinding(
@@ -757,25 +808,12 @@ object NativeBoundary {
      * no line of their own, so the finding's escape step points at the
      * enclosing function.
      */
-    private fun escapes(facts: FunctionFacts, register: String): Boolean {
-        for ((_, ins) in facts.instructions) {
-            when (ins) {
-                is KirFieldSet -> if (shallowRegisters(facts, ins.value).contains(register)) return true
-                is KirReturn -> ins.value?.let { value ->
-                    if (shallowRegisters(facts, value).contains(register)) return true
-                }
+    private fun escapes(facts: FunctionFacts, register: String): Boolean = register in facts.escaping
 
-                else -> {}
-            }
-        }
-        return false
-    }
-
-    /** The register and whatever reaches it through stores and assignments alone. */
-    private fun shallowRegisters(facts: FunctionFacts, register: String): Set<String> {
-        val out = mutableSetOf(register)
-        val queue = ArrayDeque<String>()
-        queue.add(register)
+    /** The [registers] and whatever reaches them through stores and assignments alone. */
+    private fun shallowRegisters(facts: FunctionFacts, registers: List<String>): Set<String> {
+        val out = registers.toMutableSet()
+        val queue = ArrayDeque(out)
         while (queue.isNotEmpty()) {
             for ((_, ins) in facts.defs[queue.removeFirst()].orEmpty()) {
                 val source = when (ins) {
@@ -840,7 +878,7 @@ object NativeBoundary {
             for (i in intIndexes) {
                 val lengthReg = call.args.getOrNull(i) ?: continue
                 val prov = trace(facts, lengthReg)
-                if (prov.extentOf.contains(bufferReg) && !prov.arithmetic) continue
+                if (prov.extentOf[facts.numberOf(bufferReg)] && !prov.arithmetic) continue
                 val constant = prov.constants.singleOrNull()
                 val knownExtent = trace(facts, bufferReg).constants.singleOrNull()
                 val fires = when {
