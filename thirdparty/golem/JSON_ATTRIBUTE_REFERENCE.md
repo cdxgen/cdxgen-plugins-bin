@@ -485,8 +485,31 @@ Where the source proves them, a crypto record names the size, curve or parameter
 | `algorithm`, `assetId` | materials              | The algorithm name and asset id the key belongs to. |
 | `signerKeyType` | the signing algorithm of an issuing call | `rsa`, `ecdsa`, `ed25519` or `mldsa`. |
 | `isCA`          | `crypto/x509.CreateCertificate` records | `true` or `false`, only when the template proves it. |
+| `signatureAlgorithm` | operations and materials of `crypto/x509` `Certificate.CheckSignature`, `CreateCertificate`, `CreateCertificateRequest` and `CreateRevocationList`, and the signing algorithm of the two certificate calls | The Go names of the `x509.SignatureAlgorithm` constants the argument or the template states, such as `SHA1WithRSA`, sorted and comma separated. Absent when a value is unknown or left to the package. |
+| `cipher`        | operations and materials of `crypto/x509.EncryptPEMBlock` | The Go names of the `x509.PEMCipher` constants, such as `PEMCipherDES`, in the same form. |
 
-`x509.CreateCertificate` and `x509.CreateCertificateRequest` are uses of an X.509 certificate and its public key. When the signing key's type is known, the signing algorithm also gets an asset and an operation of type `issue-certificate` or `request-certificate`. No key material or template content is recorded.
+`x509.CreateCertificate` and `x509.CreateCertificateRequest` are uses of an X.509 certificate and its public key. When the signing key's type is known, the signing algorithm also gets an asset and an operation of type `issue-certificate` or `request-certificate`. No key material is recorded, and of the template only `isCA` and `signatureAlgorithm`.
+
+A `certificate` asset is made only by calls that work on a certificate, and its `symbol` is the first such call in the function. Types, fields, constants, variables and errors of `crypto/x509` and `crypto/x509/pkix` give no record, and neither do functions that only compare, print or convert names and identifiers, nor `NewCertPool`, which returns an empty pool. The import stays in `libraries`.
+
+| Functions and methods of `crypto/x509` | Asset | Operation | Material |
+| -------------------------------------- | ----- | --------- | -------- |
+| `ParseCertificate`, `ParseCertificates`, `CertPool.AppendCertsFromPEM` | `certificate` | `parse` | `public-key` |
+| `CreateCertificate`, `CreateCertificateRequest` | `certificate` | see above | `public-key` |
+| `Certificate.Verify`, `CheckSignature`, `CheckSignatureFrom` | `certificate` | `verify` | `public-key` |
+| `Certificate.VerifyHostname` | `certificate` | `verify` | none |
+| `CertPool.AddCert`, `AddCertWithConstraint`, `SystemCertPool`, `SetFallbackRoots` | `certificate` | `use` | `public-key` |
+| `ParseCertificateRequest`, `CertificateRequest.CheckSignature` | none | `parse`, `verify` | `public-key` |
+| `ParseRevocationList`, `ParseCRL`, `ParseDERCRL` | none | `parse` | none |
+| `RevocationList.CheckSignatureFrom`, `Certificate.CheckCRLSignature` | none | `verify` | `public-key` |
+| `CreateRevocationList`, `Certificate.CreateCRL` | none | `sign` | `private-key` |
+| `ParsePKCS1PrivateKey`, `ParsePKCS8PrivateKey`, `ParseECPrivateKey` | none | `parse` | `private-key` |
+| `ParsePKCS1PublicKey`, `ParsePKIXPublicKey` | none | `parse` | `public-key` |
+| `MarshalPKCS1PrivateKey`, `MarshalPKCS8PrivateKey`, `MarshalECPrivateKey` | none | `use` | `private-key` |
+| `MarshalPKCS1PublicKey`, `MarshalPKIXPublicKey` | none | `use` | `public-key` |
+| `EncryptPEMBlock`, `DecryptPEMBlock` | none | `encrypt`, `decrypt` | `password` |
+
+The `algorithm` of an operation without an asset names the object: `X.509 certificate request`, `X.509 revocation list`, `PKCS#8 private key`, `encrypted PEM block` and so on.
 
 A key returned by `GenerateKey` is a `private-key` and the result of `(*ecdh.PrivateKey).ECDH` is a `shared-secret`. A curve constructor such as `ecdh.X25519()` names an algorithm and holds no key.
 

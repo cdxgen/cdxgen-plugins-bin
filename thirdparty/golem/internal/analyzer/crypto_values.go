@@ -579,16 +579,24 @@ func keyLeaf(r *valueResolver, v ssa.Value, env valueEnv, depth int, seen map[ss
 // that is proven: the template is built where the program can see every
 // write to it, and IsCA is a constant or never set.
 func (r *valueResolver) templateCA(call ssa.CallInstruction, arg ssa.Value) (string, bool) {
-	values, ok := r.resolve(arg, templateLeaf(call))
+	values, ok := r.resolve(arg, templateLeaf(call, "IsCA", "false"))
 	if !ok || len(values) != 1 {
 		return "", false
 	}
 	return values[0], true
 }
 
-// templateLeaf reads IsCA from an x509.Certificate literal. use is the call
-// that consumes the template, which is allowed to see it.
-func templateLeaf(use ssa.CallInstruction) valueLeaf {
+// x509Templates are the types crypto/x509 takes as a template.
+var x509Templates = map[string]bool{
+	"crypto/x509.Certificate":        true,
+	"crypto/x509.CertificateRequest": true,
+	"crypto/x509.RevocationList":     true,
+}
+
+// templateLeaf reads a constant field from the literal of a crypto/x509
+// template. use is the call that consumes the template, which is allowed to
+// see it, and unset is the value of a field that is never written.
+func templateLeaf(use ssa.CallInstruction, field, unset string) valueLeaf {
 	return func(r *valueResolver, v ssa.Value, env valueEnv, depth int, seen map[ssa.Value]bool) ([]string, bool, bool) {
 		alloc, ok := v.(*ssa.Alloc)
 		if !ok {
@@ -600,10 +608,10 @@ func templateLeaf(use ssa.CallInstruction) valueLeaf {
 			return nil, false, false
 		}
 		named, ok := namedTypePath(alloc.Type())
-		if !ok || named != "crypto/x509.Certificate" {
+		if !ok || !x509Templates[named] {
 			return nil, false, false
 		}
-		stores, zero, ok := templateValues(alloc, use)
+		stores, zero, ok := templateValues(alloc, field, use)
 		if !ok {
 			return nil, false, true
 		}
@@ -611,9 +619,9 @@ func templateLeaf(use ssa.CallInstruction) valueLeaf {
 		if len(stores) > 0 {
 			values, ok = r.followAll(stores, constantLeaf, env, depth, seen)
 		}
-		// A field the template can reach the call without setting is false.
+		// The template can reach the call without the field set.
 		if zero {
-			values = append(values, "false")
+			values = append(values, unset)
 		}
 		return values, ok, true
 	}

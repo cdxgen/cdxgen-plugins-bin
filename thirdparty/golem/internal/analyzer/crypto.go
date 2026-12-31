@@ -33,7 +33,7 @@ type cryptoClassification struct {
 	summary         string
 	recommendation  string
 	// properties are what the call proves beyond the algorithm: curve,
-	// keySize, parameterSet, signerKeyType, isCA.
+	// keySize, parameterSet, signerKeyType, isCA, signatureAlgorithm, cipher.
 	properties map[string]string
 	argument   model.AlgorithmArgument
 }
@@ -134,6 +134,41 @@ var cryptoSymbolCatalog = map[string]cryptoClassification{
 	"crypto/hpke.AES256GCM":                {assetType: "algorithm", name: "AES-256-GCM", primitive: "ae", strength: "strong", standard: "FIPS 197", oid: "2.16.840.1.101.3.4.1.46", operationType: "parameter-set"},
 	"crypto/hpke.ChaCha20Poly1305":         {assetType: "algorithm", name: "ChaCha20-Poly1305", primitive: "ae", strength: "strong", standard: "RFC 8439", oid: "1.2.840.113549.1.9.16.3.18", operationType: "parameter-set"},
 	"crypto/pbkdf2.Key":                    {assetType: "algorithm", name: "PBKDF2", primitive: "kdf", strength: "acceptable", oid: "1.2.840.113549.1.5.12", operationType: "key-derivation", materialType: "key"},
+	// crypto/x509: only the functions and methods that work on a certificate
+	// make a certificate asset. A certificate request and a revocation list
+	// are not certificates, so apart from CreateCertificateRequest their rows
+	// name an operation, and the key it needs where there is one. A row names
+	// the receiver type when types share a method name.
+	"crypto/x509.ParseCertificates":                 {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.Verify":                            {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.VerifyHostname":                    {assetType: "certificate", name: "X.509 certificate", operationType: "verify"},
+	"crypto/x509.CheckSignature":                    {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.CheckSignatureFrom":                {assetType: "certificate", name: "X.509 certificate", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.AppendCertsFromPEM":                {assetType: "certificate", name: "X.509 certificate", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.AddCert":                           {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.AddCertWithConstraint":             {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.SystemCertPool":                    {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.SetFallbackRoots":                  {assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"},
+	"crypto/x509.ParseCertificateRequest":           {name: "X.509 certificate request", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.CertificateRequest.CheckSignature": {name: "X.509 certificate request", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.CreateRevocationList":              {name: "X.509 revocation list", operationType: "sign", materialType: "private-key"},
+	"crypto/x509.CreateCRL":                         {name: "X.509 revocation list", operationType: "sign", materialType: "private-key"},
+	"crypto/x509.ParseRevocationList":               {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.ParseCRL":                          {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.ParseDERCRL":                       {name: "X.509 revocation list", operationType: "parse"},
+	"crypto/x509.RevocationList.CheckSignatureFrom": {name: "X.509 revocation list", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.CheckCRLSignature":                 {name: "X.509 revocation list", operationType: "verify", materialType: "public-key"},
+	"crypto/x509.ParsePKCS8PrivateKey":              {assetType: "related-crypto-material", name: "PKCS#8 private key", operationType: "parse", materialType: "private-key"},
+	"crypto/x509.ParseECPrivateKey":                 {assetType: "related-crypto-material", name: "EC private key", operationType: "parse", materialType: "private-key"},
+	"crypto/x509.ParsePKCS1PublicKey":               {assetType: "related-crypto-material", name: "PKCS#1 public key", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.ParsePKIXPublicKey":                {assetType: "related-crypto-material", name: "PKIX public key", operationType: "parse", materialType: "public-key"},
+	"crypto/x509.MarshalPKCS1PrivateKey":            {assetType: "related-crypto-material", name: "PKCS#1 private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalPKCS8PrivateKey":            {assetType: "related-crypto-material", name: "PKCS#8 private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalECPrivateKey":               {assetType: "related-crypto-material", name: "EC private key", operationType: "use", materialType: "private-key"},
+	"crypto/x509.MarshalPKCS1PublicKey":             {assetType: "related-crypto-material", name: "PKCS#1 public key", operationType: "use", materialType: "public-key"},
+	"crypto/x509.MarshalPKIXPublicKey":              {assetType: "related-crypto-material", name: "PKIX public key", operationType: "use", materialType: "public-key"},
+	"crypto/x509.EncryptPEMBlock":                   {name: "encrypted PEM block", operationType: "encrypt", materialType: "password"},
+	"crypto/x509.DecryptPEMBlock":                   {name: "encrypted PEM block", operationType: "decrypt", materialType: "password"},
 	// Post-quantum: crypto/mlkem shipped in Go 1.24, crypto/mldsa in Go 1.27.
 	// A CBOM consumer needs these to tell a quantum-ready build from a
 	// classical one, so they are catalogued per parameter set.
@@ -1471,18 +1506,32 @@ func (a *Analyzer) cryptoClassificationForSelector(pkg *packages.Package, sel *a
 		return cryptoClassification{}, false
 	}
 	symbol := obj.Pkg().Path() + "." + obj.Name()
-	if class, ok := cryptoSymbolCatalog[symbol]; ok {
+	if class, ok := cryptoCatalogRow(obj, symbol); ok {
 		return refineCryptoClassification(pkg, symbol, calls[sel.Sel], class), true
 	}
 	pkgPath := obj.Pkg().Path()
 	if strings.HasPrefix(pkgPath, "crypto/tls") {
 		return cryptoClassification{assetType: "protocol", name: "TLS", protocolName: "TLS", protocolType: "tls", operationType: "use"}, true
 	}
-	if strings.HasPrefix(pkgPath, "crypto/x509") {
-		return cryptoClassification{assetType: "certificate", name: "X.509 certificate", operationType: "use", materialType: "public-key"}, true
-	}
 	return cryptoClassification{}, false
 }
+
+// cryptoCatalogRow is the catalog row of an object. A row that names the
+// receiver type of a method comes before the row of the bare symbol.
+func cryptoCatalogRow(obj types.Object, symbol string) (cryptoClassification, bool) {
+	if method, ok := obj.(*types.Func); ok {
+		if signature, ok := method.Type().(*types.Signature); ok && signature.Recv() != nil {
+			if receiver, ok := namedTypePath(signature.Recv().Type()); ok {
+				if class, ok := cryptoSymbolCatalog[receiver+"."+method.Name()]; ok {
+					return class, true
+				}
+			}
+		}
+	}
+	class, ok := cryptoSymbolCatalog[symbol]
+	return class, ok
+}
+
 func (a *Analyzer) addCryptoClassification(crypto *model.CryptoEvidence, pkg *packages.Package, node ast.Node, class cryptoClassification, function string, seenAssets map[string]bool, seenOperations map[string]bool, seenMaterials map[string]bool, seenProtocols map[string]bool, seenFindings map[string]bool) {
 	r := a.nodeRange(node)
 	usageScope := fileRole(r.Start.Filename)

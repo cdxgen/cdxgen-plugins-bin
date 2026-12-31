@@ -244,9 +244,83 @@ func (a *Analyzer) cryptoVariants(pkg *packages.Package, symbol string, call *as
 			return named
 		})
 	case "crypto/x509.CreateCertificate", "crypto/x509.CreateCertificateRequest":
-		return a.issuingVariants(pkg, symbol, call, instruction, class)
+		return a.issuingVariants(pkg, symbol, call, instruction, a.withX509Algorithm(symbol, instruction, class))
+	case "crypto/x509.CheckSignature", "crypto/x509.CreateRevocationList", "crypto/x509.EncryptPEMBlock":
+		return []cryptoClassification{a.withX509Algorithm(symbol, instruction, class)}
 	}
 	return single
+}
+
+// x509AlgorithmArguments are the crypto/x509 calls that take an algorithm as
+// a constant: the argument that holds it, the template field when the
+// argument is a template, and the property that reports it.
+var x509AlgorithmArguments = map[string]struct {
+	index    int
+	field    string
+	property string
+}{
+	"crypto/x509.CheckSignature":           {0, "", "signatureAlgorithm"},
+	"crypto/x509.CreateCertificate":        {1, "SignatureAlgorithm", "signatureAlgorithm"},
+	"crypto/x509.CreateCertificateRequest": {1, "SignatureAlgorithm", "signatureAlgorithm"},
+	"crypto/x509.CreateRevocationList":     {1, "SignatureAlgorithm", "signatureAlgorithm"},
+	"crypto/x509.EncryptPEMBlock":          {4, "", "cipher"},
+}
+
+// withX509Algorithm adds the algorithm constants that reach the call, by
+// their Go names, when every one is known. An algorithm left to the package
+// (UnknownSignatureAlgorithm, or a field never set) states nothing.
+func (a *Analyzer) withX509Algorithm(symbol string, instruction ssa.CallInstruction, class cryptoClassification) cryptoClassification {
+	selecting := x509AlgorithmArguments[symbol]
+	value := cryptoArgument(instruction, selecting.index)
+	if a.values == nil || value == nil {
+		return class
+	}
+	leaf, typ := valueLeaf(constantLeaf), value.Type()
+	if selecting.field != "" {
+		field, ok := structField(typ, selecting.field)
+		if !ok {
+			return class
+		}
+		leaf, typ = templateLeaf(instruction, selecting.field, "0"), field.Type()
+	}
+	values, ok := a.values.resolve(value, leaf)
+	if !ok || len(values) == 0 {
+		return class
+	}
+	names := make([]string, 0, len(values))
+	for _, number := range values {
+		name := constantNameOf(typ, number)
+		if name == "" || name == "UnknownSignatureAlgorithm" {
+			return class
+		}
+		names = append(names, name)
+	}
+	return class.with(selecting.property, strings.Join(uniqueSorted(names), ","))
+}
+
+// structField is the named field of the struct that typ points to.
+func structField(typ types.Type, name string) (*types.Var, bool) {
+	index, ok := fieldIndex(typ, name)
+	if !ok {
+		return nil, false
+	}
+	return typ.Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct).Field(index), true
+}
+
+// constantNameOf names the exported constant of a named type that has the
+// value, as the package that declares the type writes it.
+func constantNameOf(typ types.Type, value string) string {
+	named, ok := types.Unalias(typ).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	scope := named.Obj().Pkg().Scope()
+	for _, name := range scope.Names() {
+		if object, ok := scope.Lookup(name).(*types.Const); ok && object.Exported() && types.Identical(object.Type(), named) && object.Val().ExactString() == value {
+			return name
+		}
+	}
+	return ""
 }
 
 // issuingVariants describes a certificate-creating call: the key that signs
