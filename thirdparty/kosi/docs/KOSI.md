@@ -179,8 +179,14 @@ function that has it. These edges say what may run: a property read counts as
 running the delegate every time, and a default value counts even when every
 caller passes the argument. Operators, index access, `for` loops, destructuring
 and the conditions of a `when` call the functions that the project or a library
-declares for them. In Java code, a `for` loop over a collection still names no
-function of the project or a library.
+declares for them, and so do `for` loops, try-with-resources and record patterns
+in Java code. A text template, a `+` with a text and a `==` call the `toString` or
+`equals` of the values. The members that the compiler writes are functions of the
+graph: `equals`, `hashCode` and `toString` of a data class, a value class or a
+Java record call the same function of each property, `copy` calls the
+constructor, and a record has its constructor and accessors. A call on a value
+whose class is not known, for example a view binding that the build generates,
+has no edge, because its name alone does not say which library it is of.
 
 **Taint.** `--dataflow none|security|crypto|reachable|all` runs a
 field-sensitive engine over kosi's own IR and publishes `dataFlow.slices[]`:

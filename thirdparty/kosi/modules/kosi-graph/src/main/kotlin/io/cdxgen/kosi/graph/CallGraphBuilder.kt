@@ -37,6 +37,8 @@ object CallGraphBuilder {
         val receiverPurl: (String, String?) -> String? = { _, _ -> null },
         /** The names of the operator functions that calls without a known function may mean. */
         val unresolvedOperators: Set<String> = emptySet(),
+        /** The classes that Android manifests name as components. */
+        val manifestClasses: Set<String> = emptySet(),
         /** Canonical names the workspace declares: classes, functions and properties. */
         val workspaceNames: Set<String> = emptySet(),
         /** The properties and fields among them. */
@@ -136,7 +138,8 @@ object CallGraphBuilder {
                                         sourceKey = sourceKey,
                                         calleeFqn = ins.callee.fqn,
                                         descriptor = ins.callee.descriptor,
-                                        kind = ins.callee.kind,
+                                        // `super.f()` runs the function it names, never an override.
+                                        kind = if (ins.receiver in CallKind.SUPER_REGISTERS) CallKind.STATIC else ins.callee.kind,
                                         line = ins.line,
                                         receiver = ins.receiver,
                                         scopeFunction = ins.callee.fqn in SCOPE_FUNCTION_EDGES,
@@ -152,7 +155,7 @@ object CallGraphBuilder {
         }
 
         // ---- roots (they also seed RTA: a root runs on a live receiver) ------
-        val (rootsByScope, rootDiagnostics) = Roots.select(options.roots, nodes.list())
+        val (rootsByScope, rootDiagnostics) = Roots.select(options.roots, nodes.list(), attribution.manifestClasses)
         val flatRoots = rootsByScope.values.flatten().toSortedSet()
         val rootClasses = sortedSetOf<String>()
         for (key in flatRoots) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
@@ -283,6 +286,8 @@ internal data class Site(
      * for a property that only stores its value, and then there is no edge.
      */
     val isImplicit: Boolean = false,
+    /** [KirImplicitCall.receiverType]. */
+    val receiverType: String? = null,
 ) {
     companion object {
         fun constructor(sourceKey: String, type: String, line: Int, descriptor: String? = null) =
@@ -294,6 +299,7 @@ internal data class Site(
             return Site(
                 sourceKey, call.fqn, call.descriptor, call.kind, call.line, null, initializes, false, method,
                 isImplicit = true,
+                receiverType = call.receiverType,
             )
         }
 
@@ -468,7 +474,7 @@ private class Dispatch(
 
     /** True for an implicit call that is no call into a library: an initialization, or a stored workspace property. */
     private fun namesNoCall(site: Site): Boolean =
-        site.isImplicit && (site.isConstructor || nodes.isWorkspaceName(site.calleeFqn))
+        site.receiverType != null || site.isImplicit && (site.isConstructor || nodes.isWorkspaceName(site.calleeFqn))
 
     /**
      * The edges of a construction or of the use of an object, file or static
@@ -760,7 +766,8 @@ private class Dispatch(
             // No workspace declaration for the callee. If local classes
             // implement it (a library interface method), dispatch lands
             // there; otherwise it is a receiver-typed external leaf.
-            val impls = index.overridingCanonical(site.calleeFqn).filter { index.isConcrete(it) }
+            val impls = (site.receiverType?.let { index.membersOf(it, site.calleeFqn.substringAfterLast('.')) } ?: index.overridingCanonical(site.calleeFqn))
+                .filter { index.isConcrete(it) }
             if (impls.isEmpty()) {
                 return Quad(emptyList(), "receiver-typed", emptySet(), libraryLeaf = true)
             }

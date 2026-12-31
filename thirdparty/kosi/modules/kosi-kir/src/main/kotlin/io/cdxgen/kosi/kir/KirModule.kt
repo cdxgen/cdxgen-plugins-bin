@@ -73,6 +73,12 @@ data class KirImplicitCall(
     val descriptor: String?,
     val kind: CallKind,
     val line: Int = KIR_NO_LINE,
+    /**
+     * For a function every class inherits, such as `kotlin.Any.toString`: the
+     * class of the value it is called on. The call then means that function
+     * of the class and of those that extend it.
+     */
+    val receiverType: String? = null,
 )
 
 /**

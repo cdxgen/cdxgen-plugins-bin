@@ -40,6 +40,7 @@ class KirRoundTripTest {
                     implicitCalls = listOf(
                         KirImplicitCall("fixtures.kir/Repo", null, CallKind.CONSTRUCTOR, 4),
                         KirImplicitCall("okhttp3.Response.code", "()I", CallKind.VIRTUAL, 5),
+                        KirImplicitCall("kotlin.Any.toString", null, CallKind.VIRTUAL, 6, receiverType = "fixtures.kir.Repo"),
                     ),
                     body = KirBody(
                         listOf(

@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.front
 
+import com.intellij.psi.SyntheticElement
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiJavaFile
@@ -217,7 +218,7 @@ object ResolvedAnalyzer {
 
             if (ktFile != null) {
                 // Usages keep the syntax tier's text shapes (model matching).
-                val syntax = SyntaxAnalyzer(env, relativePath, modulePath, collectDeclarations = false)
+                val syntax = SyntaxAnalyzer(env, relativePath, modulePath, collectDeclarations = false, targets = ResolvedUsageTargets(this))
                 val syntaxResult = syntax.analyze(ktFile)
                 usages.addAll(syntaxResult.usages)
                 diagnostics.addAll(syntaxResult.diagnostics)
@@ -566,6 +567,9 @@ object ResolvedAnalyzer {
             // Java source: same evidence through the same symbols, same pattern —
             // resolve up front in the loop, emit from the maps.
             val javaFile = psi as PsiJavaFile
+            val positionOf = { element: PsiElement -> positionAt(lines, relativePath, element.textOffset) }
+            val javaUsages = JavaUsages(positionOf)
+            usages.addAll(javaUsages.usagesOf(javaFile))
             val javaClasses = mutableListOf<PsiClass>()
             collectJavaClasses(javaFile, javaClasses)
             val classSymbols = javaClasses.associateWith { psiClass ->
@@ -578,8 +582,7 @@ object ResolvedAnalyzer {
                 }
             }
             val javaMembers = javaClasses.flatMap { psiClass ->
-                psiClass.methods.map { member -> member as com.intellij.psi.PsiMember } +
-                    psiClass.fields.map { member -> member as com.intellij.psi.PsiMember }
+                (psiClass.methods.toList<com.intellij.psi.PsiMember>() + psiClass.fields).filter { it !is SyntheticElement }
             }
             val memberSymbols = HashMap<com.intellij.psi.PsiMember, org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol?>()
             for (member in javaMembers) {
@@ -651,7 +654,7 @@ object ResolvedAnalyzer {
                         extensionReceiverType = null,
                         visibility = symbol?.let { visibilityByMember[it] } ?: javaVisibility(psiClass),
                         modifiers = javaModifiers(psiClass),
-                        annotations = emptyList(),
+                        annotations = JavaAnnotations.evidenceOf(psiClass, positionOf),
                         overrides = emptyList(),
                         supertypes = try {
                             symbol?.let { s ->
@@ -671,7 +674,7 @@ object ResolvedAnalyzer {
                     ),
                 )
 
-                for (method in psiClass.methods) {
+                for (method in psiClass.methods.filter { it !is SyntheticElement }) {
                     val methodSymbol = memberSymbols[method]
                     val callable = methodSymbol as? KaCallableSymbol
                     val params = method.parameterList.parameters.joinToString(", ") { p ->
@@ -689,7 +692,7 @@ object ResolvedAnalyzer {
                             extensionReceiverType = null,
                             visibility = methodSymbol?.let { visibilityByMember[it] } ?: javaVisibility(method),
                             modifiers = javaModifiers(method),
-                            annotations = emptyList(),
+                            annotations = JavaAnnotations.evidenceOf(method, positionOf),
                             overrides = try {
                                 if (callable != null) {
                                     callable.allOverriddenSymbols
@@ -707,10 +710,11 @@ object ResolvedAnalyzer {
                             jvmOwner = methodSymbol?.let { jvmByMember[it]?.first },
                             jvmDescriptor = methodSymbol?.let { jvmByMember[it]?.second },
                             position = positionAt(lines, relativePath, method.textOffset),
+                            parameterAnnotations = JavaAnnotations.parametersOf(method, positionOf),
                         ),
                     )
                 }
-                for (field in psiClass.fields) {
+                for (field in psiClass.fields.filter { it !is SyntheticElement }) {
                     val fieldSymbol = memberSymbols[field]
                     val callable = fieldSymbol as? KaCallableSymbol
                     declarations.add(
@@ -724,7 +728,7 @@ object ResolvedAnalyzer {
                             extensionReceiverType = null,
                             visibility = fieldSymbol?.let { visibilityByMember[it] } ?: javaVisibility(field),
                             modifiers = javaModifiers(field),
-                            annotations = emptyList(),
+                            annotations = JavaAnnotations.evidenceOf(field, positionOf),
                             overrides = emptyList(),
                             supertypes = emptyList(),
                             jvmOwner = fieldSymbol?.let { jvmByMember[it]?.first },
@@ -739,7 +743,7 @@ object ResolvedAnalyzer {
                     relativePath = relativePath,
                     modulePath = modulePath,
                     packageName = javaFile.packageName,
-                    imports = emptyList(),
+                    imports = javaUsages.importsOf(javaFile),
                     declarations = declarations,
                     usages = usages,
                     diagnostics = diagnostics,
@@ -747,6 +751,9 @@ object ResolvedAnalyzer {
                     callsResolved = 0,
                     resolutionErrorCodes = emptyMap(),
                     symbolFailures = symbolFailures,
+                    annotationFqnsByShortName = JavaAnnotations.resolvedNamesOf(
+                        javaClasses + javaMembers + javaMembers.filterIsInstance<com.intellij.psi.PsiMethod>().flatMap { it.parameterList.parameters.asList() },
+                    ),
                 ),
             )
         } catch (e: StackOverflowError) {

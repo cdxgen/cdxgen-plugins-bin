@@ -8,24 +8,30 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaCallResolutionError
 import org.jetbrains.kotlin.analysis.api.resolution.KaCallResolutionSuccess
 import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundArrayAccessCall
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaMultiCallResolutionAttempt
 import org.jetbrains.kotlin.analysis.api.resolution.KaSingleCallResolutionAttempt
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExperimentalApi
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtUnaryExpression
 import org.jetbrains.kotlin.psi.KtWhenConditionInRange
 import org.jetbrains.kotlin.psi.KtWhenConditionWithExpression
@@ -76,9 +82,9 @@ internal class OperatorCalls(
             is KaMultiCallResolutionAttempt -> {
                 val call = attempt.call
                 mapOf(
-                    OperatorRole.OPERATION to (call as? KaCompoundAccessCall)?.operationCall?.signature?.symbol,
-                    OperatorRole.GET to (call as? KaCompoundArrayAccessCall)?.getterCall?.signature?.symbol,
-                    OperatorRole.SET to (call as? KaCompoundArrayAccessCall)?.setterCall?.signature?.symbol,
+                    OperatorRole.OPERATION to (call as? KaCompoundAccessCall)?.operationCall?.signature?.symbol?.let { declared(it) },
+                    OperatorRole.GET to (call as? KaCompoundArrayAccessCall)?.getterCall?.signature?.symbol?.let { declared(it) },
+                    OperatorRole.SET to (call as? KaCompoundArrayAccessCall)?.setterCall?.signature?.symbol?.let { declared(it) },
                 )
             }
 
@@ -121,13 +127,14 @@ internal class OperatorCalls(
      * names it when all candidates agree, as for a library whose own
      * dependency is not on the classpath.
      */
-    fun namedBy(attempt: KaSingleCallResolutionAttempt?): KaCallableSymbol? {
+    fun KaSession.namedBy(attempt: KaSingleCallResolutionAttempt?): KaCallableSymbol? {
         val calls = when (attempt) {
             is KaCallResolutionSuccess -> listOf(attempt.call)
             is KaCallResolutionError -> attempt.candidateCalls
             else -> emptyList()
         }
         return calls.map { it.signature.symbol }.takeIf { symbols -> symbols.distinctBy { it.callableId }.size == 1 }?.first()
+            ?.let { declared(it) }
     }
 
     /** A `when` branch compares its value with the `equals` of the subject. */
@@ -151,4 +158,46 @@ internal class OperatorCalls(
             constructedClass = null,
         )
     }
+}
+
+/**
+ * The function or property as its own class declares it. A class of the
+ * project that extends `Repository<Order>` has a `save(Order)` for the
+ * compiler, which no source holds.
+ */
+internal fun KaSession.declared(symbol: KaCallableSymbol): KaCallableSymbol {
+    val original = symbol.fakeOverrideOriginal
+    if (original == symbol) return symbol
+    val origin = symbol.callableId?.classId?.let { findClass(it) }?.origin
+    return if (origin == KaSymbolOrigin.SOURCE || origin == KaSymbolOrigin.JAVA_SOURCE) original else symbol
+}
+
+/**
+ * The call that [psi] makes although the compiler reports an error. Several
+ * source sets in one module make a call ambiguous between an `expect`
+ * function and its `actual` ones, which all have the same name and
+ * descriptor. A call with an argument of a type that is not on the class path
+ * still names its function when that is a member of a known type or has an
+ * import of its own.
+ */
+@OptIn(KaExperimentalApi::class, KtExperimentalApi::class)
+internal fun KaSession.agreedCall(psi: KtCallElement, descriptorOf: (KaCallableSymbol) -> String?): KaFunctionCall<*>? {
+    val calls = (psi.tryResolveCall() as? KaCallResolutionError)?.candidateCalls?.filterIsInstance<KaFunctionCall<*>>().orEmpty()
+    val names = calls.mapTo(HashSet()) { it.signature.symbol.callableId }
+    val name = names.singleOrNull()?.asSingleFqName() ?: return null
+    if (calls.mapTo(HashSet()) { descriptorOf(it.signature.symbol) }.size != 1) return null
+    val receiver = (psi.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == psi }?.receiverExpression
+    val takesArguments = (calls.first().signature.symbol as? KaFunctionSymbol)?.valueParameters?.size == psi.valueArguments.size
+    val isMember = names.single()?.classId != null && takesArguments &&
+        (receiver == null || receiver.expressionType.let { it != null && it !is KaErrorType })
+    val isImported = (psi.containingFile as? KtFile)?.importDirectives.orEmpty().any { !it.isAllUnder && it.importedFqName == name }
+    return if (calls.size > 1 || isMember || isImported) calls.first() else null
+}
+
+/** The number of functions with different parameters that have the name of [symbol] where it is declared. */
+internal fun KaSession.overloadsOf(symbol: KaFunctionSymbol): Int {
+    val id = symbol.callableId ?: return 0
+    val named = id.classId?.let { findClass(it) }?.let { it.memberScope.callables(id.callableName) + it.staticMemberScope.callables(id.callableName) }
+        ?: findTopLevelCallables(id.packageName, id.callableName)
+    return named.filterIsInstance<KaFunctionSymbol>().map { function -> function.valueParameters.map { it.returnType.toString() } }.distinct().count()
 }

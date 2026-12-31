@@ -44,14 +44,19 @@ internal class UnseenCallers(
             node.name in unresolvedNames ||
             node.annotations.any { isForeign(it) } ||
             function.overrides.any { it !in index.byCanonical && !attribution.isWorkspace(it) } ||
-            // The annotations of Java methods are not part of the lowered module.
-            function.file.endsWith(".java")
+            // The type that declares the function is not on the class path.
+            (function.overrides.isEmpty() && "override" in function.modifiers) ||
+            isClickHandler(function)
     }
+
+    /** An Android layout names such a function in the `onClick` attribute of a view. */
+    private fun isClickHandler(function: KirFunction): Boolean =
+        function.params.filterNot { it.receiver }.singleOrNull()?.let { (it.resolvedType ?: it.type)?.removeSuffix("?") } in setOf("View", "android.view.View")
 
     /** A constructor or initializer of a class that the source never creates, or that a framework creates too. */
     private fun isCreatedUnseen(node: GraphNodes.GNode, function: KirFunction): Boolean {
         val owner = function.initializes ?: node.canonicalName.removeSuffix(".<init>").takeIf { it != node.canonicalName } ?: return false
-        if (node.ownerAnnotations.any { isForeign(it) } || Roots.isAndroidComponent(node.supertypes)) return true
+        if (node.ownerAnnotations.any { isForeign(it) } || Roots.isAndroidComponent(node, attribution.manifestClasses)) return true
         // The first instance of a class runs its static members and its companion object.
         return listOf(owner, owner.removeSuffix(".<clinit>"), owner.removeSuffix(".Companion")).none { it in usedNames }
     }
@@ -62,7 +67,7 @@ internal class UnseenCallers(
         return (function.overrides + property + node.canonicalName).none { it in usedNames }
     }
 
-    private fun isForeign(annotation: String): Boolean = !annotation.startsWith("kotlin.")
+    private fun isForeign(annotation: String): Boolean = !annotation.startsWith("kotlin.") && !annotation.startsWith("java.lang.")
 
     /** The property an accessor belongs to: `a.B.url` for `a.B.getUrl`. */
     private fun accessedProperty(node: GraphNodes.GNode): String? {

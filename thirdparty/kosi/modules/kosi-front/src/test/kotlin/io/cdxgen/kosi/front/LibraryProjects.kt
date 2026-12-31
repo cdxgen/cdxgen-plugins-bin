@@ -28,7 +28,7 @@ internal object LibraryProjects {
         return root
     }
 
-    /** Compiles [sources] (class name to Java source) into the jar the Gradle cache would hold. */
+    /** Compiles [sources] (class name to Java source), which may use earlier libraries, into the jar the Gradle cache would hold. */
     fun library(root: Path, group: String, artifact: String, version: String, vararg sources: Pair<String, String>) {
         val classes = Files.createTempDirectory("kosi-library-classes")
         val units = sources.map { (name, text) ->
@@ -36,8 +36,11 @@ internal object LibraryProjects {
                 override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = text
             }
         }
+        val cache = Files.createDirectories(root.resolve(".gradle"))
+        val earlier = Files.walk(cache).use { walk -> walk.filter { it.toString().endsWith(".jar") }.toList() }
+        val classpath = (earlier + System.getProperty("java.class.path")).joinToString(java.io.File.pathSeparator)
         val compiler = ToolProvider.getSystemJavaCompiler()
-        assertTrue(compiler.getTask(null, null, null, listOf("-d", classes.toString(), "-classpath", System.getProperty("java.class.path")), null, units).call())
+        assertTrue(compiler.getTask(null, null, null, listOf("-d", classes.toString(), "-classpath", classpath), null, units).call())
         jar(root, group, artifact, version, classes) { true }
     }
 

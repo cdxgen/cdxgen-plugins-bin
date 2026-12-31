@@ -5,6 +5,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiRecursiveElementWalkingVisitor
+import com.intellij.psi.augment.PsiAugmentProvider
 import org.jetbrains.kotlin.analysis.api.standalone.StandaloneAnalysisAPISession
 import org.jetbrains.kotlin.analysis.api.standalone.buildStandaloneAnalysisAPISession
 import org.jetbrains.kotlin.analysis.project.structure.builder.KaModuleContainerBuilder
@@ -148,8 +149,19 @@ class AnalysisEnvironment private constructor(
                     KosiBuiltinsVirtualFileProvider(materializedStdlibJar),
                 )
                 buildKtModuleProvider { dropped = configure(this) }
+                addRecordMembers(application)
             }
             return AnalysisEnvironment(session, disposable, dropped)
+        }
+
+        /**
+         * Adds what the compiler writes for a Java record to its members. The
+         * application is shared by all sessions, so the provider is added once.
+         */
+        @Synchronized
+        private fun addRecordMembers(application: com.intellij.openapi.application.Application) {
+            val point = application.extensionArea.getExtensionPoint(PsiAugmentProvider.EP_NAME)
+            if (point.extensionList.none { it is RecordMembers }) point.registerExtension(RecordMembers(), application)
         }
 
         /**

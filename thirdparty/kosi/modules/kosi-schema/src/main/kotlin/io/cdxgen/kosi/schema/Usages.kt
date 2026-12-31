@@ -20,12 +20,15 @@ data class LibraryUsage(
      * graph, and when the node is not reached but may run all the same.
      */
     val enclosingFunctionId: String? = null,
+    /** The library that holds what the usage refers to. Null when that is not certain, and for code of the project. */
+    val libraryPurl: String? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         enclosingFunctionId?.let { w.str("enclosingFunctionId", it) }
         w.str("filePath", filePath)
         w.str("id", id)
+        libraryPurl?.let { w.str("libraryPurl", it) }
         w.str("modulePath", modulePath)
         w.str("name", name)
         position.writeJson(w, "position")
@@ -39,9 +42,12 @@ data class LibraryUsage(
         const val KIND_CALL = "call"
         const val KIND_OPERATOR = "operator"
         const val KIND_REFERENCE = "reference"
+        const val KIND_ANNOTATION = "annotation"
+        const val KIND_TYPE = "type"
+        const val KIND_PROPERTY = "property"
 
         val COMPARATOR =
-            compareBy<LibraryUsage>({ it.name }, { it.filePath }, { it.position.line }, { it.position.column })
+            compareBy<LibraryUsage>({ it.name }, { it.filePath }, { it.position.line }, { it.position.column }, { it.usageKind })
     }
 }
 

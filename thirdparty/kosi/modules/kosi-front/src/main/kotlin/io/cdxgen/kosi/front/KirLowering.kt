@@ -552,8 +552,9 @@ object KirLowering {
             }
 
             fun resolve(psi: KtCallElement): CallInfo? = try {
-                val call = (if (psi is KtCallExpression) psi.resolveCall() else psi.resolveCall()) ?: return null
-                val symbol = call.symbol as? KaCallableSymbol ?: return null
+                val resolved = psi.resolveCall()
+                val call = resolved ?: agreedCall(psi, ::descriptorOf) ?: return null
+                val symbol = (call.symbol as? KaCallableSymbol)?.let { declared(it) } ?: return null
                 recordOwner(symbol)
                 val descriptor = (symbol as? KaFunctionSymbol)?.let {
                     JvmSignatures.methodDescriptor(
@@ -568,9 +569,11 @@ object KirLowering {
                         },
                     )
                 }
+                // Which overload runs is only certain when there is one.
+                val isExact = resolved != null || (symbol as? KaFunctionSymbol)?.let { overloadsOf(it) } == 1
                 CallInfo(
                     symbol = symbol,
-                    descriptor = descriptor,
+                    descriptor = descriptor.takeIf { isExact },
                     isSuspend = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isSuspend == true,
                     isOperator = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isOperator == true,
                     isStatic = (symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol)?.isStatic == true,
@@ -596,7 +599,7 @@ object KirLowering {
                     // named or reordered argument list is invisible to the
                     // syntax: `f(b = x, a = y)` and `f(x, y)` are the same
                     // PSI shape with different meanings.
-                    argumentParameterIndex = try {
+                    argumentParameterIndex = if (!isExact) emptyMap() else try {
                         val order = (symbol as? KaFunctionSymbol)
                             ?.valueParameters
                             ?.withIndex()
@@ -621,10 +624,17 @@ object KirLowering {
 
             val operatorCalls = OperatorCalls(::descriptorOf, ::recordOwner)
             fun resolveOperators(psi: KtElement): Map<OperatorRole, CallInfo> = with(operatorCalls) { of(psi) }
+            val objectMembers = ObjectMembers(::descriptorOf)
+            fun resolveText(psi: KtExpression): KirCallee? = try {
+                with(objectMembers) { call(psi.expressionType, "toString", psi.line(), onlyWorkspace = true) }
+                    ?.let { KirCallee(it.fqn, it.descriptor, it.kind) }
+            } catch (_: Exception) {
+                null
+            }
 
             /** The function one of the calls of a delegated property names. */
             fun calleeOf(attempt: org.jetbrains.kotlin.analysis.api.resolution.KaSingleCallResolutionAttempt?): KirCallee? {
-                val symbol = operatorCalls.namedBy(attempt) ?: return null
+                val symbol = with(operatorCalls) { namedBy(attempt) } ?: return null
                 val fqn = symbol.callableId?.asSingleFqName()?.asString() ?: return null
                 recordOwner(symbol)
                 return KirCallee(fqn, descriptorOf(symbol), if (symbol.receiverParameter != null) CallKind.EXTENSION else CallKind.VIRTUAL)
@@ -640,6 +650,22 @@ object KirLowering {
                 }
             } catch (_: Exception) {
                 null
+            }
+
+            /**
+             * The full names of the annotations of a declaration. One whose
+             * class is not on the class path has the name an import gives it,
+             * and without such an import the name as written, which is the
+             * name of no framework.
+             */
+            fun annotationNames(symbol: org.jetbrains.kotlin.analysis.api.symbols.KaSymbol?, entries: List<org.jetbrains.kotlin.psi.KtAnnotationEntry>): List<String> {
+                val resolved = (symbol as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotated)?.annotations.orEmpty()
+                    .mapNotNull { it.classId?.asSingleFqName()?.asString() }
+                val known = resolved.mapTo(HashSet()) { it.substringAfterLast('.') }
+                val unresolved = entries.filter { it.shortName?.asString() !in known }.mapNotNull { entry ->
+                    (entry.typeReference?.typeElement as? org.jetbrains.kotlin.psi.KtUserType)?.let { importedClassName(it) } ?: entry.shortName?.asString()
+                }
+                return (resolved + unresolved).distinct()
             }
 
             // The dispatch facts for one declaration, computed once per run
@@ -683,12 +709,11 @@ object KirLowering {
                             org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality.ABSTRACT -> add("abstract")
                             else -> {}
                         }
+                        val inherited = classSymbol?.defaultType?.allSupertypes
+                            ?.mapNotNull { (it as? org.jetbrains.kotlin.analysis.api.types.KaClassType)?.classId?.asSingleFqName()?.asString() }
+                        if (inherited != null && io.cdxgen.kosi.kir.AndroidComponents.isComponent(inherited)) add(io.cdxgen.kosi.kir.AndroidComponents.FLAG)
                     }
-                    val annotations = (symbol as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotated)
-                        ?.annotations
-                        ?.mapNotNull { it.classId?.asSingleFqName()?.asString() }
-                        ?.distinct()
-                        ?: emptyList()
+                    val annotations = annotationNames(symbol, owner.annotationEntries)
                     val visibility = symbol?.let { visibilityName(it) } ?: "unknown"
                     OwnerFacts(supertypes, flags, annotations, visibility)
                 }
@@ -711,27 +736,9 @@ object KirLowering {
                     ?.toList()
                     ?.distinct()
                     ?: emptyList()
-                val annotations = (symbol as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotated)
-                    ?.annotations
-                    ?.mapNotNull { it.classId?.asSingleFqName()?.asString() }
-                    ?.distinct()
-                    // An unresolved annotation keeps its PSI short name, which
-                    // cannot match a framework FQN pattern — an annotation
-                    // kosi could not resolve is never treated as resolved.
-                    ?.ifEmpty {
-                        psi.annotationEntries.mapNotNull { it.shortName?.asString() }
-                    }
-                    ?: psi.annotationEntries.mapNotNull { it.shortName?.asString() }
+                val annotations = annotationNames(symbol, psi.annotationEntries)
                 val paramAnnotations = (psi as? KtNamedFunction)?.valueParameters?.map { parameter ->
-                    val resolved = (parameter.symbol as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotated)
-                        ?.annotations
-                        ?.mapNotNull { it.classId?.asSingleFqName()?.asString() }
-                        ?.distinct()
-                        .orEmpty()
-                    // Same discipline as declaration annotations: an
-                    // annotation kosi could not resolve keeps its PSI short
-                    // name, which cannot match a framework FQN pattern.
-                    resolved.ifEmpty { parameter.annotationEntries.mapNotNull { it.shortName?.asString() } }
+                    annotationNames(parameter.symbol, parameter.annotationEntries)
                 }.orEmpty()
                 val owner = generateSequence(psi.parent) { it.parent }
                     .firstOrNull { it is org.jetbrains.kotlin.psi.KtClassOrObject }
@@ -899,8 +906,9 @@ object KirLowering {
                     ::resolveQualifier,
                     ::resolveStaticOwner,
                     ::resolveOperators,
+                    ::resolveText,
                 )
-            val implicitCalls = ImplicitCalls(::descriptorOf, ::recordOwner)
+            val implicitCalls = ImplicitCalls(::descriptorOf, ::recordOwner, operatorCalls, objectMembers)
             for (file in files) {
                 // The walk budget and the per-file boundary, exactly as
                 // in ResolvedAnalyzer — the same PSI trees are walked here,
@@ -921,7 +929,17 @@ object KirLowering {
                         ?.let { lowered.add(LoweredFunction(functionLike, it)) }
                 }
                 for (klass in dataClasses(file)) {
-                    functions.addAll(synthesizeDataClassMembers(klass, failures))
+                    functions.addAll(synthesizeDataClassMembers(klass, ownerFacts(klass)))
+                }
+                for (klass in classesWithGeneratedMembers(file)) {
+                    val symbol = klass.classSymbol ?: continue
+                    val stored = klass.primaryConstructorParameters.filter { it.hasValOrVar() }
+                    for (name in ObjectMembers.NAMES) {
+                        val generated = with(objectMembers) { isGenerated(symbol, name) }
+                        if (!generated) continue
+                        val calls = stored.mapNotNull { with(objectMembers) { call(it.symbol.returnType, name, klass.line()) } }
+                        functions.add(generatedMember(klass, ownerFacts(klass), name, stored.mapNotNull { it.name }, calls.distinctBy { it.fqn to it.receiverType }))
+                    }
                 }
                 // Every class with a primary constructor gets its
                 // `<init>` lowered as the function it is — one that writes
@@ -1384,11 +1402,15 @@ object KirLowering {
         return out
     }
 
-    private fun dataClasses(file: org.jetbrains.kotlin.psi.KtFile): List<org.jetbrains.kotlin.psi.KtClass> {
+    private fun dataClasses(file: org.jetbrains.kotlin.psi.KtFile): List<org.jetbrains.kotlin.psi.KtClass> =
+        classesWithGeneratedMembers(file).filter { it.isData() }
+
+    /** The data classes and value classes of [file]. */
+    private fun classesWithGeneratedMembers(file: org.jetbrains.kotlin.psi.KtFile): List<org.jetbrains.kotlin.psi.KtClass> {
         val out = mutableListOf<org.jetbrains.kotlin.psi.KtClass>()
         file.accept(object : KtTreeVisitorVoid() {
             override fun visitClass(klass: org.jetbrains.kotlin.psi.KtClass) {
-                if (klass.isData()) out.add(klass)
+                if (klass.isData() || klass.isValue()) out.add(klass)
                 super.visitClass(klass)
             }
         })
@@ -1417,31 +1439,10 @@ object KirLowering {
      */
     private fun synthesizeDataClassMembers(
         klass: org.jetbrains.kotlin.psi.KtClass,
-        failures: MutableMap<String, Int>,
+        owner: OwnerFacts,
     ): List<KirFunction> {
-        val pkg = (klass.containingFile as? org.jetbrains.kotlin.psi.KtFile)?.packageFqName?.asString() ?: ""
-        val chain = containerChain(klass)
-        val className = klass.name ?: "<anonymous>"
-        val base = listOf(pkg, chain, className).filter { it.isNotEmpty() }.joinToString(".")
-        val file = klass.containingFile?.virtualFile?.path ?: "<memory>"
-        fun synthetic(name: String): KirFunction = KirFunction(
-            canonicalName = "$base.$name",
-            jvmDescriptor = null,
-            purl = "",
-            file = file,
-            line = klass.line(),
-            column = klass.column(),
-            params = emptyList(),
-            returnType = null,
-            modifiers = emptySet(),
-            visibility = "public",
-            enclosingClass = listOf(chain, className).filter { it.isNotEmpty() }.joinToString("."),
-            overrides = emptyList(),
-            overriddenBy = emptyList(),
-            annotations = emptyList(),
-            syntheticCause = "data-class",
-            body = KirBody(listOf(KirBlock("b0", entry = true, instructions = listOf(io.cdxgen.kosi.kir.KirReturn(null))))),
-        )
+        val base = classNameOf(klass)
+        fun synthetic(name: String): KirFunction = generated(klass, owner, name)
         val stored = klass.primaryConstructorParameters.filter { it.hasValOrVar() }
         val functions = mutableListOf(
             synthetic("copy").copy(
@@ -1455,6 +1456,8 @@ object KirLowering {
                         )
                     },
                 returnType = base,
+                // The copy is a new object, and making one runs the initialization of the class.
+                implicitCalls = listOf(io.cdxgen.kosi.kir.KirImplicitCall(base, null, CallKind.CONSTRUCTOR, klass.line())),
                 body = copyBody(base, stored.map { it.name }),
             ),
         )
@@ -1473,6 +1476,61 @@ object KirLowering {
             )
         }
         return functions
+    }
+
+    /**
+     * A function with an empty body that the compiler writes for a data class
+     * or a value class. No class extends these, so it is always the one a
+     * call runs.
+     */
+    private fun generated(klass: org.jetbrains.kotlin.psi.KtClass, owner: OwnerFacts, name: String): KirFunction = KirFunction(
+        canonicalName = "${classNameOf(klass)}.$name",
+        jvmDescriptor = null,
+        purl = "",
+        file = klass.containingFile?.virtualFile?.path ?: "<memory>",
+        line = klass.line(),
+        column = klass.column(),
+        params = emptyList(),
+        returnType = null,
+        modifiers = setOf("final"),
+        visibility = "public",
+        supertypes = owner.supertypes,
+        ownerFlags = owner.flags,
+        enclosingClass = listOf(containerChain(klass), klass.name ?: "<anonymous>").filter { it.isNotEmpty() }.joinToString("."),
+        overrides = emptyList(),
+        overriddenBy = emptyList(),
+        annotations = emptyList(),
+        syntheticCause = "data-class",
+        body = KirBody(listOf(KirBlock("b0", entry = true, instructions = listOf(io.cdxgen.kosi.kir.KirReturn(null))))),
+    )
+
+    /**
+     * The `equals`, `hashCode` or `toString` the compiler writes: each calls
+     * the same function of every property, which [calls] name. The text of an
+     * object holds the values of its properties, and so does its hash as far
+     * as the data flow can tell. A comparison holds nothing of them.
+     */
+    private fun generatedMember(
+        klass: org.jetbrains.kotlin.psi.KtClass,
+        owner: OwnerFacts,
+        name: String,
+        properties: List<String>,
+        calls: List<io.cdxgen.kosi.kir.KirImplicitCall>,
+    ): KirFunction {
+        val receiver = io.cdxgen.kosi.kir.KirParam("%0", "this", null, receiver = true)
+        val function = generated(klass, owner, name)
+        if (name == "equals") {
+            return function.copy(
+                params = listOf(receiver, io.cdxgen.kosi.kir.KirParam("%1", "other", "Any?", receiver = false)),
+                implicitCalls = calls,
+            )
+        }
+        val reads = properties.mapIndexed { index, property ->
+            io.cdxgen.kosi.kir.KirFieldGet("t$index", "%0", io.cdxgen.kosi.kir.AccessPath.field("%0", property))
+        }
+        val result = "t${properties.size}"
+        val body = reads + KirStringConcat(result, listOf("%0") + reads.map { it.result }) + io.cdxgen.kosi.kir.KirReturn(result)
+        return function.copy(params = listOf(receiver), implicitCalls = calls, body = KirBody(listOf(KirBlock("b0", entry = true, instructions = body))))
     }
 
     /**
@@ -1566,6 +1624,8 @@ object KirLowering {
         val resolveStaticOwner: (KtNameReferenceExpression) -> String? = { null },
         /** The functions an operator, a loop or a destructuring calls. */
         val resolveOperators: (KtElement) -> Map<OperatorRole, CallInfo> = { emptyMap() },
+        /** The `toString` of the project that makes the text of a value, or null. */
+        val resolveText: (KtExpression) -> KirCallee? = { null },
     ) {
         /** The names of the operators whose function is not known. */
         val unresolvedOperators = sortedSetOf<String>()
@@ -2201,9 +2261,7 @@ object KirLowering {
         private fun ownFunction(info: CallInfo): KirCallee? {
             val symbol = info.symbol
             val fqn = positional(symbol.callableId?.asSingleFqName()?.asString() ?: "<function>", symbol)
-            // The compiler writes the `equals` of a data class, so there is no function to call.
-            val generated = symbol.origin == org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin.SOURCE_MEMBER_GENERATED
-            if (isStandard(fqn) || fqn == "<function>" || (generated && fqn.endsWith(".equals"))) return null
+            if (isStandard(fqn) || fqn == "<function>") return null
             return KirCallee(fqn, info.descriptor, operatorKind(symbol, fqn))
         }
 
@@ -2870,15 +2928,23 @@ object KirLowering {
             return reg
         }
 
+        /** The text of [value]: what it holds itself, and what a `toString` of the project makes of it. */
+        private fun textOf(psi: KtExpression, value: String): String {
+            val callee = lambdaContext?.resolveText?.invoke(psi) ?: return value
+            val text = t()
+            emit(KirCall(text, callee, value, emptyList(), line = psi.line()))
+            return t().also { emit(KirStringConcat(it, listOf(value, text))) }
+        }
+
         private fun stringTemplate(psi: KtStringTemplateExpression): String {
             // String template -> StringConcat (§4); all-literal templates stay a Load.
             val parts = psi.entries.mapNotNull { entry ->
                 when (entry) {
                     is org.jetbrains.kotlin.psi.KtLiteralStringTemplateEntry -> entry.text.takeIf { it.isNotEmpty() }
                     is org.jetbrains.kotlin.psi.KtSimpleNameStringTemplateEntry ->
-                        entry.expression?.let { lowerExpr(it, Pos.NESTED) }
+                        entry.expression?.let { textOf(it, lowerExpr(it, Pos.NESTED)) }
                     is org.jetbrains.kotlin.psi.KtBlockStringTemplateEntry ->
-                        entry.expression?.let { lowerExpr(it, Pos.NESTED) }
+                        entry.expression?.let { textOf(it, lowerExpr(it, Pos.NESTED)) }
                     else -> null
                 }
             }
@@ -3349,6 +3415,8 @@ object KirLowering {
                         operatorCall(info, standard, left, listOfNotNull(right))
                     }
                 }
+                token == KtTokens.PLUS && info?.symbol?.callableId?.asSingleFqName()?.asString() in ObjectMembers.TEXT_PLUS ->
+                    operatorCall(info, standard, left, listOfNotNull(right?.let { textOf(psi.right!!, it) }), calleeLine = calleeLine)
                 else -> operatorCall(info, standard, left, listOfNotNull(right), calleeLine = calleeLine)
             }
         }

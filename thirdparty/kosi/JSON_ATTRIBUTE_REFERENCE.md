@@ -198,8 +198,9 @@ by equality across two versions of a file.
 | `id` | string | `use-000001...` |
 | `name` | string | dotted callee text with argument lists elided: `stmt.executeQuery`, `a.b.c`, `ProcessBuilder`; operator calls use the Kotlin operator function name (`plus`, `contains`, `compareTo`, ...); callable references render `Receiver::name`. Only identifier segments (optionally `!!`-asserted, `::`-joined, or `this`/`super` with a label) are kept: a receiver that is a literal or another expression is dropped with everything before it, so `"…".toCharArray()` and `(a + b).trim()` render `toCharArray` and `trim`, a reference such as `"…"::length` renders `length`, and a lambda or parenthesised expression called directly renders `invoke`. Source text never reaches this field |
 | `simpleName` | string | last segment |
-| `usageKind` | string | `call`, `operator`, `reference` |
-| `modulePath`, `purl`, `filePath`, `position` | | occurrence |
+| `usageKind` | string | `call`, `operator`, `reference` for something that is called, `annotation`, `type`, `property` for another use of a library, see below |
+| `modulePath`, `purl`, `filePath`, `position` | | occurrence. `purl` is that of the module with the source, not of the library |
+| `libraryPurl` | string? | the purl of the library that holds the function, annotation, type or property. Absent for code of the project, for the Java platform, and when it is not certain which library it is |
 | `enclosingFunctionId` | string? | the `id` in `callGraph.nodes[]` of the innermost function, method or lambda around the usage. A lambda inlined into its function has no node, so the function around it is named. Absent when it is not known, see below |
 
 `enclosingFunctionId` is absent when the usage is outside every function, when the
@@ -210,8 +211,10 @@ a caller is invisible to the graph: the constructors and initializers of a
 class that nothing in the source creates or that has an annotation a framework
 may act on, the accessors of a property that nothing in the source uses,
 overrides of library functions, functions with an annotation that a framework
-may act on, functions with the name of an unresolved call or operator, Java
-methods, and everything that only these call. When no root was found
+may act on, functions with the name of an unresolved call or operator,
+overrides whose supertype is not on the class path, functions with one `View`
+as their parameter, which an Android layout may name, and everything that only
+these call. When no root was found
 (`callgraph-root-not-found`), every usage lacks it. A usage whose enclosing
 function is present with `reached: false` is therefore one for which kosi
 found no caller from any root.
@@ -220,12 +223,25 @@ A usage with the kind `operator` leads to its library through the call graph:
 the edge with the line of the usage and with `method` equal to its `simpleName`
 ends at the function that the operator calls, whose `purl` is that of the
 library. Operators of the standard library have an edge only with
-`--include-stdlib`. A `+=` that has no `plusAssign` calls `plus`, and that is the
-`method` of its edge. The comparisons `===` and `!==` call nothing and are not
-usages. Index access, `for` loops and destructuring have edges in the call graph
-and no usages.
+`--include-stdlib`. A `+=` that has no `plusAssign` calls `plus`, and that is its
+name. The comparisons `===` and `!==` call nothing and are not usages.
 
-Property accesses that are not calls are not emitted at the syntax tier.
+Some functions are called without being written as an operator: `get` and `set`
+by an index access, `iterator`, `hasNext` and `next` by a `for` loop,
+`component1` and so on by destructuring, `contains` and `equals` by the
+conditions of a `when`, and `close` by the try-with-resources of Java. These are
+usages of the kind `operator` too, but only with `--backend resolved` and only
+when the function belongs to a library or to the project.
+
+The kinds `annotation`, `type` and `property` show that the source uses a
+library without a call that the source writes. They are present only with
+`--backend resolved`, and only for a library other than the Kotlin standard
+library. `annotation` is an annotation on a declaration, `type` is a class that
+is named as a type, a supertype, an object or a class literal, and `property` is
+the reading or writing of a property, or of a field in Java. Such a usage does
+not say that code of the library runs. A getter that does run has its edge in
+the call graph. For Java files, usages of all kinds and the `imports[]` are
+present only with `--backend resolved`.
 
 ## diagnostics — Diagnostic
 

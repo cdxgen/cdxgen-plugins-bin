@@ -144,6 +144,8 @@ class LibraryCallsTest {
                 "Json@11 in demo.atLoad",
                 "Json@20 in demo.App.main\$lambda0",
                 "Json@21 in demo.App.main",
+                "Json@27 in demo.neverCalled",
+                "com.lib.json.Json@3 in demo.java.Old.read",
                 "json.parse@27 in demo.neverCalled",
                 "store.put@25 in demo.save",
             ),

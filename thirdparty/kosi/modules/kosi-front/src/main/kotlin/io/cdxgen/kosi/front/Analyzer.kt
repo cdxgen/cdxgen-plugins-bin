@@ -702,6 +702,7 @@ object Analyzer {
                 purlByModulePath = purlByModulePath,
                 libraryPurl = { fqn -> libraryIndex.ofSymbol(fqn, lowered.topLevelOwners[fqn].orEmpty()) },
                 unresolvedOperators = lowered.unresolvedOperators,
+                manifestClasses = io.cdxgen.kosi.endpoints.AndroidManifestParser.parse(root).flatMapTo(HashSet()) { manifest -> manifest.components.map { it.className } },
                 receiverPurl = { fqn, descriptor ->
                     // The receiver of an extension is the first parameter on the JVM.
                     descriptor?.takeIf { it.startsWith("(L") && (fqn to it) in lowered.extensions }
@@ -776,6 +777,14 @@ object Analyzer {
                     imports.add(import.copy(purl = purl?.ifEmpty { null }))
                 }
                 for (raw in fact.usages) {
+                    val target = raw.target
+                    val library = target?.takeUnless { attribution.isWorkspace(it.fqn) }?.let {
+                        libraryIndex.ofSymbol(it.fqn, lowered.topLevelOwners[it.fqn].orEmpty() + setOfNotNull(it.owner))
+                    }?.ifEmpty { null }
+                    // What is no call is only worth a usage when it is of a library.
+                    val isCall = raw.usageKind in CALL_KINDS
+                    if (!isCall && (target == null || attribution.isWorkspace(target.fqn))) continue
+                    if (!isCall && io.cdxgen.kosi.graph.Classification.isStdlib(target!!.fqn) && (library == null || KOTLIN_STDLIB in library)) continue
                     usages.add(
                         LibraryUsage(
                             id = "",
@@ -787,6 +796,7 @@ object Analyzer {
                             filePath = fact.relativePath,
                             position = raw.position,
                             enclosingFunctionId = enclosingFunctionId(raw.enclosing, functionIds),
+                            libraryPurl = library,
                         ),
                     )
                 }
@@ -828,10 +838,9 @@ object Analyzer {
             val importResolvedAnnotations = java.util.concurrent.atomic.AtomicInteger()
             val declarationAnnotationValues = declarationAnnotations(
                 drafts,
-                kirModule,
-                // Resolution's own short-name -> FQN map. Scanning KIR
-                // FUNCTION annotations cannot reach a class with no
-                // functions, and framework matching is on the FQN.
+                // Only what the compiler resolved. The lowered functions also
+                // have names that an import gives, and these are the names of
+                // one file.
                 facts.fold(mutableMapOf<String, MutableSet<String>>()) { acc, f ->
                     for ((short, fqns) in f.annotationFqnsByShortName) {
                         acc.getOrPut(short) { mutableSetOf() }.addAll(fqns)
@@ -1465,15 +1474,14 @@ object Analyzer {
 
     /**
      * The declaration annotations WITH VALUES, keyed by canonical name and
-     * carrying the RESOLVED fqn the KIR holds: the detector matches on type
+     * carrying the RESOLVED fqn: the detector matches on type
      * identity, so a PSI short name alone never stands for the framework's
-     * annotation. A short name the KIR resolves to several fqns yields one
+     * annotation. A short name that resolves to several fqns yields one
      * entry per fqn — only the framework's own matches, which is the
      * homonym rule doing the disambiguation.
      */
     private fun declarationAnnotations(
         drafts: List<DeclarationDraft>,
-        kirModule: io.cdxgen.kosi.kir.KirModule,
         resolvedFqnsByShort: Map<String, Set<String>> = emptyMap(),
         importsByFile: Map<String, Map<String, String>> = emptyMap(),
         importResolved: java.util.concurrent.atomic.AtomicInteger? = null,
@@ -1483,11 +1491,6 @@ object Analyzer {
         val fqnsByShort = HashMap<String, MutableSet<String>>()
         for ((short, fqns) in resolvedFqnsByShort) {
             fqnsByShort.getOrPut(short) { mutableSetOf() }.addAll(fqns)
-        }
-        for (fn in kirModule.functions) {
-            for (annotation in fn.annotations + fn.ownerAnnotations + fn.params.flatMap { it.annotations }) {
-                fqnsByShort.getOrPut(annotation.substringAfterLast('.')) { mutableSetOf() }.add(annotation)
-            }
         }
         // A short name NOTHING resolved: the declaring file's explicit
         // import names its FQN — Kotlin resolves an explicitly imported
@@ -1596,6 +1599,8 @@ object Analyzer {
         Regex(""""((?:[a-z_][A-Za-z0-9_]*\.)+[A-Z][A-Za-z0-9_]*)"""").findAll(text).mapTo(HashSet()) { it.groupValues[1] }
     }
 
+    private val CALL_KINDS = setOf(LibraryUsage.KIND_CALL, LibraryUsage.KIND_OPERATOR, LibraryUsage.KIND_REFERENCE)
+    private const val KOTLIN_STDLIB = "/kotlin-stdlib"
     private val TYPE_KINDS = setOf("class", "interface", "data-class", "sealed-class", "object")
 
     /**

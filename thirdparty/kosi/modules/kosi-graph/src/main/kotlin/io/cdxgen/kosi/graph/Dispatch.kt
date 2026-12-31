@@ -170,6 +170,20 @@ internal class DispatchIndex(functions: List<KirFunction>) {
      */
     fun overridingCanonical(canonical: String): List<KirFunction> = overriders[canonical].orEmpty()
 
+    /** The functions called [name] of the workspace class [klass] and of the classes that extend it. */
+    fun membersOf(klass: String, name: String): List<KirFunction> {
+        val named = objectMembers.getOrPut(name) {
+            byCanonical.values.flatten().filter { it.enclosingClass != null && it.canonicalName.endsWith(".$name") && isObjectMember(it, name) }
+        }
+        return named.filter { isSubtypeOf(it.enclosingClass!!, klass) }
+    }
+
+    private val objectMembers = HashMap<String, List<KirFunction>>()
+
+    /** Tells `equals(Any?)`, `hashCode()` and `toString()` from other functions with these names. */
+    private fun isObjectMember(function: KirFunction, name: String): Boolean =
+        function.params.count { !it.receiver } == (if (name == "equals") 1 else 0)
+
     /**
      * The constructors written in the source that a construction of [klass]
      * runs. A primary constructor is part of the class initialization
@@ -187,12 +201,16 @@ internal class DispatchIndex(functions: List<KirFunction>) {
     /**
      * The declared callee as a workspace function, when it is one. Prefer the
      * descriptor match (overloads); a null descriptor falls back to the
-     * first candidate in canonical order, deterministically.
+     * first candidate in canonical order, deterministically. An `expect`
+     * declaration has the name and the descriptor of its `actual`, which is
+     * the one that runs.
      */
     fun workspaceCallee(fqn: String, descriptor: String?): KirFunction? {
         val candidates = byCanonical[fqn] ?: return null
-        if (descriptor == null) return candidates.first()
-        return candidates.firstOrNull { it.jvmDescriptor == descriptor } ?: candidates.first()
+        val matching = if (descriptor == null) candidates.take(1) else candidates.filter { it.jvmDescriptor == descriptor }
+        val declared = matching.firstOrNull() ?: candidates.first()
+        if ("expect" !in declared.modifiers) return declared
+        return candidates.firstOrNull { "actual" in it.modifiers && it.jvmDescriptor == declared.jvmDescriptor } ?: declared
     }
 
     private companion object {

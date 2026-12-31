@@ -139,7 +139,7 @@ class OperatorCallsTest {
                 listOf("demo.chosen", "demo.other", "demo.same"),
                 edges(report).filter { it.callee == "$pkg.Member.equals" }.map { it.caller }.sorted(),
             )
-            assertEquals(listOf("equals", "equals", "equals"), report.usages.filter { it.usageKind == "operator" && it.filePath.endsWith("App.kt") }.map { it.name })
+            assertEquals(List(4) { "equals" }, report.usages.filter { it.usageKind == "operator" && it.filePath.endsWith("App.kt") }.map { it.name })
         }
         val all = withLibrary(source, AnalyzeOptions(backend = Backend.RESOLVED, includeStdlib = true))
         assertEquals(emptyList(), edges(all).filter { it.caller in setOf("demo.identical", "demo.different") })

@@ -1,6 +1,7 @@
 package io.cdxgen.kosi.front
 
 import com.intellij.psi.PsiElement
+import io.cdxgen.kosi.graph.Classification
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirImplicitCall
 import org.jetbrains.kotlin.analysis.api.KaSession
@@ -17,6 +18,7 @@ import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassInitializer
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -24,6 +26,7 @@ import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -42,6 +45,8 @@ import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUnaryExpression
+import org.jetbrains.kotlin.psi.KtWhenConditionWithExpression
+import org.jetbrains.kotlin.psi.KtWhenExpression
 
 /**
  * Which code runs when a class, an object or a file is initialized, by the
@@ -121,14 +126,16 @@ internal object Initialization {
 internal class ImplicitCalls(
     private val descriptorOf: (KaCallableSymbol) -> String?,
     private val recordOwner: (KaCallableSymbol) -> Unit,
+    private val operators: OperatorCalls,
+    private val objectMembers: ObjectMembers,
 ) {
 
     /** The implicit calls of [file] by the element of the function that makes them; [owners] are those elements. */
     fun KaSession.of(file: KtFile, owners: Set<PsiElement>): Map<PsiElement, List<KirImplicitCall>> {
-        val calls = HashMap<PsiElement, LinkedHashMap<Pair<String, String?>, KirImplicitCall>>()
+        val calls = HashMap<PsiElement, LinkedHashMap<Triple<String, String?, String?>, KirImplicitCall>>()
         fun add(owner: PsiElement, found: List<KirImplicitCall>) {
             val known = calls.getOrPut(owner) { LinkedHashMap() }
-            for (call in found) known.putIfAbsent(call.fqn to call.descriptor, call)
+            for (call in found) known.putIfAbsent(Triple(call.fqn, call.descriptor, call.receiverType), call)
         }
         for (owner in owners) add(owner, ofFunction(owner))
         file.accept(object : KtTreeVisitorVoid() {
@@ -138,19 +145,75 @@ internal class ImplicitCalls(
             override fun visitImportList(importList: KtImportList) {}
             override fun visitPackageDirective(directive: KtPackageDirective) {}
 
-            override fun visitReferenceExpression(expression: org.jetbrains.kotlin.psi.KtReferenceExpression) {
-                super.visitReferenceExpression(expression)
-                if (expression !is KtNameReferenceExpression) return
-                val owner = generateSequence(expression.parent) { it.parent }.firstOrNull { it in owners } ?: return
+            private fun find(element: PsiElement, calls: () -> List<KirImplicitCall>) {
+                val owner = generateSequence(element.parent) { it.parent }.firstOrNull { it in owners } ?: return
                 val found = try {
-                    ofReference(expression)
+                    calls()
                 } catch (_: Exception) {
                     return
                 }
                 add(owner, found)
             }
+
+            override fun visitReferenceExpression(expression: org.jetbrains.kotlin.psi.KtReferenceExpression) {
+                super.visitReferenceExpression(expression)
+                if (expression is KtNameReferenceExpression) find(expression) { ofReference(expression) }
+                if (expression is KtCallExpression) find(expression) { listOfNotNull(ofWrittenCall(expression)) }
+            }
+
+            override fun visitStringTemplateExpression(expression: KtStringTemplateExpression) {
+                super.visitStringTemplateExpression(expression)
+                for (part in expression.entries.mapNotNull { it.expression }) find(part) { listOfNotNull(objectCall(part, "toString", part)) }
+            }
+
+            override fun visitBinaryExpression(expression: KtBinaryExpression) {
+                super.visitBinaryExpression(expression)
+                find(expression) { listOfNotNull(ofBinary(expression)) }
+            }
+
+            override fun visitWhenExpression(expression: KtWhenExpression) {
+                super.visitWhenExpression(expression)
+                val subject = expression.subjectExpression ?: return
+                val compared = expression.entries.flatMap { it.conditions.asList() }.filterIsInstance<KtWhenConditionWithExpression>()
+                    .firstOrNull { it.expression?.text != "null" } ?: return
+                find(expression) { listOfNotNull(objectCall(subject, "equals", compared).takeUnless { namesFunction(compared) }) }
+            }
         })
         return calls.mapValues { (_, found) -> found.values.toList() }
+    }
+
+    /** What the text of [value], or a comparison with it, runs. The instructions of the body have the calls the lowering can name. */
+    private fun KaSession.objectCall(value: KtExpression, name: String, place: PsiElement): KirImplicitCall? =
+        with(objectMembers) { call(value.expressionType, name, KirLowering.lineOf(place)) }
+
+    /** `a == b` runs an `equals`, and `"text" + b` a `toString`. */
+    private fun KaSession.ofBinary(expression: KtBinaryExpression): KirImplicitCall? {
+        val left = expression.left ?: return null
+        val right = expression.right ?: return null
+        return when (expression.operationToken) {
+            KtTokens.EQEQ, KtTokens.EXCLEQ ->
+                if (left.text == "null" || right.text == "null" || namesFunction(expression)) null else objectCall(left, "equals", expression.operationReference)
+            KtTokens.PLUS, KtTokens.PLUSEQ -> {
+                val plus = with(operators) { of(expression) }[OperatorRole.OPERATION]?.symbol?.callableId?.asSingleFqName()?.asString()
+                if (plus in ObjectMembers.TEXT_PLUS) objectCall(right, "toString", expression.operationReference) else null
+            }
+            else -> null
+        }
+    }
+
+    /** True when the lowering calls a function of the project or of a library here. */
+    private fun KaSession.namesFunction(element: KtElement): Boolean {
+        val owner = with(operators) { of(element) }[OperatorRole.OPERATION]?.symbol?.callableId?.asSingleFqName()?.asString()
+        return owner != null && !Classification.isStdlib(owner)
+    }
+
+    /** `x.toString()` names the function of `Any` when the source of the class of `x` has none. */
+    private fun KaSession.ofWrittenCall(call: KtCallExpression): KirImplicitCall? {
+        val name = (call.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()?.takeIf { it in ObjectMembers.NAMES } ?: return null
+        val receiver = (call.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == call }?.receiverExpression ?: return null
+        val callee = (call.calleeExpression as KtNameReferenceExpression).mainReference.resolveToSymbol() as? KaCallableSymbol
+        if (callee?.callableId?.classId?.asSingleFqName()?.asString() !in ObjectMembers.ANY_NAMES) return null
+        return objectCall(receiver, name, call)
     }
 
     /** What a function runs first: its file's or object's initialization, or for a constructor that of its class. */

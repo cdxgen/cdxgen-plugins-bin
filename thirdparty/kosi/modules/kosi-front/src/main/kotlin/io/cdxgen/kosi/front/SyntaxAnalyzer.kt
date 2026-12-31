@@ -4,6 +4,7 @@ import io.cdxgen.kosi.schema.AnnotationEvidence
 import io.cdxgen.kosi.schema.Diagnostic
 import io.cdxgen.kosi.schema.DiagnosticCodes
 import io.cdxgen.kosi.schema.ImportUsage
+import io.cdxgen.kosi.schema.LibraryUsage
 import io.cdxgen.kosi.schema.Position
 import io.cdxgen.kosi.schema.Severity
 import com.intellij.psi.PsiElement
@@ -20,6 +21,7 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtModifierListOwner
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
@@ -36,7 +38,7 @@ import org.jetbrains.kotlin.psi.KtValueArgument
  * performed and none is pretended (the report carries
  * `syntax-backend-no-resolution`).
  */
-class SyntaxAnalyzer(
+class SyntaxAnalyzer internal constructor(
     private val env: AnalysisEnvironment,
     private val filePath: String,
     private val modulePath: String,
@@ -46,6 +48,8 @@ class SyntaxAnalyzer(
      * of PSI text, and emitting both would duplicate every declaration.
      */
     private val collectDeclarations: Boolean = true,
+    /** What the names refer to, or null on the syntax tier, which has only the text. */
+    private val targets: UsageTargets? = null,
 ) {
 
     data class FileResult(
@@ -78,6 +82,8 @@ class SyntaxAnalyzer(
         val position: Position,
         /** The functions and lambdas around the usage, innermost first. */
         val enclosing: List<EnclosingFunction> = emptyList(),
+        /** What the usage refers to, or null when that is not known. */
+        val target: UsageTarget? = null,
     )
 
     data class EnclosingFunction(val position: Position, val isLambda: Boolean)
@@ -410,19 +416,114 @@ class SyntaxAnalyzer(
                 } else {
                     calleeName(normalizeName(callee.text))
                 }
-                usages.add(RawUsage(name, "call", pos(callee), enclosingFunctions(callee)))
+                add(name, LibraryUsage.KIND_CALL, callee, targets?.ofCall(expression))
             }
             super.visitCallExpression(expression)
         }
 
         override fun visitBinaryExpression(expression: org.jetbrains.kotlin.psi.KtBinaryExpression) {
-            emitOperator(expression.operationReference)
+            val calls = targets?.ofOperator(expression).orEmpty()
+            emitOperator(expression.operationReference, calls[OperatorRole.OPERATION])
+            // `x[i] += y` also reads and writes the element.
+            emitUnnamed(listOf(calls[OperatorRole.GET], calls[OperatorRole.SET]), expression.left ?: expression)
             super.visitBinaryExpression(expression)
         }
 
         override fun visitUnaryExpression(expression: org.jetbrains.kotlin.psi.KtUnaryExpression) {
-            emitOperator(expression.operationReference)
+            val calls = targets?.ofOperator(expression).orEmpty()
+            emitOperator(expression.operationReference, calls[OperatorRole.OPERATION])
+            emitUnnamed(listOf(calls[OperatorRole.GET], calls[OperatorRole.SET]), expression.baseExpression ?: expression)
             super.visitUnaryExpression(expression)
+        }
+
+        override fun visitArrayAccessExpression(expression: org.jetbrains.kotlin.psi.KtArrayAccessExpression) {
+            // The operator around it has the usages of `x[i] += y` and `x[i]++`.
+            val parent = expression.parent
+            val isStep = when (parent) {
+                is org.jetbrains.kotlin.psi.KtBinaryExpression -> parent.left == expression && parent.operationToken in COMPOUND_ASSIGNMENTS
+                is org.jetbrains.kotlin.psi.KtUnaryExpression -> parent.operationToken in KtTokens.INCREMENT_AND_DECREMENT
+                else -> false
+            }
+            if (!isStep) emitUnnamed(expression, expression)
+            super.visitArrayAccessExpression(expression)
+        }
+
+        override fun visitForExpression(expression: org.jetbrains.kotlin.psi.KtForExpression) {
+            emitUnnamed(expression, expression)
+            super.visitForExpression(expression)
+        }
+
+        override fun visitDestructuringDeclarationEntry(entry: org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry) {
+            if (entry.name != "_") emitUnnamed(entry, entry)
+            super.visitDestructuringDeclarationEntry(entry)
+        }
+
+        override fun visitWhenConditionInRange(condition: org.jetbrains.kotlin.psi.KtWhenConditionInRange) {
+            emitUnnamed(condition, condition)
+            super.visitWhenConditionInRange(condition)
+        }
+
+        override fun visitWhenConditionWithExpression(condition: org.jetbrains.kotlin.psi.KtWhenConditionWithExpression) {
+            if (condition.expression?.text != "null") emitUnnamed(condition, condition)
+            super.visitWhenConditionWithExpression(condition)
+        }
+
+        /** The functions of the project or a library that [element] calls although no operator or name says so. */
+        private fun emitUnnamed(element: org.jetbrains.kotlin.psi.KtElement, place: PsiElement) =
+            emitUnnamed(targets?.ofOperator(element).orEmpty().values.toList(), place)
+
+        private fun emitUnnamed(called: List<UsageTarget?>, place: PsiElement) {
+            for (target in called.filterNotNull().filterNot { it.isStandard }) {
+                add(target.fqn.substringAfterLast('.'), LibraryUsage.KIND_OPERATOR, place, target)
+            }
+        }
+
+        private fun add(name: String, kind: String, place: PsiElement, target: UsageTarget?) {
+            usages.add(RawUsage(name, kind, pos(place), enclosingFunctions(place), target))
+        }
+
+        // The names of an import or a package are no usages.
+        override fun visitImportDirective(importDirective: KtImportDirective) = Unit
+
+        override fun visitPackageDirective(directive: org.jetbrains.kotlin.psi.KtPackageDirective) = Unit
+
+        override fun visitAnnotationEntry(annotationEntry: org.jetbrains.kotlin.psi.KtAnnotationEntry) {
+            val target = targets?.ofAnnotation(annotationEntry)
+            if (target != null) {
+                val name = annotationEntry.typeReference?.text?.substringBefore('<') ?: return
+                add(normalizeName(name), LibraryUsage.KIND_ANNOTATION, annotationEntry, target)
+            }
+            super.visitAnnotationEntry(annotationEntry)
+        }
+
+        override fun visitUserType(type: org.jetbrains.kotlin.psi.KtUserType) {
+            // `Outer` in `Outer.Inner` needs no usage, and a constructor call or an annotation has its own.
+            val isPart = type.parent is org.jetbrains.kotlin.psi.KtUserType ||
+                type.parent?.parent is org.jetbrains.kotlin.psi.KtConstructorCalleeExpression
+            if (!isPart) targets?.ofType(type)?.let { add(normalizeName(type.text.substringBefore('<')), LibraryUsage.KIND_TYPE, type, it) }
+            super.visitUserType(type)
+        }
+
+        /** A property, or a class or object that is used as a value or for a member that is not its own. */
+        override fun visitSimpleNameExpression(expression: org.jetbrains.kotlin.psi.KtSimpleNameExpression) {
+            super.visitSimpleNameExpression(expression)
+            if (expression !is KtNameReferenceExpression || targets == null) return
+            val parent = expression.parent
+            val isNamedElsewhere = parent is org.jetbrains.kotlin.psi.KtUserType || parent is org.jetbrains.kotlin.psi.KtValueArgumentName ||
+                parent is KtCallableReferenceExpression || (parent as? KtCallExpression)?.calleeExpression == expression
+            if (isNamedElsewhere) return
+            val (kind, target) = targets.ofName(expression) ?: return
+            val qualified = (parent as? org.jetbrains.kotlin.psi.KtQualifiedExpression)
+            if (kind == LibraryUsage.KIND_TYPE && qualified?.receiverExpression == expression && memberOf(qualified)?.startsWith(target.fqn + ".") == true) return
+            val whole = if (qualified?.selectorExpression == expression) qualifiedNameWithoutArgs(qualified) else normalizeName(expression.text)
+            add(whole, kind, expression, target)
+        }
+
+        /** The full name of what is used of the receiver of [expression]. */
+        private fun memberOf(expression: org.jetbrains.kotlin.psi.KtQualifiedExpression): String? = when (val selector = expression.selectorExpression) {
+            is KtCallExpression -> targets?.ofCall(selector)?.fqn
+            is KtNameReferenceExpression -> targets?.ofName(selector)?.second?.fqn
+            else -> null
         }
 
         /**
@@ -432,9 +533,11 @@ class SyntaxAnalyzer(
          * would put unmatchable names in `usages[]`; [operatorFunctionName]
          * returning null means "not a call".
          */
-        private fun emitOperator(ref: org.jetbrains.kotlin.psi.KtSimpleNameExpression) {
-            val name = operatorFunctionName(ref.text) ?: return
-            usages.add(RawUsage(name, "operator", pos(ref), enclosingFunctions(ref)))
+        private fun emitOperator(ref: org.jetbrains.kotlin.psi.KtSimpleNameExpression, target: UsageTarget?) {
+            val written = operatorFunctionName(ref.text) ?: return
+            // `a += b` calls `plus` or `plusAssign`, and only the compiler knows which.
+            val name = target?.fqn?.substringAfterLast('.')?.takeIf { ref.text.endsWith("=") && it == written.removeSuffix("Assign") } ?: written
+            add(name, LibraryUsage.KIND_OPERATOR, ref, target)
         }
 
         override fun visitCallableReferenceExpression(expression: KtCallableReferenceExpression) {
@@ -443,9 +546,10 @@ class SyntaxAnalyzer(
             usages.add(
                 RawUsage(
                     name = receiver?.takeIf { it.isNotEmpty() }?.let { "$it::$name" } ?: name,
-                    usageKind = "reference",
+                    usageKind = LibraryUsage.KIND_REFERENCE,
                     position = pos(expression),
                     enclosing = enclosingFunctions(expression),
+                    target = targets?.ofReference(expression),
                 ),
             )
             super.visitCallableReferenceExpression(expression)
@@ -455,9 +559,10 @@ class SyntaxAnalyzer(
             usages.add(
                 RawUsage(
                     normalizeName(call.calleeExpression.text),
-                    "call",
+                    LibraryUsage.KIND_CALL,
                     pos(call.calleeExpression),
                     enclosingFunctions(call),
+                    targets?.ofCall(call),
                 ),
             )
             super.visitSuperTypeCallEntry(call)
@@ -750,6 +855,9 @@ class SyntaxAnalyzer(
             // ones that are operators rather than calls are named here.
             else -> text.takeIf { IDENTIFIER.matches(it) && it !in NON_CALL_KEYWORD_OPERATORS }
         }
+
+        private val COMPOUND_ASSIGNMENTS =
+            setOf(KtTokens.PLUSEQ, KtTokens.MINUSEQ, KtTokens.MULTEQ, KtTokens.DIVEQ, KtTokens.PERCEQ)
 
         private val IDENTIFIER = Regex("""[A-Za-z_][A-Za-z0-9_]*""")
 

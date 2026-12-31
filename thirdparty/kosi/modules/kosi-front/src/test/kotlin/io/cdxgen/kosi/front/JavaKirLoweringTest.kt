@@ -323,9 +323,9 @@ class JavaKirLoweringTest {
             static void inner(int c) {}
             static void afterInner() {}
             static void done() {}
-            static void lab(int[][] g) {
+            static void lab(java.util.List<java.util.List<Integer>> g) {
                 outer:
-                for (int[] r : g) {
+                for (java.util.List<Integer> r : g) {
                     for (int c : r) {
                         if (c == 0) { cont(); continue outer; }
                         if (c == 1) { brk(); break outer; }

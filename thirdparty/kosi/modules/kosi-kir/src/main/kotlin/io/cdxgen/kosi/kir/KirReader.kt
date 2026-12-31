@@ -73,9 +73,10 @@ object KirReader {
                 text.startsWith("  returns ") -> returnType = unqn(text.removePrefix("  returns "))
                 text.startsWith("  initializes ") -> initializes = unq(text.removePrefix("  initializes "))
                 text.startsWith("  implicit ") -> {
-                    val call = readIns("%0 = call " + text.removePrefix("  implicit ")) as? KirCall
+                    val receiverType = text.substringAfter(KirWriter.RECEIVER_TYPE, "").ifEmpty { null }?.let { unq(it) }
+                    val call = readIns("%0 = call " + text.removePrefix("  implicit ").substringBefore(KirWriter.RECEIVER_TYPE)) as? KirCall
                         ?: throw KirFormatException("cannot parse implicit call '${text.take(60)}'", cursor.lineNo)
-                    implicitCalls.add(KirImplicitCall(call.callee.fqn, call.callee.descriptor, call.callee.kind, call.line))
+                    implicitCalls.add(KirImplicitCall(call.callee.fqn, call.callee.descriptor, call.callee.kind, call.line, receiverType))
                 }
                 text.startsWith("  param ") -> {
                     val rest = text.removePrefix("  param ")
