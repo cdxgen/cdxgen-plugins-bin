@@ -1,0 +1,57 @@
+thirdparty/kosi/goldens/di-bound-dispatch-deps.json
+  s_eada0993008eba::t_b610828fa45470 1
+thirdparty/kosi/goldens/di-bound-dispatch-endpoint.json
+  s_eada0993008eba::t_f809dc8dfa140a 1
+thirdparty/kosi/goldens/di-bound-dispatch-exported.json
+  s_eada0993008eba::t_29c555c259d8a5 1
+thirdparty/kosi/goldens/di-bound-dispatch-resolved.json
+  s_eada0993008eba::t_997c134a8e25b9 1
+thirdparty/kosi/goldens/di-module-bindings-deps.json
+  s_eada0993008eba::t_8036f49b35c208 1
+thirdparty/kosi/goldens/di-module-bindings-endpoint.json
+  s_eada0993008eba::t_969c061e239f29 1
+thirdparty/kosi/goldens/di-module-bindings-exported.json
+  s_eada0993008eba::t_744a26d3e47900 1
+thirdparty/kosi/goldens/di-module-bindings-resolved.json
+  s_eada0993008eba::t_f6b03f65f0a475 1
+thirdparty/kosi/modules/kosi-evidence/src/main/kotlin/io/cdxgen/kosi/evidence/NativeBoundary.kt
+  s_eada0993008eba::t_0c09903b74ebf5 26,66,74,94,112,118-119,122,124-125,131-132,134-141,144-148,178-181,184,188-209,213-214,217,231-243,245,253,260-263,299-300,307,319,335,344,677,720,730,811,813-816,881
+thirdparty/kosi/modules/kosi-evidence/src/test/kotlin/io/cdxgen/kosi/evidence/PlainTrace.kt
+  s_eada0993008eba::t_550d0308c6a7f8 1-225
+thirdparty/kosi/modules/kosi-evidence/src/test/kotlin/io/cdxgen/kosi/evidence/ProvenanceTest.kt
+  s_eada0993008eba::t_dec933dfbe371d 1-165
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/ClassNamesTest.kt
+  s_eada0993008eba::t_8c46834c77f89e 1-88
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/CallGraphBuilder.kt
+  s_eada0993008eba::t_bbeac6875aab41 183,205,287,667,954-955,964,985-986
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Dispatch.kt
+  s_eada0993008eba::t_356524a9ce4a24 23-38,41,62-63,67,70,72,97,99,102-104,106-110,162,216,219,221,226,228-229
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/GraphNodes.kt
+  s_eada0993008eba::t_079adc3bf999b4 36-37,78,114,155
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/LibraryCallbacks.kt
+  s_eada0993008eba::t_f3c82cbd6fb460 76
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/PossibleCallers.kt
+  s_eada0993008eba::t_dc5effd12c730f 90
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Roots.kt
+  s_eada0993008eba::t_56157000efc8fb 172
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/DiStereotypes.kt
+  s_eada0993008eba::t_01ae45db7642ef 160-162,164,167,176-177,199,201,243-244
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirModule.kt
+  s_eada0993008eba::t_39f266099bfac3 63-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0275ba659b8796917aafb849082b29f5c8c8a94c",
+  "prompts": {},
+  "sessions": {
+    "s_eada0993008eba": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0f90c604-395e-4516-ab7c-ebf78ff91027",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
