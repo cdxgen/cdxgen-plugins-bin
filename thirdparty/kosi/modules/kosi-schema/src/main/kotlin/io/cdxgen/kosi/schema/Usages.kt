@@ -46,6 +46,9 @@ data class LibraryUsage(
         const val KIND_TYPE = "type"
         const val KIND_PROPERTY = "property"
 
+        /** An object or companion object used as a value, which runs its initializer. */
+        const val KIND_OBJECT = "object"
+
         val COMPARATOR =
             compareBy<LibraryUsage>({ it.name }, { it.filePath }, { it.position.line }, { it.position.column }, { it.usageKind })
     }

@@ -514,7 +514,7 @@ class SyntaxAnalyzer internal constructor(
             if (isNamedElsewhere) return
             val (kind, target) = targets.ofName(expression) ?: return
             val qualified = (parent as? org.jetbrains.kotlin.psi.KtQualifiedExpression)
-            if (kind == LibraryUsage.KIND_TYPE && qualified?.receiverExpression == expression && memberOf(qualified)?.startsWith(target.fqn + ".") == true) return
+            if (kind != LibraryUsage.KIND_PROPERTY && qualified?.receiverExpression == expression && memberOf(qualified)?.startsWith(target.fqn + ".") == true) return
             val whole = if (qualified?.selectorExpression == expression) qualifiedNameWithoutArgs(qualified) else normalizeName(expression.text)
             add(whole, kind, expression, target)
         }

@@ -106,16 +106,47 @@ data class CallGraphEdge(
     }
 }
 
+/** What may run a function, or create an instance of a class, without a call that the graph shows. */
+object CallerReasons {
+    /** Code outside the workspace can name it. */
+    const val PUBLIC_API = "public-api"
+
+    /** A library or framework, because of an annotation, a type it extends, or a property it may read. */
+    const val FRAMEWORK = "framework"
+
+    /** A name that did not resolve. */
+    const val UNRESOLVED_CALL = "unresolved-call"
+
+    /** A lookup by name at run time, or a class that the source passes on as a value or a type. */
+    const val REFLECTION = "reflection"
+
+    /** A file of the workspace that was not analysed names it. */
+    const val UNREAD_FILE = "unread-file"
+
+    val ALL = sortedSetOf(PUBLIC_API, FRAMEWORK, UNRESOLVED_CALL, REFLECTION, UNREAD_FILE)
+}
+
 data class ReachabilityEntry(
     val nodeId: String,
     val reached: Boolean,
     val distance: Int,
     val roots: List<String>,
+    /**
+     * For a function of the workspace that no root reaches: what may run it
+     * all the same, of [CallerReasons]. Empty when nothing can, and null when
+     * that is not known.
+     */
+    val possibleCallers: List<String>? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
         w.num("distance", distance)
         w.str("nodeId", nodeId)
+        if (possibleCallers != null) {
+            w.beginArray("possibleCallers")
+            for (c in possibleCallers.sorted()) w.str(c)
+            w.endArray()
+        }
         w.bool("reached", reached)
         w.beginArray("roots")
         for (r in roots.sorted()) w.str(r)

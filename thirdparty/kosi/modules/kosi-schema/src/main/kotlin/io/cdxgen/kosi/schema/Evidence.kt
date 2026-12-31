@@ -172,6 +172,12 @@ data class Declaration(
     val supertypes: List<String>,
     val position: Position,
     val generated: Boolean?,
+    /**
+     * For a class that no code of the workspace creates an instance of: what
+     * may do so all the same, of [CallerReasons]. Null for every other
+     * declaration.
+     */
+    val possibleCreators: List<String>? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -195,6 +201,11 @@ data class Declaration(
         for (o in overrides.sorted()) w.str(o)
         w.endArray()
         position.writeJson(w, "position")
+        if (possibleCreators != null) {
+            w.beginArray("possibleCreators")
+            for (c in possibleCreators.sorted()) w.str(c)
+            w.endArray()
+        }
         w.str("purl", purl)
         w.str("qualifiedName", qualifiedName)
         w.str("returnType", returnType)

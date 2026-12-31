@@ -270,7 +270,7 @@ data class Annotation(
 
     companion object {
         /** `usages[].usageKind` vocabulary. */
-        val USAGE_KINDS = setOf("call", "operator", "reference", "annotation", "type", "property")
+        val USAGE_KINDS = setOf("call", "operator", "reference", "annotation", "type", "object", "property")
 
         /** The bench matrix slots an annotation may scope itself to. */
         val MODES = setOf("security", "all", "resolved", "exported", "endpoint", "deps")

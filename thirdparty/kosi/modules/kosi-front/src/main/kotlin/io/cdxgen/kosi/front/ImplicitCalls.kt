@@ -1,12 +1,12 @@
 package io.cdxgen.kosi.front
 
 import com.intellij.psi.PsiElement
+import io.cdxgen.kosi.front.ObjectValues.isSingleton
 import io.cdxgen.kosi.graph.Classification
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirImplicitCall
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaKotlinPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
@@ -257,15 +258,21 @@ internal class ImplicitCalls(
 
             is KaClassSymbol -> {
                 val declaration = symbol.psi as? KtObjectDeclaration
-                if (declaration == null || symbol.origin != KaSymbolOrigin.SOURCE || !symbol.classKind.isSingleton()) return emptyList()
+                if (declaration == null || symbol.origin != KaSymbolOrigin.SOURCE || !symbol.classKind.isSingleton()) return ofLibraryObject(reference, line)
                 listOfNotNull(Initialization.of(declaration)?.let { initialization(it, line) })
             }
+
+            is KaTypeAliasSymbol -> ofLibraryObject(reference, line)
 
             else -> emptyList()
         }
     }
 
-    private fun KaClassKind.isSingleton() = this == KaClassKind.OBJECT || this == KaClassKind.COMPANION_OBJECT
+    /** The instance of a library object runs its constructor. */
+    private fun KaSession.ofLibraryObject(reference: KtNameReferenceExpression, line: Int): List<KirImplicitCall> {
+        val symbol = with(ObjectValues) { objectOf(reference) }?.takeIf { it.origin == KaSymbolOrigin.LIBRARY } ?: return emptyList()
+        return listOfNotNull(symbol.classId?.let { initialization(it.asSingleFqName().asString(), line) })
+    }
 
     private fun staticsOf(symbol: KaCallableSymbol, line: Int): List<KirImplicitCall> =
         listOfNotNull(nameOf(symbol)?.let { initialization("${it.substringBeforeLast('.')}.<clinit>", line) })

@@ -88,7 +88,9 @@ shape the VIEW: a path a filter cuts survives as one `collapsed` edge
 carrying the hop count and the packages traversed — it never silently
 vanishes. The default, `collapse`, keeps every library function that project
 code calls, with the purl of its jar. `auto` runs vta, falling back down the chain (rta, then sealed) on
-a deterministic work budget recorded as `callgraph-timeout`.
+a deterministic work budget recorded as `callgraph-timeout`. An unreached
+function has `possibleCallers`, the reasons why something outside the graph may
+still run it; the list is empty when nothing can.
 
 ### Taint analysis (resolved tier)
 
@@ -176,7 +178,7 @@ Azure Functions and
 Android manifest components (activities, services, receivers, providers,
 including `namespace`-based packages and deep links). Each endpoint carries its
 path template, HTTP methods, path/query parameters, media types, declared
-authentication, and the handler it resolves to.
+authentication, the handler it resolves to, and the annotations that route to it.
 
 Paths carry the deployment base path each framework reads from its own config
 keys, per module, the way a default Spring Boot run resolves them. Routes that

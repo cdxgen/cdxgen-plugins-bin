@@ -42,13 +42,14 @@ internal object ViewFilter {
 
         fun keyToId(): Map<String, String> = idByKey
 
-        fun reachability(scopeNames: (String) -> List<String>): List<ReachabilityEntry> =
+        fun reachability(scopeNames: (String) -> List<String>, possibleCallers: Map<String, List<String>> = emptyMap()): List<ReachabilityEntry> =
             nodeKeys.map { key ->
                 ReachabilityEntry(
                     nodeId = idByKey.getValue(key),
                     reached = (distance[key] ?: -1) >= 0,
                     distance = distance[key] ?: -1,
                     roots = scopeNames(key),
+                    possibleCallers = possibleCallers[key],
                 )
             }
 

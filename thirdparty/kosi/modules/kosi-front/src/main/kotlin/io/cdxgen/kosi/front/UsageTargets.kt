@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExperimentalApi
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtUserType
 
@@ -43,7 +44,7 @@ internal interface UsageTargets {
     fun ofAnnotation(annotation: KtAnnotationEntry): UsageTarget?
     fun ofType(type: KtUserType): UsageTarget?
 
-    /** A name in an expression: its usage kind, `type` or `property`, with what it refers to. */
+    /** A name in an expression: its usage kind, `type`, `object` or `property`, with what it refers to. */
     fun ofName(name: KtSimpleNameExpression): Pair<String, UsageTarget>?
 }
 
@@ -79,7 +80,10 @@ internal class ResolvedUsageTargets(private val session: KaSession) : UsageTarge
 
     override fun ofName(name: KtSimpleNameExpression): Pair<String, UsageTarget>? = ask {
         when (val symbol = name.mainReference.resolveToSymbol()) {
-            is KaClassLikeSymbol, is KaConstructorSymbol -> classOf(symbol)?.let { LibraryUsage.KIND_TYPE to it }
+            is KaClassLikeSymbol, is KaConstructorSymbol -> classOf(symbol)?.let {
+                val isObject = name is KtNameReferenceExpression && with(ObjectValues) { objectOf(name) } != null
+                (if (isObject) LibraryUsage.KIND_OBJECT else LibraryUsage.KIND_TYPE) to it
+            }
             is KaPropertySymbol, is KaVariableSymbol -> targetOf(symbol as KaCallableSymbol)?.let { LibraryUsage.KIND_PROPERTY to it }
             else -> null
         }

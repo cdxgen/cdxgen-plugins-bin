@@ -63,6 +63,8 @@ object EndpointDetector {
         val file: String? = null,
         /** Values written as references, not literals; see AnnotationEvidence.references. */
         val references: Set<String> = emptySet(),
+        /** Where the annotation is written, when the front end knows it. */
+        val position: Position? = null,
     )
 
     /**
@@ -234,6 +236,8 @@ object EndpointDetector {
         val transport: String? = null,
         /** An enclosing method selector exists but its verb did not resolve: never "any method". */
         val methodSelectorUnresolved: Boolean = false,
+        /** The annotations that made this an endpoint. Empty when something else did. */
+        val routedBy: List<DeclAnnotation> = emptyList(),
     )
 
     fun detect(input: Input, pack: EndpointsPack = io.cdxgen.kosi.models.EndpointModels.loadBuiltin()): List<Candidate> {
@@ -298,8 +302,10 @@ object EndpointDetector {
         add: (Candidate) -> Unit,
     ) {
         if (fn.syntheticCause != null) return
-        fun isMapping(ann: DeclAnnotation) = pack.frameworks.any { f ->
-            f.kind == "annotation" && f.mappingAnnotations.any { matches(ann.fqn, it.pattern) }
+        fun isMapping(ann: DeclAnnotation) = (listOf(ann) + carriedBy(ann, input)).any { a ->
+            pack.frameworks.any { f ->
+                f.kind == "annotation" && (f.mappingAnnotations.any { matches(a.fqn, it.pattern) } || f.verbMetaAnnotations.any { matches(a.fqn, it) })
+            }
         }
         // An abstract member that an analysed class implements is the
         // implementation's endpoint, published there with the inherited
@@ -352,7 +358,7 @@ object EndpointDetector {
             val ownerAnnotations = (
                 (if (inherits) emptyList() else fn.ownerAnnotations) + markerSources.map { it.fqn } +
                     // A custom stereotype (`@ApiController` meta-annotated with @RestController).
-                    markerSources.flatMap { use -> input.annotationValues[use.fqn].orEmpty().map { it.fqn } }
+                    markerSources.flatMap { use -> carriedBy(use, input).map { it.fqn } }
                 ).distinct()
             val ownerDeclAnnotations = ownDeclAnnotations + inheritedOwnerAnnotations
 
@@ -385,6 +391,7 @@ object EndpointDetector {
                             exported = true,
                             permissions = emptyList(),
                             deepLinkHosts = emptyList(),
+                            routedBy = listOf(classMapping),
                         ),
                     )
                 }
@@ -393,12 +400,16 @@ object EndpointDetector {
 
             for (framework in pack.frameworks) {
                 if (framework.kind != "annotation") continue
+                // The framework's annotation by the name of the project's own verb that carries it.
+                val designators = HashMap<String, DeclAnnotation>()
                 val designated = framework.verbMetaAnnotations.takeIf { it.isNotEmpty() }?.let { metas ->
                     annotations.mapNotNull { use ->
-                        val verb = input.annotationValues[use.fqn].orEmpty()
-                            .firstOrNull { d -> metas.any { matches(d.fqn, it) } }
-                            ?.let { d -> d.namedValues["value"]?.firstOrNull() ?: d.value }
-                        verb?.let { MappingAnnotation(pattern = use.fqn, methods = listOf(it.uppercase())) }
+                        val designator = input.annotationValues[use.fqn].orEmpty().firstOrNull { d -> metas.any { matches(d.fqn, it) } }
+                        val verb = designator?.let { d -> d.namedValues["value"]?.firstOrNull() ?: d.value }
+                        verb?.let {
+                            designators[use.fqn] = designator
+                            MappingAnnotation(pattern = use.fqn, methods = listOf(it.uppercase()))
+                        }
                     }
                 }.orEmpty()
                 for (mapping in framework.mappingAnnotations + designated) {
@@ -419,9 +430,8 @@ object EndpointDetector {
                     // interfaces, then its superclass, recursively — never
                     // the declaring class's by default (Root("/root") ->
                     // Mid("/mid") -> Leaf serves /mid/.., not /root/..).
-                    val own = typeLevelPrefix(ownerCanonical, ownerFile, framework, ownDeclAnnotations + inheritedOwnerAnnotations, input)
-                        ?.let { pathsOf(it, framework.pathArguments) }
-                        ?: listOf("")
+                    val classPrefix = typeLevelPrefix(ownerCanonical, ownerFile, framework, ownDeclAnnotations + inheritedOwnerAnnotations, input)
+                    val own = classPrefix?.let { pathsOf(it, framework.pathArguments) } ?: listOf("")
                     // A root resource that a locator ALSO returns is served at
                     // both: its own @Path and every locator path.
                     val prefixes = when {
@@ -443,6 +453,8 @@ object EndpointDetector {
                         val methodPath = framework.methodPathAnnotations.takeIf { it.isNotEmpty() }?.let { patterns ->
                             annotations.firstOrNull { ann -> patterns.any { matches(ann.fqn, it) } }
                         }
+                        val route = designators[matched.fqn]?.copy(position = matched.position) ?: matched
+                        val routedBy = listOfNotNull(route, methodPath, classPrefix)
                         var rawPaths = methodPath?.let { pathsOf(it, framework.pathArguments) } ?: pathsOf(matched, framework.pathArguments)
                         // Quarkus @Route with neither path nor regex "match[es] a
                         // path derived from the method name".
@@ -471,6 +483,7 @@ object EndpointDetector {
                                         handlerSymbol = fn.canonicalName, foundBy = "annotation", position = Position(fn.file, fn.line, fn.line),
                                         exported = null, permissions = null, deepLinkHosts = null,
                                         anyMethod = methods.isEmpty() && mapping.anyMethod, pathUnresolved = unresolvedReference,
+                                        routedBy = routedBy,
                                     ),
                                 )
                                 continue
@@ -491,6 +504,7 @@ object EndpointDetector {
                                     anyMethod = methods.isEmpty() && mapping.anyMethod,
                                     queryParameters = uriTemplateQueryParameters(path),
                                     pathUnresolved = derivedPath,
+                                    routedBy = routedBy,
                                 ),
                             )
                         }
@@ -1751,17 +1765,30 @@ object EndpointDetector {
      * The mapping annotations a USE of a source-declared annotation implies:
      * the annotations on that annotation's own declaration which the pack
      * models as mappings, carrying the use site's path arguments (the
-     * composed annotation's `value` aliases the meta mapping's path).
+     * composed annotation's `value` aliases the meta mapping's path) and its
+     * place.
      */
     private fun metaAnnotationsOf(use: DeclAnnotation, input: Input, pack: EndpointsPack): List<DeclAnnotation> {
-        val meta = input.annotationValues[use.fqn].orEmpty()
+        val meta = carriedBy(use, input)
         if (meta.isEmpty()) return emptyList()
         val mappingPatterns = pack.frameworks.flatMap { f -> f.mappingAnnotations.map { it.pattern } }
         return meta.filter { m -> mappingPatterns.any { matches(m.fqn, it) } }.map { m ->
             val pathArgs = use.namedValues.filterKeys { it == "value" || it == "path" || it == "uri" }
-            if (pathArgs.isEmpty()) m.copy(line = use.line, file = use.file)
-            else m.copy(namedValues = m.namedValues + pathArgs, value = use.value ?: m.value, line = use.line, file = use.file)
+            val placed = m.copy(line = use.line, file = use.file, position = use.position)
+            if (pathArgs.isEmpty()) placed else placed.copy(namedValues = m.namedValues + pathArgs, value = use.value ?: m.value)
         }
+    }
+
+    /** The annotations on the declaration of [use], on the declarations of those, and so on, the nearest first. */
+    private fun carriedBy(use: DeclAnnotation, input: Input): List<DeclAnnotation> {
+        val seen = hashSetOf(use.fqn)
+        val out = mutableListOf<DeclAnnotation>()
+        var level = listOf(use)
+        while (level.isNotEmpty()) {
+            level = level.flatMap { input.annotationValues[it.fqn].orEmpty() }.filter { seen.add(it.fqn) }
+            out.addAll(level)
+        }
+        return out
     }
 
     /** A typed route's SHORT type name to the `@Resource` class it names, when exactly one analysed class matches. */

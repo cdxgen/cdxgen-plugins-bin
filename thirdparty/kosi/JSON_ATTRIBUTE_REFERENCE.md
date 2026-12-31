@@ -170,6 +170,7 @@ never refuses to run and never pretends the declared version was honoured.
 | `overrides` | string[] | resolved tier: canonical names of every symbol this declaration overrides (empty at the syntax tier) |
 | `supertypes` | string[] | resolved tier: canonical names of direct supertypes of class-like declarations, `kotlin.Any` elided (empty otherwise) |
 | `position` | Position | 1-based line/column |
+| `possibleCreators` | string[]? | only on a class that no code of the workspace creates an instance of and that no class of the workspace extends: what may create one all the same, in the words of [`possibleCallers`](#what-may-run-an-unreached-function). An empty list means that nothing can. Absent means that the workspace creates one, that the declaration is no such class, or that there is no call graph |
 | `generated` | boolean? | null at the syntax tier |
 
 ### Canonical names a consumer will meet
@@ -198,7 +199,7 @@ by equality across two versions of a file.
 | `id` | string | `use-000001...` |
 | `name` | string | dotted callee text with argument lists elided: `stmt.executeQuery`, `a.b.c`, `ProcessBuilder`; operator calls use the Kotlin operator function name (`plus`, `contains`, `compareTo`, ...); callable references render `Receiver::name`. Only identifier segments (optionally `!!`-asserted, `::`-joined, or `this`/`super` with a label) are kept: a receiver that is a literal or another expression is dropped with everything before it, so `"…".toCharArray()` and `(a + b).trim()` render `toCharArray` and `trim`, a reference such as `"…"::length` renders `length`, and a lambda or parenthesised expression called directly renders `invoke`. Source text never reaches this field |
 | `simpleName` | string | last segment |
-| `usageKind` | string | `call`, `operator`, `reference` for something that is called, `annotation`, `type`, `property` for another use of a library, see below |
+| `usageKind` | string | `call`, `operator`, `reference` for something that is called, `annotation`, `type`, `object`, `property` for another use of a library, see below |
 | `modulePath`, `purl`, `filePath`, `position` | | occurrence. `purl` is that of the module with the source, not of the library |
 | `libraryPurl` | string? | the purl of the library that holds the function, annotation, type or property. Absent for code of the project, for the Java platform, and when it is not certain which library it is |
 | `enclosingFunctionId` | string? | the `id` in `callGraph.nodes[]` of the innermost function, method or lambda around the usage. A lambda inlined into its function has no node, so the function around it is named. Absent when it is not known, see below |
@@ -233,14 +234,19 @@ conditions of a `when`, and `close` by the try-with-resources of Java. These are
 usages of the kind `operator` too, but only with `--backend resolved` and only
 when the function belongs to a library or to the project.
 
-The kinds `annotation`, `type` and `property` show that the source uses a
+The kinds `annotation`, `type`, `object` and `property` show that the source uses a
 library without a call that the source writes. They are present only with
 `--backend resolved`, and only for a library other than the Kotlin standard
 library. `annotation` is an annotation on a declaration, `type` is a class that
-is named as a type, a supertype, an object or a class literal, and `property` is
-the reading or writing of a property, or of a field in Java. Such a usage does
-not say that code of the library runs. A getter that does run has its edge in
-the call graph. For Java files, usages of all kinds and the `imports[]` are
+is named as a type, a supertype or a class literal, and `property` is the reading or writing of a property, or of a field in
+Java. Such a usage does not say that code of the library runs. A getter that
+does run has its edge in the call graph. `object` is a Kotlin `object` or
+companion object that is used as a value, such as `CIO` in `HttpClient(CIO)`.
+The program then needs its instance, and making that runs code of the library:
+the call graph has an edge with the `callType` `initializer` to the constructor
+of the object. Calling a member, as in `CIO.create()`, has that edge too, and its
+usage is the `call`. Neither `CIO::class` nor a constant such as `CIO.NAME` needs
+the instance. For Java files, usages of all kinds and the `imports[]` are
 present only with `--backend resolved`.
 
 ## diagnostics — Diagnostic
@@ -472,6 +478,7 @@ interface, has a node `send$default$text` for it.
 | `reached` | boolean | reachable from any declared root |
 | `distance` | int | BFS distance on the complete graph; -1 when unreached |
 | `roots` | string[] | the root SCOPES (`main`, `exported`, `handlers`, `symbol:...`) from which the node is reachable |
+| `possibleCallers` | string[]? | only on a function of the workspace that no root reaches: what may run it all the same, see below. An empty list means that nothing can. Absent means that it is not known |
 
 Root scopes: `main` (a top-level `main`, a public static `main` of a Java
 class, or a `@JvmStatic fun main` in an object or companion object), `exported` (the public API: local,
@@ -482,6 +489,46 @@ type-resolved, never name-matched), `tests`
 (test-source-set files), `android` (Android component supertypes), `all`,
 `symbol:<regex>`. A scope that matches nothing emits
 `callgraph-root-not-found`.
+
+#### What may run an unreached function
+
+`possibleCallers` collects every reason why an unreached function may run
+although the graph has no path to it. A reason applies to the function itself or
+to one that leads to it, so it can be passed on through calls. A method is only
+at risk when its class can have an instance. The reasons are:
+
+- `public-api`: code outside the workspace can name the function or create the
+  class. This is a caller only when the workspace is a library. For an
+  application, a consumer can leave it out.
+- `framework`: a library or framework may call it or create its class. It or its
+  class has an annotation that is not of Kotlin or Java itself, it overrides a
+  function of a library, its class extends a type of one, or it is an accessor
+  of an object that a library may read.
+- `unresolved-call`: a name that did not resolve is the name of the function or
+  class. For a private function only its own file counts, because no other file
+  can call it. An unresolved name says nothing about functions with other names.
+- `reflection`: its name is in the text of a string, the class is passed on as a
+  type or class literal, or the workspace looks up a function or class under a
+  name that is not in the source, or loads native code. The last two apply to
+  every unreached function.
+- `unread-file`: a file of the workspace that kosi did not analyse has the name.
+  That can be a test, a resource such as a service file or a template, a build
+  script, code in another language, or a source file with a syntax error.
+  Documentation (`.md`, `.adoc`, `.rst`), other output of the build and binary
+  files are not searched.
+
+With an empty list, or with `public-api` alone in an application, the function
+does not run, whatever else in the workspace is unresolved. The field is absent
+when no root was found, when the graph is `static` or was built after a
+`callgraph-timeout`, for a function without a body, and for synthetic nodes.
+
+No analysis of the source can exclude a name that arrives from outside while the
+program runs, for example a class name in a document that a library such as
+SnakeYAML or XStream deserializes, or in a configuration file that is not in the
+workspace. The reasons do not cover that.
+
+`enclosingFunctionId` of a usage follows a narrower rule of its own, described
+there, and is not changed by this field.
 
 ### callGraph.stats
 
@@ -773,11 +820,31 @@ endpoint.
 | `substantiated` | boolean | whether kosi READ the code behind this endpoint. `true` by construction for annotation and DSL endpoints — they exist because a declaration was read. For a manifest component it is true exactly when the component's CLASS is among the analysed declarations, matching `Outer$Inner` and `Outer.Inner` as the one class they are. `false` says "the manifest declares this attack surface and kosi read none of it" — a library component, or a run that discovered none of the sources — and is counted in the `endpoint-unsubstantiated` diagnostic. A published endpoint is never a claim about behaviour that was not read |
 | `exported`, `permissions`, `deepLinkHosts` | Android only | from the manifest; `exported` falls back to the intent-filter rule |
 | `reachableSources` | string[] | the source categories the handler introduces (`untrusted-input` under `--endpoint-sources` when a flow enters here) |
+| `routedBy` | RoutingAnnotation[]? | the annotations that route requests to the handler, see below. Absent when something else does: a routing call, a descriptor, a manifest or a supertype such as that of a gRPC service |
 | `sliceIds` | string[] | endpoint-rooted slices (same flag) |
 | `foundBy` | string | `annotation` \| `dsl` \| `dsl-unattributed` \| `manifest` \| `descriptor` \| `implicit` (above) |
 | `anyMethod` | boolean? | present (`true`) only when the framework serves EVERY HTTP method at this route: `@RequestMapping` or `@HttpExchange` without `method`, a servlet, Vert.x `route()` or `routeWithRegex()`. `httpMethod` is then empty by design. An empty `httpMethod` WITHOUT this flag means kosi could not resolve the method |
 | `pathUnresolved` | string? | present only when `pathTemplate` is known to be INCOMPLETE, and names why. Examples: a base-path key set to different values in one module's config files, a `setBasePath(..)` argument that did not fold, a DSL route's own path argument computed at run time, a mapping path held in a constant (or a template or concatenation over one) that neither the classpath nor the analysed sources fold (a constant from a library off the classpath, or a name its scope holds ambiguously), a Vert.x `*WithRegex` route (a regex, not a template), or a class that declares no route of its own. Counted in the `endpoint-path-unresolved` diagnostic. Absent means the template is the full served path as far as the analysed sources and config say |
 | `transport` | string? | present only for an endpoint NOT served over HTTP: `messaging`, `grpc`, `android`, `function`. Absent means HTTP |
+
+### apiEndpoints[].routedBy: RoutingAnnotation
+
+| Attribute | Type | Notes |
+| --- | --- | --- |
+| `name` | string | the full name of the framework's annotation |
+| `libraryPurl` | string? | the purl of the library that holds it, under the same rule as `usages[].libraryPurl`. Absent when it is not certain |
+| `position` | Position | where the source has the annotation. A usage of the kind `annotation` is at the same place |
+
+The list has the annotation that maps the function, the one with its path when
+that is separate (`@GET @Path("/x")`), and the one with the path of the class,
+such as `@RequestMapping`, `@Path` or Micronaut's `@Controller`. For an inherited
+mapping these are on the overridden member and its class. When the project has an
+annotation of its own that carries the mapping, also over several steps, `name`
+and `libraryPurl` are those of the annotation of the framework at the end, and
+`position` is where the project's annotation is used. For a JAX-RS method
+designator of the project that is `HttpMethod`. An annotation that only marks a
+component, such as Spring's `@Controller` and `@RestController`, routes nothing
+and is not in the list.
 
 ## services — ServiceRef and urls — UrlEvidence (resolved tier)
 

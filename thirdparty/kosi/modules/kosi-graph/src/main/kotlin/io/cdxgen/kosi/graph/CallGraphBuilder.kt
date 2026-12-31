@@ -43,6 +43,8 @@ object CallGraphBuilder {
         val workspaceNames: Set<String> = emptySet(),
         /** The properties and fields among them. */
         val workspaceProperties: Set<String> = emptySet(),
+        /** Without it, the graph does not say what may run the functions that no root reaches. */
+        val callers: CallerEvidence? = null,
     ) {
         /** True for a workspace declaration, a member of one, or a name the lowering made up (`<object@1:2>`). */
         fun isWorkspace(fqn: String): Boolean =
@@ -63,6 +65,8 @@ object CallGraphBuilder {
          * something the graph does not see can call them ([UnseenCallers]).
          */
         val possiblyLiveNodeIds: Set<String>,
+        /** Classes that no code of the workspace creates an instance of, with what else may do so ([PossibleCallers]). */
+        val possibleCreators: Map<String, List<String>> = emptyMap(),
     )
 
     fun build(module: KirModule, options: GraphOptions, attribution: Attribution): Result {
@@ -205,20 +209,32 @@ object CallGraphBuilder {
         val scopeNames: (String) -> List<String> = { key ->
             scopeMembership.entries.filter { key in it.value }.map { it.key }.sorted()
         }
+        fun dispatchWith(entries: Set<String>, created: Set<String>): Dispatch {
+            val roots = flatRoots + entries
+            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + created + entries.mapNotNull { nodes.node(it)?.enclosingClass }, roots, options)
+        }
+        val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
+        val unreached = nodes.list().filter { it.local && (distance[it.key] ?: -1) < 0 }.mapTo(HashSet()) { it.key }
+        val possibleCallers = if (possible == null || flatRoots.isEmpty() || unreached.isEmpty() || dispatch.algorithmUsed !in PossibleCallers.ALGORITHMS) {
+            emptyMap()
+        } else {
+            var isComplete = dispatch.fallbackMessages.isEmpty()
+            possible.ofFunctions(unreached, edges) { entries, created ->
+                dispatchWith(entries, created).also { if (it.fallbackMessages.isNotEmpty()) isComplete = false }.edges
+            }.takeIf { isComplete }.orEmpty()
+        }
         val callGraph = CallGraph(
             mode = options.mode.id,
             algorithmUsed = dispatch.algorithmUsed,
             nodes = view.nodes,
             edges = view.edges,
-            reachability = view.reachability(scopeNames),
+            reachability = view.reachability(scopeNames, possibleCallers),
             stats = view.breakdown(),
             diagnostics = diagnostics,
         )
         val unseen = UnseenCallers(index, attribution, unresolvedNames, usedNames(sites, nodes))
         val possiblyLive = unseen.possiblyLive(flatRoots, distance, nodes) { entries ->
-            for (key in entries) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
-            val roots = flatRoots + entries
-            Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses, roots, options).edges
+            dispatchWith(entries, emptySet()).edges
         }
         val idByKey = view.keyToId()
         return Result(
@@ -227,6 +243,7 @@ object CallGraphBuilder {
             unresolvedCalls = unresolvedCalls,
             collapsedEdgeCount = view.collapsedEdgeCount,
             possiblyLiveNodeIds = possiblyLive.mapNotNullTo(HashSet()) { idByKey[it] },
+            possibleCreators = possible?.ofClasses().orEmpty(),
         )
     }
 
@@ -465,6 +482,7 @@ private class Dispatch(
                 site.isLambdaValue -> "lambda-value"
                 site.isScopeFunction -> "lambda-inlined"
                 site.kind == CallKind.VIRTUAL -> "receiver-typed"
+                site.isImplicit && site.isConstructor -> "initializer"
                 else -> "static"
             }
             out.getOrPut(site.sourceKey) { LinkedHashMap() }
@@ -472,9 +490,12 @@ private class Dispatch(
         }
     }
 
-    /** True for an implicit call that is no call into a library: an initialization, or a stored workspace property. */
+    /** True for an implicit call that is no call into a library: an initialization of workspace code, or a stored workspace property. */
     private fun namesNoCall(site: Site): Boolean =
-        site.receiverType != null || site.isImplicit && (site.isConstructor || nodes.isWorkspaceName(site.calleeFqn))
+        site.receiverType != null || site.isImplicit && (nodes.isWorkspaceName(site.calleeFqn) || site.isConstructor && !nodes.isLibrary(site.calleeFqn))
+
+    /** The constructor of the library object whose instance the source uses. */
+    private fun libraryObject(site: Site): String? = if (namesNoCall(site)) null else libraryLeaf(site)
 
     /**
      * The edges of a construction or of the use of an object, file or static
@@ -613,7 +634,10 @@ private class Dispatch(
                     connectInitialization(site) { source, target, callType ->
                         emitCallEdge(site.copy(sourceKey = source), target, callType, null)
                     }
-                    if (site.isImplicit) return Pair(true, emptySet())
+                    if (site.isImplicit) {
+                        libraryObject(site)?.let { emitCallEdge(site, it, "initializer", null) }
+                        return Pair(true, emptySet())
+                    }
                     val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
                     addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
                     instantiate(site.calleeFqn)
@@ -711,7 +735,10 @@ private class Dispatch(
                 connectInitialization(site) { source, target, callType ->
                     addEdge(InternalEdge(source, target, callType, site.line, null, null))
                 }
-                if (site.isImplicit) return true
+                if (site.isImplicit) {
+                    libraryObject(site)?.let { addEdge(InternalEdge(site.sourceKey, it, "initializer", site.line, null, null)) }
+                    return true
+                }
                 val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
                 addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
             }

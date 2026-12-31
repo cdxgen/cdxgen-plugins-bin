@@ -719,6 +719,7 @@ object Analyzer {
                 workspaceProperties = facts.flatMapTo(HashSet()) { fact ->
                     fact.declarations.filter { it.kind == "property" }.map { it.canonicalName }
                 },
+                callers = callerEvidence(root, collected, facts, lowered, fileRelPathByAbsolute),
             )
             val workspacePackages = facts.mapTo(HashSet()) { it.packageName }
 
@@ -900,7 +901,7 @@ object Analyzer {
                 root = root,
                 sourceTexts = sourceTexts,
                 annotationValues = declarationAnnotationValues,
-                attribution = io.cdxgen.kosi.endpoints.Endpoints.Attribution(fileRelPathByAbsolute, purlByModulePath),
+                attribution = io.cdxgen.kosi.endpoints.Endpoints.Attribution(fileRelPathByAbsolute, purlByModulePath, attribution.libraryPurl),
                 includeManifests = true,
                 // The resolved classpath, as coordinates: some routes exist
                 // because a dependency is present and for no other reason.
@@ -1436,6 +1437,7 @@ object Analyzer {
                     sourceCoverage = sourceCoverage,
                 ),
                 callGraph = graphResult?.callGraph,
+                possibleCreators = graphResult?.possibleCreators.orEmpty(),
                 dataFlow = dataFlow,
                 securitySignals = io.cdxgen.kosi.evidence.NativeInterop.collect(
                     root,
@@ -1545,6 +1547,7 @@ object Analyzer {
                                 line = draft.position.line,
                                 namedValues = annotation.namedValues,
                                 file = draft.position.filename,
+                                position = annotation.position,
                             ),
                         )
                     }
@@ -1578,6 +1581,7 @@ object Analyzer {
                         namedValues = annotation.namedValues,
                         file = draft.position.filename,
                         references = annotation.references,
+                        position = annotation.position,
                     )
                     entries.add(decl)
                     getterEntries?.add(decl)
@@ -1857,6 +1861,65 @@ object Analyzer {
         ids: Map<Position, String?>,
     ): String? = enclosing.firstOrNull { !it.isLambda || it.position in ids }?.let { ids[it.position] }
 
+    /** What the files of the workspace say about callers that the graph cannot show. */
+    private fun callerEvidence(
+        root: Path,
+        collected: List<SourceCollector.CollectedFile>,
+        facts: List<ResolvedAnalyzer.ResolvedFileFacts>,
+        lowered: KirLowering.Result,
+        fileRelPathByAbsolute: Map<String, Pair<String, String>>,
+    ): io.cdxgen.kosi.graph.CallerEvidence {
+        val skipped = lowered.skippedFiles.mapTo(HashSet()) { fileRelPathByAbsolute[it.file]?.first ?: it.file }
+        val read = facts.filter { it.callerFacts != null && it.relativePath !in skipped }
+        val files = read.associate { it.relativePath to it.callerFacts!! }
+        val classes = HashMap<String, io.cdxgen.kosi.graph.CallerEvidence.ClassFacts>()
+        val known = facts.mapNotNull { it.callerFacts }
+        val annotated = known.flatMapTo(HashSet()) { it.annotated }
+        for (found in known) for ((name, klass) in found.classes) classes.merge(name, klass.copy(isAnnotated = name in annotated), ::merged)
+
+        val unresolved = HashMap<String, MutableSet<String>>()
+        fun unresolved(name: String, file: String) = unresolved.getOrPut(name) { sortedSetOf() }.add(file)
+        for (name in lowered.unresolvedOperators) unresolved(name, "")
+        for (fact in facts) fact.callerFacts?.unresolvedNames?.forEach { unresolved(it, fact.relativePath) }
+        for (function in lowered.functions) for (block in function.body?.blocks.orEmpty()) for (instruction in block.instructions) {
+            val call = instruction as? io.cdxgen.kosi.kir.KirDynamicCall ?: continue
+            unresolved(call.name.substringBefore('(').substringAfterLast('.'), fileRelPathByAbsolute[function.file]?.first.orEmpty())
+        }
+
+        val positions = lowered.functions.mapTo(HashSet()) { Position(fileRelPathByAbsolute[it.file]?.first.orEmpty(), it.line, it.column) }
+        val declared = lowered.functions.mapTo(HashSet()) { it.canonicalName.substringBeforeLast('.') }
+        val references = facts.flatMap { fact ->
+            fact.usages.filter { it.usageKind != LibraryUsage.KIND_TYPE && it.usageKind != LibraryUsage.KIND_ANNOTATION && it.target != null }
+                .filter { it.target!!.fqn.substringBeforeLast('.') in declared }
+                .map { usage -> usage.enclosing.firstOrNull { !it.isLambda || it.position in positions }?.position to usage.target!!.fqn }
+        }
+
+        // Only the names that something declares matter, and an accessor also has that of its property.
+        val names = HashSet<String>()
+        for (function in lowered.functions) {
+            val name = function.canonicalName.substringAfterLast('.')
+            names.add(name)
+            names.add(name.removePrefix("get").removePrefix("set").removePrefix("is").replaceFirstChar { it.lowercaseChar() })
+        }
+        for (name in classes.keys) names.add(name.substringAfterLast('.'))
+        for (found in known) names.addAll(found.topLevel.keys)
+        val analysed = collected.filter { it.relativePath in files }.mapTo(HashSet()) { it.absolutePath }
+        val unread = io.cdxgen.kosi.project.UnreadFiles.scan(root, analysed, names)
+        return io.cdxgen.kosi.graph.CallerEvidence(
+            classes = classes,
+            annotated = annotated,
+            unresolvedNames = unresolved,
+            namedInText = known.flatMapTo(HashSet()) { it.words },
+            namedInUnreadFiles = unread.words,
+            hasUnreadSources = unread.hasSources,
+            mentionedClasses = known.flatMapTo(HashSet()) { it.mentionedClasses },
+            reflectedClasses = known.flatMapTo(HashSet()) { it.reflectedClasses },
+            looksUpUnknownNames = known.any { it.looksUpUnknownNames },
+            references = references,
+            topLevel = files.mapValues { it.value.topLevel },
+        )
+    }
+
     private fun assemble(
         root: Path,
         options: AnalyzeOptions,
@@ -1870,6 +1933,7 @@ object Analyzer {
         diagnostics: List<Diagnostic>,
         stats: Stats,
         callGraph: io.cdxgen.kosi.schema.CallGraph? = null,
+        possibleCreators: Map<String, List<String>> = emptyMap(),
         dataFlow: io.cdxgen.kosi.schema.DataFlowEvidence? = null,
         securitySignals: List<io.cdxgen.kosi.schema.SecuritySignal> = emptyList(),
         memorySafetyFindings: List<io.cdxgen.kosi.schema.MemorySafetyFinding> = emptyList(),
@@ -1936,6 +2000,7 @@ object Analyzer {
                 supertypes = draft.supertypes,
                 position = draft.position,
                 generated = null,
+                possibleCreators = possibleCreators[draft.canonicalName],
             )
         }
 

@@ -41,17 +41,8 @@ internal class UnseenCallers(
     private fun mayBeCalledUnseen(node: GraphNodes.GNode): Boolean {
         val function = node.function ?: return false
         return isCreatedUnseen(node, function) || isReadUnseen(node, function) ||
-            node.name in unresolvedNames ||
-            node.annotations.any { isForeign(it) } ||
-            function.overrides.any { it !in index.byCanonical && !attribution.isWorkspace(it) } ||
-            // The type that declares the function is not on the class path.
-            (function.overrides.isEmpty() && "override" in function.modifiers) ||
-            isClickHandler(function)
+            node.name in unresolvedNames || isCalledByLibrary(node, function, index, attribution)
     }
-
-    /** An Android layout names such a function in the `onClick` attribute of a view. */
-    private fun isClickHandler(function: KirFunction): Boolean =
-        function.params.filterNot { it.receiver }.singleOrNull()?.let { (it.resolvedType ?: it.type)?.removeSuffix("?") } in setOf("View", "android.view.View")
 
     /** A constructor or initializer of a class that the source never creates, or that a framework creates too. */
     private fun isCreatedUnseen(node: GraphNodes.GNode, function: KirFunction): Boolean {
@@ -67,11 +58,25 @@ internal class UnseenCallers(
         return (function.overrides + property + node.canonicalName).none { it in usedNames }
     }
 
-    private fun isForeign(annotation: String): Boolean = !annotation.startsWith("kotlin.") && !annotation.startsWith("java.lang.")
-
     /** The property an accessor belongs to: `a.B.url` for `a.B.getUrl`. */
     private fun accessedProperty(node: GraphNodes.GNode): String? {
         if (!node.name.startsWith("get") && !node.name.startsWith("set")) return null
         return node.canonicalName.removeSuffix(node.name) + node.name.drop(3).replaceFirstChar { it.lowercaseChar() }
+    }
+
+    companion object {
+        /** True for a function with a foreign annotation, one that overrides a library function, and a click handler of Android. */
+        fun isCalledByLibrary(node: GraphNodes.GNode, function: KirFunction, index: DispatchIndex, attribution: CallGraphBuilder.Attribution): Boolean =
+            node.annotations.any { isForeign(it) } ||
+                function.overrides.any { it !in index.byCanonical && !attribution.isWorkspace(it) } ||
+                // The type that declares the function is not on the class path.
+                (function.overrides.isEmpty() && "override" in function.modifiers) ||
+                isClickHandler(function)
+
+        /** An Android layout names such a function in the `onClick` attribute of a view. */
+        private fun isClickHandler(function: KirFunction): Boolean =
+            function.params.filterNot { it.receiver }.singleOrNull()?.let { (it.resolvedType ?: it.type)?.removeSuffix("?") } in setOf("View", "android.view.View")
+
+        private fun isForeign(annotation: String): Boolean = !annotation.startsWith("kotlin.") && !annotation.startsWith("java.lang.")
     }
 }

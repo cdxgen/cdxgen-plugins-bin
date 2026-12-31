@@ -116,6 +116,8 @@ object ResolvedAnalyzer {
          * then resolved to the bare name `Resource`, matching no pattern.
          */
         val annotationFqnsByShortName: Map<String, Set<String>> = emptyMap(),
+        /** Null for a file that was not read in full. */
+        val callerFacts: CallerFacts? = null,
     )
 
     /**
@@ -559,6 +561,8 @@ object ResolvedAnalyzer {
                         resolutionErrorCodes = errorCodes,
                         symbolFailures = symbolFailures,
                         annotationFqnsByShortName = annotationFqns.mapValues { (_, v) -> v.toSet() },
+                        callerFacts = CallerFacts().also { KotlinCallerFacts(this, it).read(ktFile) }
+                            .takeIf { syntaxResult.diagnostics.isEmpty() && symbolFailures == 0 },
                     ),
                 )
                 continue@fileLoop
@@ -754,6 +758,8 @@ object ResolvedAnalyzer {
                     annotationFqnsByShortName = JavaAnnotations.resolvedNamesOf(
                         javaClasses + javaMembers + javaMembers.filterIsInstance<com.intellij.psi.PsiMethod>().flatMap { it.parameterList.parameters.asList() },
                     ),
+                    callerFacts = CallerFacts().also { JavaCallerFacts.read(javaFile, it) }
+                        .takeIf { com.intellij.psi.util.PsiTreeUtil.findChildOfType(javaFile, com.intellij.psi.PsiErrorElement::class.java) == null },
                 ),
             )
         } catch (e: StackOverflowError) {

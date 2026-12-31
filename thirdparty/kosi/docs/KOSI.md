@@ -168,7 +168,11 @@ view, and a path a filter cuts survives as one `collapsed` edge carrying the
 hop count and packages traversed. The default view keeps every library function
 that project code calls, with the purl of its jar, and omits what the library
 does inside. `auto` tries vta and falls back down the
-chain on a deterministic work budget, recorded as `callgraph-timeout`.
+chain on a deterministic work budget, recorded as `callgraph-timeout`. For a
+workspace function that no root reaches, `possibleCallers` lists what may run it
+all the same (code outside the workspace, a framework, an unresolved name,
+reflection, a file that was not analysed), and an empty list says that nothing
+can. `possibleCreators` on a class says the same about its instances.
 
 The graph also has the calls that the source does not write as calls. Creating
 an instance runs constructors, superclass constructors, property initializers
@@ -290,7 +294,8 @@ lambdas are the six that do not, each with a tracker defect.
 
 **Endpoints, services, URLs.** Inbound routes per framework land in
 `apiEndpoints[]` with path template (deployment base path included), methods,
-declared authentication and media types. The frameworks are:
+declared authentication and media types, and in `routedBy` the annotations that
+made kosi list them, each with its library. The frameworks are:
 - Spring MVC and WebFlux, including Spring Data REST, Actuator and springdoc;
 - Ktor, Micronaut, Quarkus/JAX-RS (with sub-resource locators) and Quarkus
   Reactive Routes;
