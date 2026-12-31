@@ -2954,6 +2954,7 @@ impl<'ast> Visit<'ast> for NativeInteropCollector {
                 position: position_from_span(&self.file_ctx.relative_file_path, node.span()),
                 properties,
                 expanded_from: None,
+                cfg_disabled: false,
             });
         }
         for item in &node.items {

@@ -365,6 +365,7 @@ mod tests {
                 },
                 properties: Default::default(),
                 expanded_from: None,
+                cfg_disabled: false,
             })
             .collect()
     }

@@ -1778,6 +1778,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
             position: position.clone(),
             properties: properties.clone(),
             expanded_from: expanded_from.clone(),
+            cfg_disabled: false,
         };
         if !self.usages.iter().any(|existing| existing.id == usage.id) {
             self.usages.push(usage.clone());
@@ -1807,6 +1808,7 @@ impl<'tcx> BodyVisitor<'tcx, '_> {
                     position: position.clone(),
                     properties: IndexMap::new(),
                     expanded_from: expanded_from.clone(),
+                    cfg_disabled: false,
                 };
                 self.usages.push(macro_usage.clone());
                 self.file_entry(&file_path).usages.push(macro_usage);
@@ -3813,6 +3815,7 @@ fn build_call_graph(
                             properties,
                             target_purl: String::new(),
                             expanded_from: call.expanded_from.clone(),
+                            cfg_disabled: false,
                         });
                 }
             }
@@ -3994,6 +3997,7 @@ fn build_call_graph(
                     properties,
                     target_purl: String::new(),
                     expanded_from: call.expanded_from.clone(),
+                    cfg_disabled: false,
                 });
         }
     }
@@ -4046,6 +4050,7 @@ fn build_call_graph(
                 properties: IndexMap::new(),
                 target_purl: String::new(),
                 expanded_from: macro_call.expanded_from.clone(),
+                cfg_disabled: false,
             });
     }
     let mut nodes = nodes.into_values().collect::<Vec<_>>();
@@ -5550,6 +5555,7 @@ impl<'a> DataFlowBuilder<'a> {
                         final_path.category, first_node.name, sink_name, parameter_index
                     ),
                     properties: slice_properties,
+                    cfg_disabled: false,
                 });
         }
     }

@@ -82,6 +82,12 @@ pub(crate) struct SimplifiedCall {
     pub(crate) qualified_trait_call: Option<QualifiedTraitCall>,
     /// Present when the call site was produced by a macro expansion.
     pub(crate) expanded_from: Option<rusi_schema::ExpandedFrom>,
+    /// For a method call on a local, the type another crate declares and
+    /// implements the method on (see `typed_receivers`). Known once the
+    /// dependency's source confirmed it, which is after the package cache
+    /// stored its files, so the cache does not hold it.
+    #[serde(skip)]
+    pub(crate) receiver_crate_type: Option<String>,
 }
 
 /// The parts of a fully qualified call, as written at the call site.
@@ -1253,6 +1259,10 @@ pub(crate) struct AnalyzedFile {
     /// The names of the file that may stand for other crates.
     #[serde(default)]
     pub(crate) crate_names: crate::crate_reach::FileNames,
+    /// The method calls on a local with a written type. Collected for the
+    /// workspace's files only, which the package cache does not hold.
+    #[serde(skip)]
+    pub(crate) typed_receiver_calls: Vec<crate::typed_receivers::TypedReceiverCall>,
 }
 
 #[derive(Debug, Clone)]

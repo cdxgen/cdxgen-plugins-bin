@@ -645,6 +645,7 @@ mod tests {
                     emitted_candidate_count: None,
                     dispatch_trait: None,
                     properties: IndexMap::new(),
+                    cfg_disabled: false,
                 }],
                 diagnostics: Vec::new(),
                 stats: GraphStats {

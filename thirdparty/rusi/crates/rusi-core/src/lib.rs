@@ -42,6 +42,7 @@ mod api_discovery;
 mod body_stage;
 pub mod cache_dir;
 mod cfg;
+mod crate_purls;
 mod crate_reach;
 mod crypto_choice;
 mod crypto_collect;
@@ -60,6 +61,7 @@ mod package_key;
 pub mod package_store;
 pub mod read_only;
 pub mod stats;
+mod typed_receivers;
 
 use api_discovery::discover_api_endpoints;
 use cfg::{CfgEvaluator, CfgExpr, CfgOptions};
@@ -235,6 +237,7 @@ pub(crate) use call_graph::*;
 pub(crate) use call_tables::*;
 pub(crate) use collector::*;
 pub(crate) use concrete::*;
+pub(crate) use crate_purls::{CratePurls, NameStyle};
 pub(crate) use crate_reach::{CrateEvidence, CrateLinks};
 pub(crate) use dataflow::*;
 pub(crate) use discovery::*;
@@ -260,6 +263,8 @@ pub(crate) fn process_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+mod crate_attribution_tests;
 #[cfg(test)]
 mod crypto_choice_tests;
 #[cfg(test)]
@@ -576,6 +581,12 @@ fn analyze_on_this_thread(
         ..Report::default()
     };
 
+    // The compiler backend's call graph is used where there is one.
+    let name_style = match &compiler_payload {
+        Some(payload) if payload.call_graph.is_some() => NameStyle::Compiler,
+        _ => NameStyle::Source,
+    };
+
     let mut analysis_tasks = Vec::new();
     // The text discovery read for each file that may need it later. Files
     // with a retained syntax tree are analyzed from that tree, so no text is
@@ -658,6 +669,26 @@ fn analyze_on_this_thread(
         }
     }
     let file_texts = FileTexts::new(kept_texts);
+    let mut crate_purls = CratePurls::build(
+        &metadata,
+        &package_contexts,
+        &package_plans
+            .iter()
+            .map(|plan| &plan.evaluator)
+            .collect::<Vec<_>>(),
+        &report
+            .packages
+            .iter()
+            .map(|package| package.files.as_slice())
+            .collect::<Vec<_>>(),
+        name_style,
+    );
+    let mut cfg_disabled_files: HashSet<String> = package_plans
+        .iter()
+        .flat_map(|plan| &plan.module_tree.files)
+        .filter(|file| file.cfg_disabled)
+        .map(|file| relative_display_path(&analysis_root, &file.path))
+        .collect();
 
     debug_log(
         options.debug,
@@ -931,6 +962,22 @@ fn analyze_on_this_thread(
         });
     }
 
+    for analyzed in &analyzed_files {
+        for (alias, name) in &analyzed.crate_names.extern_crates {
+            crate_purls.add_extern_crate(&analyzed.file.path, alias, name);
+        }
+    }
+    // With `--deps` a method of a dependency resolves to its own record.
+    if options.call_graph_mode != "none"
+        && !options.include_dependencies
+        && name_style == NameStyle::Source
+    {
+        debug_log(options.debug, format_args!("pass=typed-receivers"));
+        stats::time_phase("typed_receivers", || {
+            typed_receivers::attribute_typed_receivers(&mut analyzed_files, &crate_purls, &metadata)
+        });
+    }
+
     // Everything that needs the whole set of analyzed files is derived first, so
     // the per-file evidence can then be *moved* into the report instead of
     // cloned. Cloning held two copies of every declaration, usage, signal, and
@@ -979,6 +1026,10 @@ fn analyze_on_this_thread(
             .as_ref()
             .is_some_and(|covered| covered.contains(file_path))
     };
+
+    // What the compiler analyzed is part of a build, whatever the stable
+    // backend could read from the manifests.
+    cfg_disabled_files.retain(|file| !file_is_compiler_covered(file));
 
     // Report the macro bodies that could not be recovered as Rust, aggregated by
     // macro path: a consumer can then see exactly which blind spots this scan
@@ -1334,7 +1385,10 @@ fn analyze_on_this_thread(
             )
         });
         debug_log(options.debug, format_args!("pass=normalize-report"));
-        stats::time_phase("export_normalize", || normalize_report(&mut report));
+        stats::time_phase("export_normalize", || {
+            normalize_report(&mut report, &crate_purls, name_style);
+            mark_cfg_disabled(&mut report, &cfg_disabled_files);
+        });
         debug_log(options.debug, format_args!("pass=canonical-names"));
         stats::time_phase("export_canonical_names", || report.fill_canonical_names());
         debug_log(options.debug, format_args!("pass=stats"));

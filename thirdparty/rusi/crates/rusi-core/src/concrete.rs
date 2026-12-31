@@ -1197,6 +1197,7 @@ impl<'a> DataFlowBuilder<'a> {
                         final_path.category, first_node.name, sink_name
                     ),
                     properties: IndexMap::new(),
+                    cfg_disabled: false,
                 });
         }
     }

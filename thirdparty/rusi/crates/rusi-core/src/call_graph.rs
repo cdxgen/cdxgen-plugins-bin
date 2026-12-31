@@ -457,6 +457,7 @@ impl CallSite {
             properties: IndexMap::new(),
             target_purl: String::new(),
             expanded_from: self.expanded_from.clone(),
+            cfg_disabled: false,
         }
     }
 }
@@ -590,14 +591,27 @@ impl<'a> CallGraphBuilder<'a> {
                 &tables.method_candidates,
             );
 
-            // A method call on a chain built from a dependency's constructor
-            // names the type it is called on, so `enc` reads
-            // `context_impl_tojson::Client::enc` and carries that crate.
+            // A receiver whose type another crate declares rules out every
+            // local method that merely has the same name.
+            let candidates = if call.receiver_crate_type.is_some()
+                && candidates.iter().all(|candidate| candidate.by_name)
+            {
+                Vec::new()
+            } else {
+                candidates
+            };
+
+            // A method call on a local of a dependency's type, or on a chain
+            // built from a dependency's constructor, names the type it is
+            // called on, so `enc` reads `context_impl_tojson::Client::enc`
+            // and carries that crate.
             let external_name = call
                 .method_name
                 .as_deref()
                 .and_then(|method| {
-                    qualified_receiver_crate_type(call, &function.package_path)
+                    call.receiver_crate_type
+                        .clone()
+                        .or_else(|| qualified_receiver_crate_type(call, &function.package_path))
                         .map(|type_path| format!("{type_path}::{method}"))
                 })
                 .or_else(|| {

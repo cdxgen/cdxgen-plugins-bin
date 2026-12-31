@@ -14,7 +14,9 @@
 //!
 //! Files that no root reaches are still reported, flagged as orphans with the
 //! old path-derived module path, so switching to this discovery cannot silently
-//! lose evidence.
+//! lose evidence. A file whose cfg gate is false whatever the target is gets a
+//! mark, because no build with these features holds its code. The mark is the
+//! same on every host, so a file for another platform does not have it.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -56,6 +58,11 @@ pub(crate) struct DiscoveredFile {
     /// derived from the file path as a fallback.
     #[allow(dead_code)]
     pub(crate) orphan: bool,
+    /// True when a `#[cfg]` leaves the file out of the build on every target:
+    /// the gate of the `mod` item that names it, its own `#![cfg]`, or a gate
+    /// above one of these is false whatever the target is (see
+    /// [`files_off_on_every_target`]).
+    pub(crate) cfg_disabled: bool,
 }
 
 /// The outcome of discovery for one package.
@@ -277,6 +284,7 @@ pub(crate) fn discover_with_pool(
                 target_name: package_ctx.package_name.clone(),
                 target_kind: "unknown".to_string(),
                 orphan: true,
+                gates: meta.gates,
                 source: meta.source,
                 parse_id: meta.parse_id,
                 prepass: meta.prepass,
@@ -286,6 +294,18 @@ pub(crate) fn discover_with_pool(
     }
     root_notes.push(orphan_notes);
 
+    let off = files_off_on_every_target(&walked, &parse_map, &root_paths, |path| {
+        pool.parse_one(
+            path,
+            false,
+            evaluator,
+            &allowed_root,
+            &package_ctx.root_dir,
+            analysis_root,
+            edition_2021,
+        )
+        .gates
+    });
     let mut tree = ModuleTree::default();
     let mut files: Vec<WalkedFile> = walked.into_values().collect();
     files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -311,6 +331,7 @@ pub(crate) fn discover_with_pool(
             prepasses_by_index.remove(&index).unwrap_or_default()
         };
         tree.files.push(DiscoveredFile {
+            cfg_disabled: off.contains(&file.path),
             path: file.path,
             module_path: file.module_path,
             target_name: file.target_name,
@@ -333,6 +354,7 @@ struct WalkedFile {
     target_name: String,
     target_kind: String,
     orphan: bool,
+    gates: FileGates,
     source: Option<String>,
     parse_id: u64,
     prepass: MacroFilePrepass,
@@ -345,6 +367,7 @@ struct ParsedFileMeta {
     source: Option<String>,
     read_error: Option<String>,
     children: Vec<WalkedChild>,
+    gates: FileGates,
     prepass: MacroFilePrepass,
     guessed_module_path: Vec<String>,
 }
@@ -367,6 +390,101 @@ enum WalkedChild {
         name: String,
         declared_in: Vec<String>,
     },
+}
+
+/// The cfg gates of a file, as far as they hold on every target.
+///
+/// `WalkedChild` says what the host's build does with each `mod` item. This
+/// says what every build does, so it names the files for all targets.
+#[derive(Debug, Clone, Default)]
+struct FileGates {
+    /// The file's own `#![cfg]` is false on every target.
+    off: bool,
+    /// The files its `mod` items name on any target.
+    names: Vec<NamedFile>,
+}
+
+#[derive(Debug, Clone)]
+struct NamedFile {
+    path: PathBuf,
+    /// The gate of the `mod` item, or of an inline module around it, is false
+    /// on every target.
+    off: bool,
+}
+
+/// The files that no build with these features holds, whatever its target.
+///
+/// A file counts when a gate that is false on every target stands before it,
+/// at the file itself or at any file on the way to it, and no other way leads
+/// to it from a crate root. A file that no `mod` item names counts as reached,
+/// since nothing says whether it is used. `parse` reads the gates of a file
+/// that only another target's build reaches.
+fn files_off_on_every_target(
+    walked: &HashMap<PathBuf, WalkedFile>,
+    parse_map: &HashMap<PathBuf, ParsedFileMeta>,
+    roots: &HashSet<PathBuf>,
+    parse: impl Fn(&Path) -> FileGates,
+) -> HashSet<PathBuf> {
+    let mut files: HashMap<PathBuf, FileGates> = HashMap::with_hasher(Default::default());
+    let mut named: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+    let mut queue: Vec<PathBuf> = walked.keys().cloned().collect();
+    while let Some(path) = queue.pop() {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let gates = match (walked.get(&path), parse_map.get(&path)) {
+            (Some(file), _) => file.gates.clone(),
+            (None, Some(meta)) => meta.gates.clone(),
+            (None, None) => parse(&path),
+        };
+        for file in &gates.names {
+            named.insert(file.path.clone());
+            queue.push(file.path.clone());
+        }
+        files.insert(path, gates);
+    }
+
+    // Everything the gates let through on some target.
+    let mut reached: HashSet<&Path> = HashSet::with_hasher(Default::default());
+    let mut queue: Vec<&Path> = files
+        .keys()
+        .filter(|path| roots.contains(*path) || !named.contains(*path))
+        .map(PathBuf::as_path)
+        .collect();
+    while let Some(path) = queue.pop() {
+        let gates = &files[path];
+        if !gates.off && reached.insert(path) {
+            queue.extend(
+                gates
+                    .names
+                    .iter()
+                    .filter(|file| !file.off)
+                    .map(|file| file.path.as_path()),
+            );
+        }
+    }
+
+    // Everything behind a gate that is false on every target.
+    let mut off: HashSet<PathBuf> = HashSet::with_hasher(Default::default());
+    let mut queue: Vec<&Path> = Vec::new();
+    for (path, gates) in &files {
+        if gates.off {
+            queue.push(path);
+        }
+        queue.extend(
+            gates
+                .names
+                .iter()
+                .filter(|file| file.off)
+                .map(|file| file.path.as_path()),
+        );
+    }
+    while let Some(path) = queue.pop() {
+        if !reached.contains(path) && off.insert(path.to_path_buf()) {
+            queue.extend(files[path].names.iter().map(|file| file.path.as_path()));
+        }
+    }
+    off
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,6 +534,7 @@ fn visit_reached_file(
             target_name: root.target_name.clone(),
             target_kind: root.target_kind.clone(),
             orphan: false,
+            gates: meta.gates,
             source: meta.source,
             parse_id: meta.parse_id,
             prepass: meta.prepass,
@@ -705,6 +824,7 @@ impl ParseJob {
                         source: None,
                         read_error: Some(error.to_string()),
                         children: Vec::new(),
+                        gates: FileGates::default(),
                         prepass: MacroFilePrepass::default(),
                         guessed_module_path: Vec::new(),
                     };
@@ -728,6 +848,7 @@ impl ParseJob {
                         source: Some(source),
                         read_error: None,
                         children: Vec::new(),
+                        gates: FileGates::default(),
                         prepass: MacroFilePrepass::default(),
                         guessed_module_path: Vec::new(),
                     };
@@ -742,6 +863,19 @@ impl ParseJob {
                 &[],
                 &allowed_root,
                 &evaluator,
+            );
+            let mut gates = FileGates {
+                off: evaluator.attrs_disabled_on_every_target(&syntax.attrs),
+                names: Vec::new(),
+            };
+            collect_named_files(
+                &syntax.items,
+                &child_dir,
+                &attr_dir,
+                false,
+                &allowed_root,
+                &evaluator,
+                &mut gates.names,
             );
             let guessed_module_path: Vec<String> =
                 crate::module_path_for_file_under(&package_root, &path);
@@ -765,6 +899,7 @@ impl ParseJob {
                 source: Some(source),
                 read_error: None,
                 children,
+                gates,
                 prepass,
                 guessed_module_path,
             }
@@ -1129,6 +1264,7 @@ impl DiscoveryPool {
                     source: None,
                     read_error: Some("discovery worker stopped".to_string()),
                     children: Vec::new(),
+                    gates: FileGates::default(),
                     prepass: MacroFilePrepass::default(),
                     guessed_module_path: Vec::new(),
                 },
@@ -1173,6 +1309,7 @@ impl DiscoveryPool {
                 source: None,
                 read_error: Some("discovery worker stopped".to_string()),
                 children: Vec::new(),
+                gates: FileGates::default(),
                 prepass: MacroFilePrepass::default(),
                 guessed_module_path: Vec::new(),
             },
@@ -1511,6 +1648,51 @@ fn collect_children(
     children
 }
 
+/// Collects the files the `mod` items name on any target. `off` says that a
+/// gate around `items` is false on every target.
+fn collect_named_files(
+    items: &[syn::Item],
+    child_dir: &Path,
+    attr_dir: &Path,
+    off: bool,
+    allowed_root: &Path,
+    evaluator: &CfgEvaluator,
+    names: &mut Vec<NamedFile>,
+) {
+    for item in items {
+        let syn::Item::Mod(item_mod) = item else {
+            continue;
+        };
+        let name = item_mod.ident.to_string();
+        let off = off || evaluator.attrs_disabled_on_every_target(&item_mod.attrs);
+        if let Some((_, nested)) = &item_mod.content {
+            let nested_dir = child_dir.join(&name);
+            collect_named_files(
+                nested,
+                &nested_dir,
+                &nested_dir,
+                off,
+                allowed_root,
+                evaluator,
+                names,
+            );
+            continue;
+        }
+        for candidate in evaluator.path_candidates(&item_mod.attrs) {
+            let path = match &candidate.path {
+                Some(path) => contained_file(&attr_dir.join(path), allowed_root),
+                None => default_module_file(child_dir, &name, allowed_root),
+            };
+            if let Some(path) = path {
+                names.push(NamedFile {
+                    path,
+                    off: off || candidate.off,
+                });
+            }
+        }
+    }
+}
+
 /// Canonicalizes a candidate module file and accepts it only when it is a
 /// real (non-symlink) file inside the package directory.
 fn contained_file(path: &Path, allowed_root: &Path) -> Option<PathBuf> {
@@ -1535,6 +1717,11 @@ fn resolve_module_file(
     if let Some(path_attr) = evaluator.path_attr(&item_mod.attrs) {
         return contained_file(&attr_dir.join(path_attr), allowed_root);
     }
+    default_module_file(child_dir, name, allowed_root)
+}
+
+/// The file of a `mod` item without a `path`.
+fn default_module_file(child_dir: &Path, name: &str, allowed_root: &Path) -> Option<PathBuf> {
     if let Some(flat) = contained_file(&child_dir.join(format!("{name}.rs")), allowed_root) {
         return Some(flat);
     }
@@ -1778,6 +1965,8 @@ mod tests {
             .find(|file| file.path == win)
             .expect("disabled module file is still swept up");
         assert!(win_entry.orphan);
+        // Another target's build has the file.
+        assert!(tree.files.iter().all(|file| !file.cfg_disabled));
     }
 
     #[test]
@@ -1834,6 +2023,14 @@ mod tests {
                 .iter()
                 .any(|file| file.path == mocked && file.orphan)
         );
+        // `inner.rs` lies below the disabled module, but nothing names it.
+        let marked: Vec<&PathBuf> = tree
+            .files
+            .iter()
+            .filter(|file| file.cfg_disabled)
+            .map(|file| &file.path)
+            .collect();
+        assert_eq!(marked, [&mocked]);
     }
 
     #[test]

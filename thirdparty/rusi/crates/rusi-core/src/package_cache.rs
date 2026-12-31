@@ -74,7 +74,9 @@ use crate::{AnalyzedFile, HashMap};
 /// evidence stored before does not say.
 /// Version 8 carries the crate names each file uses and the iterator a
 /// closure's parameter is an element of.
-pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 8;
+/// Version 9 carries which files a `#[cfg]` leaves out of the build on every
+/// target.
+pub(crate) const PAYLOAD_FORMAT_VERSION: u32 = 9;
 
 /// The analysis values of one dependency package.
 ///
@@ -711,6 +713,7 @@ mod tests {
                     method: "to_json".to_string(),
                 }),
                 expanded_from: None,
+                receiver_crate_type: None,
             }],
             receiver_type: Some("Handler".to_string()),
             channel_pairs: vec![("tx".to_string(), "rx".to_string())],
@@ -760,6 +763,7 @@ mod tests {
                     },
                     properties: IndexMap::from([("callee".to_string(), "put".to_string())]),
                     expanded_from: None,
+                    cfg_disabled: false,
                 }],
                 security_signals: vec![SecuritySignal {
                     id: "sig-1".to_string(),
@@ -833,6 +837,7 @@ mod tests {
                 }),
             }],
             hygiene_renamed: true,
+            typed_receiver_calls: Vec::new(),
             crate_names: FileNames {
                 items: BTreeSet::from(["util::".to_string(), "util".to_string()]),
                 bodies: BTreeMap::from([(
@@ -875,6 +880,7 @@ mod tests {
                 target_name: "app".to_string(),
                 target_kind: "lib".to_string(),
                 orphan: false,
+                cfg_disabled: false,
             }],
             prepasses: vec![prepass],
             notes: vec![ModuleTreeNote {

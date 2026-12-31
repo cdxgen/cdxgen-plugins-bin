@@ -38,6 +38,9 @@ pub(crate) struct CfgOptions {
     /// Whether the build script prints a `rustc-cfg` whose name is not a
     /// literal, so any bare custom cfg may be set.
     build_script_dynamic: bool,
+    /// Features that only some platform's dependencies turn on, which a
+    /// resolve graph for one platform does not show.
+    other_platform_features: BTreeSet<String>,
 }
 
 /// The complete resolved cfg set of one package, as the dependency cache
@@ -149,11 +152,37 @@ impl CfgOptions {
         }
     }
 
+    /// Notes the features of `package` that a dependency of another package
+    /// turns on for some platforms only (`[target.'cfg(windows)'.dependencies]`).
+    pub(crate) fn insert_other_platform_features(
+        &mut self,
+        package: &Package,
+        packages: &[Package],
+    ) {
+        let mut features = Vec::new();
+        for dependency in packages.iter().flat_map(|other| &other.dependencies) {
+            if dependency.target.is_none() || dependency.name != *package.name {
+                continue;
+            }
+            features.extend(dependency.features.iter().cloned());
+            if dependency.uses_default_features {
+                features.push("default".to_string());
+            }
+        }
+        self.other_platform_features = Self::feature_closure(package, features)
+            .into_iter()
+            .collect();
+    }
+
     /// Expands the manifest's `default` feature transitively. Only used when no
     /// resolve graph is available.
     fn default_feature_closure(package: &Package) -> Vec<String> {
+        Self::feature_closure(package, vec!["default".to_string()])
+    }
+
+    /// The features `pending` turns on, with those the manifest adds to them.
+    fn feature_closure(package: &Package, mut pending: Vec<String>) -> Vec<String> {
         let mut closure = BTreeSet::new();
-        let mut pending = vec!["default".to_string()];
         while let Some(feature) = pending.pop() {
             if !package.features.contains_key(&feature) || !closure.insert(feature.clone()) {
                 continue;
@@ -438,6 +467,15 @@ impl CfgOutcome {
     }
 }
 
+/// A file name a `mod` item can have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PathCandidate {
+    /// The value of a `path` attribute, `None` for the name of the module.
+    pub(crate) path: Option<String>,
+    /// The `path` applies on no target.
+    pub(crate) off: bool,
+}
+
 /// Evaluates `CfgExpr` against a resolved environment.
 ///
 /// `test_enabled` mirrors `--include-tests`: with tests excluded, `cfg(test)`
@@ -550,6 +588,76 @@ impl CfgEvaluator {
         rejected
     }
 
+    /// Every file name a `mod` item can have on some target. The result does
+    /// not depend on the host, unlike that of [`Self::path_attr`].
+    pub(crate) fn path_candidates(&self, attrs: &[Attribute]) -> Vec<PathCandidate> {
+        let mut candidates = Vec::new();
+        // Whether an earlier `path` applies on every target.
+        let mut decided = false;
+        for attr in attrs {
+            self.push_path_candidates(
+                attr.meta.clone(),
+                CfgOutcome::True,
+                &mut decided,
+                &mut candidates,
+            );
+        }
+        if !decided {
+            candidates.push(PathCandidate {
+                path: None,
+                off: false,
+            });
+        }
+        candidates
+    }
+
+    fn push_path_candidates(
+        &self,
+        meta: Meta,
+        applies: CfgOutcome,
+        decided: &mut bool,
+        candidates: &mut Vec<PathCandidate>,
+    ) {
+        match &meta {
+            Meta::NameValue(name_value) if name_value.path.is_ident("path") => {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &name_value.value
+                {
+                    candidates.push(PathCandidate {
+                        path: Some(value.value()),
+                        off: *decided || applies == CfgOutcome::False,
+                    });
+                    *decided |= applies == CfgOutcome::True;
+                }
+            }
+            Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                let Ok(nested) =
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                else {
+                    return;
+                };
+                let mut nested = nested.into_iter();
+                let Some(predicate) = nested.next() else {
+                    return;
+                };
+                let applies = match (
+                    applies,
+                    self.evaluate(&CfgPredicate::from_meta(&predicate), true),
+                ) {
+                    (CfgOutcome::False, _) | (_, CfgOutcome::False) => CfgOutcome::False,
+                    (CfgOutcome::True, CfgOutcome::True) => CfgOutcome::True,
+                    _ => CfgOutcome::Unknown,
+                };
+                for applied in nested {
+                    self.push_path_candidates(applied, applies, decided, candidates);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Replaces a `cfg_attr(predicate, a, b)` by the attributes it applies
     /// when the predicate holds, recursively; any other attribute is kept.
     fn expand_cfg_attr(&self, meta: Meta, out: &mut Vec<Meta>) {
@@ -588,10 +696,12 @@ impl CfgEvaluator {
     }
 
     /// Whether the attributes turn an item off for every target, not only the
-    /// host: with the target atoms and `target_*` keys left undecided, the
-    /// predicate is still false. A feature or a custom cfg that is not set is
-    /// off wherever the crate is built; `#[cfg(windows)]` is off on a Linux
-    /// host only.
+    /// host: with the target atoms, the `target_*` keys and what depends on the
+    /// build profile left undecided, the predicate is still false. A feature or
+    /// a custom cfg that is not set is off wherever the crate is built;
+    /// `#[cfg(windows)]` is off on a Linux host only. The answer is the same on
+    /// every host. Two targets that exclude each other, as in
+    /// `all(unix, windows)`, are not recognized as false.
     pub(crate) fn attrs_disabled_on_every_target(&self, attrs: &[Attribute]) -> bool {
         CfgExpr::from_attrs(attrs)
             .predicates
@@ -602,12 +712,20 @@ impl CfgEvaluator {
     fn evaluate(&self, predicate: &CfgPredicate, target_agnostic: bool) -> CfgOutcome {
         match predicate {
             CfgPredicate::Atom(atom)
-                if target_agnostic && matches!(atom.as_str(), "unix" | "windows") =>
+                if target_agnostic
+                    && (matches!(atom.as_str(), "unix" | "windows")
+                        || atom.starts_with("target_")
+                        || BUILD_DEPENDENT_ATOMS.contains(&atom.as_str())) =>
             {
                 CfgOutcome::Unknown
             }
-            CfgPredicate::KeyValue { key, .. }
-                if target_agnostic && key != "feature" && self.options.knows_key(key) =>
+            CfgPredicate::KeyValue { key, value }
+                if target_agnostic
+                    && if key == "feature" {
+                        self.options.other_platform_features.contains(value)
+                    } else {
+                        self.options.knows_key(key)
+                    } =>
             {
                 CfgOutcome::Unknown
             }
@@ -939,6 +1057,79 @@ mod tests {
         assert!(!disabled(r#"#[cfg(target_os = "macos")] fn gated() {}"#));
         assert!(!disabled("#[cfg(any(windows, loom))] fn gated() {}"));
         assert!(!disabled("fn gated() {}"));
+        assert!(disabled("#[cfg(any())] fn gated() {}"));
+        assert!(disabled(
+            r#"#[cfg(all(windows, feature = "ldap"))] fn gated() {}"#
+        ));
+        assert!(!disabled("#[cfg(not(debug_assertions))] fn gated() {}"));
+        assert!(!disabled("#[cfg(target_thread_local)] fn gated() {}"));
+    }
+
+    #[test]
+    fn a_gate_off_on_every_target_is_the_same_on_every_host() {
+        let hosts = [
+            "debug_assertions\npanic=\"unwind\"\ntarget_family=\"unix\"\ntarget_os=\"linux\"\nunix",
+            "debug_assertions\ntarget_family=\"unix\"\ntarget_os=\"macos\"\ntarget_vendor=\"apple\"\nunix",
+            "target_env=\"msvc\"\ntarget_family=\"windows\"\ntarget_os=\"windows\"\nwindows",
+            // The constants that stand in for a missing rustc.
+            "target_os=\"linux\"",
+        ];
+        for (gate, off) in [
+            ("unix", false),
+            ("windows", false),
+            ("not(unix)", false),
+            (r#"target_os = "linux""#, false),
+            (r#"not(target_os = "linux")"#, false),
+            (r#"target_vendor = "apple""#, false),
+            ("not(debug_assertions)", false),
+            (r#"any(windows, feature = "off")"#, false),
+            (r#"feature = "off""#, true),
+            ("test", true),
+            ("any()", true),
+            (r#"all(windows, feature = "off")"#, true),
+            (r#"all(unix, feature = "off")"#, true),
+        ] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[cfg({gate})] #[cfg_attr({gate}, path = \"gated.rs\")] mod gated;"
+            ))
+            .expect("fixture parses");
+            for host in hosts {
+                let evaluator = CfgEvaluator::new(CfgOptions::from_rustc_cfg_output(host), false);
+                assert_eq!(
+                    evaluator.attrs_disabled_on_every_target(&module.attrs),
+                    off,
+                    "{gate} on {host}"
+                );
+                assert_eq!(
+                    evaluator.path_candidates(&module.attrs),
+                    [
+                        PathCandidate {
+                            path: Some("gated.rs".to_string()),
+                            off,
+                        },
+                        PathCandidate {
+                            path: None,
+                            off: false,
+                        },
+                    ],
+                    "{gate} on {host}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_that_always_applies_leaves_no_other_candidate() {
+        let module: syn::ItemMod =
+            syn::parse_str(r#"#[path = "a.rs"] #[cfg_attr(unix, path = "b.rs")] mod sys;"#)
+                .unwrap();
+        assert_eq!(
+            evaluator(false).path_candidates(&module.attrs),
+            [("a.rs", false), ("b.rs", true)].map(|(path, off)| PathCandidate {
+                path: Some(path.to_string()),
+                off,
+            })
+        );
     }
 
     #[test]

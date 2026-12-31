@@ -1,13 +1,17 @@
 use super::*;
 
-pub(crate) fn enrich_graph_component_purls(report: &mut Report) {
-    let package_purls = package_purl_index(&report.packages);
-
+/// Fills every purl of the report. `purls` says which crate a name stands for
+/// in the package that uses it, and `style` how the call graph spells names.
+pub(crate) fn enrich_graph_component_purls(
+    report: &mut Report,
+    purls: &CratePurls,
+    style: NameStyle,
+) {
     for package in &mut report.packages {
-        package.purl = resolve_package_purl(&package.package_path, &package_purls);
+        package.purl = build_cargo_purl(&package.name, Some(package.module.version.as_str()));
     }
     for file in &mut report.files {
-        file.purl = resolve_package_purl(&file.package_path, &package_purls);
+        file.purl = purls.owner(&file.package_path, &file.path);
         // The flattened top-level collections below are the canonical, enriched
         // copies; drop the per-file duplicates so the report carries each item
         // exactly once (file association is preserved via each item's
@@ -18,10 +22,10 @@ pub(crate) fn enrich_graph_component_purls(report: &mut Report) {
         file.security_signals.clear();
     }
     for import in &mut report.imports {
-        import.purl = resolve_package_purl(&import.package_path, &package_purls);
+        import.purl = purls.owner(&import.package_path, &import.position.filename);
     }
     for declaration in &mut report.declarations {
-        declaration.purl = resolve_package_purl(&declaration.package_path, &package_purls);
+        declaration.purl = purls.owner(&declaration.package_path, &declaration.file_path);
     }
     for usage in &mut report.usages {
         // A macro-call usage whose target could not be named (more than one
@@ -31,25 +35,14 @@ pub(crate) fn enrich_graph_component_purls(report: &mut Report) {
         if usage.kind == "macro-call" && usage.properties.contains_key("candidates") {
             continue;
         }
-        usage.purl = resolve_package_purl(&usage.package_path, &package_purls);
+        usage.purl = purls.owner(&usage.package_path, &usage.position.filename);
     }
     for signal in &mut report.security_signals {
-        signal.purl = resolve_package_purl(&signal.package_path, &package_purls);
+        signal.purl = purls.owner(&signal.package_path, &signal.file_path);
     }
 
     if let Some(call_graph) = &mut report.call_graph {
-        for node in &mut call_graph.nodes {
-            node.purl = resolve_package_purl(&node.package_path, &package_purls);
-            if node.purl.is_empty() {
-                // A synthetic external node has no package of its own; infer the
-                // owning crate from its qualified name so consumers can still
-                // attribute the call.
-                node.purl = resolve_package_purl(
-                    &inferred_package_path(&node.qualified_name),
-                    &package_purls,
-                );
-            }
-        }
+        attribute_external_nodes(call_graph, &report.declarations, purls, style);
         // Edges deliberately carry no purls: both endpoints' purls live on the
         // nodes the edge references. A `macro` edge is the one exception: it
         // names a dependency crate's macro, and consumers attribute the call
@@ -70,39 +63,157 @@ pub(crate) fn enrich_graph_component_purls(report: &mut Report) {
     }
 
     if let Some(data_flow) = &mut report.data_flow {
+        let function_files: HashMap<&str, &str> = report
+            .declarations
+            .iter()
+            .map(|declaration| (declaration.id.as_str(), declaration.file_path.as_str()))
+            .collect();
         for node in &mut data_flow.nodes {
-            node.purl = resolve_package_purl(&node.package_path, &package_purls);
+            node.purl = purls.owner(&node.package_path, &node.position.filename);
         }
+        let node_files: HashMap<&str, &str> = data_flow
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.position.filename.as_str()))
+            .collect();
+        let file_of = |id: &str| node_files.get(id).copied().unwrap_or_default();
         for summary in &mut data_flow.summaries {
-            summary.purl = resolve_package_purl(&summary.package_path, &package_purls);
+            let file = function_files
+                .get(summary.function_id.as_str())
+                .copied()
+                .unwrap_or_default();
+            summary.purl = purls.owner(&summary.package_path, file);
         }
         for slice in &mut data_flow.slices {
-            slice.source_purl = resolve_package_purl(&slice.source_package_path, &package_purls);
-            slice.target_purl = resolve_package_purl(&slice.sink_package_path, &package_purls);
+            slice.source_purl = purls.owner(&slice.source_package_path, file_of(&slice.source_id));
+            slice.target_purl = purls.owner(&slice.sink_package_path, file_of(&slice.sink_id));
             slice.purls = combined_purls(&slice.source_purl, &slice.target_purl);
         }
     }
 }
 
-pub(crate) fn package_purl_index(packages: &[PackageEvidence]) -> HashMap<String, String> {
-    let mut index = HashMap::with_hasher(Default::default());
-    for package in packages {
-        let purl = build_cargo_purl(&package.name, Some(package.module.version.as_str()));
-        for key in [
-            package.package_path.clone(),
-            package.name.clone(),
-            package.name.replace('-', "_"),
-            package.module.name.clone(),
-            package.module.name.replace('-', "_"),
-        ] {
-            if !key.is_empty() {
-                index.entry(key).or_insert_with(|| purl.clone());
-            }
+/// Fills the purls of the call graph's nodes.
+///
+/// A function of the analyzed code belongs to the package of its file. A
+/// function outside of it has only a name, and which crate the name stands for
+/// depends on the package that calls it. When the callers of one node mean
+/// different crates (two packages that use two versions of one), each crate
+/// gets a node of its own and the edges point to the right one.
+fn attribute_external_nodes(
+    call_graph: &mut CallGraph,
+    declarations: &[Declaration],
+    purls: &CratePurls,
+    style: NameStyle,
+) {
+    let declared: HashSet<(String, &str)> = declarations
+        .iter()
+        .filter_map(|declaration| {
+            let mut segments = declaration.qualified_name.splitn(3, "::");
+            let path = format!("{}::{}", segments.next()?, segments.next()?);
+            Some((path, declaration.file_path.as_str()))
+        })
+        .collect();
+    let declared: HashSet<(usize, String)> = declared
+        .into_iter()
+        .filter_map(|(path, file)| purls.package_of(file).map(|package| (package, path)))
+        .collect();
+    let declares = |package: usize, path: &str| declared.contains(&(package, path.to_string()));
+
+    let mut external: HashMap<String, usize> = HashMap::with_hasher(Default::default());
+    for (index, node) in call_graph.nodes.iter_mut().enumerate() {
+        if node.local {
+            node.purl = purls.owner(&node.package_path, &node.file_path);
+        } else {
+            external.insert(node.id.clone(), index);
         }
     }
-    index
+    let caller_files: HashMap<&str, &str> = call_graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.file_path.as_str()))
+        .collect();
+    // The purls the callers of each node mean, with the edges that mean them.
+    let mut meant: BTreeMap<usize, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+    let mut answers: HashMap<(usize, &str), String> = HashMap::with_hasher(Default::default());
+    for (position, edge) in call_graph.edges.iter().enumerate() {
+        let Some(&index) = external.get(&edge.target_id) else {
+            continue;
+        };
+        let file = caller_files
+            .get(edge.source_id.as_str())
+            .copied()
+            .unwrap_or_default();
+        let purl = answers
+            .entry((index, file))
+            .or_insert_with(|| {
+                let name = &call_graph.nodes[index].qualified_name;
+                purls.external(name, file, style, &declares)
+            })
+            .clone();
+        meant
+            .entry(index)
+            .or_default()
+            .entry(purl)
+            .or_default()
+            .push(position);
+    }
+    for (index, by_purl) in meant {
+        for (rank, (purl, edges)) in by_purl.into_iter().enumerate() {
+            if rank == 0 {
+                call_graph.nodes[index].purl = purl;
+                continue;
+            }
+            let mut node = call_graph.nodes[index].clone();
+            node.id = stable_id("cg-node", &["external", &node.qualified_name, &purl]);
+            node.purl = purl;
+            for edge in edges {
+                call_graph.edges[edge].target_id = node.id.clone();
+            }
+            call_graph.nodes.push(node);
+        }
+    }
 }
 
+/// Marks the evidence whose code is in a file that a `#[cfg]` leaves out of
+/// the build on every target. A flow is marked when any step of it is in such a
+/// file, since no build then has the flow.
+pub(crate) fn mark_cfg_disabled(report: &mut Report, files: &HashSet<String>) {
+    if files.is_empty() {
+        return;
+    }
+    for usage in &mut report.usages {
+        usage.cfg_disabled = files.contains(&usage.position.filename);
+    }
+    if let Some(call_graph) = &mut report.call_graph {
+        let sources: HashSet<&str> = call_graph
+            .nodes
+            .iter()
+            .filter(|node| files.contains(&node.file_path))
+            .map(|node| node.id.as_str())
+            .collect();
+        for edge in &mut call_graph.edges {
+            edge.cfg_disabled = sources.contains(edge.source_id.as_str());
+        }
+    }
+    if let Some(data_flow) = &mut report.data_flow {
+        let steps: HashSet<&str> = data_flow
+            .nodes
+            .iter()
+            .filter(|node| files.contains(&node.position.filename))
+            .map(|node| node.id.as_str())
+            .collect();
+        for slice in &mut data_flow.slices {
+            slice.cfg_disabled = slice
+                .node_ids
+                .iter()
+                .chain([&slice.source_id, &slice.sink_id])
+                .any(|id| steps.contains(id.as_str()));
+        }
+    }
+}
+
+/// The purl a name gets without a resolve graph: the package of that name in
+/// `package_purls`, or the name itself as a purl without a version.
 pub(crate) fn resolve_package_purl(
     package_path: &str,
     package_purls: &HashMap<String, String>,
@@ -173,8 +284,8 @@ pub(crate) fn combined_purls(source_purl: &str, target_purl: &str) -> Vec<String
     purls.into_iter().collect()
 }
 
-pub(crate) fn normalize_report(report: &mut Report) {
-    enrich_graph_component_purls(report);
+pub(crate) fn normalize_report(report: &mut Report, purls: &CratePurls, style: NameStyle) {
+    enrich_graph_component_purls(report, purls, style);
     report
         .modules
         .sort_by(|left, right| left.name.cmp(&right.name));

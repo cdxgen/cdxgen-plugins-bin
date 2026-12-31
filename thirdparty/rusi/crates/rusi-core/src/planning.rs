@@ -253,6 +253,11 @@ pub(crate) fn plan_packages(
         cfg_options
             .insert_package_features_from_node(package, resolve_nodes.get(&package.id).copied());
         cfg_options.insert_build_script_cfgs(package);
+        // A `--deps` run reads the graph of the host's platform. The packages
+        // of a dependency are cached and stay as that graph has them.
+        if *workspace_member {
+            cfg_options.insert_other_platform_features(package, &metadata.packages);
+        }
         let evaluator = CfgEvaluator::new(cfg_options, include_tests);
         plans.push(PackageAnalysisPlan {
             package_ctx,

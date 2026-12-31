@@ -995,6 +995,7 @@ mod tests {
                 properties: Default::default(),
                 target_purl: String::new(),
                 expanded_from: None,
+                cfg_disabled: false,
             }],
             diagnostics: vec![Diagnostic {
                 kind: "note".to_string(),
@@ -1093,6 +1094,7 @@ mod tests {
                 rule_name: "env-to-process-exec".to_string(),
                 description: "env can reach exec".to_string(),
                 properties: Default::default(),
+                cfg_disabled: false,
             }],
             summaries: Vec::new(),
             diagnostics: Vec::new(),

@@ -1384,6 +1384,7 @@ impl SourceCollector {
             position,
             properties: IndexMap::new(),
             expanded_from,
+            cfg_disabled: false,
         });
         let (call_position, call_expanded_from) = (
             self.evidence_position(mac.path.span()),
@@ -1401,6 +1402,7 @@ impl SourceCollector {
                 is_macro_call: true,
                 qualified_trait_call: None,
                 expanded_from: call_expanded_from,
+                receiver_crate_type: None,
             });
         }
     }
@@ -1437,6 +1439,7 @@ impl SourceCollector {
             position: self.evidence_position(mac.path.span()),
             properties,
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
         });
     }
 
@@ -1879,6 +1882,7 @@ impl SourceCollector {
                 is_macro_call: false,
                 qualified_trait_call: None,
                 expanded_from: closure_expanded_from,
+                receiver_crate_type: None,
             });
         }
 
@@ -2502,6 +2506,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             position: self.evidence_position(node.span()),
             properties: IndexMap::new(),
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
         });
 
         let (call_position, expanded_from) = (
@@ -2534,6 +2539,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             is_macro_call: false,
             qualified_trait_call: qualified_trait_call.clone(),
             expanded_from: expanded_from.clone(),
+            receiver_crate_type: None,
         };
         let (position, site_key) = (
             call.position.clone(),
@@ -2587,6 +2593,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             position: self.evidence_position(node.span()),
             properties,
             expanded_from: self.current_expanded_from(),
+            cfg_disabled: false,
         });
 
         // A lazy initializer's closure argument is recorded as a call of the
@@ -2621,6 +2628,7 @@ impl<'ast> Visit<'ast> for SourceCollector {
             is_macro_call: false,
             qualified_trait_call: None,
             expanded_from: expanded_from.clone(),
+            receiver_crate_type: None,
         };
         let site_key = self.evidence_span_key(node.method.span());
         self.record_memory_api_call(&simplified, method_position.clone(), site_key);

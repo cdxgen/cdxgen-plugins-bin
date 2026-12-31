@@ -200,6 +200,7 @@ The report carries no schema version. Its shape is not final, so a consumer read
 | `position`              | `Position`              | Usage location.                                                                                                   |
 | `properties`            | `object<string,string>` | Extra metadata such as receiver text, dispatch confidence, resolved symbol, specialization key, or semantic tags. The compiler backend adds `viaMacro` to a call whose code comes from a dependency bang macro's expansion: the macro the invoking line wrote (`log::info!`), while `name` stays the helper the expansion actually calls. A call written by hand, or written by a workspace macro's transcriber, carries no `viaMacro`. |
 | `expanded_from`         | `object \| null`        | Present when the usage was produced by a macro expansion. See [`ExpandedFrom`](#expandedfrom). |
+| `cfgDisabled`           | `boolean?`              | `true` when the usage is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
 
 ### `SecuritySignal`
 
@@ -395,6 +396,28 @@ The syntax analysis runs in the same scan and its records at the same calls do.
 | `diagnostics` | `Diagnostic[]`    | Call-graph-specific diagnostics.  |
 | `stats`       | `GraphStats`      | Node/edge counts.                 |
 
+#### Files a cfg turns off
+
+A workspace file that the build leaves out is still analyzed. `"cfgDisabled":
+true` is on every call graph edge, usage and data flow of a file whose gate is
+false whatever the target is: `test`, a feature that is off, `any()`, a custom
+cfg that nothing sets, or a combination such as `all(windows, feature = "off")`.
+The gate can be on the `mod` item that names the file, on an inline module
+around that item, or in the file itself (`#![cfg(..)]`), and it also counts for
+the files that the `mod` items of such a file name.
+
+The mark does not depend on the machine that scans, nor on a configured build
+target. A file for another platform, behind `#[cfg(windows)]` or
+`#[cfg(target_os = "linux")]`, never has it, whichever platform the scan runs
+on, because a build for that platform has the file. The same holds for
+`#[cfg(not(debug_assertions))]`, which a release build has. Two platforms that
+exclude each other, as in `all(unix, windows)`, are not recognized, and the file
+has no mark.
+
+A file that an ungated `mod` item also names has no mark, nor has one that no
+`mod` item names, since nothing says whether it is used. A file the compiler
+backend analyzed has none either, because it was compiled.
+
 ### `CallGraphNode`
 
 | Field            | Type             | Meaning                                                         |
@@ -405,12 +428,34 @@ The syntax analysis runs in the same scan and its records at the same calls do.
 | `canonical_name` | `string`         | Normalized, generic-free, hash-free join key.                   |
 | `kind`           | `string`         | Node kind.                                                      |
 | `package_path`   | `string`         | Package path associated with the node.                          |
-| `purl`           | `string`         | PURL for the node package when derivable.                       |
+| `purl`           | `string`         | PURL of the package that declares the function. See below.      |
 | `file_path`      | `string`         | Relative file path.                                             |
 | `local`          | `boolean`        | Whether the node belongs to the analyzed workspace/package set. |
 | `external`       | `boolean`        | Whether the node is synthetic/external.                         |
 | `receiver`       | `string \| null` | Receiver type when known.                                       |
 | `position`       | `Position`       | Node position.                                                  |
+
+**The purl of an external node** names the crate the calling package means. The
+first segment of the name is looked up in the resolve graph of `cargo metadata`
+for that package, so the purl has the exact name and version also when the
+manifest renames the dependency (`rx = { package = "regex" }`) or the library
+has another name than its package (`webpki` of `rustls-webpki`). When two
+packages use one name for different crates or versions, each crate has a node of
+its own, with the same `qualified_name` and another `id` and `purl`.
+
+- A name that is no dependency of the package has an empty purl. It is usually
+  a local type whose path lost its root, or the standard library.
+- A dependency that is declared but not resolved (optional and turned off) has a
+  purl without a version, as has a name that stands for several versions of one
+  package.
+- Without a resolve graph the purl is made from the name alone, without a
+  version.
+
+A method call on a local variable names the type (`toodee::TooDee::insert_row`)
+when the source writes the type down, in the signature, in a `let` with a type
+or as `Type::constructor(..)`, and the source of the crate that declares the
+type confirms the method. Otherwise the node has only the method's name and no
+purl.
 
 ### `CallGraphEdge`
 
@@ -437,6 +482,7 @@ already present on the node.
 | `targetPurl`              | `string?` | Purl of the macro's crate, present only on `macro` call-type edges so a consumer can attribute a dependency macro call without joining to the target node. Omitted everywhere else. |
 | `expanded_from`           | `object?` | Present when the call site was produced by a macro expansion; `line`/`column` stay at the invocation site. See [`ExpandedFrom`](#expandedfrom). |
 | `properties`              | `object?` | Backend-specific extras (compiler-backend dispatch metadata, and `viaMacro` on an edge whose call was made from inside a dependency macro's expansion). Omitted when empty. |
+| `cfgDisabled`             | `boolean?` | `true` when the calling code is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
 
 **Reading an edge.** Index `call_graph.nodes` by `source_id` / `target_id`:
 
@@ -584,6 +630,7 @@ suffix, and that suffix decides: `-exact` is `high`, `-bounded` is `medium`,
 | `rule_name`              | `string`                | Human-readable rule name.                         |
 | `description`            | `string`                | Short slice description.                          |
 | `properties`             | `object<string,string>` | Extra slice metadata.                             |
+| `cfgDisabled`            | `boolean?`              | `true` when a step of the flow is in a file that a `#[cfg]` leaves out of the build on every target. Omitted otherwise. See [Files a cfg turns off](#files-a-cfg-turns-off). |
 
 > **Witness paths are bounded.** A slice records one representative
 > source-to-sink witness (`node_ids`/`edge_ids`), not every possible route.

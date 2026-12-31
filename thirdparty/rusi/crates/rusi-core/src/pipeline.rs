@@ -718,5 +718,10 @@ pub(crate) fn analyze_parsed(
         api_facts: crate::api_discovery::ApiDiscoveryFacts::default(),
         id_components: collector.id_components,
         crate_names,
+        typed_receiver_calls: if package_ctx.workspace_member {
+            typed_receivers::typed_receiver_calls(syntax, evaluator)
+        } else {
+            Vec::new()
+        },
     })
 }

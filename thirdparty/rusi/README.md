@@ -77,6 +77,9 @@ The default `stable` backend:
 - matches sinks on the receiver's type where the method name alone would be ambiguous, so `Command::new(..).arg(tainted)` is a process-exec sink while another builder's `arg` is not
 - recovers the Rust inside macro invocations, so calls in `write!`/`println!`/`assert!`/`vec![]`/`lazy_static!` arguments are visible
 - constructs a deterministic source-level call graph, capping the edge fan-out of ambiguous call sites (see `--max-call-candidates`)
+- gives each call into a dependency the package URL of the crate the calling package resolved, with its exact name and version, also for a renamed dependency and for two versions side by side
+- names the crate of a method call on a local variable when the source writes the type down and the source of the crate confirms the method; it reads the sources of only those direct dependencies for this
+- marks the calls, usages and flows of files that a `#[cfg]` leaves out of the build on every target, such as a `#[cfg(test)] mod tests;` file, with `cfgDisabled`; a file for another platform is not marked
 - emits a call graph whose edges are normalized against its nodes: an endpoint's name, purl, and file live on the node the edge references, not on every edge
 - performs a lightweight interprocedural data-flow analysis
 - emits heuristic crypto/CBOM evidence from imports, syntax-level API usage, and secret-looking identifiers

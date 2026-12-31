@@ -411,6 +411,10 @@ pub struct Declaration {
     pub expanded_from: Option<ExpandedFrom>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct LibraryUsage {
     pub id: String,
@@ -425,6 +429,12 @@ pub struct LibraryUsage {
     /// stays at the invocation site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded_from: Option<ExpandedFrom>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off. Omitted otherwise, also for a file of another platform and for one
+    /// that no `mod` names.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -737,6 +747,12 @@ pub struct CallGraphEdge {
     /// `line`/`column` stay at the invocation site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded_from: Option<ExpandedFrom>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off. Omitted otherwise, also for a file of another platform and for one
+    /// that no `mod` names.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
 }
 
 impl CallGraph {
@@ -896,6 +912,12 @@ pub struct DataFlowSlice {
     pub rule_name: String,
     pub description: String,
     pub properties: IndexMap<String, String>,
+    /// True when the calling code is in a file that a `#[cfg]` leaves out of
+    /// the build on every target, such as one behind `test` or a feature that is
+    /// off. Omitted otherwise, also for a file of another platform and for one
+    /// that no `mod` names.
+    #[serde(rename = "cfgDisabled", default, skip_serializing_if = "is_false")]
+    pub cfg_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
