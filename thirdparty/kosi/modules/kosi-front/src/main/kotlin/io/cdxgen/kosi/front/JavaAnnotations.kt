@@ -41,6 +41,34 @@ internal object JavaAnnotations {
         emptyMap()
     }
 
+    /**
+     * The annotations on the annotation classes [names] of libraries and on
+     * their arguments, by the name of the class or `<class>.<argument>`, and
+     * those of the annotations found on them. Spring and other frameworks act
+     * on an annotation that carries one of theirs.
+     */
+    fun ofLibraryAnnotations(names: Collection<String>, scope: com.intellij.psi.PsiElement): Map<String, List<AnnotationEvidence>> {
+        val found = LinkedHashMap<String, List<AnnotationEvidence>>()
+        val open = ArrayDeque(names.sorted())
+        val seen = open.toHashSet()
+        val nowhere = Position("", 0, 0)
+        while (open.isNotEmpty()) {
+            val name = open.removeFirst()
+            val klass = try {
+                com.intellij.psi.JavaPsiFacade.getInstance(scope.project).findClass(name, com.intellij.psi.search.GlobalSearchScope.allScope(scope.project))
+            } catch (_: Exception) {
+                null
+            }
+            if (klass !is com.intellij.psi.PsiCompiledElement || !klass.isAnnotationType) continue
+            val carried = evidenceOf(klass) { nowhere }.filter { it.fqn != null && !io.cdxgen.kosi.graph.Classification.isStdlib(it.fqn!!) }
+            if (carried.isEmpty()) continue
+            found[name] = carried
+            for (argument in klass.methods) evidenceOf(argument) { nowhere }.takeIf { it.isNotEmpty() }?.let { found["$name.${argument.name}"] = it }
+            for (annotation in carried) if (seen.add(annotation.fqn!!)) open.add(annotation.fqn!!)
+        }
+        return found
+    }
+
     fun evidenceOf(element: PsiModifierListOwner, positionOf: (PsiElement) -> Position): List<AnnotationEvidence> = try {
         element.annotations.mapNotNull { annotation ->
             val name = annotation.nameReferenceElement?.referenceName ?: return@mapNotNull null
@@ -54,6 +82,11 @@ internal object JavaAnnotations {
                 position = positionOf(annotation),
                 namedValues = values,
                 references = references,
+                fqn = (annotation.nameReferenceElement?.resolve() as? com.intellij.psi.PsiClass)?.qualifiedName,
+                classes = annotation.parameterList.attributes.mapNotNull { attribute ->
+                    val named = (attribute.value as? com.intellij.psi.PsiClassObjectAccessExpression)?.operand?.type?.canonicalText
+                    named?.let { (attribute.name ?: "value") to it }
+                }.toMap(),
             )
         }
     } catch (_: Exception) {

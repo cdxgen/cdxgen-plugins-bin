@@ -664,6 +664,15 @@ object Analyzer {
                         position = Position(rel, 1, 1),
                         count = 1,
                     )
+                } else if (skip.reason != "stack-overflow") {
+                    Diagnostic(
+                        code = DiagnosticCodes.FILE_SKIPPED,
+                        severity = Severity.ERROR,
+                        message = "lowering $rel failed with ${skip.reason.substringAfter(':')}; the file's functions are absent from the " +
+                            "KIR and every downstream result, while the rest of the run completed",
+                        position = Position(rel, 1, 1),
+                        count = 1,
+                    )
                 } else {
                     Diagnostic(
                         code = DiagnosticCodes.STACK_OVERFLOW_SKIPPED,
@@ -719,6 +728,9 @@ object Analyzer {
                 workspaceProperties = facts.flatMapTo(HashSet()) { fact ->
                     fact.declarations.filter { it.kind == "property" }.map { it.canonicalName }
                 },
+                supertypes = facts.mapNotNull { it.callerFacts }
+                    .flatMap { found -> found.classes.map { it.key to it.value.supertypes } + found.anonymousClasses.toList() }
+                    .groupBy({ it.first }) { it.second }.mapValues { (_, found) -> found.flatten().toSortedSet() },
                 callers = callerEvidence(root, collected, facts, lowered, fileRelPathByAbsolute),
             )
             val workspacePackages = facts.mapTo(HashSet()) { it.packageName }
@@ -857,7 +869,17 @@ object Analyzer {
                     f.relativePath to (f.packageName to f.imports.filter { it.star }.map { it.name.removeSuffix(".*") })
                 },
                 importResolved = importResolvedAnnotations,
-            )
+            ).let { declared ->
+                val anyFile = env.session.modulesWithFiles.values.firstNotNullOfOrNull { it.firstOrNull() }
+                val used = declared.values.flatten().mapTo(HashSet()) { it.fqn }.filter { it !in PACK_SYMBOLS && it !in declared && !io.cdxgen.kosi.graph.Classification.isStdlib(it) }
+                if (anyFile == null || used.isEmpty()) declared else declared + JavaAnnotations.ofLibraryAnnotations(used, anyFile).mapValues { (_, annotations) ->
+                    annotations.map { annotation ->
+                        io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
+                            annotation.fqn ?: annotation.name, annotation.value, 0, annotation.namedValues, references = annotation.references, classes = annotation.classes,
+                        )
+                    }
+                }
+            }
             val resolvedDependencyCoordinates = buildSet {
                 for (jar in resolution.jars) {
                     // The real coordinate, interpolated: this arm read
@@ -1510,7 +1532,9 @@ object Analyzer {
         // pinned by the symbol-evidence gate), and (3) exactly ONE of the
         // file's star packages yields such an FQN.
         val declaredCanonicals = drafts.mapTo(HashSet()) { it.canonicalName }
-        fun fqnsOf(short: String, file: String): Set<String> {
+        fun fqnsOf(annotation: io.cdxgen.kosi.schema.AnnotationEvidence, file: String): Set<String> {
+            annotation.fqn?.let { return setOf(it) }
+            val short = annotation.name
             // The file's explicit import FIRST: it is what the name means in
             // THIS file. The short-name map is repo-wide, so a same-named
             // annotation resolved in another package claimed every file's
@@ -1519,7 +1543,11 @@ object Analyzer {
                 if (fqnsByShort[short]?.contains(fqn) != true) importResolved?.incrementAndGet()
                 return setOf(fqn)
             }
-            fqnsByShort[short]?.takeIf { it.isNotEmpty() }?.let { return it }
+            // An annotation of the project is known in its own package or by an import.
+            val (filePackage, _) = starImportsByFile[file] ?: ("" to emptyList())
+            val near = if (filePackage.isEmpty()) short else "$filePackage.$short"
+            if (near in declaredCanonicals) return setOf(near)
+            fqnsByShort[short]?.filterTo(HashSet()) { it !in declaredCanonicals }?.takeIf { it.isNotEmpty() }?.let { return it }
             starImportsByFile[file]?.let { (pkg, stars) ->
                 val local = if (pkg.isEmpty()) short else "$pkg.$short"
                 if (local !in declaredCanonicals) {
@@ -1539,7 +1567,7 @@ object Analyzer {
             for ((parameter, annotations) in draft.parameterAnnotations) {
                 val entries = out.getOrPut(draft.canonicalName + "#" + parameter) { mutableListOf() }
                 for (annotation in annotations) {
-                    for (fqn in fqnsOf(annotation.name, draft.position.filename).sorted()) {
+                    for (fqn in fqnsOf(annotation, draft.position.filename).sorted()) {
                         entries.add(
                             io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
                                 fqn = fqn,
@@ -1548,6 +1576,7 @@ object Analyzer {
                                 namedValues = annotation.namedValues,
                                 file = draft.position.filename,
                                 position = annotation.position,
+                                classes = annotation.classes,
                             ),
                         )
                     }
@@ -1572,7 +1601,7 @@ object Analyzer {
             }
             val getterEntries = getterKey?.let { out.getOrPut(it) { mutableListOf() } }
             for (annotation in draft.annotations) {
-                val fqns = fqnsOf(annotation.name, draft.position.filename)
+                val fqns = fqnsOf(annotation, draft.position.filename)
                 for (fqn in fqns.sorted()) {
                     val decl = io.cdxgen.kosi.endpoints.EndpointDetector.DeclAnnotation(
                         fqn = fqn,
@@ -1582,6 +1611,7 @@ object Analyzer {
                         file = draft.position.filename,
                         references = annotation.references,
                         position = annotation.position,
+                        classes = annotation.classes,
                     )
                     entries.add(decl)
                     getterEntries?.add(decl)
@@ -1874,11 +1904,13 @@ object Analyzer {
         val files = read.associate { it.relativePath to it.callerFacts!! }
         val classes = HashMap<String, io.cdxgen.kosi.graph.CallerEvidence.ClassFacts>()
         val known = facts.mapNotNull { it.callerFacts }
-        val annotated = known.flatMapTo(HashSet()) { it.annotated }
-        for (found in known) for ((name, klass) in found.classes) classes.merge(name, klass.copy(isAnnotated = name in annotated), ::merged)
+        for (found in known) for ((name, klass) in found.classes) classes.merge(name, klass, ::merged)
+        val jvmNames = HashMap<String, MutableSet<String>>()
+        for (found in known) for ((name, given) in found.jvmNames) jvmNames.getOrPut(name) { sortedSetOf() }.addAll(given)
 
         val unresolved = HashMap<String, MutableSet<String>>()
-        fun unresolved(name: String, file: String) = unresolved.getOrPut(name) { sortedSetOf() }.add(file)
+        // Java calls an internal member by a name with the module in it, such as `clean$main`.
+        fun unresolved(name: String, file: String) = CallerFacts.wordsOf(name).forEach { unresolved.getOrPut(it) { sortedSetOf() }.add(file) }
         for (name in lowered.unresolvedOperators) unresolved(name, "")
         for (fact in facts) fact.callerFacts?.unresolvedNames?.forEach { unresolved(it, fact.relativePath) }
         for (function in lowered.functions) for (block in function.body?.blocks.orEmpty()) for (instruction in block.instructions) {
@@ -1897,26 +1929,27 @@ object Analyzer {
         // Only the names that something declares matter, and an accessor also has that of its property.
         val names = HashSet<String>()
         for (function in lowered.functions) {
-            val name = function.canonicalName.substringAfterLast('.')
-            names.add(name)
-            names.add(name.removePrefix("get").removePrefix("set").removePrefix("is").replaceFirstChar { it.lowercaseChar() })
+            names.addAll(io.cdxgen.kosi.kir.Accessors.allNames(function.canonicalName.substringAfterLast('.')))
         }
         for (name in classes.keys) names.add(name.substringAfterLast('.'))
         for (found in known) names.addAll(found.topLevel.keys)
+        for (given in jvmNames.values) names.addAll(given)
         val analysed = collected.filter { it.relativePath in files }.mapTo(HashSet()) { it.absolutePath }
         val unread = io.cdxgen.kosi.project.UnreadFiles.scan(root, analysed, names)
         return io.cdxgen.kosi.graph.CallerEvidence(
             classes = classes,
-            annotated = annotated,
+            annotated = known.flatMapTo(HashSet()) { it.annotated },
             unresolvedNames = unresolved,
             namedInText = known.flatMapTo(HashSet()) { it.words },
             namedInUnreadFiles = unread.words,
             hasUnreadSources = unread.hasSources,
+            hasUnreadableFiles = unread.hasUnreadable,
             mentionedClasses = known.flatMapTo(HashSet()) { it.mentionedClasses },
             reflectedClasses = known.flatMapTo(HashSet()) { it.reflectedClasses },
             looksUpUnknownNames = known.any { it.looksUpUnknownNames },
             references = references,
             topLevel = files.mapValues { it.value.topLevel },
+            jvmNames = jvmNames,
         )
     }
 
@@ -1955,6 +1988,7 @@ object Analyzer {
                 declaredApiVersion = m.declaredApiVersion,
                 effectiveLanguageVersion = vm.effective,
                 jvmTarget = m.jvmTarget,
+                published = m.published,
             )
         }
 

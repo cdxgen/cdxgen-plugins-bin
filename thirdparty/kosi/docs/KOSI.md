@@ -172,7 +172,10 @@ chain on a deterministic work budget, recorded as `callgraph-timeout`. For a
 workspace function that no root reaches, `possibleCallers` lists what may run it
 all the same (code outside the workspace, a framework, an unresolved name,
 reflection, a file that was not analysed), and an empty list says that nothing
-can. `possibleCreators` on a class says the same about its instances.
+can. `possibleCreators` on a class says the same about its instances. This is
+decided over every override that the class hierarchy allows, whichever algorithm
+built the graph. `published` on a module says whether the build files make it for
+other projects to use, which decides whether code outside the workspace matters.
 
 The graph also has the calls that the source does not write as calls. Creating
 an instance runs constructors, superclass constructors, property initializers

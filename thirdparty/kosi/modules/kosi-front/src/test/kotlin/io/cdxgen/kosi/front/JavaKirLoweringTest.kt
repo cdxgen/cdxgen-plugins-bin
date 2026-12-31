@@ -696,7 +696,7 @@ class JavaKirLoweringTest {
                 public class T {
                     int field = 3;
                     int clean() { return field; }
-                    Object gap() { java.util.function.Supplier<Object> s = Object::new; return s; }
+                    Object gap() { return missing; }
                 }
                 """.trimIndent() + "\n",
             ),
@@ -704,7 +704,7 @@ class JavaKirLoweringTest {
         val report = io.cdxgen.kosi.front.Analyzer.analyze(root, AnalyzeOptions(backend = Backend.RESOLVED), commit = "test")
         assertEquals(1, report.stats.functionsLoweredJava, "only the callable with no failure counts")
         assertEquals(3, report.stats.javaFunctionsAttempted, "the method with a gap and the field initializer were attempted")
-        assertEquals(true, (report.stats.loweringFailures["method-reference"] ?: 0) >= 1, "${report.stats.loweringFailures}")
+        assertEquals(true, (report.stats.loweringFailures["unresolved-reference"] ?: 0) >= 1, "${report.stats.loweringFailures}")
     }
 
     // ---- the whole module validates -------------------------------------------------
@@ -818,7 +818,7 @@ class JavaKirLoweringTest {
 
                 public class T {
                     Object gap() {
-                        java.util.function.Supplier<Object> s = Object::new;
+                        Object s = missing;
                         Object a = new Object() { public String toString() { return "a"; } };
                         Object b = new Object() { public String toString() { return "b"; } };
                         return s;

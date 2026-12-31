@@ -3,10 +3,13 @@ package io.cdxgen.kosi.front
 import com.intellij.psi.PsiElement
 import io.cdxgen.kosi.front.ObjectValues.isSingleton
 import io.cdxgen.kosi.graph.Classification
+import io.cdxgen.kosi.kir.Accessors
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirImplicitCall
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
@@ -15,6 +18,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
@@ -112,7 +116,7 @@ internal object Initialization {
     private fun container(element: PsiElement): PsiElement? =
         generateSequence(element.parent) { it.parent }.firstOrNull { it is KtClassOrObject || it is KtFile }
 
-    private fun nameOf(container: PsiElement): String = when (container) {
+    fun nameOf(container: PsiElement): String = when (container) {
         is KtFile -> KirLowering.qualify(container, "", container.name.removeSuffix(".kt").replaceFirstChar { it.uppercaseChar() } + "Kt")
         else -> KirLowering.classNameOf(container as KtClassOrObject)
     }
@@ -232,7 +236,9 @@ internal class ImplicitCalls(
 
     private fun KaSession.ofReference(reference: KtNameReferenceExpression): List<KirImplicitCall> {
         val line by lazy(LazyThreadSafetyMode.NONE) { KirLowering.lineOf(reference) }
-        return when (val symbol = reference.mainReference.resolveToSymbol()) {
+        val symbol = reference.mainReference.resolveToSymbol()
+        (symbol as? KaCallableSymbol)?.let { enumEntries(it, reference) }?.let { return listOf(initialization("$it.<clinit>", line)) }
+        return when (symbol) {
             is KaSyntheticJavaPropertySymbol -> accessors(
                 reference,
                 { symbol.javaGetterSymbol to nameOf(symbol.javaGetterSymbol) },
@@ -268,6 +274,19 @@ internal class ImplicitCalls(
         }
     }
 
+    /** The enum of the project whose entries a use of [symbol] creates: `Kind.entries`, `Kind.valueOf(x)`, `enumValues<Kind>()`. */
+    @OptIn(KaExperimentalApi::class)
+    private fun KaSession.enumEntries(symbol: KaCallableSymbol, reference: KtNameReferenceExpression): String? {
+        val id = symbol.callableId ?: return null
+        val enum = if (id.asSingleFqName().asString() in ENUM_FUNCTIONS) {
+            val type = (reference.parent as? KtCallExpression)?.resolveCall()?.typeArgumentsMapping?.values?.singleOrNull()
+            (type as? KaClassType)?.symbol as? KaClassSymbol
+        } else {
+            id.classId?.takeIf { id.callableName.asString() in ENUM_MEMBERS }?.let { findClass(it) }?.takeIf { it.classKind == KaClassKind.ENUM_CLASS }
+        } ?: return null
+        return if (enum.origin == KaSymbolOrigin.SOURCE || enum.origin == KaSymbolOrigin.JAVA_SOURCE) KirLowering.nameOf(enum) else null
+    }
+
     /** The instance of a library object runs its constructor. */
     private fun KaSession.ofLibraryObject(reference: KtNameReferenceExpression, line: Int): List<KirImplicitCall> {
         val symbol = with(ObjectValues) { objectOf(reference) }?.takeIf { it.origin == KaSymbolOrigin.LIBRARY } ?: return emptyList()
@@ -292,7 +311,7 @@ internal class ImplicitCalls(
         val overridable = property.modality != KaSymbolModality.FINAL
         val name = nameOf(property) ?: return calls
         fun accessorName(prefix: String) =
-            "${name.substringBeforeLast('.', "")}.${KirLowering.accessorName(prefix, name.substringAfterLast('.'))}".removePrefix(".")
+            "${name.substringBeforeLast('.', "")}.${Accessors.nameOf(prefix, name.substringAfterLast('.'))}".removePrefix(".")
         calls += accessors(
             reference,
             { property.getter?.takeIf { overridable || it.isNotDefault }?.let { it to accessorName("get") } },
@@ -330,7 +349,7 @@ internal class ImplicitCalls(
         }
     }
 
-    private fun nameOf(symbol: KaCallableSymbol): String? = symbol.callableId?.asSingleFqName()?.asString()
+    private fun nameOf(symbol: KaCallableSymbol): String? = KirLowering.nameOf(symbol)
 
     /** Whether the source reads the variable a name refers to, and whether it writes it. */
     private fun access(reference: KtNameReferenceExpression): Pair<Boolean, Boolean> {
@@ -347,5 +366,11 @@ internal class ImplicitCalls(
             is KtUnaryExpression -> true to (parent.operationToken == KtTokens.PLUSPLUS || parent.operationToken == KtTokens.MINUSMINUS)
             else -> true to false
         }
+    }
+
+    companion object {
+        /** The members the compiler adds to an enum that lead to its entries. */
+        val ENUM_MEMBERS = setOf("entries", "values", "valueOf")
+        private val ENUM_FUNCTIONS = setOf("kotlin.enumValues", "kotlin.enumValueOf", "kotlin.enums.enumEntries")
     }
 }

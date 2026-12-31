@@ -4,6 +4,7 @@ import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirFunction
 import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirModule
+import io.cdxgen.kosi.kir.RegisterTypes
 import io.cdxgen.kosi.schema.CallGraph
 import io.cdxgen.kosi.schema.CallGraphMode
 import io.cdxgen.kosi.schema.Diagnostic
@@ -43,6 +44,8 @@ object CallGraphBuilder {
         val workspaceNames: Set<String> = emptySet(),
         /** The properties and fields among them. */
         val workspaceProperties: Set<String> = emptySet(),
+        /** The direct supertypes of the workspace classes by full name. */
+        val supertypes: Map<String, Set<String>> = emptyMap(),
         /** Without it, the graph does not say what may run the functions that no root reaches. */
         val callers: CallerEvidence? = null,
     ) {
@@ -73,7 +76,7 @@ object CallGraphBuilder {
         val functions = module.functions.sortedWith(
             compareBy({ it.canonicalName }, { it.jvmDescriptor ?: "" }, { it.file }, { it.line }, { it.column }),
         )
-        val index = DispatchIndex(functions)
+        val index = DispatchIndex(functions, attribution.supertypes) { attribution.byAbsoluteFilePath[it]?.second }
         val nodes = GraphNodes(attribution)
 
         // Every lowered function is a node, edges or not: the exported-reach
@@ -111,7 +114,10 @@ object CallGraphBuilder {
                         // one of them a click handler. The edge is labelled
                         // so a reader can tell it from a call.
                         is io.cdxgen.kosi.kir.KirLambda ->
-                            sites.add(
+                            if (ins.function.endsWith(".<init>")) {
+                                // `::Task` makes an object when something calls it.
+                                sites.add(Site.constructor(sourceKey, ins.function.removeSuffix(".<init>"), io.cdxgen.kosi.kir.KIR_NO_LINE).copy(isLambdaValue = true))
+                            } else sites.add(
                                 Site.call(
                                     sourceKey = sourceKey,
                                     calleeFqn = ins.function,
@@ -209,19 +215,19 @@ object CallGraphBuilder {
         val scopeNames: (String) -> List<String> = { key ->
             scopeMembership.entries.filter { key in it.value }.map { it.key }.sorted()
         }
-        fun dispatchWith(entries: Set<String>, created: Set<String>): Dispatch {
+        fun dispatchWith(entries: Set<String>): Dispatch {
             val roots = flatRoots + entries
-            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + created + entries.mapNotNull { nodes.node(it)?.enclosingClass }, roots, options)
+            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, roots, options)
         }
         val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
         val unreached = nodes.list().filter { it.local && (distance[it.key] ?: -1) < 0 }.mapTo(HashSet()) { it.key }
         val possibleCallers = if (possible == null || flatRoots.isEmpty() || unreached.isEmpty() || dispatch.algorithmUsed !in PossibleCallers.ALGORITHMS) {
             emptyMap()
         } else {
-            var isComplete = dispatch.fallbackMessages.isEmpty()
-            possible.ofFunctions(unreached, edges) { entries, created ->
-                dispatchWith(entries, created).also { if (it.fallbackMessages.isNotEmpty()) isComplete = false }.edges
-            }.takeIf { isComplete }.orEmpty()
+            // The graph may leave out a target that the type of a value rules out. Whether nothing runs a function is
+            // decided over every target the class hierarchy allows.
+            val all = Dispatch(index, nodes, sites, rootClasses, flatRoots, options, isUpperBound = true)
+            if (dispatch.fallbackMessages.isEmpty() && all.fallbackMessages.isEmpty()) possible.ofFunctions(unreached, edges + all.edges) else emptyMap()
         }
         val callGraph = CallGraph(
             mode = options.mode.id,
@@ -234,7 +240,7 @@ object CallGraphBuilder {
         )
         val unseen = UnseenCallers(index, attribution, unresolvedNames, usedNames(sites, nodes))
         val possiblyLive = unseen.possiblyLive(flatRoots, distance, nodes) { entries ->
-            dispatchWith(entries, emptySet()).edges
+            dispatchWith(entries).edges
         }
         val idByKey = view.keyToId()
         return Result(
@@ -395,13 +401,20 @@ internal data class InternalEdge(
  * `callgraph-timeout`), so an explicitly requested mode always produces its
  * full graph and byte-identical output never hinges on machine speed.
  */
-private class Dispatch(
+internal class Dispatch(
     private val index: DispatchIndex,
     private val nodes: GraphNodes,
     sites: List<Site>,
     private val rootSeeds: Set<String>,
     private val roots: Set<String>,
     private val options: GraphOptions,
+    /**
+     * Connects every call to every function it can run, also those of code
+     * that no root reaches. The calls of one member share their targets
+     * through a source of its own, because each of a thousand
+     * implementations may call the interface again.
+     */
+    private val isUpperBound: Boolean = false,
 ) {
     var algorithmUsed: String = "none"
         private set
@@ -421,6 +434,9 @@ private class Dispatch(
     /** The initializations whose node has its edges already. */
     private val connectedInitializations = HashSet<String>()
 
+    /** The members whose targets have their edges already, see [isUpperBound]. */
+    private val connectedMembers = HashSet<String>()
+
     private val usesRta: Boolean
         get() = algorithmUsed == "rta" || algorithmUsed == "vta"
 
@@ -430,14 +446,18 @@ private class Dispatch(
         if (algorithmUsed != "vta") {
             emptyMap()
         } else {
-            sitesBySource.keys.associateWith { key -> RegisterTypes.of(nodes.functionOf(key), index) }
+            val assignedElsewhere = RegisterTypes.assignedInNestedCode(sitesBySource.keys.mapNotNull { nodes.functionOf(it) })
+            sitesBySource.keys.associateWith { key -> nodes.functionOf(key)?.let { RegisterTypes.of(it, assignedElsewhere) }.orEmpty() }
         }
     }
 
     init {
         val requested = options.mode
         val budget = options.timeoutSeconds.toLong() * GraphOptions.WORK_UNITS_PER_SECOND
-        if (requested == CallGraphMode.AUTO) {
+        if (isUpperBound) {
+            algorithmUsed = "cha"
+            if (run(budget)) fallbackMessages = listOf("the class hierarchy has more targets than the work budget allows")
+        } else if (requested == CallGraphMode.AUTO) {
             seedRta()
             val chain = listOf("vta", "rta", "sealed")
             val messages = mutableListOf<String>()
@@ -476,7 +496,7 @@ private class Dispatch(
      */
     private fun connectLibraryCalls() {
         for (site in sitesBySource.values.flatten()) {
-            if (index.workspaceCallee(site.calleeFqn, site.descriptor) != null || namesNoCall(site)) continue
+            if (site.calleeFqn in index.byCanonical || namesNoCall(site)) continue
             val target = libraryLeaf(site) ?: continue
             val callType = when {
                 site.isLambdaValue -> "lambda-value"
@@ -504,13 +524,11 @@ private class Dispatch(
      * another with its call type.
      */
     private fun connectInitialization(site: Site, emit: (String, String, String) -> Unit) {
-        if (!site.isImplicit) {
-            for (constructor in index.constructors(site.calleeFqn, site.descriptor)) {
-                nodes.keyOf(constructor)?.let { emit(site.sourceKey, it, "static") }
-            }
-        }
+        val called = if (site.isImplicit) emptyList() else index.constructors(site.calleeFqn, site.descriptor).mapNotNull { nodes.keyOf(it) }
+        val callType = if (site.isLambdaValue) "lambda-value" else null
+        for (constructor in called) emit(site.sourceKey, constructor, callType ?: "static")
         if (nodes.functionOf(site.sourceKey)?.initializes == site.calleeFqn) return
-        initialization(site.calleeFqn, emit)?.let { emit(site.sourceKey, it, "initializer") }
+        initialization(site.calleeFqn, emit)?.takeIf { it !in called }?.let { emit(site.sourceKey, it, callType ?: "initializer") }
     }
 
     /**
@@ -521,7 +539,7 @@ private class Dispatch(
      */
     private fun initialization(name: String, emit: (String, String, String) -> Unit): String? {
         val members = index.initializers[name].orEmpty()
-        val static = listOf("$name.<clinit>", "$name.Companion").filter { part ->
+        val static = listOfNotNull("$name.<clinit>", index.companions[name.removeSuffix(".<clinit>")]).filter { part ->
             // The entries of an enum are its instances, so nothing is left to run before one is created.
             index.initializers[part].orEmpty().let { runs -> runs.isNotEmpty() && runs.none { "enum" in it.ownerFlags } }
         }
@@ -536,6 +554,10 @@ private class Dispatch(
         return node
     }
 
+    /** The edge to the class a construction names. A reference to a constructor has one only when a library holds the class. */
+    private fun constructorLeaf(site: Site): InternalEdge? =
+        libraryLeaf(site)?.let { InternalEdge(site.sourceKey, it, if (site.isLambdaValue) "lambda-value" else "static", site.line, null, null) }
+
     /** The default values a call of a function without a body may evaluate. */
     private fun defaultValues(site: Site): List<String> = index.defaultValues[site.calleeFqn].orEmpty().mapNotNull { nodes.keyOf(it) }
 
@@ -545,12 +567,10 @@ private class Dispatch(
      * lowering could not resolve, or a lambda body it did not extract.
      */
     private fun libraryLeaf(site: Site): String? = when {
+        site.isLambdaValue && !nodes.isLibrary(site.calleeFqn) -> null
         site.isConstructor -> nodes.externalNode(site.calleeFqn, null, kind = "constructor")
         !site.isLambdaValue -> nodes.externalNode(site.calleeFqn, site.descriptor)
-        // `::Name` refers to the constructor, which is called by its class name.
-        site.calleeFqn.endsWith(".<init>") -> site.calleeFqn.removeSuffix(".<init>")
-            .takeIf(nodes::isLibrary)?.let { nodes.externalNode(it, null, kind = "constructor") }
-        else -> site.calleeFqn.takeIf(nodes::isLibrary)?.let { nodes.externalNode(it, null) }
+        else -> nodes.externalNode(site.calleeFqn, null)
     }
 
     /** Classes alive without user code constructing them, plus root receivers. */
@@ -558,7 +578,7 @@ private class Dispatch(
         for ((klass, flags) in index.classFlags) {
             if (flags.any { it == "object" || it == "companion" || it == "enum" }) rtaInstantiated.add(klass)
         }
-        rtaInstantiated.addAll(rootSeeds)
+        for (klass in rootSeeds) rtaInstantiated.addAll(index.superclassesOf(klass))
         // A DI stereotype is a construction site the FRAMEWORK
         // performs. Without this, the implementation behind an injected
         // interface — which user code never constructs, that being the whole
@@ -566,7 +586,7 @@ private class Dispatch(
         // the interface call resolves to nothing and the taint dies with no
         // diagnostic. Every Spring, Micronaut, Hilt and CDI service has this
         // shape at its service boundary.
-        rtaInstantiated.addAll(index.diManagedClasses)
+        for (klass in index.diManagedClasses) rtaInstantiated.addAll(index.superclassesOf(klass))
     }
 
     private fun reset() {
@@ -607,9 +627,7 @@ private class Dispatch(
         }
 
         fun instantiate(klass: String) {
-            if (klass in rtaInstantiated) return
-            rtaInstantiated.add(klass)
-            classQueue.addLast(klass)
+            for (type in index.superclassesOf(klass)) if (rtaInstantiated.add(type)) classQueue.addLast(type)
         }
 
         fun emitCallEdge(site: Site, target: String, callType: String, candidateCount: Int?) {
@@ -638,8 +656,7 @@ private class Dispatch(
                         libraryObject(site)?.let { emitCallEdge(site, it, "initializer", null) }
                         return Pair(true, emptySet())
                     }
-                    val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
-                    addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
+                    constructorLeaf(site)?.let { addEdge(it) }
                     instantiate(site.calleeFqn)
                     index.canonicalize(site.calleeFqn)?.let { instantiate(it) }
                     Pair(true, emptySet())
@@ -663,27 +680,11 @@ private class Dispatch(
                 }
 
                 else -> {
-                    val callType = when {
-                        // Installed, not invoked: the edge carries
-                        // reachability and says so.
-                        site.isLambdaValue -> "lambda-value"
-                        site.isScopeFunction -> "lambda-inlined"
-                        else -> "static"
-                    }
-                    val workspace = index.workspaceCallee(site.calleeFqn, site.descriptor)
-                    val target = if (workspace != null) {
-                        nodes.keyOf(workspace) ?: nodes.externalNode(site.calleeFqn, site.descriptor)
-                    } else if (site.isLambdaValue) {
-                        // A lambda body the lowering did not extract is not
-                        // an external symbol; inventing a leaf for it would
-                        // put a fictional node in the graph.
-                        return Pair(true, emptySet())
-                    } else {
-                        if (namesNoCall(site)) return Pair(true, emptySet())
-                        nodes.externalNode(site.calleeFqn, site.descriptor)
-                    }
-                    emitCallEdge(site, target, callType, null)
-                    Pair(true, emptySet())
+                    for ((target, callType) in namedTargets(site)) emitCallEdge(site, target, callType, null)
+                    val overrides = referencedOverrides(site)
+                    if (!spend(overrides.targets.size)) return null
+                    for (target in overrides.targets) emitCallEdge(site, target, overrides.callType, null)
+                    Pair(true, overrides.waitingOn)
                 }
             }
         }
@@ -739,8 +740,16 @@ private class Dispatch(
                     libraryObject(site)?.let { addEdge(InternalEdge(site.sourceKey, it, "initializer", site.line, null, null)) }
                     return true
                 }
-                val target = nodes.externalNode(site.calleeFqn, null, kind = "constructor")
-                addEdge(InternalEdge(site.sourceKey, target, "static", site.line, null, null))
+                constructorLeaf(site)?.let { addEdge(it) }
+            }
+
+            site.kind == CallKind.VIRTUAL && isUpperBound -> {
+                val shared = SHARED_TARGETS + (calleesOf(site).mapNotNull { nodes.keyOf(it) }.ifEmpty { listOf(site.receiverType.orEmpty(), site.calleeFqn) }).joinToString("\u0001")
+                if (connectedMembers.add(shared)) {
+                    val (targets, callType) = virtualTargets(site)
+                    for (target in targets) addEdge(InternalEdge(shared, target, callType, site.line, site.method, null))
+                }
+                addEdge(InternalEdge(site.sourceKey, shared, SHARED_TARGETS, site.line, site.method, null))
             }
 
             site.kind == CallKind.VIRTUAL -> {
@@ -760,18 +769,41 @@ private class Dispatch(
             }
 
             else -> {
-                val callType = if (site.isScopeFunction) "lambda-inlined" else "static"
-                val workspace = index.workspaceCallee(site.calleeFqn, site.descriptor)
-                val target = if (workspace != null) {
-                    nodes.keyOf(workspace) ?: nodes.externalNode(site.calleeFqn, site.descriptor)
-                } else {
-                    if (namesNoCall(site)) return true
-                    nodes.externalNode(site.calleeFqn, site.descriptor)
+                val overrides = referencedOverrides(site)
+                for ((target, callType) in namedTargets(site) + overrides.targets.map { it to overrides.callType }) {
+                    addEdge(InternalEdge(site.sourceKey, target, callType, site.line, site.method, null))
                 }
-                addEdge(InternalEdge(site.sourceKey, target, callType, site.line, site.method, null))
             }
         }
         return true
+    }
+
+    private fun calleesOf(site: Site): List<KirFunction> = index.workspaceCallees(site.calleeFqn, site.descriptor, nodes.functionOf(site.sourceKey))
+
+    /** What a call or a function value without dispatch names, with the call type of the edge. */
+    private fun namedTargets(site: Site): List<Pair<String, String>> {
+        val callType = when {
+            // Installed, not invoked: the edge carries reachability and says so.
+            site.isLambdaValue -> "lambda-value"
+            site.isScopeFunction -> "lambda-inlined"
+            else -> "static"
+        }
+        val workspace = calleesOf(site)
+        return when {
+            workspace.isNotEmpty() -> workspace.map { nodes.keyOf(it) ?: nodes.externalNode(site.calleeFqn, site.descriptor) }
+            // A lambda body the lowering did not extract is not an external
+            // symbol; inventing a leaf for it would put a fictional node in
+            // the graph.
+            site.isLambdaValue || namesNoCall(site) -> emptyList()
+            else -> listOf(nodes.externalNode(site.calleeFqn, site.descriptor))
+        }.map { it to callType }
+    }
+
+    /** The functions a reference such as `Codec::decode` may run because they override the one it names. */
+    private fun referencedOverrides(site: Site): Quad {
+        if (!site.isLambdaValue || algorithmUsed == "static") return Quad(emptyList(), "", emptySet())
+        val found = virtualTargets(site)
+        return if (found.libraryLeaf) Quad(emptyList(), "", emptySet()) else found.copy(callType = "lambda-value")
     }
 
     private fun addEdge(edge: InternalEdge) {
@@ -788,8 +820,8 @@ private class Dispatch(
      * is positive.
      */
     private fun virtualTargets(site: Site): Quad {
-        val declared = index.workspaceCallee(site.calleeFqn, site.descriptor)
-        if (declared == null) {
+        val callees = calleesOf(site)
+        if (callees.isEmpty()) {
             // No workspace declaration for the callee. If local classes
             // implement it (a library interface method), dispatch lands
             // there; otherwise it is a receiver-typed external leaf.
@@ -809,19 +841,13 @@ private class Dispatch(
             return gateRtaVta(site, impls.sortedWith(compareBy({ it.canonicalName }, { it.jvmDescriptor ?: "" })))
                 .copy(callType = "interface-cha")
         }
-        if (index.isExact(declared)) {
-            return if (index.isConcrete(declared)) {
-                Quad(listOfNotNull(nodes.keyOf(declared)), "static", emptySet())
-            } else {
-                Quad(emptyList(), "static", emptySet())
-            }
-        }
+        val declared = callees.firstOrNull { !index.isExact(it) }
+            ?: return Quad(callees.filter { index.isConcrete(it) }.mapNotNull { nodes.keyOf(it) }, "static", emptySet())
         // `static` stops here: an open dispatch site is exactly what the mode
         // declines to model (the candidate machinery below is cha and above).
         if (algorithmUsed == "static") return Quad(emptyList(), "", emptySet())
-        val candidates = (index.overriding(declared).filter { index.isConcrete(it) } +
-            listOfNotNull(declared.takeIf { index.isConcrete(it) }))
-            .distinctBy { it.canonicalName + "\u0000" + (it.jvmDescriptor ?: "") }
+        val candidates = callees.flatMap { index.overriding(it) + it }.filter { index.isConcrete(it) }
+            .distinctBy { nodes.keyOf(it) }
             .sortedWith(compareBy({ it.canonicalName }, { it.jvmDescriptor ?: "" }))
         if (candidates.isEmpty()) return Quad(emptyList(), "", emptySet())
         val gated = gateRtaVta(site, candidates)
@@ -870,9 +896,7 @@ private class Dispatch(
                 .orEmpty()
                 .mapNotNull { index.canonicalize(it) }
             if (knownTypes.isNotEmpty()) {
-                val narrowed = effective.filter { f ->
-                    f.enclosingClass != null && knownTypes.any { t -> index.isSubtypeOf(f.enclosingClass!!, t) }
-                }
+                val narrowed = knownTypes.flatMap { implementationsIn(it, effective) }.distinct()
                 // Narrow only on positive evidence: an empty intersection
                 // means the type facts disagree with the override index, and
                 // the override index (the sound superset) wins.
@@ -881,65 +905,16 @@ private class Dispatch(
         }
         return Quad(effective.mapNotNull { nodes.keyOf(it) }, if (diDecided) "di-binding" else "", waitingOn)
     }
-}
 
-/**
- * VTA's exact-type pre-pass: register types known by construction (a `new`
- * or a constructor call), propagated through copies, stores, phis and elvis
- * joins to a per-function fixpoint. Registers with no known type yield an
- * empty set and their sites fall back to the RTA candidate set — unknown
- * never narrows.
- */
-internal object RegisterTypes {
+    /** Those of [candidates] that an object of exactly the class [klass] runs: its own function or the one it inherits. */
+    private fun implementationsIn(klass: String, candidates: List<KirFunction>): List<KirFunction> {
+        val inherited = candidates.filter { it.enclosingClass in index.superclassesOf(klass) }
+        return inherited.filter { f -> inherited.none { it.enclosingClass != f.enclosingClass && f.enclosingClass!! in index.superclassesOf(it.enclosingClass!!) } }
+    }
 
-    fun of(function: KirFunction?, index: DispatchIndex): Map<String, Set<String>> {
-        val body = function?.body ?: return emptyMap()
-        val types = HashMap<String, MutableSet<String>>()
-        val parameters = function.params.mapTo(HashSet()) { it.register }
-
-        fun learn(reg: String, type: String): Boolean =
-            types.getOrPut(reg) { sortedSetOf() }.add(type)
-
-        fun propagate(target: String, source: String?): Boolean {
-            val sourceTypes = types[source] ?: return false
-            if (sourceTypes.isEmpty()) return false
-            return types.getOrPut(target) { sortedSetOf() }.addAll(sourceTypes)
-        }
-
-        var changed = true
-        var passes = 0
-        while (changed && passes < 8) {
-            changed = false
-            passes++
-            for (block in body.blocks) {
-                for (ins in block.instructions) {
-                    when (ins) {
-                        is io.cdxgen.kosi.kir.KirNew -> changed = learn(ins.result, ins.type) || changed
-                        is io.cdxgen.kosi.kir.KirCall ->
-                            changed = when (ins.callee.kind) {
-                                CallKind.CONSTRUCTOR -> learn(ins.result ?: continue, ins.callee.fqn) || changed
-                                else -> propagate(ins.result ?: continue, ins.receiver) || changed
-                            }
-
-                        is io.cdxgen.kosi.kir.KirAssign -> changed = propagate(ins.result, ins.source) || changed
-                        is io.cdxgen.kosi.kir.KirStore -> changed = propagate(ins.target, ins.value) || changed
-                        is io.cdxgen.kosi.kir.KirPhi ->
-                            for ((_, source) in ins.inputs) {
-                                changed = propagate(ins.result, source) || changed
-                            }
-
-                        // A parameter with a default value holds what the caller passes, so the default does not narrow it.
-                        is io.cdxgen.kosi.kir.KirElvis -> if (ins.value !in parameters) {
-                            changed = propagate(ins.result, ins.value) || changed
-                            changed = propagate(ins.result, ins.fallback) || changed
-                        }
-
-                        else -> {}
-                    }
-                }
-            }
-        }
-        return types
+    companion object {
+        /** The call type of an edge to the source that the calls of one member share, and the start of its key. */
+        const val SHARED_TARGETS = "\u0000shared"
     }
 }
 

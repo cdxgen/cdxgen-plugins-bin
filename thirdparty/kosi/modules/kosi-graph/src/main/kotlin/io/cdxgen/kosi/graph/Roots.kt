@@ -114,15 +114,17 @@ internal object Roots {
     )
 
     /**
-     * A top-level `main`, or a public static one inside a class: a Java
-     * method, or a Kotlin function in an object or companion object that
-     * `@JvmStatic` compiles to one.
+     * A top-level `main`, or one inside a class: a Java method, or a Kotlin
+     * function in an object or companion object that `@JvmStatic` compiles to
+     * a static one. Since Java 25 the launcher also starts a method that is
+     * neither public nor static, after it has made an instance of the class.
      */
     private fun isMain(node: GraphNodes.GNode): Boolean {
         if (!node.local || node.name != "main") return false
         if (node.ownerless) return true
         val isStatic = "static" in node.function?.modifiers.orEmpty() || "kotlin.jvm.JvmStatic" in node.annotations
-        return isStatic && node.visibility == "public" && node.jvmDescriptor?.substringBefore(')') in MAIN_PARAMETERS
+        val mayStart = if (node.filePath.endsWith(".java")) node.visibility != "private" && node.function?.body != null else isStatic && node.visibility == "public"
+        return mayStart && node.jvmDescriptor?.substringBefore(')') in MAIN_PARAMETERS
     }
 
     /** The parameters of a `main` in descriptor form. The lowering writes `vararg args: String` without the array. */

@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.idea.references.mainReference
 import io.cdxgen.kosi.graph.Classification
 import io.cdxgen.kosi.kir.AccessPath
 import java.util.TreeSet
+import io.cdxgen.kosi.kir.Accessors
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirBlock
 import io.cdxgen.kosi.kir.KirBody
@@ -548,7 +549,7 @@ object KirLowering {
 
             fun constructedClass(symbol: KaConstructorSymbol): String? {
                 val type = symbol.returnType.fullyExpandedType as? org.jetbrains.kotlin.analysis.api.types.KaClassType
-                return (type?.classId ?: symbol.containingClassId)?.asSingleFqName()?.asString()
+                return type?.symbol?.let { nameOf(it) } ?: (type?.classId ?: symbol.containingClassId)?.asSingleFqName()?.asString()
             }
 
             fun resolve(psi: KtCallElement): CallInfo? = try {
@@ -635,7 +636,7 @@ object KirLowering {
             /** The function one of the calls of a delegated property names. */
             fun calleeOf(attempt: org.jetbrains.kotlin.analysis.api.resolution.KaSingleCallResolutionAttempt?): KirCallee? {
                 val symbol = with(operatorCalls) { namedBy(attempt) } ?: return null
-                val fqn = symbol.callableId?.asSingleFqName()?.asString() ?: return null
+                val fqn = nameOf(symbol) ?: return null
                 recordOwner(symbol)
                 return KirCallee(fqn, descriptorOf(symbol), if (symbol.receiverParameter != null) CallKind.EXTENSION else CallKind.VIRTUAL)
             }
@@ -678,7 +679,7 @@ object KirLowering {
                     val classSymbol = symbol as? org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
                     val supertypes = classSymbol
                         ?.superTypes
-                        ?.mapNotNull { (it as? org.jetbrains.kotlin.analysis.api.types.KaClassType)?.classId?.asSingleFqName()?.asString() }
+                        ?.mapNotNull { type -> (type as? org.jetbrains.kotlin.analysis.api.types.KaClassType)?.let { nameOf(it.symbol) } }
                         ?.filter { it != "kotlin.Any" }
                         ?.distinct()
                         ?: emptyList()
@@ -727,10 +728,10 @@ object KirLowering {
                 // of a property without a stored value names its callee.
                 val overrides = (if (psi is KtPropertyAccessor) psi.property.symbol else callable)
                     ?.allOverriddenSymbols
-                    ?.mapNotNull { it.callableId?.asSingleFqName()?.asString() }
+                    ?.mapNotNull { nameOf(it) }
                     ?.flatMap { overridden ->
                         if (psi !is KtPropertyAccessor) return@flatMap sequenceOf(overridden)
-                        val accessor = accessorName(if (psi.isGetter) "get" else "set", overridden.substringAfterLast('.'))
+                        val accessor = Accessors.nameOf(if (psi.isGetter) "get" else "set", overridden.substringAfterLast('.'))
                         sequenceOf("${overridden.substringBeforeLast('.')}.$accessor", overridden.takeIf { psi.isGetter }).filterNotNull()
                     }
                     ?.toList()
@@ -828,12 +829,7 @@ object KirLowering {
                     is KaConstructorSymbol ->
                         constructedClass(symbol)?.let { "$it.<init>" }
 
-                    // A LOCAL function has no callableId — locals are not
-                    // addressable from outside — but the lowering hoists its
-                    // body to a package-qualified KIR function, so the
-                    // declaration is what names it.
-                    else -> symbol?.callableId?.asSingleFqName()?.asString()
-                        ?: (symbol?.psi as? KtNamedFunction)?.let { canonicalNameOfDeclaration(it) }
+                    else -> symbol?.let { nameOf(it) }
                 }
             } catch (_: Exception) {
                 null
@@ -972,6 +968,10 @@ object KirLowering {
                 } catch (e: StackOverflowError) {
                     failures["stack-overflow"] = (failures["stack-overflow"] ?: 0) + 1
                     skippedFiles.add(SkippedFile(file.virtualFile?.path ?: file.name, "stack-overflow"))
+                } catch (e: Exception) {
+                    if (e is java.util.concurrent.CancellationException) throw e
+                    failures["lowering-exception"] = (failures["lowering-exception"] ?: 0) + 1
+                    skippedFiles.add(SkippedFile(file.virtualFile?.path ?: file.name, "lowering-exception:${e::class.simpleName}"))
                 }
             }
             readArguments = algorithmArguments.result()
@@ -1803,11 +1803,34 @@ object KirLowering {
      * parts `lowerFunction` joins — kept here so a USE of a function as a
      * value can name it the way its DECLARATION is named.
      */
-    private fun canonicalNameOfDeclaration(psi: KtNamedFunction): String =
+    internal fun nameOfFunction(psi: KtNamedFunction): String =
         qualify(psi, containerChain(psi), psi.name ?: "<anonymous>")
 
     /** The canonical name of a member or top-level property, which its initializer or delegate is lowered under. */
     internal fun qualifiedName(property: KtProperty): String = qualify(property, containerChain(property), property.name ?: "property")
+
+    /**
+     * The full name of a function or property. A local function, and a member
+     * of a local class or an object literal, has no name of its own outside
+     * its file, so it has the name its body is lowered under. Null for a local
+     * variable.
+     */
+    internal fun nameOf(symbol: KaCallableSymbol): String? {
+        val name = symbol.callableId?.asSingleFqName()?.asString()
+        if (name != null && "<anonymous>" !in name) return name
+        return when (val declaration = symbol.psi) {
+            is KtNamedFunction -> nameOfFunction(declaration)
+            is KtProperty -> if (declaration.isLocal) name else qualifiedName(declaration)
+            else -> name
+        }
+    }
+
+    /** The full name of a class, and for a local class the name its members are lowered under. */
+    internal fun nameOf(symbol: org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol): String? {
+        val id = symbol.classId
+        val declaration = (symbol.psi as? KtClassOrObject)?.takeIf { id == null || id.isLocal } ?: return id?.asSingleFqName()?.asString()
+        return classNameOf(declaration)
+    }
 
     /** The fully qualified name of a class, with [classSegment]'s name for an object literal. */
     internal fun classNameOf(klass: KtClassOrObject): String = qualify(klass, containerChain(klass), classSegment(klass))
@@ -1891,10 +1914,8 @@ object KirLowering {
      * lowered six `Prefs.<accessor>` functions).
      */
     private fun accessorName(accessor: org.jetbrains.kotlin.psi.KtPropertyAccessor): String {
-        return accessorName(if (accessor.isGetter) "get" else "set", accessor.property.name ?: "property")
+        return Accessors.nameOf(if (accessor.isGetter) "get" else "set", accessor.property.name ?: "property")
     }
-
-    internal fun accessorName(prefix: String, property: String): String = prefix + property.replaceFirstChar { it.uppercaseChar() }
 
     internal fun lineOf(psi: PsiElement): Int = psi.line()
 
@@ -2260,14 +2281,19 @@ object KirLowering {
         /** The callee of an operator that the project or a library declares, or null for the standard library. */
         private fun ownFunction(info: CallInfo): KirCallee? {
             val symbol = info.symbol
-            val fqn = positional(symbol.callableId?.asSingleFqName()?.asString() ?: "<function>", symbol)
-            if (isStandard(fqn) || fqn == "<function>") return null
+            val fqn = nameOf(symbol) ?: return null
+            if (isStandard(fqn)) return null
             return KirCallee(fqn, info.descriptor, operatorKind(symbol, fqn))
         }
 
         /** An operator that is a member may have several implementations, one that is an extension has one. */
         private fun operatorKind(symbol: KaCallableSymbol, fqn: String): CallKind =
             if (!isStandard(fqn) && (symbol.callableId == null || symbol.callableId?.classId != null)) CallKind.VIRTUAL else CallKind.OPERATOR
+
+        /** True for a member that a subclass can override. */
+        private fun isOverridable(symbol: KaCallableSymbol): Boolean =
+            symbol.modality != org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality.FINAL &&
+                (symbol.callableId?.classId != null || com.intellij.psi.util.PsiTreeUtil.getParentOfType(symbol.psi, org.jetbrains.kotlin.psi.KtDeclaration::class.java) is KtClassOrObject)
 
         /** `javax` is also the package of libraries. */
         private fun isStandard(fqn: String): Boolean = Classification.isStdlib(fqn) && !fqn.startsWith("javax.")
@@ -2766,6 +2792,9 @@ object KirLowering {
                 // fallback so an unresolvable reference is still visible as
                 // a function value rather than vanishing.
                 val reg = t()
+                // `Task()::run` makes the object where the reference is written.
+                psi.receiverExpression?.takeIf { com.intellij.psi.util.PsiTreeUtil.findChildOfType(it, KtCallExpression::class.java, false) != null }
+                    ?.let { lowerExpr(it, Pos.NESTED) }
                 emit(KirLambda(reg, lambdaContext?.resolveReference?.invoke(psi) ?: psi.text, emptyList()))
                 reg
             }
@@ -2779,7 +2808,7 @@ object KirLowering {
                 // and a `::reference` were function values pointing at
                 // nothing (the sweep).
                 val reg = t()
-                emit(KirLambda(reg, canonicalNameOfDeclaration(psi), emptyList()))
+                emit(KirLambda(reg, nameOfFunction(psi), emptyList()))
                 reg
             }
             is KtProperty -> {
@@ -3784,36 +3813,6 @@ object KirLowering {
         }
 
         /**
-         * The callee name with an anonymous class's segment replaced by its
-         * POSITIONAL name. A member of an object literal is named
-         * `pkg.<anonymous>.body` by the resolver, and every literal in a
-         * file gets the same segment — so a call could not be told from a
-         * call on a different literal, and no allocation could carry a type
-         * that matched. The declaration the SYMBOL points at decides, which
-         * is a resolution fact and not a guess about which literal is
-         * nearby.
-         */
-        private fun positional(fqn: String, symbol: KaCallableSymbol): String {
-            val literal = generateSequence(symbol.psi) { it.parent }
-                .filterIsInstance<org.jetbrains.kotlin.psi.KtObjectDeclaration>()
-                .firstOrNull { it.parent is org.jetbrains.kotlin.psi.KtObjectLiteralExpression }
-            if ("<anonymous>" in fqn) {
-                return literal?.let { fqn.replace("<anonymous>", classSegment(it)) } ?: fqn
-            }
-            // A member of an object literal has NO callableId at all — an
-            // anonymous class is not a callable's container as far as the
-            // resolver is concerned — so the call lowered to the literal
-            // `<function>`, with no name for dispatch to match. Every such
-            // call in a file looked alike, and one that happened to share a
-            // member name with an unrelated type was indistinguishable from
-            // it. The declaration the symbol points at names it.
-            if (fqn != "<function>" && fqn != "<property>") return fqn
-            val owner = literal ?: return fqn
-            val name = (symbol.psi as? org.jetbrains.kotlin.psi.KtNamedDeclaration)?.name ?: return fqn
-            return "${objectLiteralType(owner)}.$name"
-        }
-
-        /**
          * The allocation an object literal is. A DELEGATING literal
          * (`object : Payload by source {}`) also captures its delegate, and
          * the forwarders the class synthesis emits read it back as a FIELD
@@ -3887,16 +3886,18 @@ object KirLowering {
                     fqn = info.constructedClass ?: "<constructor>"
                 }
                 is KaPropertySymbol -> {
-                    kind = if (receiver != null) CallKind.VIRTUAL else CallKind.STATIC
-                    fqn = positional(symbol.callableId?.asSingleFqName()?.asString() ?: "<property>", symbol)
+                    kind = if (receiver != null || isOverridable(symbol)) CallKind.VIRTUAL else CallKind.STATIC
+                    fqn = nameOf(symbol) ?: "<property>"
                 }
                 else -> {
                     kind = when {
                         info.isOperator -> operatorKind(symbol, symbol.callableId?.asSingleFqName()?.asString().orEmpty())
                         receiver != null -> CallKind.VIRTUAL
+                        // Without a receiver in the source it is called on `this`, which may be of a subclass.
+                        !info.isStatic && isOverridable(symbol) -> CallKind.VIRTUAL
                         else -> CallKind.STATIC
                     }
-                    fqn = positional(symbol.callableId?.asSingleFqName()?.asString() ?: "<function>", symbol)
+                    fqn = nameOf(symbol) ?: "<function>"
                 }
             }
             val reg = t()

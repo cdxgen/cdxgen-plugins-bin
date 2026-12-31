@@ -153,4 +153,57 @@ class RoutingAnnotationsTest {
         assertEquals(listOf("/s S.doGet:"), routes(manifest))
         assertTrue("routedBy" !in manifest.toJson(pretty = false))
     }
+
+    @Test
+    fun anAnnotationOfTheProjectWithTheNameOfSpringsRoutesNothing() {
+        val own = "package own\nannotation class GetMapping(val value: String)\nannotation class RestController\nannotation class Path(val value: String)\n" +
+            "@RestController class Own { @GetMapping(\"/own\") fun own() = 1 }\n@Path(\"/p\") class Other { @GetMapping(\"/own\") fun own() = 1 }\n"
+        assertEquals(emptyList(), routes(report("src/main/kotlin/Own.kt" to own)))
+        // The same with a file next to it that uses the annotations of Spring.
+        val spring = kotlin("@RestController class Api { @GetMapping(\"/x\") fun x() = 1 }")
+        for (jars in listOf(true, false)) assertEquals(listOf("/x"), report("src/main/kotlin/Own.kt" to own, spring, jars = jars).apiEndpoints.map { it.pathTemplate }, "$jars")
+    }
+
+    @Test
+    fun aComposedAnnotationGivesItsPathAndItsArguments() {
+        val composed = """
+            @Retention(AnnotationRetention.RUNTIME) annotation class AliasFor(val value: String = "", val annotation: kotlin.reflect.KClass<*> = Any::class, val attribute: String = "")
+        """.trimIndent()
+        val report = report(
+            "src/main/kotlin/Alias.kt" to "package org.springframework.core.annotation\n$composed\n",
+            "src/main/kotlin/App.kt" to """
+                package demo
+                import $web.*
+                import org.springframework.core.annotation.AliasFor
+                @RequestMapping("/v1") annotation class First
+                @First @RestController annotation class Second(val value: String = "")
+                @GetMapping annotation class Fetch(@get:AliasFor(annotation = GetMapping::class, attribute = "value") val route: String)
+                @First @RestController class A { @GetMapping("/a") fun a() = 1 }
+                @Second class B { @GetMapping("/b") fun b() = 1; @Fetch("/c") fun c() = 1; @Fetch(route = "/d") fun d() = 1 }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("/v1/a", "/v1/b", "/v1/c", "/v1/d"), report.apiEndpoints.map { it.pathTemplate }.sorted())
+    }
+
+    @Test
+    fun aComposedAnnotationOfALibraryIsFollowed() {
+        val root = project(
+            "build.gradle.kts" to """dependencies { implementation("sample:web:1.0"); implementation("sample:company:1.0") }""",
+            "src/main/kotlin/App.kt" to "package demo\nimport company.*\nimport $web.GetMapping\n@Api class A { @GetMapping(\"/a\") fun a() = 1; @Status fun b() = 1 }\n",
+            "src/main/java/demo/J.java" to "package demo;\nimport company.*;\nimport $web.GetMapping;\n@Api public class J { @GetMapping(\"/j\") public String j() { return null; } }\n",
+        )
+        val head = "import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) "
+        library(
+            root, "sample", "web", "1.0",
+            "$web.RequestMapping" to "package $web; $head public @interface RequestMapping { String[] value() default {}; }",
+            "$web.GetMapping" to "package $web; $head public @interface GetMapping { String[] value() default {}; }",
+            "$web.RestController" to "package $web; $head public @interface RestController {}",
+        )
+        library(
+            root, "sample", "company", "1.0",
+            "company.Api" to "package company; $head @$web.RestController @$web.RequestMapping(\"/company\") public @interface Api {}",
+            "company.Status" to "package company; $head @$web.GetMapping(\"/status\") public @interface Status {}",
+        )
+        assertEquals(listOf("/company/a", "/company/j", "/company/status"), analyze(root).apiEndpoints.map { it.pathTemplate }.sorted())
+    }
 }

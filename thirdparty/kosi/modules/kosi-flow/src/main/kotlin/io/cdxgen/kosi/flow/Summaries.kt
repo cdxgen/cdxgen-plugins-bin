@@ -10,6 +10,7 @@ import io.cdxgen.kosi.kir.KirLambda
 import io.cdxgen.kosi.kir.KirNew
 import io.cdxgen.kosi.kir.KirReturn
 import io.cdxgen.kosi.kir.KirStore
+import io.cdxgen.kosi.kir.RegisterTypes
 import io.cdxgen.kosi.models.ModelPack
 
 /**
@@ -600,58 +601,13 @@ internal class CallIndex(
         .toSortedSet()
 
     /**
-     * VTA's exact-type facts per function: registers whose type is known by
-     * CONSTRUCTION (a `KirNew`, a constructor call), propagated through
-     * copies, stores, phis and elvis joins to a per-function fixpoint — the
-     * same site-local pre-pass the graph runs. Registers with no known
-     * type yield an empty set and their sites fall back to the RTA
-     * candidate set; unknown never narrows. Keyed by [functionKey], not the
-     * canonical name: overloads share a name, and an `associate` here kept
-     * the LAST overload's type facts and answered the other's VTA question
-     * with them (the sweep's second instance of the shape).
+     * The exact types registers hold, by [functionKey], from the same pre-pass
+     * the graph runs ([RegisterTypes]). Keyed by function and not by name:
+     * overloads share a name.
      */
-    private val registerTypesByFunction: Map<String, Map<String, Set<String>>> = compiled.associate { cf ->
-        val body = cf.blocks
-        val types = HashMap<String, MutableSet<String>>()
-        val parameters = cf.function.params.mapTo(HashSet()) { it.register }
-        fun learn(reg: String, type: String): Boolean = types.getOrPut(reg) { sortedSetOf() }.add(type)
-        fun propagate(target: String, source: String?): Boolean {
-            if (source == null) return false
-            val sourceTypes = types[source] ?: return false
-            if (sourceTypes.isEmpty()) return false
-            return types.getOrPut(target) { sortedSetOf() }.addAll(sourceTypes)
-        }
-
-        var changed = true
-        var passes = 0
-        while (changed && passes < 8) {
-            changed = false
-            passes++
-            for (block in body) {
-                for (ins in block.instructions) {
-                    when (ins) {
-                        is KirNew -> changed = learn(ins.result, ins.type) || changed
-                        is KirCall ->
-                            changed = when (ins.callee.kind) {
-                                CallKind.CONSTRUCTOR -> learn(ins.result ?: continue, ins.callee.fqn) || changed
-                                else -> propagate(ins.result ?: continue, ins.receiver) || changed
-                            }
-
-                        is io.cdxgen.kosi.kir.KirAssign -> changed = propagate(ins.result, ins.source) || changed
-                        is KirStore -> changed = propagate(ins.target, ins.value) || changed
-                        is io.cdxgen.kosi.kir.KirPhi -> for ((_, source) in ins.inputs) changed = propagate(ins.result, source) || changed
-                        // A parameter with a default value holds what the caller passes, so the default does not narrow it.
-                        is io.cdxgen.kosi.kir.KirElvis -> if (ins.value !in parameters) {
-                            changed = propagate(ins.result, ins.value) || changed
-                            changed = propagate(ins.result, ins.fallback) || changed
-                        }
-
-                        else -> {}
-                    }
-                }
-            }
-        }
-        functionKey(cf.function) to types
+    private val registerTypesByFunction: Map<String, Map<String, Set<String>>> = run {
+        val assignedElsewhere = RegisterTypes.assignedInNestedCode(compiled.map { it.function })
+        compiled.associate { functionKey(it.function) to RegisterTypes.of(it.function, assignedElsewhere, it.blocks) }
     }
 
     /** A package-qualified receiver type narrows to chain-form classes by suffix. */
@@ -670,12 +626,14 @@ internal class CallIndex(
      */
     fun narrowByReceiverType(fn: KirFunction, receiver: String?, candidates: List<KirFunction>): List<KirFunction> {
         val known = knownTypes(fn, receiver)
-        if (known.isEmpty()) return candidates
-        val narrowed = candidates.filter { f ->
-            val owner = f.enclosingClass ?: return@filter false
-            known.any { it == owner || owner.startsWith("$it.") || it.endsWith(".$owner") || owner == it }
+        val narrowed = known.map { type ->
+            candidates.filter { f ->
+                val owner = f.enclosingClass ?: return@filter false
+                type == owner || owner.startsWith("$type.") || type.endsWith(".$owner")
+            }
         }
-        return narrowed.ifEmpty { candidates }
+        // A class without a candidate of its own inherits one, and which one is not known here.
+        return if (narrowed.isEmpty() || narrowed.any { it.isEmpty() }) candidates else narrowed.flatten().distinct()
     }
 
     /**
@@ -762,8 +720,9 @@ internal class CallIndex(
         if (f.enclosingClass == null) return true
         if ("final" in f.modifiers) return true
         if (f.visibility == "private") return true
-        val flags = f.ownerFlags
-        return flags.any { it == "final" || it == "object" || it == "companion" || it == "enum" }
+        // An entry of an enum may have a body with functions of its own.
+        if ("enum" in f.ownerFlags) return overriders[f.canonicalName].isNullOrEmpty()
+        return f.ownerFlags.any { it == "final" || it == "object" || it == "companion" }
     }
 
     private val usesRta: Boolean get() = dispatchMode == "rta" || dispatchMode == "vta" || dispatchMode == "auto"

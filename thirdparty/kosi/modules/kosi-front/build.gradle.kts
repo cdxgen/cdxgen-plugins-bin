@@ -139,3 +139,22 @@ dependencies {
     testImplementation(libs.kotlin.test.junit5)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
+
+// ExecutedFunctionsTest compiles its sample programs with the compiler that
+// builds kosi, and some of them use kotlin-reflect. The compiler runs in a
+// process of its own, so neither is on the class path of the analysis.
+val sampleLibraries = configurations.create("sampleLibraries") { isTransitive = false }
+dependencies {
+    add(sampleLibraries.name, libs.kotlin.stdlib)
+    add(sampleLibraries.name, libs.kotlin.reflect)
+    add(sampleLibraries.name, libs.aa.coroutines)
+}
+tasks.test {
+    val compiler = configurations.named("kotlinCompilerClasspath")
+    inputs.files(compiler, sampleLibraries)
+    for (name in listOf("KOSI_SAMPLES", "KOSI_SAMPLES_CP")) inputs.property(name, providers.environmentVariable(name).orElse(""))
+    doFirst {
+        systemProperty("kosi.kotlinCompiler", compiler.get().asPath)
+        systemProperty("kosi.sampleLibraries", sampleLibraries.asPath)
+    }
+}

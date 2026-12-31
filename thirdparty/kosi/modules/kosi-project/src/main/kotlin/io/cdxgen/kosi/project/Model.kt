@@ -16,6 +16,8 @@ data class DiscoveredModule(
     val declaredApiVersion: String?,
     val jvmTarget: String?,
     val purl: String,
+    /** True when the build files make the module for other projects to use, false when they make it an application, else null. */
+    val published: Boolean? = null,
 ) {
     companion object {
         const val PLATFORM_JVM = "jvm"

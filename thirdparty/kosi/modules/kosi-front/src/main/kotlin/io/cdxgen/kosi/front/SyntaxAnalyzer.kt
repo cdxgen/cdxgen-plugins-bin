@@ -264,7 +264,7 @@ class SyntaxAnalyzer internal constructor(
                 visibility = visibilityOf(function) ?: "public",
                 modifiers = modifiersOf(function),
                 annotations = annotationsOf(function),
-                parameterAnnotations = parameterAnnotationsOf(function),
+                parameterAnnotations = parameterAnnotationsOf(function.valueParameters),
             )
             super.visitNamedFunction(function)
         }
@@ -657,16 +657,19 @@ class SyntaxAnalyzer internal constructor(
 
     companion object {
         /**
-         * The annotations on each of [function]'s value parameters, with their
+         * The annotations on each of [parameters], with their
          * literal values: `@PathVariable("idProduct") id: String` names the
          * URL variable `idProduct`, and the Kotlin name `id` is not a path
          * parameter at all. Literal strings and collections of them only —
          * nothing is guessed from a non-literal.
          */
-        fun parameterAnnotationsOf(function: org.jetbrains.kotlin.psi.KtNamedFunction): Map<String, List<AnnotationEvidence>> =
-            function.valueParameters.mapNotNull { parameter ->
+        fun parameterAnnotationsOf(
+            parameters: List<org.jetbrains.kotlin.psi.KtParameter>,
+            nameOf: (org.jetbrains.kotlin.psi.KtAnnotationEntry) -> String? = { null },
+        ): Map<String, List<AnnotationEvidence>> =
+            parameters.mapNotNull { parameter ->
                 val name = parameter.name ?: return@mapNotNull null
-                val entries = parameter.annotationEntries.map { annotationEvidenceOf(it) }
+                val entries = parameter.annotationEntries.map { annotationEvidenceOf(it).copy(fqn = nameOf(it)) }
                 if (entries.isEmpty()) null else name to entries
             }.toMap()
 
@@ -729,6 +732,10 @@ class SyntaxAnalyzer internal constructor(
                 namedValues = named,
                 position = position,
                 references = references,
+                classes = entry.valueArgumentList?.arguments.orEmpty().mapNotNull { argument ->
+                    val literal = argument.getArgumentExpression() as? org.jetbrains.kotlin.psi.KtClassLiteralExpression
+                    literal?.receiverExpression?.text?.let { (argument.getArgumentName()?.asName?.asString() ?: "value") to it }
+                }.toMap(),
             )
         }
 

@@ -195,6 +195,9 @@ class KirValueFolder(
      */
     private val workspaceByFqn: Map<String, List<KirFunction>> = module.functions.groupBy { it.canonicalName }
 
+    /** The names of the functions that a function of the workspace overrides. */
+    private val overridden: Set<String> = module.functions.flatMapTo(HashSet()) { it.overrides }
+
     /** Recursion guard for the workspace-return walk (see [workspaceReturnValue]). */
     private val workspaceInFlight = HashSet<String>()
 
@@ -757,7 +760,7 @@ class KirValueFolder(
      * prompted the question explained rather than acted on.
      */
     private fun workspaceReturnValue(ins: KirCall, depth: Int): FoldedValue? {
-        val candidates = workspaceCandidates(ins.callee) ?: return null
+        val candidates = workspaceCandidates(ins.callee, isOnThis = ins.receiver == null) ?: return null
         var value: FoldedValue? = null
         for (candidate in candidates) {
             // Recursion: a cycle has no single provenance. The guard entry
@@ -835,14 +838,15 @@ class KirValueFolder(
      * must agree — the same widening-toward-more-candidates rule the flow
      * engine applies, and a constructor is never a constant-value candidate.
      */
-    private fun workspaceCandidates(callee: KirCallee): List<KirFunction>? {
+    private fun workspaceCandidates(callee: KirCallee, isOnThis: Boolean): List<KirFunction>? {
         if (callee.kind == CallKind.CONSTRUCTOR) return null
         val declared = workspaceByFqn[callee.fqn].orEmpty().filter { it.body != null }
         if (declared.isEmpty()) return null
         val narrowed = callee.descriptor?.let { d -> declared.filter { it.jvmDescriptor == d } }.orEmpty()
         val candidates = narrowed.ifEmpty { declared }
         if (callee.kind == CallKind.VIRTUAL) {
-            if (candidates.any { !isExactWorkspaceTarget(it) }) {
+            // A call on the implicit `this` names a function of the project's own class, and an override of it is in the project.
+            if (candidates.any { !isExactWorkspaceTarget(it) && (!isOnThis || it.canonicalName in overridden) }) {
                 // An override can hide in a jar: recorded as its own
                 // producer arm, refused.
                 statsSink?.recordProducer("workspace-virtual-open")
@@ -862,8 +866,9 @@ class KirValueFolder(
         if (f.enclosingClass == null) return true
         if ("final" in f.modifiers) return true
         if (f.visibility == "private") return true
-        val flags = f.ownerFlags
-        return flags.any { it == "final" || it == "object" || it == "companion" || it == "enum" }
+        // An entry of an enum may have a body with functions of its own.
+        if ("enum" in f.ownerFlags) return f.canonicalName !in overridden
+        return f.ownerFlags.any { it == "final" || it == "object" || it == "companion" }
     }
 
     /** Return sites of a workspace function, in stable (block, index) order. */

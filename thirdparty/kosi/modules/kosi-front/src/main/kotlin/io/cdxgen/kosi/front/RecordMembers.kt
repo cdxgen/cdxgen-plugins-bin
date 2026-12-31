@@ -44,7 +44,7 @@ internal class RecordMembers : PsiAugmentProvider() {
         if (written.any { JavaPsiRecordUtil.isCompactConstructor(it) || JavaPsiRecordUtil.isExplicitCanonicalConstructor(it) }) return accessors
         val visibility = listOf("public", "protected", "private").firstOrNull { record.hasModifierProperty(it) }.orEmpty()
         val stores = record.recordComponents.joinToString(" ") { "this.${it.name} = ${it.name};" }
-        val constructor = factory.createMethodFromText("$visibility $name${record.recordHeader?.text ?: "()"} { $stores }", record)
+        val constructor = factory.createMethodFromText("$visibility $name${record.recordHeader?.text ?: "()"} { $stores }".trim(), record)
         return accessors + LightRecordCanonicalConstructor(constructor, record)
     }
 

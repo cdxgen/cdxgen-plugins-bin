@@ -350,6 +350,11 @@ object ResolvedAnalyzer {
                                 // Placeholder: the real offset comes from the
                                 // declaration's PSI annotation entry at emission.
                                 position = positionAt(lines, relativePath, 0),
+                                fqn = it.classId?.asSingleFqName()?.asString(),
+                                classes = it.arguments.mapNotNull { arg ->
+                                    val literal = arg.expression as? org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue.ClassLiteralValue
+                                    literal?.classId?.let { id -> (arg.name?.asString() ?: "value") to id.asSingleFqName().asString() }
+                                }.toMap(),
                             ) }
                             ?: emptyList()
                     } catch (t: Throwable) {
@@ -469,7 +474,12 @@ object ResolvedAnalyzer {
                                 val typedNames = typed.mapTo(HashSet()) { it.name }
                                 typed + declaration.annotationEntries
                                     .filter { entry -> entry.shortName?.asString()?.let { it !in typedNames } == true }
-                                    .map { entry -> SyntaxAnalyzer.annotationEvidenceOf(entry, positionAt(lines, relativePath, entry.textOffset)) }
+                                    .map { entry ->
+                                        SyntaxAnalyzer.annotationEvidenceOf(entry, positionAt(lines, relativePath, entry.textOffset)).copy(
+                                            // An annotation of an accessor or a field is not among those of the property.
+                                            fqn = nameOfAnnotation(entry),
+                                        )
+                                    }
                             },
                             overrides = symbol?.let { overridesOf[it] } ?: emptyList(),
                             supertypes = symbol?.let { supertypesOf[it] } ?: emptyList(),
@@ -483,8 +493,11 @@ object ResolvedAnalyzer {
                             jvmOwner = symbol?.let { jvmOf[it]?.first },
                             jvmDescriptor = symbol?.let { jvmOf[it]?.second },
                             position = positionAt(lines, relativePath, declaration.textOffset),
-                            parameterAnnotations = (declaration as? org.jetbrains.kotlin.psi.KtNamedFunction)
-                                ?.let { SyntaxAnalyzer.parameterAnnotationsOf(it) } ?: emptyMap(),
+                            parameterAnnotations = when {
+                                declaration is org.jetbrains.kotlin.psi.KtNamedFunction -> declaration.valueParameters
+                                declaration is KtClass && declaration.isAnnotation() -> declaration.primaryConstructorParameters
+                                else -> emptyList()
+                            }.let { parameters -> SyntaxAnalyzer.parameterAnnotationsOf(parameters) { nameOfAnnotation(it) } },
                         ),
                     )
                 }
@@ -762,7 +775,8 @@ object ResolvedAnalyzer {
                         .takeIf { com.intellij.psi.util.PsiTreeUtil.findChildOfType(javaFile, com.intellij.psi.PsiErrorElement::class.java) == null },
                 ),
             )
-        } catch (e: StackOverflowError) {
+        } catch (t: Throwable) {
+            if (isJvmFatal(t) || t is java.util.concurrent.CancellationException) throw t
             out.add(
                 ResolvedFileFacts(
                     relativePath = relativePath,
@@ -772,7 +786,15 @@ object ResolvedAnalyzer {
                     declarations = emptyList(),
                     usages = emptyList(),
                     diagnostics = listOf(
-                        Diagnostic(
+                        if (t !is StackOverflowError) {
+                            Diagnostic(
+                                code = DiagnosticCodes.FILE_SKIPPED,
+                                severity = Severity.ERROR,
+                                message = "resolving $relativePath failed with ${t::class.simpleName}; the file was skipped and every other file was analysed",
+                                position = Position(relativePath, 1, 1),
+                                count = 1,
+                            )
+                        } else Diagnostic(
                             code = DiagnosticCodes.STACK_OVERFLOW_SKIPPED,
                             severity = Severity.ERROR,
                             message = "resolving $relativePath exhausted the stack; the file was skipped and " +
@@ -828,6 +850,13 @@ object ResolvedAnalyzer {
             else -> null
         }
         return constants?.map { it.removeSurrounding("\"") }?.ifEmpty { null }
+    }
+
+    /** The full name of the annotation that [entry] uses, or null when it does not resolve. */
+    private fun org.jetbrains.kotlin.analysis.api.KaSession.nameOfAnnotation(entry: org.jetbrains.kotlin.psi.KtAnnotationEntry): String? = try {
+        (entry.typeReference?.type as? KaClassType)?.classId?.asSingleFqName()?.asString()
+    } catch (_: Exception) {
+        null
     }
 
     /** The source text of a non-constant argument written as a (qualified) name, else null. */

@@ -158,6 +158,7 @@ object MavenDiscovery {
                     jvmTarget = kotlinPluginSetting(text, "jvmTarget")
                         ?: props?.textOr("maven.compiler.target"),
                     purl = GradleDiscovery.purl(groupId, artifactId, version),
+                    published = Publication.ofMaven(xml),
                 ),
             )
         }

@@ -269,6 +269,9 @@ object DiagnosticCodes {
      */
     const val STACK_OVERFLOW_SKIPPED = "stack-overflow-skipped"
 
+    /** Analysing this file failed for another reason. The file was skipped, and the run went on with the others. */
+    const val FILE_SKIPPED = "file-skipped"
+
     val ALL: Set<String> = setOf(
         PARSE_ERROR,
         SYNTAX_BACKEND_NO_RESOLUTION,
@@ -318,6 +321,7 @@ object DiagnosticCodes {
         CLASSPATH_STRATEGY_CONFLICT,
         PSI_DEPTH_CAP,
         STACK_OVERFLOW_SKIPPED,
+        FILE_SKIPPED,
     )
 }
 

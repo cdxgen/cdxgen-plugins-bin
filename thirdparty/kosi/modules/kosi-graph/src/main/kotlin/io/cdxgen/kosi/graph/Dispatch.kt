@@ -13,11 +13,16 @@ import io.cdxgen.kosi.kir.KirFunction
  * facts were unavailable has empty `overrides`, which can only ADD
  * candidates, and `unknown` visibility never reads as exact.
  */
-internal class DispatchIndex(functions: List<KirFunction>) {
+internal class DispatchIndex(
+    functions: List<KirFunction>,
+    /** The direct supertypes of the workspace classes by full name. A class without functions of its own is only known from here. */
+    declaredSupertypes: Map<String, Set<String>> = emptyMap(),
+    private val moduleOf: (String) -> String? = { null },
+) {
 
     /** Canonical name of an overridden symbol -> workspace functions overriding it. */
     private val overriders: Map<String, List<KirFunction>> =
-        functions.flatMap { f -> f.overrides.map { it to f } }
+        (functions.flatMap { f -> f.overrides.map { it to f } } + inheritedImplementations(functions, declaredSupertypes)).distinct()
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, fs) -> fs.sortedBy { it.canonicalName } }
 
@@ -29,16 +34,25 @@ internal class DispatchIndex(functions: List<KirFunction>) {
     val initializers: Map<String, List<KirFunction>> =
         functions.filter { it.initializes != null }.groupBy { it.initializes!! }
 
+    /** The companion objects with something to initialize, by the name of the class around them. */
+    val companions: Map<String, String> =
+        initializers.filterValues { runs -> runs.any { "companion" in it.ownerFlags } }.keys.associateBy { it.substringBeforeLast('.') }
+
     /** The computed default values of a function without a body, by the name of that function. */
     val defaultValues: Map<String, List<KirFunction>> =
         functions.filter { DEFAULT_VALUE in it.canonicalName }.groupBy { it.canonicalName.substringBefore(DEFAULT_VALUE) }
 
     /** Workspace class fqn -> transitive supertype closure (workspace edges only). */
     private val supertypeClosure: Map<String, Set<String>> = run {
-        val direct = functions
-            .filter { it.enclosingClass != null }
-            .groupBy({ it.enclosingClass!! }) { it.supertypes }
-            .mapValues { (_, lists) -> lists.flatten().toSortedSet() }
+        val direct = HashMap<String, java.util.TreeSet<String>>()
+        for (f in functions) f.enclosingClass?.let { direct.getOrPut(it) { sortedSetOf() }.addAll(f.supertypes) }
+        // The classes that no function names have the name without the package, too.
+        val packages = functions.filter { it.enclosingClass != null }
+            .mapTo(HashSet()) { ownerName(it).removeSuffix(it.enclosingClass!!).removeSuffix(".") }
+        for ((name, parents) in declaredSupertypes) {
+            val pkg = generateSequence(name) { if (it.isEmpty()) null else it.substringBeforeLast('.', "") }.firstOrNull { it in packages }.orEmpty()
+            direct.getOrPut(name.removePrefix(pkg).removePrefix(".")) { sortedSetOf() }.addAll(parents)
+        }
         val out = HashMap<String, Set<String>>()
         fun closureOf(klass: String, seen: MutableSet<String>): Set<String> {
             seen.add(klass)
@@ -67,7 +81,12 @@ internal class DispatchIndex(functions: List<KirFunction>) {
             .groupBy({ it.enclosingClass!! }) { it.ownerFlags }
             .mapValues { (_, sets) -> sets.fold(emptySet()) { acc, s -> acc + s } }
 
-    val classes: Set<String> get() = supertypeClosure.keys
+    /** The workspace classes above [klass] in the notation of [KirFunction.enclosingClass], with the class itself. */
+    fun superclassesOf(klass: String): Set<String> = superclasses.getOrPut(klass) {
+        supertypeClosure[klass].orEmpty().mapNotNullTo(linkedSetOf(klass)) { canonicalize(it) }
+    }
+
+    private val superclasses = HashMap<String, Set<String>>()
 
     /**
      * Workspace classes a DEPENDENCY-INJECTION CONTAINER constructs.
@@ -146,9 +165,9 @@ internal class DispatchIndex(functions: List<KirFunction>) {
         if (f.enclosingClass == null) return true
         if ("final" in f.modifiers) return true
         if (f.visibility == "private") return true
-        val flags = f.ownerFlags
-        if (flags.any { it == "final" || it == "object" || it == "companion" || it == "enum" }) return true
-        return false
+        // An entry of an enum may have a body with functions of its own.
+        if ("enum" in f.ownerFlags) return overriders[f.canonicalName].isNullOrEmpty()
+        return f.ownerFlags.any { it == "final" || it == "object" || it == "companion" }
     }
 
     /** The dispatch site's hierarchy is closed (sealed class or enum owner). */
@@ -158,7 +177,7 @@ internal class DispatchIndex(functions: List<KirFunction>) {
     fun isInterfaceSite(f: KirFunction): Boolean =
         f.ownerFlags.any { it == "interface" || it == "fun-interface" }
 
-    /** Workspace functions whose canonical name is listed in [f].overrides. */
+    /** Workspace functions whose canonical name is listed in [f].overrides, and those a class inherits in its place. */
     fun overriding(f: KirFunction): List<KirFunction> = overriders[f.canonicalName].orEmpty()
 
     /**
@@ -195,22 +214,72 @@ internal class DispatchIndex(functions: List<KirFunction>) {
         val declared = byCanonical["$klass.<init>"].orEmpty().filter { it.initializes == null }
         // The result of a call is the new object, that of a declaration is void.
         val exact = declared.filter { it.jvmDescriptor?.substringBefore(')') == descriptor?.substringBefore(')') }
-        return exact.ifEmpty { declared.filter { it.file.endsWith(".java") } }
+        return exact.ifEmpty { declared.filter { descriptor == null || it.file.endsWith(".java") } }
     }
 
     /**
-     * The declared callee as a workspace function, when it is one. Prefer the
-     * descriptor match (overloads); a null descriptor falls back to the
-     * first candidate in canonical order, deterministically. An `expect`
-     * declaration has the name and the descriptor of its `actual`, which is
-     * the one that runs.
+     * The workspace functions that a call of [fqn] from [caller] may name.
+     * The descriptor picks one of several overloads, and without a matching
+     * one the call may mean any of them. When two modules declare the name,
+     * as two applications of one repository do with `demo.main`, a call means
+     * the function of its own module when that has one. An `expect`
+     * declaration has the name and the descriptor of its `actual`
+     * functions, which are the ones that run.
      */
-    fun workspaceCallee(fqn: String, descriptor: String?): KirFunction? {
-        val candidates = byCanonical[fqn] ?: return null
-        val matching = if (descriptor == null) candidates.take(1) else candidates.filter { it.jvmDescriptor == descriptor }
-        val declared = matching.firstOrNull() ?: candidates.first()
-        if ("expect" !in declared.modifiers) return declared
-        return candidates.firstOrNull { "actual" in it.modifiers && it.jvmDescriptor == declared.jvmDescriptor } ?: declared
+    fun workspaceCallees(fqn: String, descriptor: String?, caller: KirFunction?): List<KirFunction> {
+        val declared = byCanonical[fqn] ?: return emptyList()
+        if (declared.size == 1) return declared
+        // Two files of a package can each have a private function of one name.
+        val candidates = declared.filter { it.visibility != "private" || caller == null || it.file == caller.file }.ifEmpty { declared }
+        val matching = candidates.filter { descriptor != null && it.jvmDescriptor == descriptor }.ifEmpty { candidates }
+        val module = caller?.let { moduleOf(it.file) }
+        // The compiler sees the source of all modules at once and may have picked the function of another one.
+        val near = candidates.filter { module != null && moduleOf(it.file) == module }
+        val named = when {
+            near.isEmpty() || candidates.all { moduleOf(it.file) == module } -> matching
+            else -> near.filter { it in matching }.ifEmpty { near }
+        }
+        val actual = candidates.filter { "actual" in it.modifiers && named.any { e -> "expect" in e.modifiers && e.jvmDescriptor == it.jvmDescriptor } }
+        return actual.ifEmpty { named }
+    }
+
+    private fun ownerName(f: KirFunction): String = f.canonicalName.substringBeforeLast('.')
+
+    /**
+     * The functions that implement a member of a supertype which their own
+     * class does not extend: in `class C : Base(), Task` the `run` of `Base`
+     * runs for `Task.run`. Each is given with the name of that member.
+     */
+    private fun inheritedImplementations(functions: List<KirFunction>, declaredSupertypes: Map<String, Set<String>>): List<Pair<String, KirFunction>> {
+        val parents = HashMap<String, MutableSet<String>>()
+        for ((name, supertypes) in declaredSupertypes) parents.getOrPut(name) { sortedSetOf() }.addAll(supertypes)
+        val members = HashMap<String, MutableMap<String, MutableList<KirFunction>>>()
+        for (f in functions) {
+            if (f.enclosingClass == null) continue
+            parents.getOrPut(ownerName(f)) { sortedSetOf() }.addAll(f.supertypes)
+            if (f.visibility == "private" || "static" in f.modifiers || f.initializes != null || f.canonicalName.endsWith(">")) continue
+            members.getOrPut(ownerName(f)) { sortedMapOf() }.getOrPut(f.canonicalName.substringAfterLast('.')) { mutableListOf() }.add(f)
+        }
+        val above = HashMap<String, Set<String>>()
+        fun ancestors(name: String): Set<String> = above.getOrPut(name) {
+            val seen = linkedSetOf(name)
+            val queue = ArrayDeque(seen)
+            while (queue.isNotEmpty()) for (parent in parents[queue.removeFirst()].orEmpty()) if (seen.add(parent)) queue.add(parent)
+            seen
+        }
+        fun arity(f: KirFunction) = f.params.count { !it.receiver }
+        val found = LinkedHashSet<Pair<String, KirFunction>>()
+        for ((_, supertypes) in parents.entries.filter { it.value.size > 1 }.sortedBy { it.key }) {
+            for (from in supertypes) for (owner in ancestors(from)) for ((name, implementations) in members[owner].orEmpty()) for (f in implementations) {
+                if (f.body == null) continue
+                for (other in supertypes) if (other != from) for (type in ancestors(other)) {
+                    if (type in ancestors(owner) || owner in ancestors(type)) continue
+                    // The members of a library type and the abstract ones of a Java type are not known, so the name is enough for them.
+                    if (members[type]?.get(name)?.any { arity(it) == arity(f) } != false) found.add("$type.$name" to f)
+                }
+            }
+        }
+        return found.toList()
     }
 
     private companion object {

@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.graph
 
+import io.cdxgen.kosi.kir.Accessors
 import io.cdxgen.kosi.kir.KirFunction
 import io.cdxgen.kosi.schema.CallerReasons
 
@@ -17,6 +18,8 @@ data class CallerEvidence(
     val namedInUnreadFiles: Set<String>,
     /** True when a source file was not analysed. It may use an operator without its name. */
     val hasUnreadSources: Boolean,
+    /** True when a file or directory of the workspace could not be read, so that it may name anything. */
+    val hasUnreadableFiles: Boolean,
     /** Classes written as a type, a class literal or a value outside themselves. */
     val mentionedClasses: Set<String>,
     /** Classes written as a class literal or as the type argument of a call. */
@@ -27,17 +30,20 @@ data class CallerEvidence(
     val references: List<Pair<io.cdxgen.kosi.schema.Position?, String>>,
     /** The functions and properties outside a class by root-relative file, and whether code elsewhere can use them. */
     val topLevel: Map<String, Map<String, Boolean>>,
+    /**
+     * The other names that the bytecode has for functions, accessors and
+     * files, by the full name the graph gives them. `@JvmName` sets one.
+     */
+    val jvmNames: Map<String, Set<String>> = emptyMap(),
 ) {
     data class ClassFacts(
         /** A class whose instances come from its constructor alone, unlike an object, an enum or an interface. */
         val isConstructed: Boolean,
         /** Code outside the workspace can use it. */
         val isVisible: Boolean,
-        /** It or a member has an annotation that is not of Kotlin or Java itself. */
-        val isAnnotated: Boolean,
         /** It extends a type of a library, or one that did not resolve. */
         val extendsLibrary: Boolean,
-        /** The classes of the workspace it extends. */
+        /** The classes it extends, those of libraries too. */
         val supertypes: Set<String>,
     )
 }
@@ -57,6 +63,7 @@ internal class PossibleCallers(
     sites: List<Site>,
 ) {
     private val local = nodes.list().filter { it.local && it.function != null }
+    private val ancestorsByClass = HashMap<String, Set<String>>()
 
     /** The classes that extend a class, at any depth, with the class itself. */
     private val family: Map<String, Set<String>> = HashMap<String, MutableSet<String>>().apply {
@@ -92,20 +99,15 @@ internal class PossibleCallers(
 
     /**
      * The reasons by the keys of the functions with a body in [unreached].
-     * [edges] are those of the graph, [edgesWith] adds those of more roots
-     * and created classes.
+     * [edges] connect every call of the workspace, also those in code that no
+     * root reaches, to every function it can run. A function that code which
+     * runs may call has no entry when the call graph left that call out: what
+     * runs it is then the workspace itself.
      */
-    fun ofFunctions(
-        unreached: Set<String>,
-        edges: List<InternalEdge>,
-        edgesWith: (Set<String>, Set<String>) -> List<InternalEdge>,
-    ): Map<String, List<String>> {
+    fun ofFunctions(unreached: Set<String>, edges: List<InternalEdge>): Map<String, List<String>> {
         val functions = local.filter { it.key in unreached }
         val own = functions.associate { it.key to reasonsToCall(it) }.filterValues { it.isNotEmpty() }
-        val created = evidence.classes.keys.filterTo(sortedSetOf()) { isCreatedElsewhere(it) }
-        val known = edges.mapTo(HashSet()) { it.sourceKey to it.targetKey }
-        val all = edgesWith(own.keys, created) + edges
-        val outgoing = (all + missedEdges(all, unreached)).groupBy { it.sourceKey }
+        val outgoing = (edges + missedEdges(edges, unreached)).groupBy { it.sourceKey }
 
         // Every function that may run, with the reasons collected on all ways to it.
         val reasons = HashMap<String, MutableSet<String>>()
@@ -118,11 +120,12 @@ internal class PossibleCallers(
         // Calls through a supertype run the function of a class only when that class has an instance.
         val dispatched = LinkedHashSet<InternalEdge>()
         fun follow(edge: InternalEdge) {
+            if (edge.callType == Dispatch.SHARED_TARGETS) return add(edge.targetKey, reasons.getValue(edge.sourceKey))
             if (edge.targetKey !in unreached) return
             val target = nodes.node(edge.targetKey) ?: return
             val more = when {
                 edge.callType == MISSED -> setOf(CallerReasons.UNRESOLVED_CALL)
-                edge.callType in DIRECT || (edge.sourceKey to edge.targetKey) in known -> emptySet()
+                edge.callType in DIRECT -> emptySet()
                 else -> {
                     dispatched.add(edge)
                     instanceReasons(target, reasons) ?: return
@@ -137,10 +140,8 @@ internal class PossibleCallers(
             dispatched.toList().forEach(::follow)
         } while (queue.isNotEmpty())
 
-        return functions.filter { it.function!!.body != null && !it.synthetic && isTraceable(it) }.associate { node ->
-            // A function that runs only through a call the graph gained has a reason, whichever it is.
-            node.key to (reasons[node.key]?.ifEmpty { CallerReasons.ALL } ?: emptySet()).sorted()
-        }
+        return functions.filter { it.function!!.body != null && !it.synthetic && isTraceable(it) && reasons[it.key]?.isEmpty() != true }
+            .associate { it.key to reasons[it.key].orEmpty().toList() }
     }
 
     private val values = sites.filter { it.isLambdaValue }.mapTo(HashSet()) { it.calleeFqn }
@@ -170,30 +171,38 @@ internal class PossibleCallers(
     private fun reasonsToCreate(name: String): Set<String> = creationReasons.getOrPut(name) {
         val facts = evidence.classes[name] ?: return@getOrPut CallerReasons.ALL
         val parents = ancestors(name)
-        val simpleName = name.removeSuffix(".Companion").substringAfterLast('.')
+        val names = name.removeSuffix(".Companion").let { listOf(it.substringAfterLast('.')) + evidence.jvmNames[it].orEmpty() }
         buildSet {
             if (facts.isVisible) add(CallerReasons.PUBLIC_API)
-            if (parents.any { evidence.classes[it]?.let { c -> c.isAnnotated || c.extendsLibrary } == true } || name in index.diManagedClasses ||
+            if (parents.any { it in evidence.annotated || evidence.classes[it]?.extendsLibrary == true } || name in index.diManagedClasses ||
                 parents.any { it in frameworkClasses } || name in attribution.manifestClasses
             ) add(CallerReasons.FRAMEWORK)
-            if (simpleName in evidence.unresolvedNames) add(CallerReasons.UNRESOLVED_CALL)
-            if (evidence.looksUpUnknownNames || simpleName in evidence.namedInText || (facts.isConstructed && name in evidence.mentionedClasses) ||
+            if (names.any { it in evidence.unresolvedNames }) add(CallerReasons.UNRESOLVED_CALL)
+            if (evidence.looksUpUnknownNames || names.any { it in evidence.namedInText } || (facts.isConstructed && name in evidence.mentionedClasses) ||
                 parents.any { it in evidence.reflectedClasses }
             ) add(CallerReasons.REFLECTION)
-            if (simpleName in evidence.namedInUnreadFiles) add(CallerReasons.UNREAD_FILE)
+            if (isNamedInUnreadFile(names)) add(CallerReasons.UNREAD_FILE)
         }
     }
+
+    private fun isNamedInUnreadFile(names: Collection<String>): Boolean = evidence.hasUnreadableFiles || names.any { it in evidence.namedInUnreadFiles }
 
     /** Why something other than a call of the graph may call the function of [node]. */
     private fun reasonsToCall(node: GraphNodes.GNode): Set<String> {
         val function = node.function!!
         val owner = ownerOf(function)
         val initialized = function.initializes?.removeSuffix(".<clinit>") ?: owner?.takeIf { node.name == "<init>" }
-        if (initialized != null) return if (initialized in evidence.classes) reasonsToCreate(initialized) else reasonsToLoad(node)
+        if (initialized != null) return when {
+            initialized in evidence.classes -> reasonsToCreate(initialized)
+            owner == null -> reasonsToLoad(node)
+            // A local or anonymous class: only the code around it can name it.
+            evidence.looksUpUnknownNames -> setOf(CallerReasons.REFLECTION)
+            else -> emptySet()
+        }
         if (UNNAMED.containsMatchIn(node.name)) return emptySet()
         val facts = owner?.let { evidence.classes[it] }
         val isPrivate = node.visibility == "private"
-        val names = namesOf(node.name)
+        val names = namesOf(node.canonicalName)
         val file = setOf(node.relativePath)
         return buildSet {
             val isOwnerVisible = owner == null || (facts?.isVisible ?: (node.ownerVisibility in VISIBLE))
@@ -203,30 +212,30 @@ internal class PossibleCallers(
             if (evidence.looksUpUnknownNames || names.any { it in evidence.namedInText || !isPlain(it) } ||
                 (!isPrivate && owner != null && ancestors(owner).any { it in evidence.reflectedClasses })
             ) add(CallerReasons.REFLECTION)
-            if (names.any { it in evidence.namedInUnreadFiles } || ("operator" in function.modifiers && !isPrivate && evidence.hasUnreadSources)) add(CallerReasons.UNREAD_FILE)
+            if (isNamedInUnreadFile(names) || ("operator" in function.modifiers && !isPrivate && evidence.hasUnreadSources)) add(CallerReasons.UNREAD_FILE)
         }
     }
 
     /** The top-level code of a file runs when anything uses a function or property of the file. */
     private fun reasonsToLoad(node: GraphNodes.GNode): Set<String> {
         val members = evidence.topLevel[node.relativePath] ?: return CallerReasons.ALL
-        val facade = node.function!!.initializes!!.substringAfterLast('.')
-        val names = members.keys.flatMapTo(hashSetOf(facade)) { namesOf(it) }
+        val facade = node.function!!.initializes!!
+        val names = members.keys.flatMapTo(namesOf(facade).toHashSet()) { member -> Accessors.functionsNamed(facade.substringBeforeLast('.', "") + ".$member").flatMap { namesOf(it.removePrefix(".")) } }
         return buildSet {
             if (members.values.any { it }) add(CallerReasons.PUBLIC_API)
             if (names.any { it in evidence.unresolvedNames }) add(CallerReasons.UNRESOLVED_CALL)
             if (evidence.looksUpUnknownNames || names.any { it in evidence.namedInText }) add(CallerReasons.REFLECTION)
-            if (names.any { it in evidence.namedInUnreadFiles }) add(CallerReasons.UNREAD_FILE)
+            if (isNamedInUnreadFile(names)) add(CallerReasons.UNREAD_FILE)
             if (node.relativePath in filesWithAnnotatedFunctions) add(CallerReasons.FRAMEWORK)
         }
     }
 
     private fun isCalledByLibrary(node: GraphNodes.GNode, function: KirFunction, facts: CallerEvidence.ClassFacts?, isPrivate: Boolean): Boolean {
         val owner = ownerOf(function)
-        val isAccessor = ACCESSOR.containsMatchIn(node.name)
+        val isAccessor = Accessors.isAccessor(node.name)
         return UnseenCallers.isCalledByLibrary(node, function, index, attribution) || isFrameworkRoot(node) ||
-            namesOf(node.canonicalName.substringAfterLast('.')).any { node.canonicalName.removeSuffix(node.name) + it in evidence.annotated } ||
-            node.name in CALLED_BY_THE_PLATFORM ||
+            Accessors.allNames(node.name).any { node.canonicalName.removeSuffix(node.name) + it in evidence.annotated } ||
+            node.name in CALLED_BY_THE_PLATFORM || (!isPrivate && owner != null && isInheritedForLibrary(owner)) ||
             // A library that gets an object may read its properties, and it may call what it finds in a class made for it.
             (!isPrivate && owner != null && (isAccessor || facts == null && "<object@" !in owner || ancestors(owner).any { isMadeForLibrary(it) }))
     }
@@ -235,8 +244,16 @@ internal class PossibleCallers(
         Roots.isFrameworkAnnotated(node.annotations) || Roots.isFrameworkAnnotated(node.ownerAnnotations) || Roots.isHandlerImplementation(node) ||
             Roots.isContainerCreation(node) || Roots.isAndroidComponent(node, attribution.manifestClasses)
 
+    /** True when a class that extends [owner] also extends a type of a library, which then calls the functions of [owner] by its own names for them. */
+    private fun isInheritedForLibrary(owner: String): Boolean = inheritedForLibrary.getOrPut(owner) {
+        val own = ancestors(owner)
+        family[owner].orEmpty().any { heir -> ancestors(heir).any { it !in own && it !in evidence.classes && it !in ROOT_TYPES } }
+    }
+
+    private val inheritedForLibrary = HashMap<String, Boolean>()
+
     private fun isMadeForLibrary(name: String): Boolean =
-        name.endsWith("MBean") || name.endsWith("MXBean") || evidence.classes[name]?.let { it.isAnnotated || it.extendsLibrary } == true
+        name.endsWith("MBean") || name.endsWith("MXBean") || name in evidence.annotated || evidence.classes[name]?.extendsLibrary == true
 
     /** An edge for each reference to a function that has none in the graph, because its lowering lost it. */
     private fun missedEdges(edges: List<InternalEdge>, unreached: Set<String>): List<InternalEdge> {
@@ -244,29 +261,23 @@ internal class PossibleCallers(
         // Code outside every function counts as code that runs.
         val running = local.firstOrNull { it.key !in unreached }?.key ?: return emptyList()
         fun holderOf(key: String) = nodes.node(key)?.canonicalName?.substringBefore("$")
+        val shared = edges.filter { it.sourceKey.startsWith(Dispatch.SHARED_TARGETS) }.groupBy({ it.sourceKey }) { it.targetKey }.mapValues { it.value.toSet() }
         val targets = edges.groupBy({ holderOf(it.sourceKey) }) { it.targetKey }.mapValues { it.value.toSet() }
         val targetsOfAny = edges.mapTo(HashSet()) { it.targetKey }
         return evidence.references.distinct().flatMap { (position, name) ->
             val source = position?.let { keyByPosition[Triple(it.filename, it.line, it.column)] }
-            val declared = accessorsOf(name).flatMap { index.byCanonical[it].orEmpty() }
+            val declared = Accessors.functionsNamed(name).flatMap { index.byCanonical[it].orEmpty() }
             val called = declared.flatMap { listOf(it) + index.overriding(it) }.mapNotNull { nodes.keyOf(it) }
             val found = if (source == null) targetsOfAny else targets[holderOf(source)].orEmpty()
-            if (called.any { it in found }) emptyList() else called.map { InternalEdge(source ?: running, it, MISSED, 0, null, null) }
+            if (called.any { it in found } || found.any { called.any(shared[it].orEmpty()::contains) }) emptyList() else called.map { InternalEdge(source ?: running, it, MISSED, 0, null, null) }
         }
     }
 
-    /** The function called [name], and the accessors of the property called so. */
-    private fun accessorsOf(name: String): List<String> {
-        val property = name.substringAfterLast('.')
-        val owner = name.removeSuffix(property)
-        return listOf(name) + listOf("get", "set").map { owner + it + property.replaceFirstChar(Char::uppercaseChar) }
-    }
-
-    private fun ancestors(name: String): Set<String> {
+    private fun ancestors(name: String): Set<String> = ancestorsByClass.getOrPut(name) {
         val seen = linkedSetOf(name)
         val queue = ArrayDeque(listOf(name))
         while (queue.isNotEmpty()) for (parent in evidence.classes[queue.removeFirst()]?.supertypes.orEmpty()) if (seen.add(parent)) queue.add(parent)
-        return seen
+        seen
     }
 
     private fun classNamed(type: String): String? =
@@ -275,9 +286,9 @@ internal class PossibleCallers(
     private fun ownerOf(function: KirFunction): String? =
         if (function.enclosingClass == null) null else function.canonicalName.substringBeforeLast('.')
 
-    /** The names that lead to a function: its own, and that of the property an accessor belongs to. */
-    private fun namesOf(name: String): Set<String> =
-        ACCESSOR.find(name)?.let { setOf(name, name.substring(it.value.length - 1).replaceFirstChar(Char::lowercaseChar)) } ?: setOf(name)
+    /** The names that lead to the function or file [canonicalName]: its own, those it has on the JVM, and that of the property an accessor belongs to. */
+    private fun namesOf(canonicalName: String): Set<String> =
+        Accessors.allNames(canonicalName.substringAfterLast('.')) + evidence.jvmNames[canonicalName].orEmpty()
 
     private fun isPlain(name: String): Boolean = name.all { Character.isJavaIdentifierPart(it) }
 
@@ -290,10 +301,11 @@ internal class PossibleCallers(
 
         /** The kinds of a call that names the function it runs. */
         private val DIRECT = setOf("static", "initializer", "lambda-value", "lambda-inlined")
-        private val ACCESSOR = Regex("^(?:get|set|is)[A-Z]")
+
+        private val ROOT_TYPES = setOf("kotlin.Any", "java.lang.Object")
 
         /** The name of a lambda, an anonymous object or a computed default value. */
-        private val UNNAMED = Regex("[$<]")
+        private val UNNAMED = Regex("<|[$](?:lambda|default[$])")
 
         /** Functions that the JVM or its serialization calls by their name. */
         private val CALLED_BY_THE_PLATFORM = setOf(

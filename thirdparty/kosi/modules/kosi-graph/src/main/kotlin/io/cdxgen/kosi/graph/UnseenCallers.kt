@@ -1,5 +1,6 @@
 package io.cdxgen.kosi.graph
 
+import io.cdxgen.kosi.kir.Accessors
 import io.cdxgen.kosi.kir.KirFunction
 
 /**
@@ -54,14 +55,8 @@ internal class UnseenCallers(
 
     /** An accessor of a property that the source never uses. */
     private fun isReadUnseen(node: GraphNodes.GNode, function: KirFunction): Boolean {
-        val property = accessedProperty(node)?.takeIf { it in attribution.workspaceProperties } ?: return false
-        return (function.overrides + property + node.canonicalName).none { it in usedNames }
-    }
-
-    /** The property an accessor belongs to: `a.B.url` for `a.B.getUrl`. */
-    private fun accessedProperty(node: GraphNodes.GNode): String? {
-        if (!node.name.startsWith("get") && !node.name.startsWith("set")) return null
-        return node.canonicalName.removeSuffix(node.name) + node.name.drop(3).replaceFirstChar { it.lowercaseChar() }
+        val properties = Accessors.propertiesOf(node.name).map { node.canonicalName.removeSuffix(node.name) + it }.filter { it in attribution.workspaceProperties }
+        return properties.isNotEmpty() && (function.overrides + properties + node.canonicalName).none { it in usedNames }
     }
 
     companion object {
@@ -77,6 +72,6 @@ internal class UnseenCallers(
         private fun isClickHandler(function: KirFunction): Boolean =
             function.params.filterNot { it.receiver }.singleOrNull()?.let { (it.resolvedType ?: it.type)?.removeSuffix("?") } in setOf("View", "android.view.View")
 
-        private fun isForeign(annotation: String): Boolean = !annotation.startsWith("kotlin.") && !annotation.startsWith("java.lang.")
+        private fun isForeign(annotation: String): Boolean = !Classification.isPlainAnnotation(annotation)
     }
 }

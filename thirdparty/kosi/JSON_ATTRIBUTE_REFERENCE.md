@@ -117,6 +117,7 @@ digest would tolerate.
 | `name` | string | `app`, or `meta:commonMain` for KMP source sets |
 | `modulePath` | string | module directory relative to the analysis root (`.` for root) |
 | `platform` | string | `jvm`/`android`/`js`/`native`/`common` |
+| `published` | boolean? | true when the build files make the module for other projects to use: a publishing plugin or block, `java-library`, `com.android.library`, or `distributionManagement` in a POM. False for an application: the `application` or `war` plugin, `com.android.application`, `war` packaging, or a POM that skips the deployment. Absent when the build files say neither. For a module with `false`, the reason `public-api` of [`possibleCallers`](#what-may-run-an-unreached-function) names no real caller |
 | `workspaceMember` | string | Gradle path (`:app`) or Maven module path |
 | `purl` | string | `pkg:maven/<group>/<name>@<version>` or `pkg:generic/...` |
 | `sourceRoots` | string[] | source roots relative to the analysis root |
@@ -241,7 +242,8 @@ library. `annotation` is an annotation on a declaration, `type` is a class that
 is named as a type, a supertype or a class literal, and `property` is the reading or writing of a property, or of a field in
 Java. Such a usage does not say that code of the library runs. A getter that
 does run has its edge in the call graph. `object` is a Kotlin `object` or
-companion object that is used as a value, such as `CIO` in `HttpClient(CIO)`.
+companion object that is used as a value, such as `CIO` in `HttpClient(CIO)`,
+also under an alias. In Java that is `CIO.INSTANCE` or `OkHttpClient.Companion`.
 The program then needs its instance, and making that runs code of the library:
 the call graph has an edge with the `callType` `initializer` to the constructor
 of the object. Calling a member, as in `CIO.create()`, has that edge too, and its
@@ -276,6 +278,7 @@ rather than a negative expectation that passes vacuously.
 | `source-coverage-gap` | warning | discovery collected under half of the ≥20 NON-TEST Kotlin/Java files present under the analysed root (`stats.sourceCoverage{}` carries both ratios) — modules outside the Maven/Gradle source-root convention may be missing from every downstream result |
 | `classpath-strategy-conflict` | error | a forced `--classpath-strategy` contradicts the explicit classpath flags (refused before the run) |
 | `unreadable-source` | error | file could not be read; also emitted with a `count` when the resolved tier's session would not open collected files that `files[]` still lists. also names a file whose text the platform's file-type layer classified as plain text (a file of several MB), so it cannot be parsed as Kotlin |
+| `file-skipped` | error | the analysis of this file failed; the message names the cause. The file stays in `files[]`, what the source of it declares and calls is absent, and the run completes for every other file. For the call graph it counts as a file that was not analysed |
 | `psi-depth-cap` | warning | a file's syntax nests deeper than the 2,000-level walk budget, so its recursive walks (declarations, usages, KIR lowering) were NOT run; the file stays in `files[]`, everything derived from walking its syntax is absent, and the message names the file and its measured depth (`count` 1 per file). The budget and the measurements behind it are in the report; the dataflow tier also counts a `stack-overflow` truncation in `stats.truncations{}` if the engine itself ever overflows |
 | `stack-overflow-skipped` | error | analysing this file (or, in the dataflow tier, this function) threw `StackOverflowError`; the unit was skipped, the run completed for every other file, and the message names it. Previously, the same error took the whole report down |
 | `java-source-not-parsed` | warning | Java sources are in `files[]` but not parsed at the syntax tier; `count` is how many. Never emitted by the resolved tier, which parses Java PSI through the same symbols |
@@ -480,8 +483,9 @@ interface, has a node `send$default$text` for it.
 | `roots` | string[] | the root SCOPES (`main`, `exported`, `handlers`, `symbol:...`) from which the node is reachable |
 | `possibleCallers` | string[]? | only on a function of the workspace that no root reaches: what may run it all the same, see below. An empty list means that nothing can. Absent means that it is not known |
 
-Root scopes: `main` (a top-level `main`, a public static `main` of a Java
-class, or a `@JvmStatic fun main` in an object or companion object), `exported` (the public API: local,
+Root scopes: `main` (a top-level `main`, a `main` of a Java class that is not
+private, which from Java 25 on needs neither `public` nor `static` nor a
+parameter, or a `@JvmStatic fun main` in an object or companion object), `exported` (the public API: local,
 non-synthetic, visibility public/protected, in a class that is itself
 public/protected), `handlers` (RESOLVED framework annotation FQNs on the
 function or its class, and overrides of Ratpack's `Handler.handle` —
@@ -495,7 +499,11 @@ type-resolved, never name-matched), `tests`
 `possibleCallers` collects every reason why an unreached function may run
 although the graph has no path to it. A reason applies to the function itself or
 to one that leads to it, so it can be passed on through calls. A method is only
-at risk when its class can have an instance. The reasons are:
+at risk when its class can have an instance. The answer does not depend on the
+algorithm of the graph: for this question, a call through a supertype can run
+every override of the class hierarchy. When `vta` ruled out a call in code that
+runs, the function has no `possibleCallers`, because the hierarchy allows the
+call. The reasons are:
 
 - `public-api`: code outside the workspace can name the function or create the
   class. This is a caller only when the workspace is a library. For an
@@ -505,22 +513,33 @@ at risk when its class can have an instance. The reasons are:
   function of a library, its class extends a type of one, or it is an accessor
   of an object that a library may read.
 - `unresolved-call`: a name that did not resolve is the name of the function or
-  class. For a private function only its own file counts, because no other file
-  can call it. An unresolved name says nothing about functions with other names.
+  class. An argument whose type is not known counts as an unresolved call of
+  every function with that name. For a private function only its own file counts,
+  because no other file can call it. An unresolved name says nothing about
+  functions with other names.
 - `reflection`: its name is in the text of a string, the class is passed on as a
-  type or class literal, or the workspace looks up a function or class under a
-  name that is not in the source, or loads native code. The last two apply to
-  every unreached function.
+  type or class literal, or the workspace looks up functions or classes without
+  giving a constant name, or loads native code. The last two apply to every
+  unreached function. A lookup is a call or reference that returns something of
+  `java.lang.reflect`, `java.lang.invoke` or `kotlin.reflect` through which a
+  function can be called, that lists the classes of a class, or that belongs to
+  a library made for this, such as `java.beans`.
 - `unread-file`: a file of the workspace that kosi did not analyse has the name.
   That can be a test, a resource such as a service file or a template, a build
-  script, code in another language, or a source file with a syntax error.
-  Documentation (`.md`, `.adoc`, `.rst`), other output of the build and binary
-  files are not searched.
+  script, code in another language, or a source file with a syntax error. UTF-16
+  text and links that lead out of the workspace are read too. A file or directory
+  that cannot be read may have any name, so it applies to every unreached
+  function. Documentation (`.md`, `.adoc`, `.rst`), other output of the build and
+  binary files are not searched.
+
+A name in a text or in a file that was not analysed can be the one of the source
+or the one of the bytecode: `Outer$Inner`, the class of a file (`UtilKt`), the
+name an annotation such as `@JvmName` gives, or the property of an accessor.
 
 With an empty list, or with `public-api` alone in an application, the function
 does not run, whatever else in the workspace is unresolved. The field is absent
-when no root was found, when the graph is `static` or was built after a
-`callgraph-timeout`, for a function without a body, and for synthetic nodes.
+when no root was found, when the graph is `static`, when the graph or the wider
+one that this field needs ran into the work budget (`callgraph-timeout`), for a function without a body, and for synthetic nodes.
 
 No analysis of the source can exclude a name that arrives from outside while the
 program runs, for example a class name in a document that a library such as
@@ -841,7 +860,11 @@ such as `@RequestMapping`, `@Path` or Micronaut's `@Controller`. For an inherite
 mapping these are on the overridden member and its class. When the project has an
 annotation of its own that carries the mapping, also over several steps, `name`
 and `libraryPurl` are those of the annotation of the framework at the end, and
-`position` is where the project's annotation is used. For a JAX-RS method
+`position` is where the project's annotation is used. The same holds for an
+annotation that a library builds from those of the framework, when its jar is on
+the classpath. The arguments given to such an annotation reach the framework's
+through `@AliasFor`. An annotation of the project that only has the name of one
+of a framework routes nothing. For a JAX-RS method
 designator of the project that is `HttpMethod`. An annotation that only marks a
 component, such as Spring's `@Controller` and `@RestController`, routes nothing
 and is not in the list.

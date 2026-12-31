@@ -88,4 +88,28 @@ class ObjectValuesTest {
         assertEquals(emptyList(), usages(report))
         assertEquals(emptyList(), initializers(report))
     }
+
+    @Test
+    fun javaUsesTheInstanceOfAnObject() {
+        val root = project(
+            "build.gradle.kts" to """dependencies { implementation("sample:sample-objects:1.0") }""",
+            "src/main/java/demo/App.java" to "package demo;\nimport samples.objects.*;\npublic class App {\n" +
+                "  Client a() { return new Client(Cio.INSTANCE); }\n  Client b() { return new Client(Format.Companion); }\n  Object c() { return Cio.INSTANCE.start(); }\n  String d() { return Cio.NAME; }\n}\n",
+        )
+        kotlinLibrary(root, "sample", "sample-objects", "1.0", "samples.objects")
+        val report = analyze(root)
+        assertEquals(listOf("4 object Cio.INSTANCE", "5 object Format.Companion", "6 object Cio.INSTANCE"), usages(report).filter { " object " in it })
+        val cio = "samples.objects.Cio constructor sample-objects"
+        assertEquals(listOf("4 $cio", "5 samples.objects.Format.Companion constructor sample-objects", "6 $cio"), initializers(report))
+        // A class of the library that Java creates is known too.
+        assertEquals(setOf("sample-objects"), report.usages.filter { it.name == "Client" }.mapTo(HashSet()) { it.libraryPurl.orEmpty().substringAfterLast('/').substringBefore('@') })
+    }
+
+    @Test
+    fun anAliasOfTheProjectIsAUsageOfTheLibraryObject() {
+        val report = report("typealias Own = Cio\nfun passed() = Client(Own)\n")
+        assertEquals(listOf("4 object Own"), usages(report).filter { " object " in it })
+        assertEquals("sample-objects", report.usages.single { it.name == "Own" && it.usageKind == "object" }.libraryPurl!!.substringAfterLast('/').substringBefore('@'))
+        assertEquals(listOf("4 samples.objects.Cio constructor sample-objects"), initializers(report))
+    }
 }

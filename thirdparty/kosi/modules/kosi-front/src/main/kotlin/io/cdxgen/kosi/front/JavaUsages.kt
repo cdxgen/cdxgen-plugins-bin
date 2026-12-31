@@ -65,7 +65,7 @@ internal class JavaUsages(private val positionOf: (PsiElement) -> Position) {
             is PsiMethodCallExpression -> {
                 val method = element.methodExpression
                 val name = method.referenceName ?: return
-                val target = element.resolveMethod()
+                val target = KotlinOrigins.called(element)
                 // `this(...)` and `super(...)` are calls of a constructor.
                 if (name == "this" || name == "super") {
                     target?.containingClass?.name?.let { add(it, LibraryUsage.KIND_CALL, method, targetOf(target)) }
@@ -114,7 +114,11 @@ internal class JavaUsages(private val positionOf: (PsiElement) -> Position) {
         val parent = expression.parent
         if (parent is PsiMethodCallExpression) return
         when (val target = expression.resolve()) {
-            is PsiField -> add(textOf(expression), LibraryUsage.KIND_PROPERTY, expression.referenceNameElement ?: expression, targetOf(target))
+            is PsiField -> {
+                val instance = KotlinOrigins.libraryObject(target)
+                if (instance != null) add(textOf(expression), LibraryUsage.KIND_OBJECT, expression, UsageTarget(instance))
+                else add(textOf(expression), LibraryUsage.KIND_PROPERTY, expression.referenceNameElement ?: expression, targetOf(target))
+            }
             is PsiClass -> {
                 val member = (parent as? PsiReferenceExpression)?.takeIf { it.qualifierExpression == expression }
                 if (member is PsiMethodReferenceExpression) return
@@ -135,7 +139,7 @@ internal class JavaUsages(private val positionOf: (PsiElement) -> Position) {
 
     private fun targetOf(member: PsiElement): UsageTarget? = when (member) {
         is PsiClass -> member.qualifiedName
-        is PsiMethod -> member.containingClass?.qualifiedName?.let { if (member.isConstructor) it else "$it.${member.name}" }
+        is PsiMethod -> KotlinOrigins.functionName(member) ?: member.containingClass?.qualifiedName?.let { if (member.isConstructor) it else "$it.${member.name}" }
         is PsiField -> member.containingClass?.qualifiedName?.let { "$it.${member.name}" }
         else -> null
     }?.let { UsageTarget(it) }

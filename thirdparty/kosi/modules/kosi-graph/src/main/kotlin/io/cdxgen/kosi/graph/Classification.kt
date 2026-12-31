@@ -39,6 +39,16 @@ object Classification {
     fun isStdlib(fqn: String): Boolean = STDLIB_PREFIXES.any { fqn.startsWith(it) || fqn == it.removeSuffix(".") }
 
     /**
+     * True for an annotation that only the compiler or a reader acts on. Those
+     * that make a test, a native or a JavaScript function are not among them,
+     * although they are of Kotlin, too.
+     */
+    fun isPlainAnnotation(fqn: String): Boolean =
+        (fqn.startsWith("kotlin.") || fqn.startsWith("java.lang.")) && ENTRY_ANNOTATIONS.none { fqn.startsWith(it) }
+
+    private val ENTRY_ANNOTATIONS = listOf("kotlin.test.", "kotlin.native.CName", "kotlin.js.JsExport", "kotlin.wasm.WasmExport")
+
+    /**
      * The dotted package prefix of a canonical symbol (everything before the
      * last segment); collapsed edges collect the packages they traverse.
      */

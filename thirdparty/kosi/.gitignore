@@ -1,4 +1,6 @@
 build/
+# A sample program with a package of this name.
+!modules/kosi-front/src/test/resources/executed/**/build/
 .gradle/
 .corpus-cache/
 !gradle/wrapper/gradle-wrapper.jar

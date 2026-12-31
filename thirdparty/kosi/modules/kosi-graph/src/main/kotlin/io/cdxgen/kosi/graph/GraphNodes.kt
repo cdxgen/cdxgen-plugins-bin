@@ -11,7 +11,8 @@ import io.cdxgen.kosi.kir.KirFunction
  * Identity: `canonicalName` plus the JVM descriptor when one is known
  * (overloads). An external callee with no descriptor merges its overloads
  * into one node — call evidence, not declaration evidence — which the
- * `null` jvmDescriptor on the emitted node states plainly.
+ * `null` jvmDescriptor on the emitted node states plainly. Workspace functions
+ * that agree in both are told apart by their position.
  */
 internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution) {
 
@@ -49,8 +50,10 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
     private val localByKey = HashMap<String, String>()
 
     fun localNode(f: KirFunction): String {
-        val key = localKey(f)
-        if (localByKey.containsKey(key)) return localByKey.getValue(key)
+        val identity = identityOf(f)
+        localByKey[identity]?.let { return it }
+        // Two applications can declare one name, and so can the private functions of two files.
+        val key = localKey(f).let { if (it in byKey) identity else it }
         val attr = attribution.byAbsoluteFilePath[f.file]
         val relativePath = attr?.first ?: f.file
         val modulePath = attr?.second ?: ""
@@ -82,7 +85,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
             function = f,
         )
         byKey[key] = node
-        localByKey[key] = key
+        localByKey[identity] = key
         return key
     }
 
@@ -168,7 +171,7 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
 
     fun isWorkspaceName(fqn: String): Boolean = attribution.isWorkspace(fqn)
 
-    fun keyOf(f: KirFunction): String? = localByKey[localKey(f)]
+    fun keyOf(f: KirFunction): String? = localByKey[identityOf(f)]
 
     fun node(key: String): GNode? = byKey[key]
 
@@ -177,6 +180,8 @@ internal class GraphNodes(private val attribution: CallGraphBuilder.Attribution)
     fun list(): List<GNode> = byKey.values.toList()
 
     fun keysSorted(): List<String> = byKey.keys.toSortedSet().toList()
+
+    private fun identityOf(f: KirFunction): String = localKey(f) + "\u0000${f.file}:${f.line}:${f.column}"
 
     private fun localKey(f: KirFunction): String =
         f.canonicalName + "\u0000" + (f.jvmDescriptor ?: paramSignature(f)) + "\u0000L"

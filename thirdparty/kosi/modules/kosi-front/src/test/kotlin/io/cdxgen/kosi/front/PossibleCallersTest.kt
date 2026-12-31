@@ -230,8 +230,8 @@ class PossibleCallersTest {
         )
         assertEquals(emptyMap(), callers(report).filterValues { it.isEmpty() })
         val called = report.callGraph!!.let { graph -> graph.nodes.filter { node -> graph.reachability.any { it.nodeId == node.id && it.reached } } }
-        // The graph does not follow the body of an enum entry, and a thread runs the object it gets, so these two only have a reason.
-        assertEquals((('a'..'x') - 'k' - 's').map { "demo.$it" }, called.map { it.canonicalName }.filter { it.length == 6 }.sorted())
+        // A thread runs the object it gets, so this one only has a reason.
+        assertEquals((('a'..'x') - 's').map { "demo.$it" }, called.map { it.canonicalName }.filter { it.length == 6 }.sorted())
     }
 
     @Test

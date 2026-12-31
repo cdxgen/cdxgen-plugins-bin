@@ -161,8 +161,8 @@ import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
  *    reach the join.
  *
  * What is deliberately NOT lowered, and what that holds back:
- *  - a method reference (`Foo::bar`) is a counted `method-reference`
- *    failure; the call it stands for reaches no rule.
+ *  - a method reference (`Foo::bar`) whose target does not resolve is a
+ *    counted `method-reference` failure.
  *  - a `case` guard (`when`) and a record deconstruction pattern are
  *    counted (`switch-guard`, `pattern:*`): the arm is entered whenever its
  *    label matches, which widens the paths, and the record's components
@@ -246,7 +246,8 @@ object JavaKirLowering {
                 } catch (_: StackOverflowError) {
                     failures["stack-overflow"] = (failures["stack-overflow"] ?: 0) + 1
                     skippedFiles.add(KirLowering.SkippedFile(file.virtualFile?.path ?: file.name, "stack-overflow"))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    if (e is VirtualMachineError) throw e
                     // One file the PSI could not walk is a counted gap in that
                     // file, not the end of the Java half of the run.
                     if (e is java.util.concurrent.CancellationException) throw e
@@ -304,7 +305,7 @@ object JavaKirLowering {
             .joinToString(".") { classSegment(it) }
 
     /** A class's fully qualified name; a local or anonymous class is named by its package and chain. */
-    private fun classFqn(klass: PsiClass): String? {
+    internal fun classFqn(klass: PsiClass): String? {
         klass.qualifiedName?.let { return it }
         val file = klass.containingFile as? PsiJavaFile ?: return null
         return listOf(file.packageName, classCanonicalChain(klass)).filter { it.isNotEmpty() }.joinToString(".")
@@ -790,14 +791,22 @@ object JavaKirLowering {
     private fun overridesOf(method: PsiMethod): List<String> {
         if (method.isConstructor) return emptyList()
         return try {
-            method.findSuperMethods()
+            allSuperMethods(method)
                 .mapNotNull { superMethod ->
-                    superMethod.containingClass?.let { c -> classFqn(c) }?.let { "$it.${superMethod.name}" }
+                    KotlinOrigins.functionName(superMethod) ?: superMethod.containingClass?.let { c -> classFqn(c) }?.let { "$it.${superMethod.name}" }
                 }
                 .distinct()
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    /** The methods that [method] overrides at any depth, the nearest first. */
+    private fun allSuperMethods(method: PsiMethod): Set<PsiMethod> {
+        val found = LinkedHashSet<PsiMethod>()
+        val open = ArrayDeque(listOf(method))
+        while (open.isNotEmpty()) for (overridden in open.removeFirst().findSuperMethods()) if (found.add(overridden)) open.add(overridden)
+        return found
     }
 
     /** The erased JVM descriptor of one type, or null when a class does not resolve. */
@@ -1877,10 +1886,7 @@ object JavaKirLowering {
             is PsiLiteralExpression -> literal(expression)
             // A method reference IS a reference expression in the PSI, so the
             // arm for it has to come first.
-            is PsiMethodReferenceExpression -> {
-                fail("method-reference")
-                unknown(expression)
-            }
+            is PsiMethodReferenceExpression -> methodReference(expression)
             is PsiReferenceExpression -> reference(expression)
             is PsiThisExpression -> thisInstance(expression)
             is PsiSuperExpression -> "vsuper"
@@ -1941,6 +1947,7 @@ object JavaKirLowering {
         /** The `vstatic:<owner>` base of a static field, the owner spelled with slashes as the Kotlin lowering does. */
         private fun staticOwner(field: PsiField, use: PsiElement): String {
             val owner = field.containingClass?.let { classFqn(it) } ?: classChain
+            initialize(field, use)
             val initialization = "$owner.<clinit>"
             val declaring = field.containingClass
             if (declaring?.containingFile is PsiJavaFile && declaring !is com.intellij.psi.PsiCompiledElement &&
@@ -1949,6 +1956,39 @@ object JavaKirLowering {
                 implicitCalls.add(initialization(initialization, lineOf(use)))
             }
             return "vstatic:${owner.replace('.', '/')}"
+        }
+
+        /** Records what the use of the static [member] initializes, when a Kotlin object, file or enum holds it. */
+        private fun initialize(member: com.intellij.psi.PsiMember, use: PsiElement) {
+            val name = KotlinOrigins.initialization(member) ?: return
+            if (implicitCalls.none { it.fqn == name }) implicitCalls.add(initialization(name, lineOf(use)))
+        }
+
+        /** A function value, named like the one of a Kotlin reference: the function it stands for, or `Type.<init>`. */
+        private fun methodReference(expression: PsiMethodReferenceExpression): String {
+            val qualifier = expression.qualifierExpression
+            // `new Task()::run` makes the object where the reference is written.
+            if (qualifier != null && qualifierReferenceKind(qualifier) != QualifierKind.TYPE) lowerExpr(qualifier)
+            val target = try {
+                expression.resolve()
+            } catch (_: Exception) {
+                null
+            }
+            val name = when {
+                target is PsiMethod && !target.isConstructor ->
+                    KotlinOrigins.functionName(target) ?: target.containingClass?.let { classFqn(it) }?.let { "$it.${target.name}" }
+                expression.isConstructor -> (target as? PsiClass ?: (target as? PsiMethod)?.containingClass)?.let { classFqn(it) }?.let { "$it.<init>" }
+                else -> null
+            }
+            if (name == null) {
+                // The constructor of an array runs no code of the project.
+                if ((expression.qualifierType?.type ?: (qualifier as? PsiExpression)?.type) !is PsiArrayType) fail("method-reference")
+                return unknown(expression)
+            }
+            (target as? PsiMethod)?.takeIf { !it.isConstructor && it.hasModifierProperty("static") }?.let { initialize(it, expression) }
+            val register = t()
+            emit(KirLambda(register, name, emptyList()))
+            return register
         }
 
         /** A constructor that does not name a superclass constructor runs the one without parameters. */
@@ -2107,11 +2147,7 @@ object JavaKirLowering {
 
         private fun methodCall(expression: PsiMethodCallExpression): String {
             val line = lineOf(expression)
-            val resolved = try {
-                expression.resolveMethod()
-            } catch (_: Exception) {
-                null
-            }
+            val resolved = KotlinOrigins.called(expression)
             val methodExpression = expression.methodExpression
             val referenceName = methodExpression.referenceName
             // `this(...)` and `super(...)`: the constructor the call names,
@@ -2151,19 +2187,22 @@ object JavaKirLowering {
                 objectCall(qualifier?.type, referenceName!!, line)?.let { implicitCalls.add(it) }
             }
             if (resolved != null) {
-                val owner = resolved.containingClass?.let { classFqn(it) }
-                if (owner != null) {
+                val name = KotlinOrigins.functionName(resolved) ?: resolved.containingClass?.let { classFqn(it) }?.let { "$it.${resolved.name}" }
+                if (name != null) {
                     // A static method written through an instance is still not
                     // a receiver call: argument indexes follow the pack's
                     // convention, where index 0 is the first argument.
                     val isStatic = resolved.hasModifierProperty("static")
-                    val kind = if (isStatic) CallKind.STATIC else CallKind.VIRTUAL
+                    if (isStatic) initialize(resolved, expression)
+                    // Kotlin calls an extension on its receiver, which Java passes as the first argument.
+                    val extended = args.firstOrNull()?.takeIf { isStatic && KotlinOrigins.isTopLevelExtension(resolved) }
+                    val kind = if (isStatic && extended == null) CallKind.STATIC else CallKind.VIRTUAL
                     emit(
                         KirCall(
                             result,
-                            KirCallee("$owner.${resolved.name}", methodDescriptor(resolved), kind),
-                            receiverRegister.takeUnless { isStatic },
-                            args,
+                            KirCallee(name, methodDescriptor(resolved), kind),
+                            extended ?: receiverRegister.takeUnless { isStatic },
+                            if (extended != null) args.drop(1) else args,
                             line = line,
                         ),
                     )
@@ -2204,6 +2243,8 @@ object JavaKirLowering {
 
         private fun newExpression(expression: PsiNewExpression): String {
             val line = lineOf(expression)
+            // `outer().new Inner()` runs `outer()` first.
+            expression.qualifier?.let { lowerExpr(it) }
             val arrayInitializer = expression.arrayInitializer
             val dimensions = expression.arrayDimensions
             if (dimensions.isNotEmpty() || arrayInitializer != null) {
@@ -2237,7 +2278,7 @@ object JavaKirLowering {
                 } catch (_: Exception) {
                     null
                 }
-                val descriptor = constructor?.let { methodDescriptor(it) }
+                val descriptor = if (constructor != null && KotlinOrigins.isShortened(constructor)) null else constructor?.let { methodDescriptor(it) }
                     ?: "()V".takeIf { constructed.constructors.isEmpty() && args.isEmpty() }
                 val register = t()
                 emit(
@@ -2392,7 +2433,8 @@ object JavaKirLowering {
 
         /** The callee a call of the instance method [method] names. */
         private fun calleeOf(method: PsiMethod): KirCallee? =
-            method.containingClass?.let { classFqn(it) }?.let { KirCallee("$it.${method.name}", methodDescriptor(method), CallKind.VIRTUAL) }
+            (KotlinOrigins.functionName(method) ?: method.containingClass?.let { classFqn(it) }?.let { "$it.${method.name}" })
+                ?.let { KirCallee(it, methodDescriptor(method), CallKind.VIRTUAL) }
 
         /** `"text" + value` runs the `toString` of the value when its class has one of its own. */
         private fun textOf(value: PsiExpression, expression: PsiExpression) {

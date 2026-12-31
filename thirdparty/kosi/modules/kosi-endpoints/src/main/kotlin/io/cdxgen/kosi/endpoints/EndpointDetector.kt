@@ -65,6 +65,8 @@ object EndpointDetector {
         val references: Set<String> = emptySet(),
         /** Where the annotation is written, when the front end knows it. */
         val position: Position? = null,
+        /** The class that an argument names, by the argument. */
+        val classes: Map<String, String> = emptyMap(),
     )
 
     /**
@@ -573,8 +575,9 @@ object EndpointDetector {
         ownAnnotations: List<DeclAnnotation>,
         input: Input,
     ): DeclAnnotation? {
+        fun isPrefix(ann: DeclAnnotation) = framework.pathPrefixAnnotations.any { matches(ann.fqn, it) }
         fun prefixIn(annotations: List<DeclAnnotation>) =
-            annotations.firstOrNull { ann -> framework.pathPrefixAnnotations.any { matches(ann.fqn, it) } }
+            annotations.firstOrNull(::isPrefix) ?: annotations.firstNotNullOfOrNull { ann -> carriedBy(ann, input).firstOrNull(::isPrefix) }
         prefixIn(ownAnnotations)?.let { return it }
         val seen = hashSetOf(owner)
         fun visit(type: String, file: String?): DeclAnnotation? {
@@ -1762,34 +1765,81 @@ object EndpointDetector {
         }
 
     /**
-     * The mapping annotations a USE of a source-declared annotation implies:
-     * the annotations on that annotation's own declaration which the pack
-     * models as mappings, carrying the use site's path arguments (the
-     * composed annotation's `value` aliases the meta mapping's path) and its
-     * place.
+     * The mapping annotations a use of a composed annotation implies: the
+     * annotations on that annotation's own declaration which the pack models
+     * as mappings.
      */
     private fun metaAnnotationsOf(use: DeclAnnotation, input: Input, pack: EndpointsPack): List<DeclAnnotation> {
         val meta = carriedBy(use, input)
         if (meta.isEmpty()) return emptyList()
         val mappingPatterns = pack.frameworks.flatMap { f -> f.mappingAnnotations.map { it.pattern } }
-        return meta.filter { m -> mappingPatterns.any { matches(m.fqn, it) } }.map { m ->
-            val pathArgs = use.namedValues.filterKeys { it == "value" || it == "path" || it == "uri" }
-            val placed = m.copy(line = use.line, file = use.file, position = use.position)
-            if (pathArgs.isEmpty()) placed else placed.copy(namedValues = m.namedValues + pathArgs, value = use.value ?: m.value)
-        }
+        return meta.filter { m -> mappingPatterns.any { matches(m.fqn, it) } }
     }
 
-    /** The annotations on the declaration of [use], on the declarations of those, and so on, the nearest first. */
+    /**
+     * The annotations on the declaration of [use], on the declarations of
+     * those, and so on, the nearest first. Each has the arguments that the
+     * use gives it and the place of the use.
+     */
     private fun carriedBy(use: DeclAnnotation, input: Input): List<DeclAnnotation> {
         val seen = hashSetOf(use.fqn)
         val out = mutableListOf<DeclAnnotation>()
         var level = listOf(use)
         while (level.isNotEmpty()) {
-            level = level.flatMap { input.annotationValues[it.fqn].orEmpty() }.filter { seen.add(it.fqn) }
+            level = level.flatMap { outer -> input.annotationValues[outer.fqn].orEmpty().map { withArgumentsOf(outer, it, input) } }.filter { seen.add(it.fqn) }
             out.addAll(level)
         }
         return out
     }
+
+    /**
+     * [meta] as the use of the annotation it is written on applies it.
+     * `@AliasFor` names the argument of [meta] that an argument of [use]
+     * sets. Without it, a path argument sets the path when [meta] has none.
+     */
+    private fun withArgumentsOf(use: DeclAnnotation, meta: DeclAnnotation, input: Input): DeclAnnotation {
+        val placed = meta.copy(line = use.line, file = use.file, position = use.position)
+        val hasPath = PATH_ARGUMENTS.any { !meta.namedValues[it].isNullOrEmpty() }
+        val given = LinkedHashMap<String, List<String>>()
+        for ((name, values) in use.namedValues) {
+            val target = if (aliasOf(use.fqn, name, input) != null) {
+                aliasedArgument(use.fqn, name, meta.fqn, input)
+            } else {
+                name.takeIf { it in PATH_ARGUMENTS && (it != "value" || !hasPath) }
+            }
+            if (target != null) given[target] = values
+        }
+        if (given.isEmpty()) return placed
+        // `value` and `path` are two names of one argument, so the given one replaces both.
+        val path = given.entries.firstOrNull { it.key in PATH_ARGUMENTS }?.value
+        return placed.copy(
+            namedValues = (if (path != null) meta.namedValues - PATH_ARGUMENTS else meta.namedValues) + given,
+            value = if (path != null) path.firstOrNull() else meta.value,
+            references = meta.references + use.references,
+        )
+    }
+
+    /** The argument of the annotation [meta] that `@AliasFor` on the argument [name] of [composed] names, or null when it is for another one. */
+    private fun aliasedArgument(composed: String, name: String, meta: String, input: Input): String? {
+        var current = name
+        // Two arguments of one annotation can be aliases of each other.
+        repeat(MAX_ALIASES) {
+            val alias = aliasOf(composed, current, input) ?: return current.takeIf { it in PATH_ARGUMENTS }
+            val argument = listOf("attribute", "value").firstNotNullOfOrNull { alias.namedValues[it]?.firstOrNull()?.takeIf(String::isNotEmpty) } ?: current
+            val named = alias.classes["annotation"]
+            if (named != null) return argument.takeIf { meta == named || meta.endsWith(".$named") }
+            current = argument
+        }
+        return current.takeIf { it in PATH_ARGUMENTS }
+    }
+
+    private fun aliasOf(annotation: String, argument: String, input: Input): DeclAnnotation? =
+        listOf("$annotation.$argument", "$annotation#$argument", "$annotation.<init>#$argument")
+            .flatMap { input.annotationValues[it].orEmpty() }.firstOrNull { it.fqn == ALIAS_FOR }
+
+    private const val ALIAS_FOR = "org.springframework.core.annotation.AliasFor"
+    private const val MAX_ALIASES = 4
+    private val PATH_ARGUMENTS = setOf("value", "path", "uri")
 
     /** A typed route's SHORT type name to the `@Resource` class it names, when exactly one analysed class matches. */
     private fun resourceTypeNamed(short: String, framework: FrameworkModel?, input: Input): String? {

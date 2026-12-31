@@ -21,6 +21,13 @@ class UnreadFilesTest {
     }
 
     @Test
+    fun textInUtf16IsRead() {
+        for (charset in listOf(Charsets.UTF_16, Charsets.UTF_16LE, Charsets.UTF_16BE)) {
+            assertEquals(setOf("load"), scan("a.properties" to "run=load\n".toByteArray(charset)).words, "$charset")
+        }
+    }
+
+    @Test
     fun namesAreWholeWords() {
         assertEquals(setOf("load"), scan("a.xml" to "<x init=\"load\"/> reload loaded".toByteArray()).words)
         assertEquals(setOf("größe"), scan("a.conf" to "größe".toByteArray()).words)

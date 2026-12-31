@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
@@ -80,9 +81,11 @@ internal class ResolvedUsageTargets(private val session: KaSession) : UsageTarge
 
     override fun ofName(name: KtSimpleNameExpression): Pair<String, UsageTarget>? = ask {
         when (val symbol = name.mainReference.resolveToSymbol()) {
-            is KaClassLikeSymbol, is KaConstructorSymbol -> classOf(symbol)?.let {
-                val isObject = name is KtNameReferenceExpression && with(ObjectValues) { objectOf(name) } != null
-                (if (isObject) LibraryUsage.KIND_OBJECT else LibraryUsage.KIND_TYPE) to it
+            is KaClassLikeSymbol, is KaConstructorSymbol -> {
+                val instance = (name as? KtNameReferenceExpression)?.let { with(ObjectValues) { objectOf(it) } }
+                // The alias is a name of the project, and the object behind it can be one of a library.
+                val target = classOf(if (instance != null && symbol is KaTypeAliasSymbol) instance else symbol)
+                target?.let { (if (instance != null) LibraryUsage.KIND_OBJECT else LibraryUsage.KIND_TYPE) to it }
             }
             is KaPropertySymbol, is KaVariableSymbol -> targetOf(symbol as KaCallableSymbol)?.let { LibraryUsage.KIND_PROPERTY to it }
             else -> null

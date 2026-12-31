@@ -12,6 +12,8 @@ data class ModuleRef(
     val declaredApiVersion: String?,
     val effectiveLanguageVersion: String?,
     val jvmTarget: String?,
+    /** True when the build files make the module for other projects to use, false when they make it an application, else null. */
+    val published: Boolean? = null,
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
@@ -22,6 +24,7 @@ data class ModuleRef(
         w.str("modulePath", modulePath)
         w.str("name", name)
         w.str("platform", platform)
+        if (published != null) w.bool("published", published)
         w.str("purl", purl)
         w.beginArray("sourceRoots")
         for (root in sourceRoots.sorted()) w.str(root)
@@ -132,6 +135,10 @@ data class AnnotationEvidence(
      * Not serialised.
      */
     val references: Set<String> = emptySet(),
+    /** The full name of the annotation when it resolved. Not serialised. */
+    val fqn: String? = null,
+    /** The class that an argument names (`annotation = GetMapping::class`), by the argument. Not serialised. */
+    val classes: Map<String, String> = emptyMap(),
 ) {
     fun writeJson(w: JsonWriter, key: String? = null) {
         w.beginObject(key)
