@@ -1,0 +1,61 @@
+thirdparty/rusi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_0c10ebd288eb55 225-229,489-500,503-510,513-518
+thirdparty/rusi/README.md
+  s_ba44fc66fe0e57::t_d4fe3f44ba72dd 81,83
+thirdparty/rusi/THREAT_MODEL.md
+  s_ba44fc66fe0e57::t_396ed7253a14e1 36
+thirdparty/rusi/crates/rusi-core/src/call_graph.rs
+  s_ba44fc66fe0e57::t_4b11c876804f8d 596-619,630-643,1044-1050
+thirdparty/rusi/crates/rusi-core/src/collector.rs
+  s_ba44fc66fe0e57::t_42b820bdf4941c 94-96,781,1313-1321,1420,1902,2561,2652
+thirdparty/rusi/crates/rusi-core/src/crate_attribution_tests.rs
+  s_ba44fc66fe0e57::t_896b2b8ab44009 17,22,32,40,50,60,89,103,127,1177,1179
+thirdparty/rusi/crates/rusi-core/src/crate_purls.rs
+  s_ba44fc66fe0e57::t_41f5609dc8bc76 72-73,90-91,118-126,182-193,287-294
+thirdparty/rusi/crates/rusi-core/src/ir.rs
+  s_ba44fc66fe0e57::t_95f47572aa8dc1 91-107,1279-1286,1288
+thirdparty/rusi/crates/rusi-core/src/item_model.rs
+  s_ba44fc66fe0e57::t_4273ba0bce8bbe 1-1201
+thirdparty/rusi/crates/rusi-core/src/lib.rs
+  s_ba44fc66fe0e57::t_a1c60de61da4f5 63,65-66,230,311-312,664,765,776,993,1010,1013
+thirdparty/rusi/crates/rusi-core/src/module_tree.rs
+  s_ba44fc66fe0e57::t_71a55ef251fc35 975-980,986,1280-1286,1337,1382,1735-1748,2013-2019
+thirdparty/rusi/crates/rusi-core/src/package_cache.rs
+  s_ba44fc66fe0e57::t_4677956a57a3a3 719,845-846
+thirdparty/rusi/crates/rusi-core/src/pipeline.rs
+  s_ba44fc66fe0e57::t_885bcbb77899d0 130-135,531-533,535,699-700,702,745-747
+thirdparty/rusi/crates/rusi-core/src/planning.rs
+  s_ba44fc66fe0e57::t_08d219f588b46d 26-28
+thirdparty/rusi/crates/rusi-core/src/source_scan.rs
+  s_ba44fc66fe0e57::t_fb4fe04cb174cb 1-568
+thirdparty/rusi/crates/rusi-core/src/std_model.txt
+  s_ba44fc66fe0e57::t_b975259a02dc6d 1-755
+thirdparty/rusi/crates/rusi-core/src/std_trait_functions.txt
+  s_ba44fc66fe0e57::t_80c2ad2683d349 1-178
+thirdparty/rusi/crates/rusi-core/src/std_type_methods.txt
+  s_ba44fc66fe0e57::t_85e1c39e635299 1-89
+thirdparty/rusi/crates/rusi-core/src/type_inference.rs
+  s_ba44fc66fe0e57::t_6ddac82760c9f9 1-3168
+thirdparty/rusi/crates/rusi-core/src/type_names.rs
+  s_ba44fc66fe0e57::t_6fb86dd5ce4150 1,3-14,17,19,21-27,33-34,36-52,55-59,62-66,69-79,82-88,90-93,96-98,102-106,109-113,116-122,125-134,137-154,157-173,175,177-208,211-213,215-223,226-287,291-292,295-299,302-314,316-339,341-354,356-373,375-377,379-401,403-409,411-417,419-438,441-483,486-549,552-571,573-595,597-642,644-645,649,652-653,656-657,660-694,696-708,711-712,716-720,723-753,758-766,769-771,776,794-1463,1466-1477
+thirdparty/rusi/crates/rusi-core/src/typed_call_tests.rs
+  s_ba44fc66fe0e57::t_5329de7dda7c3f 1-488
+thirdparty/rusi/crates/rusi-core/src/typed_receivers.rs
+  s_ba44fc66fe0e57::t_35d2752bfd835a 3-9,11-15,18,23,25-29,31,40,43-51,53-91,94-100,103-123,125-133,135-149,151-152,154-171,174-178,181,187,196,207,212,225-253,255,259,261-303,305-316,327,330-344,349-354,357-366,369-370,373-376,378,380-382,384-386,389-390,392-398,401-403,406-407,412-413,416-419,422-432,435-443,447-454,456-463,467-469,471,474
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e7e03313d147dab8e5cff011a46d2fdf37560326",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
