@@ -63,7 +63,7 @@ jobs:
         # shellcheck source=/dev/null
         . ~/.swiftly/env.sh
         hash -r
-    - uses: oras-project/setup-oras@v2.0.4
+    - uses: oras-project/setup-oras@v2.0.5
     - run: oras version
     - name: Build
       run: |
