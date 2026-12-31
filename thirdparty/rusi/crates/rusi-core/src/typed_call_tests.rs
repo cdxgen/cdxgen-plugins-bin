@@ -486,3 +486,34 @@ fn main() {}
         ["app::inherited -> grid::Visit::visit_table pkg:cargo/grid@2.0.0"]
     );
 }
+
+#[test]
+fn a_method_does_not_get_the_name_of_an_imported_function() {
+    let project = Project::new().package("tools", "tools", "1.0.0", "").file(
+        "tools/src/lib.rs",
+        "pub fn find(_: &str) {} pub fn entry(_: u8) {} pub fn go(_: u8) {}",
+    );
+    let project = project.app(
+        "[dependencies]\ntools = { path = \"../tools\" }\n",
+        r#"
+use tools::{entry, find, go};
+struct S;
+impl S { fn go(&self) {} }
+fn text(t: &str) { t.find('x'); }
+fn map(m: &mut std::collections::BTreeMap<u8, u8>) { m.entry(1).or_default(); }
+fn own(s: &S) { s.go(); }
+fn free() { find(""); entry(1); go(2); }
+fn given(m: &[u8]) { m.iter().copied().for_each(entry); }
+fn main() {}
+"#,
+    );
+    let report = project.report();
+    for (target, callers) in [("find", 1), ("entry", 2), ("go", 1)] {
+        let calls = report.calls(&format!("tools::{target}"));
+        assert_eq!(calls.len(), callers, "{calls:?}");
+        assert!(calls.iter().all(|call| !call.starts_with("app::text")));
+        assert!(calls.iter().all(|call| !call.starts_with("app::map")));
+        assert!(calls.iter().all(|call| !call.starts_with("app::own")));
+    }
+    assert_eq!(report.calls("app::S::go").len(), 1);
+}

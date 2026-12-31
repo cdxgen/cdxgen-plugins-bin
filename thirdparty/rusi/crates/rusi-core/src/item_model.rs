@@ -136,6 +136,9 @@ pub(crate) struct TypeItem {
     pub(crate) derives: Vec<String>,
     /// The attributes that may be macros. The helper of a derive looks the same.
     pub(crate) attributes: Vec<String>,
+    /// The names inside of these attributes, for a type of the workspace: the
+    /// macro of `#[delegate(Trait)]` can write an `impl` block of the trait.
+    pub(crate) named_in_attributes: Vec<String>,
     pub(crate) generics: GenericsItem,
     pub(crate) kind: TypeKind,
 }
@@ -332,6 +335,9 @@ pub(crate) struct FileModel {
     pub(crate) path: Option<String>,
     /// The names that code of the workspace has for types: see [`types_used`].
     pub(crate) types_used: HashSet<String>,
+    /// The traits of the `impl` blocks that code of the workspace writes with
+    /// `quote!`: see [`traits_quoted`].
+    pub(crate) traits_quoted: HashSet<String>,
     pub(crate) module: Module,
     pub(crate) hidden: Hidden,
     /// What each `macro_rules!` item writes, by its name.
@@ -415,6 +421,7 @@ pub(crate) fn read_file(
     FileModel {
         path: None,
         types_used: HashSet::default(),
+        traits_quoted: HashSet::default(),
         module,
         hidden: reader.hidden,
 
@@ -464,6 +471,64 @@ pub(crate) fn types_used(file: &syn::File) -> HashSet<String> {
     used.visit_file(file);
     used.types.retain(|name| !used.params.contains(name));
     used.types
+}
+
+/// The name in [`traits_quoted`] for a trait that a variable stands for.
+pub(crate) const ANY_TRAIT: &str = "#";
+
+/// The last names of the traits in `impl Trait for Type` inside of a `quote!`,
+/// which are those that a procedural macro implements.
+pub(crate) fn traits_quoted(file: &syn::File) -> HashSet<String> {
+    struct Quoted(HashSet<String>);
+    impl<'ast> Visit<'ast> for Quoted {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let last = mac.path.segments.last();
+            if last.is_some_and(|last| last.ident.to_string().contains("quote")) {
+                add_traits(&mac.tokens, &mut self.0);
+            }
+        }
+    }
+    fn add_traits(tokens: &TokenStream, traits: &mut HashSet<String>) {
+        // The last name since an `impl`, and how many `<` are open.
+        let mut last: Option<String> = None;
+        let mut depth = 0_usize;
+        let mut is_variable = false;
+        for token in tokens.clone() {
+            match &token {
+                TokenTree::Group(group) => {
+                    add_traits(&group.stream(), traits);
+                    if group.delimiter() == Delimiter::Brace {
+                        last = None;
+                    }
+                }
+                TokenTree::Punct(punct) => match punct.as_char() {
+                    '<' => depth += 1,
+                    '>' => depth = depth.saturating_sub(1),
+                    ';' => last = None,
+                    _ => {}
+                },
+                TokenTree::Ident(name) if name == "impl" => {
+                    last = Some(String::new());
+                    depth = 0;
+                }
+                TokenTree::Ident(name) if name == "for" && depth == 0 => {
+                    traits.extend(last.take().filter(|name| !name.is_empty()));
+                }
+                TokenTree::Ident(name) if depth == 0 && last.is_some() => {
+                    last = Some(if is_variable {
+                        ANY_TRAIT.to_string()
+                    } else {
+                        name.to_string()
+                    });
+                }
+                _ => {}
+            }
+            is_variable = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '#');
+        }
+    }
+    let mut quoted = Quoted(HashSet::default());
+    quoted.visit_file(file);
+    quoted.0
 }
 
 /// Puts what the invocations of macros write into the modules around them. A
@@ -678,6 +743,7 @@ fn declare_types(tokens: &TokenStream, by: &str, module: &mut Module) {
                     by_macro: Some(by.to_string()),
                     derives,
                     attributes,
+                    named_in_attributes: Vec::new(),
                     generics: GenericsItem::default(),
                     kind: if is_enum {
                         TypeKind::Enum(Vec::new())
@@ -867,6 +933,15 @@ impl Reader<'_> {
     ) {
         let macro_name = self.macro_name.clone();
         let (derives, attributes) = self.read_derives(attrs);
+        let named = match self.conditions {
+            Conditions::Workspace(_) if !attributes.is_empty() => attrs
+                .iter()
+                .filter(|attr| !attr.path().is_ident("derive"))
+                .filter_map(|attr| attr.meta.require_list().ok())
+                .flat_map(|list| names_of(&list.tokens))
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut add_type = |ident: &syn::Ident, vis: &syn::Visibility, generics, kind| {
             module.types.push(Declared {
                 name: ident.to_string(),
@@ -874,6 +949,7 @@ impl Reader<'_> {
                     by_macro: macro_name.clone(),
                     derives: derives.clone(),
                     attributes: attributes.clone(),
+                    named_in_attributes: named.clone(),
                     generics: read_generics(generics),
                     kind,
                 },

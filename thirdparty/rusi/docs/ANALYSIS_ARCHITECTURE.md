@@ -164,9 +164,17 @@ the name index either: a call reaches it only when the types say that the receiv
 type does not have a method of its own, or when the receiver is a trait object or has a
 generic type. In the second case the targets are the methods of the `impl` blocks and the
 provided body. The body is left out when every `impl` block of the workspace writes the
-method, which is worked out once for each method (`Names::may_use_provided`).
+method, which is worked out once for each method (`Names::may_use_provided`). A derive or
+an attribute macro on a type can write an `impl` block that leaves the method out, so the
+body stays when a type names a macro that may implement the trait.
 
-What a call can name depends on how it is written. `value.name(..)` can only name a
+The data flow uses the same answer (`add_provided_targets` in `call_tables.rs`). The body
+joins the `impl` methods that a call can reach, and their summaries are united as they are
+for several `impl` blocks. When the types say that each call of a name in a function runs
+the body, it is the only target.
+
+What a call can name depends on how it is written. An import gives a name to a function
+and not to a method, so `text.find('x')` is not affected by `use dep::find`. `value.name(..)` can only name a
 method that takes `self`: a free function or an associated function of the same name
 (`Hir::any(bytes)`, `chain(first)`) is not a candidate. A bare `name(..)` can only name
 a free function, never a method or a trait impl, and a free function of the caller's

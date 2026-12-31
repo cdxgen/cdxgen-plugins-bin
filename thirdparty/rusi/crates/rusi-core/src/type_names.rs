@@ -20,9 +20,9 @@ use cargo_metadata::{DependencyKind, Metadata, Package, PackageId};
 
 use crate::cfg::{CfgEvaluator, CfgOptions};
 use crate::item_model::{
-    Conditions, Declared, Expansions, FileModel, FunctionItem, Hidden, ImplItem, MacroRules,
-    Module, ModuleBody, PathExpr, STD_DERIVES, TRAIT_DERIVES, TypeExpr, TypeItem, TypeKind,
-    UseItem, ValueItem, apply_macros, read_file,
+    ANY_TRAIT, Conditions, Declared, Expansions, FileModel, FunctionItem, Hidden, ImplItem,
+    MacroRules, Module, ModuleBody, PathExpr, STD_DERIVES, TRAIT_DERIVES, TypeExpr, TypeItem,
+    TypeKind, UseItem, ValueItem, apply_macros, read_file,
 };
 use crate::source_scan::{COMPUTED_NAME, GIVEN_PATTERN, names_in_macro, scan_source};
 use crate::typed_receivers::std_model;
@@ -194,6 +194,8 @@ pub(crate) struct CrateItems {
     /// of the imports that rename it.
     aliases_of: HashMap<String, Vec<String>>,
     macros: BTreeSet<String>,
+    /// The traits that the procedural macros of the crate implement.
+    traits_quoted: HashSet<String>,
     macro_uses: Vec<(String, Vec<String>)>,
     /// Names that a macro may give to a function.
     pub(crate) hidden: Hidden,
@@ -243,6 +245,7 @@ impl CrateItems {
             items.is_partial |= file.hidden.includes_file();
             items.hidden.append(file.hidden);
             note_macros(&mut items.macro_names, file.macros);
+            items.traits_quoted.extend(file.traits_quoted);
             let at = items.module_at(&path);
             if file.path.is_some() && !path.is_empty() {
                 started.push(at);
@@ -879,6 +882,31 @@ impl World {
     pub(crate) fn has_own_macro(&self, name: &str) -> bool {
         self.workspace_crates()
             .any(|id| self.items(id).macros.contains(name))
+    }
+
+    /// Whether a macro on a type may write an `impl` block of a trait of the
+    /// workspace: one of the workspace that has the trait's name or writes such a
+    /// block, or one that is given the name of the trait.
+    pub(crate) fn may_derive(&self, of_type: &TypeItem, name: &str) -> bool {
+        if of_type
+            .named_in_attributes
+            .iter()
+            .any(|named| named == name)
+        {
+            return true;
+        }
+        let used = of_type.derives.iter().chain(&of_type.attributes);
+        let used = used.filter_map(|path| path.rsplit("::").next());
+        used.clone().next().is_some()
+            && self.workspace_crates().any(|id| {
+                let items = self.items(id);
+                let mut of_crate = used.clone().filter(|by| items.macros.contains(*by));
+                of_crate.any(|by| {
+                    by == name
+                        || items.traits_quoted.contains(name)
+                        || items.traits_quoted.contains(ANY_TRAIT)
+                })
+            })
     }
 
     /// The packages with the number of their library.
@@ -1955,8 +1983,15 @@ impl<'w> Names<'w> {
                 }
             }
         }
-        // A derive of the workspace that has the name of the trait implements it.
-        let may_use = !has_any || !has_all || self.world.has_own_macro(&self.world.entry(of).name);
+        // What a macro writes is not seen, so it may leave the function out.
+        let trait_name = &self.world.entry(of).name;
+        let may_use = !has_any
+            || !has_all
+            || self.world.has_own_macro(trait_name)
+            || self.world.workspace_crates().any(|krate| {
+                let mut types = self.world.items(krate).types.iter();
+                types.any(|entry| self.world.may_derive(&entry.item, trait_name))
+            });
         self.provided.borrow_mut().insert(key, may_use);
         may_use
     }

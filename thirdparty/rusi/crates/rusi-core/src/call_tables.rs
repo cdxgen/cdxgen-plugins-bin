@@ -283,6 +283,86 @@ pub(crate) fn build_site_targets<'a, 'f>(
     site_targets
 }
 
+/// Adds the bodies that the traits of the workspace provide to the targets of
+/// the calls that may run them. The name index does not have these bodies, so
+/// only a call whose types name one reaches it. `by_name` gives the function
+/// that a text names otherwise.
+///
+/// The key is the text of a call, so all calls of one text in a function share
+/// their targets. The provided body is the only target when each of them runs
+/// it. The operations of a function can have those of its closures, so a call of
+/// the same text in a closure of the file counts as one of the function.
+fn add_provided_targets(
+    site_targets: &mut HashMap<(String, String), Vec<u32>>,
+    functions: &[FunctionRecord],
+    by_name: impl Fn(&str, &str) -> Option<u32>,
+) {
+    let mut bodies: HashMap<(&str, usize, usize), u32> = HashMap::default();
+    for (index, function) in functions.iter().enumerate() {
+        if function.is_provided {
+            let at = &function.declaration.position;
+            bodies.insert((&function.file_path, at.line, at.column), index as u32);
+        }
+    }
+    if bodies.is_empty() {
+        return;
+    }
+    let body_of = |call: &SimplifiedCall| {
+        let (file, (line, column), is_exact) = match &call.local_targets {
+            LocalTargets::Provided(body) => (&body.file, body.at, false),
+            LocalTargets::One(file, at) => (file, *at, true),
+            _ => return None,
+        };
+        let place = (file.as_str(), line as usize, column as usize);
+        bodies.get(&place).map(|&body| (body, is_exact))
+    };
+    let text_of = |call: &SimplifiedCall| {
+        let text = call.method_name.as_ref();
+        text.unwrap_or(&call.callee_text).clone()
+    };
+    let mut in_closures: HashSet<(&str, String)> = HashSet::default();
+    for function in functions {
+        if function.declaration.kind == "closure" {
+            let others = function.direct_calls.iter().filter(|call| !call.is_value);
+            let others = others.filter(|call| !matches!(body_of(call), Some((_, true))));
+            in_closures.extend(others.map(|call| (&*function.file_path, text_of(call))));
+        }
+    }
+    for function in functions {
+        // The bodies by the text of the call, and whether each call runs one.
+        let mut found: BTreeMap<String, (BTreeSet<u32>, bool)> = BTreeMap::new();
+        for call in &function.direct_calls {
+            if let Some((body, _)) = body_of(call).filter(|_| !call.is_value) {
+                let (targets, _) = found.entry(text_of(call)).or_insert_with(|| {
+                    let has_other = in_closures.contains(&(&*function.file_path, text_of(call)));
+                    (BTreeSet::new(), !has_other)
+                });
+                targets.insert(body);
+            }
+        }
+        if found.is_empty() {
+            continue;
+        }
+        for call in function.direct_calls.iter().filter(|call| !call.is_value) {
+            if !matches!(body_of(call), Some((_, true)))
+                && let Some((_, is_exact)) = found.get_mut(&text_of(call))
+            {
+                *is_exact = false;
+            }
+        }
+        for (text, (mut targets, is_exact)) in found {
+            let key = (function.declaration.id.clone(), text);
+            if !is_exact {
+                match site_targets.get(&key) {
+                    Some(others) => targets.extend(others),
+                    None => targets.extend(by_name(&key.1, &function.package_path)),
+                }
+            }
+            site_targets.insert(key, targets.into_iter().collect());
+        }
+    }
+}
+
 /// The trait-impl methods named `method` that a call on a receiver of
 /// `receiver_type` may reach: for a generic parameter, the impls of the
 /// traits it is bounded by; for a trait (a trait object or `impl Trait`),
@@ -491,7 +571,7 @@ impl<'a> CallTables<'a> {
             }
         }
 
-        let site_targets = build_site_targets(
+        let mut site_targets = build_site_targets(
             functions,
             &position,
             rank,
@@ -499,6 +579,10 @@ impl<'a> CallTables<'a> {
             indexes,
             max_call_candidates,
         );
+        add_provided_targets(&mut site_targets, functions, |callee, package_path| {
+            let id = resolve_call_target(callee, package_path, local_index, None)?;
+            position.get(id.as_str()).copied()
+        });
 
         Self {
             targets,

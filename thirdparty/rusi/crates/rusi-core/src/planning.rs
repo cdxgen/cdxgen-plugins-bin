@@ -691,8 +691,26 @@ pub(crate) fn apply_import_resolution(
         rewrite_expr_paths(&mut initializer.value, resolution, &module_path);
     }
     for function in &mut analyzed.functions {
+        // An import gives a name to a function and not to a method, so
+        // `text.find('x')` has nothing to do with `use dep::find`. An operation
+        // can hold a method call in the form of a function call.
+        let is_method =
+            |call: &SimplifiedCall| call.method_name.as_ref() == Some(&call.callee_text);
+        let mut methods: HashSet<String> = function
+            .direct_calls
+            .iter()
+            .filter(|call| is_method(call))
+            .map(|call| call.callee_text.clone())
+            .collect();
+        for call in &function.direct_calls {
+            if call.method_name.is_none() {
+                methods.remove(&call.callee_text);
+            }
+        }
         for call in &mut function.direct_calls {
-            if let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text) {
+            if !is_method(call)
+                && let Some(resolved) = resolution.resolve_path(&module_path, &call.callee_text)
+            {
                 call.callee_text = resolved;
             }
             if let Some(parts) = &mut call.qualified_trait_call {
@@ -709,7 +727,7 @@ pub(crate) fn apply_import_resolution(
             }
         }
         for operation in &mut function.operations {
-            rewrite_operation_paths(operation, resolution, &module_path);
+            rewrite_operation_paths(operation, resolution, &module_path, &methods);
         }
         if let Some(element) = &mut function.closure_element {
             rewrite_expr_paths(&mut element.source, resolution, &module_path);
@@ -774,7 +792,16 @@ pub(crate) fn rewrite_operation_paths(
     operation: &mut Operation,
     resolution: &ImportResolution,
     module_path: &[String],
+    methods: &HashSet<String>,
 ) {
+    if let Operation::Expr(SimpleExpr::Call { callee, args, .. }) = operation
+        && methods.contains(callee)
+    {
+        for arg in args {
+            rewrite_expr_paths(arg, resolution, module_path);
+        }
+        return;
+    }
     match operation {
         Operation::Assign { value, .. }
         | Operation::AssignField { value, .. }

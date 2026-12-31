@@ -501,8 +501,11 @@ backend gives one to each item of the workspace whose code calls something:
   show that the type does not have a method of its own, also for a type of
   another crate or of the standard library. A call on a trait object, an
   `impl Trait` or a type parameter has an edge to it next to those to the `impl`
-  blocks, unless each `impl` block of the workspace writes the method. An `impl`
-  that a procedural macro writes is not seen.
+  blocks, unless each `impl` block of the workspace writes the method. The edge
+  is there as well when a procedural macro on a type may implement the trait: a
+  macro of the workspace that has the trait's name or quotes an `impl` block of
+  it, or a macro that is given the trait's name (`#[delegate(Trait)]`). Data flow
+  follows a call into the body wherever it has such an edge.
 
 **The purl of an external node** names the crate the calling package means. The
 first segment of the name is looked up in the resolve graph of `cargo metadata`

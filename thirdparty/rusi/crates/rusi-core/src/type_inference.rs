@@ -1293,7 +1293,9 @@ impl<'w> Types<'_, 'w> {
                 }
                 // Only a macro of the workspace implements a trait of the
                 // workspace.
-                let can_derive = !self.is_ours(of.krate) || world.has_own_macro(name);
+                let can_derive = !self.is_ours(of.krate)
+                    || world.has_own_macro(name)
+                    || world.may_derive(&of_type.item, name);
                 // The macro can be invoked in the crate of the trait as well.
                 let is_by_trait = self.names.may_be_written_in(of.krate, adt.def, name);
                 is_by_trait
@@ -1305,6 +1307,21 @@ impl<'w> Types<'_, 'w> {
                         (can_derive && self.names.has_macros(adt.def, is_deref))
                             || self.names.may_be_written(adt.def, name)
                     }
+            }
+            // No block of the standard library gives these to every type, so a
+            // parameter and a trait object have them by their bounds only.
+            Ty::Param(_) | Ty::Traits(_) if of.krate == STD && is_of_iterators(name) => {
+                let bounds = match ty {
+                    Ty::Param(param) => self.param_bounds(param),
+                    Ty::Traits(bounds) => bounds.clone(),
+                    _ => Vec::new(),
+                };
+                bounds.iter().any(|bound| {
+                    bound.def.is_none_or(|def| {
+                        let lineage = self.names.lineage(def);
+                        lineage.has_unknown || lineage.traits.contains(&of)
+                    })
+                })
             }
             // `&I` has the traits of an iterator when `I` has them.
             Ty::Ref(inner) if of.krate == STD && is_of_iterators(name) => {
@@ -2132,6 +2149,8 @@ fn lacks_std_trait(ty: &str, of: &str) -> bool {
             | "RwLockWriteGuard"
     );
     match of {
+        // The model has the block that gives `Box` the trait of its content.
+        "Iterator" if ty == "Box" => true,
         "DoubleEndedIterator" | "ExactSizeIterator" | "Iterator" => {
             is_guard || matches!(ty, "Arc" | "Cow" | "Rc" | "String" | "Vec")
         }

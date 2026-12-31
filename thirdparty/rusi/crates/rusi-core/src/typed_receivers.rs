@@ -22,7 +22,9 @@ use cargo_metadata::{Metadata, PackageId};
 
 use crate::cfg::CfgEvaluator;
 use crate::crate_purls::CratePurls;
-use crate::item_model::{Conditions, Expansions, FileModel, TypeKind, read_file, types_used};
+use crate::item_model::{
+    Conditions, Expansions, FileModel, TypeKind, read_file, traits_quoted, types_used,
+};
 use crate::module_tree::DiscoveryPool;
 use crate::planning::FileAnalysisTask;
 use crate::type_inference::{CallUse, FileUses, Target, Use, VALUE, file_uses};
@@ -104,6 +106,7 @@ pub(crate) fn read_model(
 ) -> FileModel {
     FileModel {
         types_used: types_used(file),
+        traits_quoted: traits_quoted(file),
         ..read_file(file, Conditions::Workspace(evaluator), expansions)
     }
 }
