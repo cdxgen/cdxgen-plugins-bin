@@ -176,18 +176,21 @@ class LibraryCallsTest {
                     override fun toString(): String { return viaOverride() }
                 }
 
+                class Kept { override fun toString(): String { return viaUnseenOverride() } }
+
                 fun helper(): Int { return maxOf(1, 2) }
                 fun viaAccessor(): Int { return maxOf(1, 2) }
                 fun viaConstructor() { maxOf(1, 2) }
                 fun viaOverride(): String { return maxOf("1", "2") }
+                fun viaUnseenOverride(): String { return maxOf("1", "2") }
                 fun dead() { maxOf(1, 2) }
-                fun main() { println(Service(1)) }
+                fun main() { println(Service(1)); Kept() }
             """,
         )
         val report = analyze(root)
         val nodes = assertNotNull(report.callGraph).nodes.associateBy { it.id }
         assertEquals(
-            listOf("demo.helper", "demo.viaConstructor", "demo.dead"),
+            listOf("demo.helper", "demo.viaConstructor", "demo.viaOverride", "demo.dead"),
             report.usages.filter { it.simpleName == "maxOf" }.mapNotNull { nodes[it.enclosingFunctionId]?.canonicalName },
         )
         assertNull(report.usages.single { it.position.line == 9 }.enclosingFunctionId)

@@ -144,17 +144,18 @@ class PossibleCallersTest {
             kotlin(
                 """
                 private class Bean(val x: Int) { fun getName() = "n"; fun compute() = 1; override fun toString() = "t"; private fun secret() = 1 }
+                private class Kept { override fun toString() = "k" }
                 @Inject private fun injected() = 1
                 private fun inTemplate() = 1
                 private fun inText() = 1
-                fun main() { println(Mapper().write(Bean(1))); println("call inText now") }
+                fun main() { Kept(); println(Mapper().write(Bean(1))); println("call inText now") }
                 """,
             ),
             "src/main/resources/page.html" to "<p>{{ inTemplate() }}</p>",
         )
         assertEquals(
             mapOf(
-                "Bean.getName" to listOf("framework"), "Bean.compute" to none, "Bean.toString" to listOf("framework"), "Bean.secret" to none,
+                "Bean.getName" to listOf("framework"), "Bean.compute" to none, "Kept.toString" to listOf("framework"), "Bean.secret" to none,
                 "injected" to listOf("framework"), "inTemplate" to listOf("unread-file"), "inText" to listOf("reflection"),
             ),
             callers(report),

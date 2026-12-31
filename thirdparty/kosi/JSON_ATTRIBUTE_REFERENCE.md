@@ -466,12 +466,50 @@ interface, has a node `send$default$text` for it.
 | --- | --- | --- |
 | `id` | string | `edge-000001...` |
 | `sourceId`, `targetId` | string | caller -> callee; both always present in `nodes[]` |
-| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `initializer` (from code that creates an instance or uses an object, a file or a static member to what that initializes, and from there to each constructor and initializer it runs), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
+| `callType` | string | `static` (dispatch-free: constructors, operators, extensions, top-level, private, final, object/companion/enum members), `receiver-typed` (single resolved dispatch target on an open owner, or a library leaf), `interface-cha` (open-hierarchy candidate set), `sealed-exact` / `sealed-bounded` (closed target set of a sealed hierarchy or enum), `lambda-value` (a lambda or a callable reference used as a value, which may be called later), `initializer` (from code that creates an instance or uses an object, a file or a static member to what that initializes, and from there to each constructor and initializer it runs), `lambda-inlined` (the retained evidence edge of a scope-function inlining), `library-callback` (from code that gives an object to a library to a function that the library can call on it, see below), `collapsed` (a path a view filter cut, re-bridged), `framework-registered`, `override`, `higher-order`, `suspend`, `structured-concurrency`, `reflective`, `java-interop`, `external` (the last six are reserved vocabulary; this line is updated as each is populated) |
 | `line` | int | the call site's line (0 for synthesized and collapsed edges) |
-| `method` | string? | callee simple name |
+| `method` | string? | callee simple name, for a `library-callback` that of the function the library calls |
 | `candidateCount` | int? | dispatch target count when the site had more than one |
 | `collapsedHops` | int? | present on `collapsed` edges: edges traversed through the omitted region |
 | `collapsedPackages` | string[]? | distinct packages traversed, sorted |
+
+#### Functions that a library calls
+
+`Thread(task).start()` runs `task.run()`, and no code of the project has that
+call. The graph has an edge with the `callType` `library-callback` for it, from the
+function that gives `task` to the library to `Task.run`, with the line where it does
+so. So the function is reached when the code that gives the object away is.
+
+An object is given to a library as an argument, as the receiver of a library
+function, by an assignment to a library property, by a `for` loop or a property
+delegate that a library function serves, or as the result of a function or
+lambda that a library calls. The types decide what the library can call, and
+there is no list of library functions:
+
+- Only functions that override or implement a member of a library type have such
+  an edge, and never the other functions of the class.
+- When the parameter has a library type, only the library types of the class that
+  extend that type count. A class that is both a `Runnable` and a `Comparable` and
+  goes to `Thread(Runnable)` has an edge to `run` and none to `compareTo`.
+- When the parameter is `Any`, `Object` or a type variable without a bound, all
+  library types of the class count.
+- A value that the source creates, also through a `val`, a `final` field or a Java
+  local variable with one assignment, has exactly the class it is created from.
+  Any other value can be of each class that extends its type and, with `rta` and
+  `vta`, has an instance in code that is reached.
+
+A call on an object, such as `task.start()`, gives it to the library only when the
+class has no function of its own for the call. The `equals`, `hashCode` and `toString`
+that the compiler writes have an edge only when they call a function of the source.
+A value that is only known as `Any` or `Object` has no edge. Scope functions such as
+`let` and `apply`, and `requireNotNull` and its like, only pass the object on. A
+function that the source also calls keeps the kind of that call. The `static` graph
+has no such edges. The data flow does not follow them, so they add no slice of
+their own.
+
+An edge says that the library can call the function. It is no proof that it
+does: an object in a list has an edge to its `run` when it is put there, although a
+list does not call it.
 
 ### callGraph.reachability[] — ReachabilityEntry
 

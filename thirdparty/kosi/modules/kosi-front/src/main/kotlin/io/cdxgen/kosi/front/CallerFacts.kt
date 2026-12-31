@@ -33,6 +33,7 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.base.KaConstantValue
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassifierSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
@@ -84,6 +85,9 @@ class CallerFacts {
 
     /** The objects, companion objects and enums among [classes]. */
     val objects = HashSet<String>()
+
+    /** The library types that the classes extend, with all types above each ([LibraryTypes.above]). */
+    val librarySupertypes = HashMap<String, Set<String>>()
 
     /** The supertypes of the anonymous classes, and of the local ones in Java, by the name the lowering gives them. */
     val anonymousClasses = HashMap<String, Set<String>>()
@@ -153,6 +157,10 @@ internal class KotlinCallerFacts(private val session: KaSession, private val fac
     override fun visitClassOrObject(classOrObject: KtClassOrObject) {
         super.visitClassOrObject(classOrObject)
         val supertypes = classOrObject.superTypeListEntries.map { entry -> entry.typeReference?.let { classOf(it) } }
+        for (entry in classOrObject.superTypeListEntries) ask {
+            val type = (entry.typeReference?.type?.fullyExpandedType as? KaClassType)?.symbol as? KaClassSymbol
+            if (type != null && !LibraryTypes.isSource(type.origin)) facts.librarySupertypes.getOrPut(type.classId!!.asSingleFqName().asString()) { LibraryTypes.above(type) }
+        }
         if (classOrObject is KtObjectDeclaration && classOrObject.isObjectLiteral()) {
             facts.anonymousClasses[KirLowering.classNameOf(classOrObject)] = supertypes.filterNotNull().toSet()
             return
@@ -405,6 +413,7 @@ internal object JavaCallerFacts {
 
     private fun readClass(klass: PsiClass, facts: CallerFacts) {
         val supertypes = (if (klass is PsiAnonymousClass) arrayOf(klass.baseClassType) else klass.extendsListTypes + klass.implementsListTypes).map { it.resolve() }
+        for (type in supertypes) if (type is PsiCompiledElement) type.qualifiedName?.let { facts.librarySupertypes.getOrPut(it) { LibraryTypes.above(type) } }
         val name = klass.qualifiedName
         if (name == null) {
             facts.anonymousClasses[JavaKirLowering.classFqn(klass) ?: return] = supertypes.mapNotNullTo(HashSet()) { parent -> parent?.let { JavaKirLowering.classFqn(it) } }

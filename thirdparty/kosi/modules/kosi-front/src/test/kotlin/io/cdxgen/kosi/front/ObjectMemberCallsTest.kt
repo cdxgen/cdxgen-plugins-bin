@@ -32,7 +32,8 @@ class ObjectMemberCallsTest {
     private fun calls(report: KosiReport, vararg members: String = arrayOf("equals", "hashCode", "toString")): List<String> {
         val graph = assertNotNull(report.callGraph)
         val nodes = graph.nodes.associateBy { it.id }
-        return graph.edges.filter { it.method in members }
+        // What a library may call is the subject of LibraryCallbacksTest.
+        return graph.edges.filter { it.method in members && it.callType != "library-callback" }
             .map { "${nodes.getValue(it.sourceId).canonicalName} -> ${nodes.getValue(it.targetId).canonicalName}".replace("demo.", "") }.sorted()
     }
 

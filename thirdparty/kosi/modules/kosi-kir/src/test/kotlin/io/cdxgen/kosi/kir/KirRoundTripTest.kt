@@ -42,6 +42,10 @@ class KirRoundTripTest {
                         KirImplicitCall("okhttp3.Response.code", "()I", CallKind.VIRTUAL, 5),
                         KirImplicitCall("kotlin.Any.toString", null, CallKind.VIRTUAL, 6, receiverType = "fixtures.kir.Repo"),
                     ),
+                    handedValues = listOf(
+                        KirHandedValue("fixtures.kir.Repo", isExact = true, "java.lang.Runnable", 7),
+                        KirHandedValue("fixtures.kir.Repo", isExact = false, null, 8, called = "start"),
+                    ),
                     body = KirBody(
                         listOf(
                             KirBlock(

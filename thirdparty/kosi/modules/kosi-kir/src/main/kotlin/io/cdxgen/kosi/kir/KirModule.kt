@@ -58,6 +58,34 @@ data class KirFunction(
     val initializes: String? = null,
     /** What running this function also runs without a call instruction in its body. */
     val implicitCalls: List<KirImplicitCall> = emptyList(),
+    /** The objects the function gives to library code. */
+    val handedValues: List<KirHandedValue> = emptyList(),
+)
+
+/**
+ * An object that a function gives to a library: as an argument, as the
+ * receiver of a library function, as the value of a library property, or as
+ * the result of a function that a library calls. The library may call the
+ * members that the class of the object has for the types of the library. The
+ * call graph reads these. The data flow does not.
+ */
+data class KirHandedValue(
+    /** The class or interface the source knows the object by. */
+    val type: String,
+    /** True when the object is an instance of [type] itself and of no class that extends it. */
+    val isExact: Boolean,
+    /**
+     * The library type the library knows the object by. Null for a parameter
+     * of any type, when [type] is a class of the project.
+     */
+    val seenAs: String?,
+    val line: Int = KIR_NO_LINE,
+    /**
+     * The name of the library function that is called on the object. A class
+     * with a function of its own for it runs that one, and no library code
+     * gets the object. Null for an argument or a result.
+     */
+    val called: String? = null,
 )
 
 /**

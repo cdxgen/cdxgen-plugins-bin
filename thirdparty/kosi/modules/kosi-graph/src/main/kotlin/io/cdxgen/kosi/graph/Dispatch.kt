@@ -189,6 +189,10 @@ internal class DispatchIndex(
      */
     fun overridingCanonical(canonical: String): List<KirFunction> = overriders[canonical].orEmpty()
 
+    /** Each member of a library type that a workspace function implements, with that function. */
+    fun libraryMembers(isWorkspace: (String) -> Boolean): List<Pair<String, KirFunction>> =
+        overriders.filterKeys { it !in byCanonical && !isWorkspace(it) }.flatMap { (member, functions) -> functions.map { member to it } }
+
     /** The functions called [name] of the workspace class [klass] and of the classes that extend it. */
     fun membersOf(klass: String, name: String): List<KirFunction> {
         val named = objectMembers.getOrPut(name) {

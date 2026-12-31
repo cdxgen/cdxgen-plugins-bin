@@ -2,6 +2,7 @@ package io.cdxgen.kosi.graph
 
 import io.cdxgen.kosi.kir.CallKind
 import io.cdxgen.kosi.kir.KirFunction
+import io.cdxgen.kosi.kir.KirHandedValue
 import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirModule
 import io.cdxgen.kosi.kir.RegisterTypes
@@ -46,6 +47,12 @@ object CallGraphBuilder {
         val workspaceProperties: Set<String> = emptySet(),
         /** The direct supertypes of the workspace classes by full name. */
         val supertypes: Map<String, Set<String>> = emptyMap(),
+        /**
+         * Each library type that a workspace class extends, with the types
+         * above it at any depth. The type itself is among them, and a type
+         * that Kotlin and Java name differently has both names.
+         */
+        val librarySupertypes: Map<String, Set<String>> = emptyMap(),
         /** The objects, companion objects and enums of the workspace by full name: their instances exist without a constructor call. */
         val objects: Set<String> = emptySet(),
         /** Without it, the graph does not say what may run the functions that no root reaches. */
@@ -166,6 +173,9 @@ object CallGraphBuilder {
             }
         }
 
+        val callbacks = LibraryCallbacks(functions, index, attribution)
+        val handed = callbacks.valuesBySource(functions, nodes)
+
         // ---- roots (they also seed RTA: a root runs on a live receiver) ------
         val (rootsByScope, rootDiagnostics) = Roots.select(options.roots, nodes.list(), attribution.manifestClasses)
         val flatRoots = rootsByScope.values.flatten().toSortedSet()
@@ -173,7 +183,7 @@ object CallGraphBuilder {
         for (key in flatRoots) nodes.node(key)?.enclosingClass?.let { rootClasses.add(it) }
 
         // ---- dispatch ---------------------------------------------------------
-        val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, attribution.objects, flatRoots, options)
+        val dispatch = Dispatch(index, nodes, sites + constructionOfRoots(flatRoots, nodes), rootClasses, attribution.objects, flatRoots, options, callbacks, handed)
         val edges = dispatch.edges
 
         // ---- reachability on the COMPLETE graph -------------------------------
@@ -192,7 +202,7 @@ object CallGraphBuilder {
         }
         fun dispatchWith(entries: Set<String>): Dispatch {
             val roots = flatRoots + entries
-            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, attribution.objects, roots, options)
+            return Dispatch(index, nodes, sites + constructionOfRoots(roots, nodes), rootClasses + entries.mapNotNull { nodes.node(it)?.enclosingClass }, attribution.objects, roots, options, callbacks, handed)
         }
         val possible = attribution.callers?.let { PossibleCallers(index, attribution, it, nodes, sites) }
         var isOverBudget = false
@@ -201,7 +211,7 @@ object CallGraphBuilder {
         } else {
             // The graph may leave out a target that the type of a value rules out. Whether nothing runs a function is
             // decided over every target the class hierarchy allows.
-            val all = Dispatch(index, nodes, sites, rootClasses, attribution.objects, flatRoots, options, isUpperBound = true)
+            val all = Dispatch(index, nodes, sites, rootClasses, attribution.objects, flatRoots, options, callbacks, handed, isUpperBound = true)
             isOverBudget = dispatch.fallbackMessages.isNotEmpty() || all.fallbackMessages.isNotEmpty()
             // Code that no root reaches may be all that constructs a class, and then the initialization has its node only now.
             val unreached = nodes.list().filter { it.local && (distance[it.key] ?: -1) < 0 }.mapTo(HashSet()) { it.key }
@@ -415,6 +425,9 @@ internal class Dispatch(
     private val objects: Set<String>,
     private val roots: Set<String>,
     private val options: GraphOptions,
+    private val callbacks: LibraryCallbacks? = null,
+    /** The objects that each function gives to a library, by the key of the function. */
+    private val handed: Map<String, List<KirHandedValue>> = emptyMap(),
     /**
      * Connects every call to every function it can run, also those of code
      * that no root reaches. The calls of one member share their targets
@@ -619,12 +632,18 @@ internal class Dispatch(
                     if (!connectSimple(site)) return true
                 }
             }
+            for (sourceKey in handed.keys.sorted()) {
+                if (!connectCallbacks(sourceKey)) return true
+            }
             return work > currentBudget
         }
         // Reachability-driven fixpoint: bodies to process, and classes whose
         // instantiation re-opens deferred virtual sites.
         val deferredByClass = HashMap<String, MutableSet<String>>() // class -> source keys waiting
         val bodiesProcessed = mutableSetOf<String>()
+        // The objects given to a library that can be of a class without an instance so far, with the function that gives them.
+        val handedByClass = HashMap<String, MutableList<Triple<String, KirHandedValue, String>>>()
+        val handedProcessed = HashSet<String>()
         val bodyQueue = ArrayDeque<String>()
         val classQueue = ArrayDeque<String>()
 
@@ -701,6 +720,24 @@ internal class Dispatch(
             }
         }
 
+        fun emitCallbacks(sourceKey: String, value: KirHandedValue, klass: String) {
+            for (function in callbacks!!.membersOf(klass, value)) {
+                val target = nodes.keyOf(function) ?: continue
+                addCallback(sourceKey, target, value)
+                enqueueBody(target)
+            }
+        }
+
+        fun connectHanded(sourceKey: String): Boolean {
+            if (!handedProcessed.add(sourceKey)) return true
+            for (value in handed[sourceKey].orEmpty()) for (klass in callbacks!!.classesOf(value)) {
+                if (!spend()) return false
+                val name = callbacks.instanceOf(klass) ?: continue
+                if (name in rtaInstantiated) emitCallbacks(sourceKey, value, klass) else handedByClass.getOrPut(name) { mutableListOf() }.add(Triple(sourceKey, value, klass))
+            }
+            return true
+        }
+
         fun processBody(sourceKey: String): Boolean {
             for (site in sitesBySource[sourceKey].orEmpty()) {
                 val outcome = connect(site) ?: return false
@@ -708,7 +745,7 @@ internal class Dispatch(
                     deferredByClass.getOrPut(klass) { sortedSetOf() }.add(sourceKey)
                 }
             }
-            return true
+            return connectHanded(sourceKey)
         }
 
         for (key in roots.sorted()) enqueueBody(key)
@@ -722,6 +759,7 @@ internal class Dispatch(
             }
             if (classQueue.isEmpty()) break
             val klass = classQueue.removeFirst()
+            for ((sourceKey, value, name) in handedByClass.remove(klass).orEmpty()) emitCallbacks(sourceKey, value, name)
             val waiting = deferredByClass[klass] ?: continue
             val sources = waiting.sorted().toList()
             waiting.clear()
@@ -816,6 +854,30 @@ internal class Dispatch(
         if (!site.isLambdaValue || algorithmUsed == "static") return Quad(emptyList(), "", emptySet())
         val found = virtualTargets(site)
         return if (found.libraryLeaf) Quad(emptyList(), "", emptySet()) else found.copy(callType = "lambda-value")
+    }
+
+    /**
+     * Connects a function to all functions that a library can run on the
+     * objects it is given, whether or not their classes have an instance.
+     */
+    private fun connectCallbacks(sourceKey: String): Boolean {
+        if (algorithmUsed == "static") return true
+        for (value in handed.getValue(sourceKey)) {
+            val shared = "$SHARED_TARGETS\u0001${value.type}\u0001${value.isExact}\u0001${value.seenAs}\u0001${value.called}"
+            val source = if (isUpperBound) shared else sourceKey
+            if (!isUpperBound || connectedMembers.add(shared)) for (klass in callbacks!!.classesOf(value)) {
+                if (!spend()) return false
+                for (target in callbacks.membersOf(klass, value).mapNotNull { nodes.keyOf(it) }) addCallback(source, target, value)
+            }
+            if (isUpperBound) addEdge(InternalEdge(sourceKey, shared, SHARED_TARGETS, value.line, null, null))
+        }
+        return true
+    }
+
+    /** Adds the edge to a function that a library can run, unless the source also calls it. */
+    private fun addCallback(sourceKey: String, targetKey: String, value: KirHandedValue) {
+        if (out[sourceKey]?.containsKey(targetKey) == true) return
+        addEdge(InternalEdge(sourceKey, targetKey, LibraryCallbacks.CALL_TYPE, value.line, nodes.node(targetKey)?.name, null))
     }
 
     private fun addEdge(edge: InternalEdge) {

@@ -58,6 +58,9 @@ object KirWriter {
             out.appendLine("  implicit ${writeCall(KirCallee(call.fqn, call.descriptor, call.kind), null, emptyList())}${lineSuffix(call.line)}" +
                 call.receiverType?.let { RECEIVER_TYPE + q(it) }.orEmpty())
         }
+        for (value in f.handedValues) {
+            out.appendLine("  hands ${value.line} ${value.isExact} ${q(value.type)} ${qn(value.seenAs)} ${qn(value.called)}")
+        }
         for (p in f.params) {
             out.appendLine(
                 "  param ${p.register} name=${qn(p.name)} type=${qn(p.type)} resolved=${qn(p.resolvedType)} receiver=${p.receiver}" +

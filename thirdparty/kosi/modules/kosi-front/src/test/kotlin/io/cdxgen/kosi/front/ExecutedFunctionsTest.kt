@@ -205,7 +205,6 @@ class ExecutedFunctionsTest {
             val reasons = found.map { answers[it.id]?.possibleCallers ?: ofClass }
             unreached.getOrPut(reasons.first()?.joinToString() ?: "no answer") { mutableListOf() }.add(name)
             if (method.name == "<init>" && !method.calls && reasons.all { it == null }) return
-            if (NOT_REACHED.keys.any { it.matches("${method.owner}.${method.name}") }) return
             // A call that the graph misses is no explanation when every library is known.
             if (reasons.all { it == null || isUnexplained(it) || isWhole && it.none { reason -> reason in EXPLAINED } }) wrong.add("$name is not reached: ${reasons.first()}")
         }
@@ -302,10 +301,5 @@ class ExecutedFunctionsTest {
 
         /** A sample whose files declare the same function, which only private functions can. */
         val ONLY_PRIVATE = setOf("overloads-and-unresolved")
-
-        /** The methods that the report does not call reached without giving a reason, and why that is right. */
-        val NOT_REACHED = mapOf(
-            Regex("demo/Task2\\.(?:run|liveTask2)") to "a library runs the object it is given, and another call of `run` in the program leaves no reason to give",
-        )
     }
 }

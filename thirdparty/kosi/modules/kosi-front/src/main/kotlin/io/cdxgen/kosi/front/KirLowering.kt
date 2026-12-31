@@ -907,6 +907,7 @@ object KirLowering {
                     ::resolveText,
                 )
             val implicitCalls = ImplicitCalls(::descriptorOf, ::recordOwner, operatorCalls, objectMembers)
+            val handedValues = HandedValues()
             for (file in files) {
                 // The walk budget and the per-file boundary, exactly as
                 // in ResolvedAnalyzer — the same PSI trees are walked here,
@@ -957,10 +958,12 @@ object KirLowering {
                 }
                 lowered.addAll(lambdaContext.functions)
                 lambdaContext.functions.clear()
-                val implicit = with(implicitCalls) { of(file, lowered.mapTo(HashSet()) { it.origin }) }
+                val origins = lowered.mapTo(HashSet()) { it.origin }
+                val implicit = with(implicitCalls) { of(file, origins) }
+                val handed = with(handedValues) { of(file, origins) }
                 for ((origin, function) in lowered.map { it.origin to it.function }) {
                     val calls = implicit[origin].orEmpty().filter { it.fqn != function.initializes }
-                    functions.add(if (calls.isEmpty()) function else function.copy(implicitCalls = calls))
+                    functions.add(function.copy(implicitCalls = calls, handedValues = handed[origin].orEmpty()))
                 }
                 // The forwarders `by`-delegation generates. They have
                 // no PSI, so nothing above this line can see them.

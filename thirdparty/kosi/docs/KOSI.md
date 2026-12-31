@@ -160,7 +160,8 @@ comparable, and a measured finding floor belongs to the warm one.
 **Call graph and reachability.** `--callgraph none|static|cha|sealed|rta|vta|auto`
 builds dispatch-resolved edges typed by how they were resolved (`static`,
 `receiver-typed`, `interface-cha`, `sealed-exact`, `sealed-bounded`,
-`lambda-inlined`, `initializer`, `framework-registered`, `override`, `collapsed`), with
+`lambda-inlined`, `initializer`, `library-callback`, `framework-registered`, `override`,
+`collapsed`), with
 reachability from `--roots` (`main`, `exported`, `handlers`, `tests`,
 `android`, `all`, `symbol:<regex>`). Reachability is always computed on the
 complete graph; `--include-stdlib` and `--dependency-detail` shape only the
@@ -191,7 +192,11 @@ run on it. Operators, index access, `for` loops, destructuring
 and the conditions of a `when` call the functions that the project or a library
 declares for them, and so do `for` loops, try-with-resources and record patterns
 in Java code. A text template, a `+` with a text and a `==` call the `toString` or
-`equals` of the values. The members that the compiler writes are functions of the
+`equals` of the values. An object that goes to a library has an edge
+(`library-callback`) to each of its functions that the library can call, such as the
+`run` of a task given to `Thread` or an executor. The types decide which functions those
+are: only the ones that implement a member of a library type which the library knows
+the object by. The members that the compiler writes are functions of the
 graph: `equals`, `hashCode` and `toString` of a data class, a value class or a
 Java record call the same function of each property, `copy` calls the
 constructor, and a record has its constructor and accessors. A call on a value

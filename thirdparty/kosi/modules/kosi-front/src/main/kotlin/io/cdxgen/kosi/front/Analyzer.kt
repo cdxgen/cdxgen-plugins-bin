@@ -731,6 +731,8 @@ object Analyzer {
                 supertypes = facts.mapNotNull { it.callerFacts }
                     .flatMap { found -> found.classes.map { it.key to it.value.supertypes } + found.anonymousClasses.toList() }
                     .groupBy({ it.first }) { it.second }.mapValues { (_, found) -> found.flatten().toSortedSet() },
+                librarySupertypes = facts.mapNotNull { it.callerFacts?.librarySupertypes }.flatMap { it.entries }
+                    .groupBy({ it.key }) { it.value }.mapValues { (_, found) -> found.flatten().toSortedSet() },
                 objects = facts.flatMapTo(HashSet()) { it.callerFacts?.objects.orEmpty() },
                 callers = callerEvidence(root, collected, facts, lowered, fileRelPathByAbsolute),
             )

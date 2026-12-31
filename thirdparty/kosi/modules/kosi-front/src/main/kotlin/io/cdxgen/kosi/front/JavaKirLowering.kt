@@ -93,6 +93,7 @@ import io.cdxgen.kosi.kir.KirDynamicCall
 import io.cdxgen.kosi.kir.KirFieldGet
 import io.cdxgen.kosi.kir.KirFieldSet
 import io.cdxgen.kosi.kir.KirFunction
+import io.cdxgen.kosi.kir.KirHandedValue
 import io.cdxgen.kosi.kir.KirImplicitCall
 import io.cdxgen.kosi.kir.KirIndexGet
 import io.cdxgen.kosi.kir.KirIndexSet
@@ -216,6 +217,8 @@ object JavaKirLowering {
         val lambdas: Lambdas,
         val counters: Counters,
     ) {
+        val handed = JavaHandedValues()
+
         /** Classes whose members already lowered: a finally block is lowered once per exit, its classes once. */
         val loweredClasses = HashSet<PsiClass>()
 
@@ -463,6 +466,7 @@ object JavaKirLowering {
                 ownerFlags = owner.flags,
                 ownerAnnotations = owner.annotations,
                 implicitCalls = listOfNotNull(runsFirst?.let { initialization(it, lineOf(method)) }) + lower.implicitCalls,
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -645,6 +649,7 @@ object JavaKirLowering {
                 ownerAnnotations = owner.annotations,
                 initializes = initializationOf(initializer, classChain, ctx),
                 implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -689,6 +694,7 @@ object JavaKirLowering {
                 ownerAnnotations = owner.annotations,
                 initializes = initializationOf(field, classChain, ctx),
                 implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -739,6 +745,7 @@ object JavaKirLowering {
                 ownerAnnotations = owner.annotations,
                 initializes = qualify(ctx.packageName, classChain, "<clinit>"),
                 implicitCalls = lower.implicitCalls.toList(),
+                handedValues = lower.handedValues.toList(),
             ),
         )
     }
@@ -963,6 +970,10 @@ object JavaKirLowering {
 
         /** The initializations of the classes whose static fields the body uses. */
         val implicitCalls = LinkedHashSet<KirImplicitCall>()
+
+        /** The objects the body gives to library code. */
+        val handedValues: Collection<KirHandedValue> get() = handed.values
+        private val handed = LinkedHashMap<KirHandedValue, KirHandedValue>()
 
         // ---- jump targets ------------------------------------------------------------
 
@@ -1254,6 +1265,7 @@ object JavaKirLowering {
                 }
                 is PsiReturnStatement -> {
                     val value = statement.returnValue?.let { lowerExpr(it) }
+                    statement.returnValue?.let { handResult(it, statement) }
                     runExits(0)
                     emit(KirReturn(value))
                 }
@@ -1498,6 +1510,7 @@ object JavaKirLowering {
             val isArray = type is PsiArrayType
             val iteratorOf = JavaMembers.find(type, "iterator")
             val iteratorType = iteratorOf?.returnType
+            if (!isArray) hand { listOfNotNull(statement.iteratedValue?.let { ctx.handed.ofLoop(it, iteratorOf) }) }
             fun step(name: String, method: PsiMethod?, receiver: String): String {
                 val own = method?.let { calleeOf(it) }?.takeUnless { Classification.isStdlib(it.fqn) }
                 val result = t()
@@ -2158,6 +2171,7 @@ object JavaKirLowering {
             val resolved = KotlinOrigins.called(expression)
             val methodExpression = expression.methodExpression
             val referenceName = methodExpression.referenceName
+            if (resolved != null) hand { ctx.handed.ofCall(resolved, methodExpression.qualifierExpression, ownerClass, expression.argumentList.expressions.toList(), line) }
             // `this(...)` and `super(...)`: the constructor the call names,
             // as a constructor call on that class, the Kotlin shape.
             if ((referenceName == "this" || referenceName == "super") && resolved?.isConstructor == true) {
@@ -2265,6 +2279,7 @@ object JavaKirLowering {
                 return register
             }
             val args = expression.argumentList?.expressions?.map { lowerExpr(it) }.orEmpty()
+            hand { expression.resolveConstructor()?.let { ctx.handed.ofCall(it, null, null, expression.argumentList?.expressions?.toList().orEmpty(), line) }.orEmpty() }
             val anonymous = expression.anonymousClass
             if (anonymous != null) {
                 // The allocation names the anonymous class itself, the class
@@ -2655,7 +2670,10 @@ object JavaKirLowering {
                     inner.lowerStatements(bodyPsi)
                     inner.returnIfOpen()
                 }
-                is PsiExpression -> inner.returnExpression(bodyPsi)
+                is PsiExpression -> {
+                    inner.returnExpression(bodyPsi)
+                    inner.handResult(bodyPsi, expression)
+                }
                 else -> inner.returnIfOpen()
             }
             val body = inner.finish()
@@ -2690,6 +2708,7 @@ object JavaKirLowering {
                     syntheticCause = null,
                     body = KirBody(rewritten),
                     implicitCalls = inner.implicitCalls.toList(),
+                    handedValues = inner.handedValues.toList(),
                 ),
             )
             functions.addAll(inner.functions)
@@ -2697,6 +2716,27 @@ object JavaKirLowering {
             makeInstance(expression)
             emit(KirLambda(register, canonical, captureRegs))
             return register
+        }
+
+        /** Records objects that go to a library. Code that does not resolve gives none. */
+        private fun hand(values: () -> List<KirHandedValue>) {
+            try {
+                for (value in values()) handed.putIfAbsent(value.copy(line = 0), value)
+            } catch (_: Exception) {
+                return
+            }
+        }
+
+        /** Records the result of the method or lambda around [place] when a library can call it. */
+        private fun handResult(value: PsiExpression, place: PsiElement) = hand {
+            when (val function = generateSequence(place) { it.parent }.firstOrNull { it is PsiMethod || it is PsiLambdaExpression || it is PsiClass }) {
+                is PsiMethod -> listOfNotNull(ctx.handed.ofResult(function, value))
+                is PsiLambdaExpression -> {
+                    val type = (function.functionalInterfaceType as? com.intellij.psi.PsiClassType)?.resolve()
+                    if (type is com.intellij.psi.PsiCompiledElement) listOfNotNull(ctx.handed.ofValue(value, null)) else emptyList()
+                }
+                else -> emptyList()
+            }
         }
 
         /** Records that [value], a lambda or method reference, is an instance of an interface of the project. */

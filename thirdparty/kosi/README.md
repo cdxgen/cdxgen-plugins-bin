@@ -78,7 +78,7 @@ that caused it.
 `--callgraph none|static|cha|sealed|rta|vta|auto` builds `callGraph` —
 dispatch-resolved edges with call types (`static`, `receiver-typed`,
 `interface-cha`, `sealed-exact`, `sealed-bounded`, `lambda-inlined`,
-`framework-registered`, `override`, `collapsed`), per-node reachability from
+`library-callback`, `framework-registered`, `override`, `collapsed`), per-node reachability from
 `--roots` (`main`, `exported` for libraries' public API, `handlers` for
 type-resolved framework registrations, `tests`, `android`, `all`,
 `symbol:<regex>`), and node/edge breakdowns by

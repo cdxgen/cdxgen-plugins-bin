@@ -41,7 +41,8 @@ class OperatorCallsTest {
     private fun edges(report: KosiReport): List<Edge> {
         val graph = assertNotNull(report.callGraph)
         val nodes = graph.nodes.associateBy { it.id }
-        return graph.edges.map {
+        // What a library may call is the subject of LibraryCallbacksTest.
+        return graph.edges.filter { it.callType != "library-callback" }.map {
             val callee = nodes.getValue(it.targetId)
             Edge(nodes.getValue(it.sourceId).canonicalName, callee.canonicalName, callee.jvmDescriptor, callee.purl, it.line, it.method)
         }
