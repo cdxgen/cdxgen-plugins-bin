@@ -1,0 +1,405 @@
+thirdparty/kosi/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_eb43ca0dbab231 151,205-207,209-211,252,403,405-406,410,416-428,435
+thirdparty/kosi/docs/KOSI.md
+  s_ba44fc66fe0e57::t_c0cab6977c2e1a 82-83,85-88,128,163,173-182
+thirdparty/kosi/goldens/android-agp-namespace-deps.json
+  s_e9399d418be8b3::t_e9da980a89bb4f 1
+thirdparty/kosi/goldens/android-agp-namespace-endpoint.json
+  s_e9399d418be8b3::t_304890fd7bdd76 1
+thirdparty/kosi/goldens/android-agp-namespace-exported.json
+  s_e9399d418be8b3::t_e930dbeeaf112c 1
+thirdparty/kosi/goldens/android-agp-namespace-resolved.json
+  s_e9399d418be8b3::t_b971e427bfa337 1
+thirdparty/kosi/goldens/android-manifest-app-deps.json
+  s_e9399d418be8b3::t_8b4436cf34a032 1
+thirdparty/kosi/goldens/android-manifest-app-endpoint.json
+  s_e9399d418be8b3::t_8988fcf088e157 1
+thirdparty/kosi/goldens/android-manifest-app-exported.json
+  s_e9399d418be8b3::t_ada422e8f8ec00 1
+thirdparty/kosi/goldens/android-manifest-app-resolved.json
+  s_e9399d418be8b3::t_430fde8b4ac197 1
+thirdparty/kosi/goldens/android-taint-deps.json
+  s_e9399d418be8b3::t_535649fbb7c2e7 1
+thirdparty/kosi/goldens/android-taint-endpoint.json
+  s_e9399d418be8b3::t_660196d76f5ef5 1
+thirdparty/kosi/goldens/android-taint-exported.json
+  s_e9399d418be8b3::t_f2b985bd581b50 1
+thirdparty/kosi/goldens/android-taint-resolved.json
+  s_e9399d418be8b3::t_585fa6d888ef91 1
+thirdparty/kosi/goldens/async-android-scopes-deps.json
+  s_e9399d418be8b3::t_5c471cd0063b25 1
+thirdparty/kosi/goldens/async-android-scopes-endpoint.json
+  s_e9399d418be8b3::t_f480b14b1c5e68 1
+thirdparty/kosi/goldens/async-android-scopes-exported.json
+  s_e9399d418be8b3::t_d65fce91d8af08 1
+thirdparty/kosi/goldens/async-android-scopes-resolved.json
+  s_e9399d418be8b3::t_4f4f28dfef52ec 1
+thirdparty/kosi/goldens/async-withcontext-deps.json
+  s_e9399d418be8b3::t_bf4f29f2e6de3e 1
+thirdparty/kosi/goldens/async-withcontext-endpoint.json
+  s_e9399d418be8b3::t_65851fe015050a 1
+thirdparty/kosi/goldens/async-withcontext-exported.json
+  s_e9399d418be8b3::t_e582b5638b4d9e 1
+thirdparty/kosi/goldens/async-withcontext-resolved.json
+  s_e9399d418be8b3::t_015315bb2caa6d 1
+thirdparty/kosi/goldens/builder-scopes-exported.json
+  s_e9399d418be8b3::t_91a3e375daa649 1
+thirdparty/kosi/goldens/class-declarations-deps.json
+  s_e9399d418be8b3::t_22272349178d95 1
+thirdparty/kosi/goldens/class-declarations-endpoint.json
+  s_e9399d418be8b3::t_386e69efd55ecf 1
+thirdparty/kosi/goldens/class-declarations-exported.json
+  s_e9399d418be8b3::t_73c6f7e8a82ac7 1
+thirdparty/kosi/goldens/class-declarations-resolved.json
+  s_e9399d418be8b3::t_c73707f4ef3765 1
+thirdparty/kosi/goldens/class-delegation-deps.json
+  s_e9399d418be8b3::t_e7d62e41131854 1
+thirdparty/kosi/goldens/class-delegation-endpoint.json
+  s_e9399d418be8b3::t_3c768bbebd44d8 1
+thirdparty/kosi/goldens/class-delegation-exported.json
+  s_e9399d418be8b3::t_84eaf7b3e62688 1
+thirdparty/kosi/goldens/class-delegation-resolved.json
+  s_e9399d418be8b3::t_65cefe21c0f277 1
+thirdparty/kosi/goldens/classpathless-sinks-exported.json
+  s_e9399d418be8b3::t_cb54d67b4d6be0 1
+thirdparty/kosi/goldens/code-base-paths-exported.json
+  s_3c0da6deeee34e::t_81650e888dea94 1
+thirdparty/kosi/goldens/crypto-key-generation-exported.json
+  s_e9399d418be8b3::t_976073b3fe7fc5 1
+thirdparty/kosi/goldens/deep-async-pipeline-resolved.json
+  s_ba44fc66fe0e57::t_382aaf3968fd78 1
+thirdparty/kosi/goldens/deep-layered-service-resolved.json
+  s_ba44fc66fe0e57::t_b4a9daec68bd97 1
+thirdparty/kosi/goldens/delegated-properties-deps.json
+  s_ba44fc66fe0e57::t_1397134a61bfc9 1
+thirdparty/kosi/goldens/delegated-properties-endpoint.json
+  s_ba44fc66fe0e57::t_2670127fef3822 1
+thirdparty/kosi/goldens/delegated-properties-exported.json
+  s_ba44fc66fe0e57::t_1ad9d2f53092ee 1
+thirdparty/kosi/goldens/delegated-properties-resolved.json
+  s_ba44fc66fe0e57::t_d5cceec94e430b 1
+thirdparty/kosi/goldens/deployment-base-paths-exported.json
+  s_e9399d418be8b3::t_39c6ab7a17ae91 1
+thirdparty/kosi/goldens/deserialization-fields-exported.json
+  s_ba44fc66fe0e57::t_5b3217acf223d7 1
+thirdparty/kosi/goldens/di-bound-dispatch-exported.json
+  s_e9399d418be8b3::t_16dfe472c74e07 1
+thirdparty/kosi/goldens/di-module-bindings-exported.json
+  s_ba44fc66fe0e57::t_7046638a58079c 1
+thirdparty/kosi/goldens/dsl-builder-channel-exported.json
+  s_e9399d418be8b3::t_cb7f270eab9ea6 1
+thirdparty/kosi/goldens/dsl-extras-exported.json
+  s_ba44fc66fe0e57::t_778ab0190495b3 1
+thirdparty/kosi/goldens/dsl-loop-paths-exported.json
+  s_e9399d418be8b3::t_1ea25594c24fae 1
+thirdparty/kosi/goldens/dsl-loop-paths-unresolved-exported.json
+  s_e9399d418be8b3::t_d4cb1c18599512 1
+thirdparty/kosi/goldens/dsl-loop-scoping-exported.json
+  s_e9399d418be8b3::t_1d2f1fa516e14d 1
+thirdparty/kosi/goldens/dsl-loop-scoping-unresolved-exported.json
+  s_e9399d418be8b3::t_1682b0caeed3f8 1
+thirdparty/kosi/goldens/dsl-loop-verbs-exported.json
+  s_e9399d418be8b3::t_3325861053924a 1
+thirdparty/kosi/goldens/dsl-loop-verbs-unresolved-exported.json
+  s_e9399d418be8b3::t_8b6fc7d1e7699f 1
+thirdparty/kosi/goldens/dsl-media-auth-deps.json
+  s_ba44fc66fe0e57::t_5a92c90a4733f0 1
+thirdparty/kosi/goldens/dsl-media-auth-endpoint.json
+  s_ba44fc66fe0e57::t_a9131932179ba9 1
+thirdparty/kosi/goldens/dsl-media-auth-exported.json
+  s_ba44fc66fe0e57::t_88751d6293ca02 1
+thirdparty/kosi/goldens/dsl-media-auth-resolved.json
+  s_ba44fc66fe0e57::t_5f72517058fc80 1
+thirdparty/kosi/goldens/endpoint-parameter-semantics-exported.json
+  s_e9399d418be8b3::t_f9e37789dace94 1
+thirdparty/kosi/goldens/expressions-and-literals-exported.json
+  s_e9399d418be8b3::t_ea956c207e7981 1
+thirdparty/kosi/goldens/field-sensitivity-exported.json
+  s_e9399d418be8b3::t_d22371fc7d0f4f 1
+thirdparty/kosi/goldens/flow-widened-paths-exported.json
+  s_ba44fc66fe0e57::t_980f1f94cea79e 1
+thirdparty/kosi/goldens/forwarded-headers-deps.json
+  s_e9399d418be8b3::t_a18df8a94e5d55 1
+thirdparty/kosi/goldens/forwarded-headers-endpoint.json
+  s_e9399d418be8b3::t_b77848fe54b53e 1
+thirdparty/kosi/goldens/forwarded-headers-exported.json
+  s_e9399d418be8b3::t_053eee9daab54f 1
+thirdparty/kosi/goldens/forwarded-headers-resolved.json
+  s_e9399d418be8b3::t_1bad84e9d8094e 1
+thirdparty/kosi/goldens/framework-generations-exported.json
+  s_3c0da6deeee34e::t_12c11b4e0d7e2c 1
+thirdparty/kosi/goldens/generic-shapes-exported.json
+  s_e9399d418be8b3::t_6c055b08f2ba65 1
+thirdparty/kosi/goldens/graphql-surfaces-exported.json
+  s_3c0da6deeee34e::t_9bc98175daf6a3 1
+thirdparty/kosi/goldens/grpc-service-deps.json
+  s_e9399d418be8b3::t_f48b7ca89ad8b1 1
+thirdparty/kosi/goldens/grpc-service-endpoint.json
+  s_e9399d418be8b3::t_7ffdd6ae50eebf 1
+thirdparty/kosi/goldens/grpc-service-exported.json
+  s_e9399d418be8b3::t_1a40a703b24ba3 1
+thirdparty/kosi/goldens/grpc-service-resolved.json
+  s_e9399d418be8b3::t_e21b74dcbb9853 1
+thirdparty/kosi/goldens/http4k-app-exported.json
+  s_e9399d418be8b3::t_a65a8ae1913e26 1
+thirdparty/kosi/goldens/http4k-routes-exported.json
+  s_e9399d418be8b3::t_26ad5227c71ec9 1
+thirdparty/kosi/goldens/intent-extras-channel-deps.json
+  s_ba44fc66fe0e57::t_bbe8ee3669d391 1
+thirdparty/kosi/goldens/intent-extras-channel-endpoint.json
+  s_ba44fc66fe0e57::t_a0ff4b0671cde7 1
+thirdparty/kosi/goldens/intent-extras-channel-exported.json
+  s_ba44fc66fe0e57::t_f6589e8bd91603 1
+thirdparty/kosi/goldens/intent-extras-channel-resolved.json
+  s_ba44fc66fe0e57::t_0ba7ec274bfb06 1
+thirdparty/kosi/goldens/javalin-loop-paths-deps.json
+  s_e9399d418be8b3::t_a0902b61f85eac 1
+thirdparty/kosi/goldens/javalin-loop-paths-endpoint.json
+  s_e9399d418be8b3::t_c19c7235bc42ba 1
+thirdparty/kosi/goldens/javalin-loop-paths-exported.json
+  s_e9399d418be8b3::t_a932d8c8bc50a2 1
+thirdparty/kosi/goldens/javalin-loop-paths-resolved.json
+  s_e9399d418be8b3::t_15160306fc7461 1
+thirdparty/kosi/goldens/javalin-loop-paths-unresolved-deps.json
+  s_e9399d418be8b3::t_ed45eda0946328 1
+thirdparty/kosi/goldens/javalin-loop-paths-unresolved-endpoint.json
+  s_e9399d418be8b3::t_43de50964a8db0 1
+thirdparty/kosi/goldens/javalin-loop-paths-unresolved-exported.json
+  s_e9399d418be8b3::t_3e4a77796e127c 1
+thirdparty/kosi/goldens/javalin-loop-paths-unresolved-resolved.json
+  s_e9399d418be8b3::t_3e4931e3598b6c 1
+thirdparty/kosi/goldens/jaxrs-subresources-exported.json
+  s_3c0da6deeee34e::t_fb5b7303e0ddee 1
+thirdparty/kosi/goldens/kosi-vulnerable-service-exported.json
+  s_e9399d418be8b3::t_a75d83c822640f 1
+thirdparty/kosi/goldens/ktor-context-semantics-exported.json
+  s_3c0da6deeee34e::t_840f3dd58511d5 1
+thirdparty/kosi/goldens/ktor-route-shapes-exported.json
+  s_e9399d418be8b3::t_5fdeffdbfb84fc 1
+thirdparty/kosi/goldens/ktor1-selectors-deps.json
+  s_e9399d418be8b3::t_546bfac89370c5 1
+thirdparty/kosi/goldens/ktor1-selectors-endpoint.json
+  s_e9399d418be8b3::t_64c4c6cb0930fc 1
+thirdparty/kosi/goldens/ktor1-selectors-exported.json
+  s_e9399d418be8b3::t_b9841a60997dfc 1
+thirdparty/kosi/goldens/ktor1-selectors-resolved.json
+  s_e9399d418be8b3::t_49514a1f0c6547 1
+thirdparty/kosi/goldens/layered-app-deps.json
+  s_ba44fc66fe0e57::t_ff64b383c315e3 1
+thirdparty/kosi/goldens/layered-app-endpoint.json
+  s_ba44fc66fe0e57::t_1ae81dc8731e5a 1
+thirdparty/kosi/goldens/layered-app-exported.json
+  s_ba44fc66fe0e57::t_e35290fba89bbc 1
+thirdparty/kosi/goldens/layered-app-resolved.json
+  s_ba44fc66fe0e57::t_13b070a03ab934 1
+thirdparty/kosi/goldens/library-api-exported.json
+  s_ba44fc66fe0e57::t_0aeeb5b595381a 1
+thirdparty/kosi/goldens/memsafe-buf-exported.json
+  s_e9399d418be8b3::t_1d60836026275d 1
+thirdparty/kosi/goldens/memsafe-kn-exported.json
+  s_e9399d418be8b3::t_3e9d5f44ab28b7 1
+thirdparty/kosi/goldens/memsafe-unsafe-exported.json
+  s_ba44fc66fe0e57::t_d54cdcce97893a 1
+thirdparty/kosi/goldens/native-interop-exported.json
+  s_ba44fc66fe0e57::t_fc46718aec3159 1
+thirdparty/kosi/goldens/nested-field-path-exported.json
+  s_e9399d418be8b3::t_f4e4ad9df8ad28 1
+thirdparty/kosi/goldens/null-safety-exported.json
+  s_e9399d418be8b3::t_7b90dc87200c8e 1
+thirdparty/kosi/goldens/optional-segments-exported.json
+  s_3c0da6deeee34e::t_a0d6a93b544883 1
+thirdparty/kosi/goldens/parameter-taint-sources-exported.json
+  s_e9399d418be8b3::t_ec263512f06aa1 1
+thirdparty/kosi/goldens/scope-function-flow-exported.json
+  s_e9399d418be8b3::t_f23d15aefa5bcd 1
+thirdparty/kosi/goldens/scope-functions-exported.json
+  s_e9399d418be8b3::t_1e225b0840210c 1
+thirdparty/kosi/goldens/sealed-dispatch-deps.json
+  s_ba44fc66fe0e57::t_bdd1066821ca2e 1
+thirdparty/kosi/goldens/sealed-dispatch-endpoint.json
+  s_e9399d418be8b3::t_8e35326b61febe 1
+thirdparty/kosi/goldens/sealed-dispatch-exported.json
+  s_e9399d418be8b3::t_0fd9b95edce61f 1
+thirdparty/kosi/goldens/sealed-dispatch-resolved.json
+  s_e9399d418be8b3::t_5a3d1b38f45445 1
+thirdparty/kosi/goldens/sealed-when-deps.json
+  s_e9399d418be8b3::t_026e6283365b42 1
+thirdparty/kosi/goldens/sealed-when-endpoint.json
+  s_e9399d418be8b3::t_8bd19967ca9b5d 1
+thirdparty/kosi/goldens/sealed-when-exported.json
+  s_e9399d418be8b3::t_7ff6aa1746da42 1
+thirdparty/kosi/goldens/sealed-when-resolved.json
+  s_e9399d418be8b3::t_4844fc3b5042b7 1
+thirdparty/kosi/goldens/servlet-registration-deps.json
+  s_3c0da6deeee34e::t_b80fbf20ff1a63 1
+thirdparty/kosi/goldens/servlet-registration-endpoint.json
+  s_3c0da6deeee34e::t_4376ffdb430679 1
+thirdparty/kosi/goldens/servlet-registration-exported.json
+  s_3c0da6deeee34e::t_0eb63bb73caea5 1
+thirdparty/kosi/goldens/servlet-registration-resolved.json
+  s_3c0da6deeee34e::t_bee66721867ae5 1
+thirdparty/kosi/goldens/source-return-fields-exported.json
+  s_ba44fc66fe0e57::t_f099b5cf1c562e 1
+thirdparty/kosi/goldens/spelling-gallery-deps.json
+  s_e9399d418be8b3::t_7a6dabce7ca5db 1
+thirdparty/kosi/goldens/spelling-gallery-endpoint.json
+  s_e9399d418be8b3::t_27e0023b4d00cc 1
+thirdparty/kosi/goldens/spelling-gallery-exported.json
+  s_e9399d418be8b3::t_76c18aeba434ea 1
+thirdparty/kosi/goldens/spelling-gallery-resolved.json
+  s_e9399d418be8b3::t_b6b7688593d5bd 1
+thirdparty/kosi/goldens/spring-const-paths-exported.json
+  s_e9399d418be8b3::t_cd57b67065af78 1
+thirdparty/kosi/goldens/spring-const-paths-unresolved-exported.json
+  s_e9399d418be8b3::t_c60e0e15af4077 1
+thirdparty/kosi/goldens/spring-const-scoping-exported.json
+  s_e9399d418be8b3::t_f82059d376248e 1
+thirdparty/kosi/goldens/spring-const-scoping-unresolved-exported.json
+  s_e9399d418be8b3::t_949377117313c0 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-deps.json
+  s_e9399d418be8b3::t_2e3fd00f868f40 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-endpoint.json
+  s_e9399d418be8b3::t_dcf7d371b0ef6a 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-exported.json
+  s_e9399d418be8b3::t_0911ab6090d69b 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-resolved.json
+  s_e9399d418be8b3::t_71498ae7246cc6 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-unresolved-deps.json
+  s_e9399d418be8b3::t_5e4b071fe6dbdb 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-unresolved-endpoint.json
+  s_e9399d418be8b3::t_f286cc388b4aa3 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-unresolved-exported.json
+  s_e9399d418be8b3::t_c39a31d935556e 1
+thirdparty/kosi/goldens/spring-inherited-hierarchy-unresolved-resolved.json
+  s_e9399d418be8b3::t_f5e58382df3fc9 1
+thirdparty/kosi/goldens/spring-inherited-mappings-deps.json
+  s_e9399d418be8b3::t_f96520971c59f1 1
+thirdparty/kosi/goldens/spring-inherited-mappings-endpoint.json
+  s_e9399d418be8b3::t_2f084636e96f8b 1
+thirdparty/kosi/goldens/spring-inherited-mappings-exported.json
+  s_e9399d418be8b3::t_e8ea3b34988f6d 1
+thirdparty/kosi/goldens/spring-inherited-mappings-resolved.json
+  s_e9399d418be8b3::t_761a00a7b18ab7 1
+thirdparty/kosi/goldens/spring-inherited-mappings-unresolved-deps.json
+  s_e9399d418be8b3::t_e4fd840c79f533 1
+thirdparty/kosi/goldens/spring-inherited-mappings-unresolved-endpoint.json
+  s_e9399d418be8b3::t_d211b8e47d87c1 1
+thirdparty/kosi/goldens/spring-inherited-mappings-unresolved-exported.json
+  s_e9399d418be8b3::t_1dd384d98733b0 1
+thirdparty/kosi/goldens/spring-inherited-mappings-unresolved-resolved.json
+  s_e9399d418be8b3::t_2f526f531cc1f9 1
+thirdparty/kosi/goldens/spring-webflux-app-exported.json
+  s_e9399d418be8b3::t_4301daaa83003d 1
+thirdparty/kosi/goldens/spring-webmvc-fn-exported.json
+  s_ba44fc66fe0e57::t_9fe9aba2851f8c 1
+thirdparty/kosi/goldens/static-state-carriers-exported.json
+  s_e9399d418be8b3::t_924dc2e7830655 1
+thirdparty/kosi/goldens/summary-clean-sibling-exported.json
+  s_e9399d418be8b3::t_d21bc06e123690 1
+thirdparty/kosi/goldens/summary-param-to-param-exported.json
+  s_e9399d418be8b3::t_bf8d9d7a71ac94 1
+thirdparty/kosi/goldens/summary-param-to-receiver-exported.json
+  s_e9399d418be8b3::t_22610479079646 1
+thirdparty/kosi/goldens/verb-coverage-exported.json
+  s_e9399d418be8b3::t_1e0cbdffe40480 1
+thirdparty/kosi/goldens/virtual-dispatch-exported.json
+  s_ba44fc66fe0e57::t_e52c7125ebebad 1
+thirdparty/kosi/goldens/websocket-handshakes-deps.json
+  s_3c0da6deeee34e::t_b6ec6068e4ca89 1
+thirdparty/kosi/goldens/websocket-handshakes-endpoint.json
+  s_3c0da6deeee34e::t_82afee65821471 1
+thirdparty/kosi/goldens/websocket-handshakes-exported.json
+  s_3c0da6deeee34e::t_be743c83dff418 1
+thirdparty/kosi/goldens/websocket-handshakes-resolved.json
+  s_3c0da6deeee34e::t_83f753cab2c78a 1
+thirdparty/kosi/modules/kosi-endpoints/src/main/kotlin/io/cdxgen/kosi/endpoints/EndpointDetector.kt
+  s_ba44fc66fe0e57::t_50c9283594f221 2180-2182
+thirdparty/kosi/modules/kosi-flow/src/main/kotlin/io/cdxgen/kosi/flow/Summaries.kt
+  s_ba44fc66fe0e57::t_bde159b32fbe03 616,643-644
+thirdparty/kosi/modules/kosi-flow/src/main/kotlin/io/cdxgen/kosi/flow/TaintEngine.kt
+  s_ba44fc66fe0e57::t_79e1c95112ceeb 1935-1936
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/Analyzer.kt
+  s_ba44fc66fe0e57::t_e5947dedc24573 506-507,634,703-709
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/ImplicitCalls.kt
+  s_ba44fc66fe0e57::t_34f99b674df397 1-281
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/JavaKirLowering.kt
+  s_ba44fc66fe0e57::t_d60ba3413a64cf 90,331,412-413,417-423,445-490,495-509,547-548,590-591,639-640,645-648,843-845,1784-1801,1814,1830,1850,1853,2140,2149,2463
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/KirLowering.kt
+  s_ba44fc66fe0e57::t_55bb5553082002 4,52,54,140-141,166-168,348,373-377,550-551,618-648,704-707,710-714,902,906,920,923-924,938-950,964,1125-1127,1129-1135,1141-1201,1209,1220-1221,1224,1250,1321-1324,1350-1366,1546,1552-1553,1560,1563-1565,1569,1598-1601,1605,1607-1613,1618,1623,1625-1643,1648-1650,1657-1659,1686,1705-1721,1733-1743,1748,1811,1821,1824-1827,1843,2014-2097,2258,2939,2943-2954,3008,3708,4365,4388-4389
+thirdparty/kosi/modules/kosi-front/src/main/kotlin/io/cdxgen/kosi/front/SyntaxAnalyzer.kt
+  s_ba44fc66fe0e57::t_e79b17303b4a55 471-472
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/ImplicitCallsTest.kt
+  s_ba44fc66fe0e57::t_3298ea15f4da30 1-374
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/JavaKirLoweringTest.kt
+  s_ba44fc66fe0e57::t_5fcc1eef66af2a 496
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/LibraryCallsTest.kt
+  s_ba44fc66fe0e57::t_127e032e7f0131 3-7,144,157-159,188,197,199-225,244-248
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/io/cdxgen/kosi/front/LibraryProjects.kt
+  s_ba44fc66fe0e57::t_5307d13c4b28c2 1-80
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/samples/core/Mapper.kt
+  s_ba44fc66fe0e57::t_b876bb176a401f 1-4
+thirdparty/kosi/modules/kosi-front/src/test/kotlin/samples/extensions/Extensions.kt
+  s_ba44fc66fe0e57::t_eb4016ecb5d933 1-12
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/CallGraphBuilder.kt
+  s_ba44fc66fe0e57::t_0fa278f8019554 5,36-37,81,126-130,159,212-213,215-216,228-252,279-283,286-296,396-398,454,467-512,545,602,605-608,620,650,698-700,703-706,714,733,862,895-896
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/Dispatch.kt
+  s_ba44fc66fe0e57::t_c05964930cc07b 28-35,173-186,197-201
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/GraphNodes.kt
+  s_ba44fc66fe0e57::t_bdb27ffb6561d2 41-42,80,116,124-163,167-169
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/UnseenCallers.kt
+  s_ba44fc66fe0e57::t_371f4b56f364f3 3-4,7-10,12-19,34,41,43,46-47,52-67
+thirdparty/kosi/modules/kosi-graph/src/main/kotlin/io/cdxgen/kosi/graph/ViewFilter.kt
+  s_ba44fc66fe0e57::t_d0b49a90c4e300 200
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirModule.kt
+  s_ba44fc66fe0e57::t_2e5d7cd9119f49 49-75
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirReader.kt
+  s_ba44fc66fe0e57::t_e8abf0734b588e 42-43,74-79,138-139
+thirdparty/kosi/modules/kosi-kir/src/main/kotlin/io/cdxgen/kosi/kir/KirWriter.kt
+  s_ba44fc66fe0e57::t_b35e9805722765 52-56
+thirdparty/kosi/modules/kosi-kir/src/test/kotlin/io/cdxgen/kosi/kir/KirRoundTripTest.kt
+  s_ba44fc66fe0e57::t_1ae0a4ad1d2bac 39-43
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/ClasspathResolver.kt
+  s_ba44fc66fe0e57::t_cae06f1320adf2 61-63,150-155,768-771,799,846,859,874-881
+thirdparty/kosi/modules/kosi-project/src/main/kotlin/io/cdxgen/kosi/project/LibraryIndex.kt
+  s_ba44fc66fe0e57::t_3db7a6f6dd4f83 9-11,45-49
+thirdparty/kosi/modules/kosi-project/src/test/kotlin/io/cdxgen/kosi/project/ClasspathResolverTest.kt
+  s_ba44fc66fe0e57::t_50a043f7312455 897,916
+thirdparty/kosi/modules/kosi-project/src/test/kotlin/io/cdxgen/kosi/project/LibraryIndexTest.kt
+  s_ba44fc66fe0e57::t_e44ea3eacd31c8 60-74
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/CallGraph.kt
+  s_ba44fc66fe0e57::t_cd079dee5964e5 41-46,64
+thirdparty/kosi/modules/kosi-schema/src/main/kotlin/io/cdxgen/kosi/schema/Diagnostics.kt
+  s_ba44fc66fe0e57::t_003ea0e297b837 58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a439d60add55a4ad4d8c11eaf203b7c764e7f85",
+  "prompts": {},
+  "sessions": {
+    "s_3c0da6deeee34e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cb1cdef2-917a-40e2-9038-9305392fa1f6",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_e9399d418be8b3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b93c261f-e57e-4291-b7a9-40f9a61003f5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
