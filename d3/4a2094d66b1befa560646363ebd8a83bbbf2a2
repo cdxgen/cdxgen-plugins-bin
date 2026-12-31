@@ -1,0 +1,29 @@
+thirdparty/golem/JSON_ATTRIBUTE_REFERENCE.md
+  s_ba44fc66fe0e57::t_a03859c4c6c7e0 328
+thirdparty/golem/internal/analyzer/library_reachability.go
+  s_ba44fc66fe0e57::t_cd2696921d1082 271,604
+thirdparty/golem/internal/analyzer/slice_reachability.go
+  s_ba44fc66fe0e57::t_de73ac67de3861 63,75,85,131-132,166,169-173,187,191-195,197-199,281,293
+thirdparty/golem/internal/analyzer/slice_reachability_test.go
+  s_ba44fc66fe0e57::t_b87ccb21530ccd 158-198,230-238
+thirdparty/golem/internal/exporter/exporter_test.go
+  s_ba44fc66fe0e57::t_306cd1075a0879 155-163
+thirdparty/golem/internal/model/model.go
+  s_ba44fc66fe0e57::t_a0489e88b5875f 780-787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d34a2094d66b1befa560646363ebd8a83bbbf2a2",
+  "prompts": {},
+  "sessions": {
+    "s_ba44fc66fe0e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2bf2f31-7be2-4ca8-8e04-abe412c239db",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
