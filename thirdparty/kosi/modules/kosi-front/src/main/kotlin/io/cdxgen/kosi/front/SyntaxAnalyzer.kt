@@ -740,11 +740,11 @@ class SyntaxAnalyzer(
             ".." -> "rangeTo"
             "..<" -> "rangeUntil"
             "<", ">", "<=", ">=" -> "compareTo"
-            "==", "!=", "===", "!==" -> "equals"
+            "==", "!=" -> "equals"
             "++" -> "inc"
             "--" -> "dec"
             // Infix functions arrive as their own names, which are
-            // identifiers; every remaining symbolic operator (`=`, `&&`,
+            // identifiers; every remaining symbolic operator (`=`, `===`, `&&`,
             // `||`, `!!`, `?:`, `as`, ...) resolves to no function and is
             // deliberately not a usage. Keywords are identifiers too, so the
             // ones that are operators rather than calls are named here.

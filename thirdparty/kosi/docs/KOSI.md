@@ -177,8 +177,10 @@ initializers. Reading or writing a property runs its accessor or its delegate
 with the block given to `lazy`, and a computed default value runs in the
 function that has it. These edges say what may run: a property read counts as
 running the delegate every time, and a default value counts even when every
-caller passes the argument. Operators, `for` loops and destructuring are the
-calls that still name no function of the project or a library.
+caller passes the argument. Operators, index access, `for` loops, destructuring
+and the conditions of a `when` call the functions that the project or a library
+declares for them. In Java code, a `for` loop over a collection still names no
+function of the project or a library.
 
 **Taint.** `--dataflow none|security|crypto|reachable|all` runs a
 field-sensitive engine over kosi's own IR and publishes `dataFlow.slices[]`:

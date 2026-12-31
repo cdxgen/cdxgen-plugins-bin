@@ -209,12 +209,21 @@ also absent when the function is not reached but may run all the same, because
 a caller is invisible to the graph: the constructors and initializers of a
 class that nothing in the source creates or that has an annotation a framework
 may act on, the accessors of a property that nothing in the source uses,
-operator functions, overrides of library functions, functions with an
-annotation that a framework may act on, functions with the name of an
-unresolved call, Java methods, and everything that only these call. When no
-root was found (`callgraph-root-not-found`), every usage lacks it. A usage
-whose enclosing function is present with `reached: false` is therefore one for
-which kosi found no caller from any root.
+overrides of library functions, functions with an annotation that a framework
+may act on, functions with the name of an unresolved call or operator, Java
+methods, and everything that only these call. When no root was found
+(`callgraph-root-not-found`), every usage lacks it. A usage whose enclosing
+function is present with `reached: false` is therefore one for which kosi
+found no caller from any root.
+
+A usage with the kind `operator` leads to its library through the call graph:
+the edge with the line of the usage and with `method` equal to its `simpleName`
+ends at the function that the operator calls, whose `purl` is that of the
+library. Operators of the standard library have an edge only with
+`--include-stdlib`. A `+=` that has no `plusAssign` calls `plus`, and that is the
+`method` of its edge. The comparisons `===` and `!==` call nothing and are not
+usages. Index access, `for` loops and destructuring have edges in the call graph
+and no usages.
 
 Property accesses that are not calls are not emitted at the syntax tier.
 

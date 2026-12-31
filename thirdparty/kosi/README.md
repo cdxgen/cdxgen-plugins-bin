@@ -144,7 +144,7 @@ does the language's own work rather than treating syntax as shape:
   which way the positions happen to line up.
 - **Data classes.** `copy` carries the body it desugars to — every field either
   takes the argument or keeps `this`'s value — so taint inside a data class
-  survives a copy. `componentN` exists for its edges.
+  survives a copy. `componentN` returns its property.
 - **Destructuring**, in `for` loops and in lambda parameters alike
   (`{ (key, value) -> }`), binds its entries through `componentN`.
 - **Anonymous objects** are allocations of a class named by its position, so a

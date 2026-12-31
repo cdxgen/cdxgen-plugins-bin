@@ -41,7 +41,6 @@ internal class UnseenCallers(
     private fun mayBeCalledUnseen(node: GraphNodes.GNode): Boolean {
         val function = node.function ?: return false
         return isCreatedUnseen(node, function) || isReadUnseen(node, function) ||
-            "operator" in function.modifiers ||
             node.name in unresolvedNames ||
             node.annotations.any { isForeign(it) } ||
             function.overrides.any { it !in index.byCanonical && !attribution.isWorkspace(it) } ||

@@ -632,6 +632,7 @@ object Analyzer {
                 symbolFactFailures = kir.symbolFactFailures,
                 topLevelOwners = kir.topLevelOwners,
                 extensions = kir.extensions,
+                unresolvedOperators = kir.unresolvedOperators,
                 skippedFiles = kir.skippedFiles + javaKir.skippedFiles,
                 algorithmArguments = kir.algorithmArguments + javaKir.algorithmArguments,
             )
@@ -700,6 +701,7 @@ object Analyzer {
                 byAbsoluteFilePath = fileRelPathByAbsolute,
                 purlByModulePath = purlByModulePath,
                 libraryPurl = { fqn -> libraryIndex.ofSymbol(fqn, lowered.topLevelOwners[fqn].orEmpty()) },
+                unresolvedOperators = lowered.unresolvedOperators,
                 receiverPurl = { fqn, descriptor ->
                     // The receiver of an extension is the first parameter on the JVM.
                     descriptor?.takeIf { it.startsWith("(L") && (fqn to it) in lowered.extensions }

@@ -35,6 +35,8 @@ object CallGraphBuilder {
         val libraryPurl: (String) -> String? = { null },
         /** The same for the type that a library function with this name and descriptor extends, null when it is no extension. */
         val receiverPurl: (String, String?) -> String? = { _, _ -> null },
+        /** The names of the operator functions that calls without a known function may mean. */
+        val unresolvedOperators: Set<String> = emptySet(),
         /** Canonical names the workspace declares: classes, functions and properties. */
         val workspaceNames: Set<String> = emptySet(),
         /** The properties and fields among them. */
@@ -75,7 +77,7 @@ object CallGraphBuilder {
         // ---- walk bodies: call sites + constructor evidence ------------------
         val sites = mutableListOf<Site>()
         var unresolvedCalls = 0
-        val unresolvedNames = HashSet<String>()
+        val unresolvedNames = HashSet(attribution.unresolvedOperators)
         for (f in functions) {
             val sourceKey = nodes.keyOf(f) ?: continue
             for (call in f.implicitCalls) sites.add(Site.implicit(sourceKey, call))

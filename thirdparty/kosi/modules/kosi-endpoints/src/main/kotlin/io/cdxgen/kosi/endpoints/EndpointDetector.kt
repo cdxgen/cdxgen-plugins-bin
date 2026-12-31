@@ -1383,10 +1383,9 @@ object EndpointDetector {
         var authentication: List<String> = emptyList()
         val path: String
         val metaCall = producerOf(block, index, receiver)
-        // An INFIX call lowers as `kotlin.<name>` (the callee resolves, but
-        // the named-operator lowering keeps only the operation reference), so
-        // the meta infix is matched on its last segment — the same convention
-        // [matchesCallName] uses for the bind itself.
+        // An infix call has the name of its function when that is known, and
+        // `kotlin.<name>` otherwise, so the meta infix is matched on its last
+        // segment, as [matchesCallName] does for the bind itself.
         if (metaCall != null && framework.routeMetaDsl.any { metaCall.callee.fqn.substringAfterLast('.') == it.substringAfterLast('.') }) {
             val metaReceiver = metaCall.receiver
             path = metaReceiver?.let { input.folder.valueAt(fn, block, index, it)?.value ?: rawOf(fn, block, index, it, input) }
@@ -1499,9 +1498,10 @@ object EndpointDetector {
     /**
      * Whether [register] holds an http4k ROUTER PREDICATE (`queryPresent(..)`,
      * `header(..)`): produced by a call whose resolved descriptor returns
-     * `org.http4k.routing.Router`. The infix `bind` itself lowers with no
-     * descriptor, so the receiver's producer is the evidence; without the
-     * jar it does not resolve and the path stays unresolved.
+     * `org.http4k.routing.Router`. The infix `bind` itself says
+     * nothing about its receiver, so the receiver's producer is the
+     * evidence; without the jar it does not resolve and the path stays
+     * unresolved.
      */
     private fun isHttp4kRouter(fn: KirFunction, register: String): Boolean =
         http4kInstructions(fn).any { ins ->
@@ -1511,7 +1511,7 @@ object EndpointDetector {
     /**
      * True when [register]'s producer is a resolved call or constructor whose
      * TYPE is known and is none of the types an http4k HTTP `bind` has a
-     * receiver of (String, Method, the routing types). Unknown producers (no
+     * receiver of (String, Method, the routing and contract types). Unknown producers (no
      * jar, a parameter, a field) are not evidence either way.
      */
     private fun http4kNonRouteReceiver(fn: KirFunction, register: String): Boolean {
@@ -1523,7 +1523,7 @@ object EndpointDetector {
                 ?.removePrefix("L")?.removeSuffix(";") ?: return false
         }
         return type != "java/lang/String" && type != "org/http4k/core/Method" && !type.startsWith("org/http4k/routing/") &&
-            !type.startsWith("kotlin/") && type.startsWith("org/http4k/")
+            !type.startsWith("org/http4k/contract/") && !type.startsWith("kotlin/") && type.startsWith("org/http4k/")
     }
 
     /** One mount site's prefix, and the verb its `bind VERB to` filter admits (null: any). */
