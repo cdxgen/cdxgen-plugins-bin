@@ -291,4 +291,7 @@ runs one query, `SELECT blob FROM Packages`, so the driver only walks the pages
 of that table. Its tests write databases with SQLite itself and compare what
 both read, and `go test ./rpmsqlite -fuzz FuzzRead` looks for inputs that make
 it fail. The driver never writes to the scanned tree, whereas SQLite removes the
-`-wal` and `-shm` files next to a database when it closes it.
+`-wal` and `-shm` files next to a database when it closes it. The driver takes
+no locks either. SQLite locks a database in WAL mode, such as that of Photon, so
+a scan could lose the package metadata while another one read the same tree. A
+database that cannot be read is named in a warning.

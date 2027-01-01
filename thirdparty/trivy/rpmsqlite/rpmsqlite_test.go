@@ -141,6 +141,45 @@ func TestReadsWhatSQLiteReads(t *testing.T) {
 	}
 }
 
+// Two scans can read one root filesystem at the same time. SQLite takes locks
+// on a database in WAL mode and removes the log when it closes the file.
+func TestReadsLockedDatabase(t *testing.T) {
+	path, want := writeDatabase(t, 4096, "wal", 100)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, query := range []string{"PRAGMA locking_mode = EXCLUSIVE", "BEGIN EXCLUSIVE"} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	before, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if rows, err := other.Query(Query); err == nil {
+		rows.Close()
+		t.Fatal("SQLite reads the database, so it is not locked")
+	}
+	got, err := readFile(t, path)
+	if err != nil || len(got) != len(want) {
+		t.Errorf("read %d of %d blobs, error %v", len(got), len(want), err)
+	}
+	after, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(after) != len(before) {
+		t.Errorf("the files beside the database changed from %v to %v, error %v", before, after, err)
+	}
+}
+
 func TestEmptyTable(t *testing.T) {
 	path, _ := writeDatabase(t, 4096, "delete", 0)
 	if got, err := readFile(t, path); err != nil || len(got) != 0 {

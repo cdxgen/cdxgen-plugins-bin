@@ -230,13 +230,10 @@ func parseRPMDatabases(rootfsTarget string, opts enrichmentOptions, needFiles ma
 		if !ok {
 			continue
 		}
-		db, err := rpmdb.Open(hostPath)
+		pkgList, err := readRPMDatabase(hostPath)
 		if err != nil {
-			continue
-		}
-		pkgList, err := db.ListPackages()
-		_ = db.Close()
-		if err != nil {
+			log.Warn("An rpm database could not be read, its packages are reported without their metadata",
+				log.FilePath(dbPath), log.Err(err))
 			continue
 		}
 		fromDB := make(map[string]packageDecoration, len(pkgList))
@@ -259,6 +256,15 @@ func parseRPMDatabases(rootfsTarget string, opts enrichmentOptions, needFiles ma
 		mergePackageMetadata(packages, fromDB)
 	}
 	return packages
+}
+
+func readRPMDatabase(hostPath string) ([]*rpmdb.PackageInfo, error) {
+	db, err := rpmdb.Open(hostPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return db.ListPackages()
 }
 
 // rpmPackageID returns the ID that Trivy's rpm analyzer gives a package. It

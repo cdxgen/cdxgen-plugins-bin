@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +13,7 @@ import (
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
 )
@@ -157,6 +160,24 @@ func TestParseRPMDatabasesReadsEveryDatabase(t *testing.T) {
 	}
 	if got := packages["both@1-1.noarch"].installedFiles; got != nil {
 		t.Errorf("files listed for a package that does not need them: %q", got)
+	}
+}
+
+func TestParseRPMDatabasesNamesUnreadableDatabase(t *testing.T) {
+	rootfs := t.TempDir()
+	const unreadable = "usr/lib/sysimage/rpm/rpmdb.sqlite"
+	writeFile(t, rootfs, unreadable, "not a database", 0o644)
+	writeRPMDBAt(t, filepath.Join(rootfs, "var", "lib", "rpm", "rpmdb.sqlite"), testRPM("kept"))
+
+	var output bytes.Buffer
+	previous := slog.Default()
+	log.SetDefault(log.New(log.NewHandler(&output, &log.Options{})))
+	defer slog.SetDefault(previous)
+	if packages := parseRPMDatabases(rootfs, allEnrichment, nil); len(packages) != 1 {
+		t.Errorf("unexpected packages: %#v", packages)
+	}
+	if got := output.String(); !strings.Contains(got, "could not be read") || strings.Count(got, unreadable) != 1 {
+		t.Errorf("the unreadable database is not named once: %q", got)
 	}
 }
 
