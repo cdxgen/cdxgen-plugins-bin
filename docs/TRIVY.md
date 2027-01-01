@@ -36,6 +36,12 @@ Upstream Trivy lists files only for packages of the distributions it knows, and 
 
 The file inventory can produce large BOMs on desktop images. That is the intended behavior, and the switch exists for the scans where it is not.
 
+## Distributions that Trivy does not know
+
+Upstream Trivy reads the packages of distributions it does not know, such as Mageia, openEuler, Anolis OS or Red Hat Hardened Images, but reports the operating system as `none` and gives the packages no purl. The wrapper names both after the `ID` and `VERSION_ID` in os-release, for example `pkg:rpm/mageia/bash@5.2.15-2.mga9?arch=x86_64&distro=mageia-9`. The output for distributions that Trivy recognises does not change.
+
+Packages of Red Hat Hardened Images, whose ID is `hummingbird`, are named `pkg:rpm/redhat/...?distro=hummingbird-<VERSION_ID>`, as in the advisories of Red Hat. The [wrapper README](../thirdparty/trivy/README.md) has the rules.
+
 ## apk-tools 3.x and Alpaquita Linux
 
 Upstream Trivy reads the apk database from the apk-tools 2.x locations, `lib/apk/db/installed` and `usr/lib/apk/db/installed`. apk-tools 3.x, shipped by BellSoft Alpaquita Linux, keeps the same format at `var/lib/apk/db/installed`, and Alpaquita's os-release ID is not one Trivy maps to a family, so both its packages and its OS went undetected. The wrapper adds an apk analyzer for the new path and an OS analyzer for `etc/alpaquita-release`, and normalizes purls to the `pkg:apk/alpaquita/<name>@<version>?arch=<arch>&distro=alpaquita-<channel>` shape Trivy uses for every other apk distro. The 2.x paths are left to upstream's analyzer, so an image carrying both layouts is never counted twice.

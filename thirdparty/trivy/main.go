@@ -235,6 +235,9 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	if report == nil || report.ArtifactName == "" && len(report.Results) == 0 {
 		return nil
 	}
+	if targetKind == targetRootfs {
+		nameOSPackages(report, target)
+	}
 	bom, err := sbomio.NewEncoder(sbomio.WithBOMRef()).Encode(*report)
 	if err != nil {
 		return err

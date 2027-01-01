@@ -106,6 +106,22 @@ Whether an installed file is a command depends on the file that its path leads t
 
 A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and a package with an unusable file list is reported without its files. Only the slim build has this patch.
 
+### Names for Other Distributions
+
+Trivy knows a fixed list of distributions. It reads the packages of any other one too, but reports the operating system as `none` and gives the packages no purl. `distro.go` adds the names after the scan, from `ID` and `VERSION_ID` in os-release:
+
+- The operating system gets the ID as its name and family, and `VERSION_ID` as its version.
+- A package gets the purl `pkg:<type>/<ID>/<name>@<version>?arch=<arch>&distro=<ID>-<VERSION_ID>`, plus `epoch` and `modularitylabel` where it has them. The type is `rpm`, `deb` or `apk`, after the package database. `ID_LIKE` is not used, because the packages are not those of the distribution it names.
+- Vendors that vulnerability feeds spell in another way get that spelling. Red Hat Hardened Images have the ID `hummingbird`, and Red Hat names their packages `pkg:rpm/redhat/<name>@<version>?distro=hummingbird-<VERSION_ID>` in its advisories, so the wrapper does too.
+
+Packages of OpenWrt and the systems built on it get no purl. cdxgen reads their package databases itself, because Trivy reads no opkg database and not all of their apk packages.
+
+For a distribution that Trivy recognises, Trivy's names stay as they are. This includes those it recognises by a file other than os-release, such as Devuan and Kali, which have `etc/debian_version` and are reported as Debian.
+
+An OS analyzer would be the more obvious place, but Trivy merges the answers of all its analyzers. One that reports any ID would replace the Debian or Red Hat that another one found.
+
+cdxgen names these packages itself when the wrapper does not, and the rules in both must stay the same. os-release belongs to the scanned image, so links are resolved inside the root filesystem, an `ID` with characters that os-release(5) does not allow is ignored, and a `VERSION_ID` that a purl cannot carry is left out of the `distro` qualifier. The properties `PkgID`, `PkgType`, `Class` and `Type` keep the values Trivy set, so `PkgType` is still `none`.
+
 ### apk-tools 3.x and Alpaquita Linux
 
 Trivy's apk analyzer reads the installed-package database from `lib/apk/db/installed` and `usr/lib/apk/db/installed`, the apk-tools 2.x locations. apk-tools 3.x, shipped by BellSoft Alpaquita Linux, keeps the same paragraph text format at `var/lib/apk/db/installed`, and Alpaquita's os-release `ID` is not one Trivy maps to an OS family, so both its packages and its OS went undetected.

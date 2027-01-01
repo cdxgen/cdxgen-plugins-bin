@@ -461,6 +461,9 @@ func rpmHeader(pkg rpmdb.PackageInfo) []byte {
 	var index, data bytes.Buffer
 	entries := uint32(0)
 	add := func(tag, dataType uint32, count int, value []byte) {
+		if count == 0 {
+			return
+		}
 		for _, field := range []uint32{tag, dataType, uint32(data.Len()), uint32(count)} {
 			index.Write(binary.BigEndian.AppendUint32(nil, field))
 		}
@@ -478,18 +481,21 @@ func rpmHeader(pkg rpmdb.PackageInfo) []byte {
 		add(tag, dataType, len(values), []byte(strings.Join(values, "\x00")+"\x00"))
 	}
 
+	if pkg.Epoch != nil {
+		addInts(rpmdb.RPMTAG_EPOCH, []int32{int32(*pkg.Epoch)})
+	}
 	addInts(rpmdb.RPMTAG_FILEFLAGS, pkg.FileFlags)
 	addInts(rpmdb.RPMTAG_DIRINDEXES, pkg.DirIndexes)
 	addStrings(rpmdb.RPMTAG_BASENAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.BaseNames...)
 	addStrings(rpmdb.RPMTAG_DIRNAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.DirNames...)
-	if len(pkg.Provides) > 0 {
-		addStrings(rpmdb.RPMTAG_PROVIDENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Provides...)
-	}
+	addStrings(rpmdb.RPMTAG_PROVIDENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Provides...)
+	addStrings(rpmdb.RPMTAG_REQUIRENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Requires...)
 	addStrings(rpmdb.RPMTAG_NAME, rpmdb.RPM_STRING_TYPE, pkg.Name)
 	addStrings(rpmdb.RPMTAG_VERSION, rpmdb.RPM_STRING_TYPE, pkg.Version)
 	addStrings(rpmdb.RPMTAG_RELEASE, rpmdb.RPM_STRING_TYPE, pkg.Release)
 	addStrings(rpmdb.RPMTAG_ARCH, rpmdb.RPM_STRING_TYPE, pkg.Arch)
 	addStrings(rpmdb.RPMTAG_VENDOR, rpmdb.RPM_STRING_TYPE, pkg.Vendor)
+	addStrings(rpmdb.RPMTAG_MODULARITYLABEL, rpmdb.RPM_STRING_TYPE, pkg.Modularitylabel)
 
 	header := binary.BigEndian.AppendUint32(nil, entries)
 	header = binary.BigEndian.AppendUint32(header, uint32(data.Len()))

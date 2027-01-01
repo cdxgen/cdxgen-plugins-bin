@@ -147,6 +147,13 @@ func regularFile(rootfsTarget, name string) (string, bool) {
 // the last element of the path is described itself. The host's own resolution
 // must not be used for this, since it would follow the links to host files.
 func statInRoot(rootfsTarget, name string, followLast bool) (fs.FileInfo, error) {
+	_, info, err := resolveInRoot(rootfsTarget, name, followLast)
+	return info, err
+}
+
+// resolveInRoot does the same as statInRoot, and also returns the path on the host
+// of the file that the links lead to.
+func resolveInRoot(rootfsTarget, name string, followLast bool) (string, fs.FileInfo, error) {
 	pathError := func(err error) error { return &fs.PathError{Op: "stat", Path: name, Err: err} }
 	pending := pathSegments(name)
 	var resolved []string
@@ -159,22 +166,22 @@ func statInRoot(rootfsTarget, name string, followLast bool) (fs.FileInfo, error)
 		}
 		// On Windows, a name such as C: or NUL would leave the root filesystem.
 		if !filepath.IsLocal(segment) {
-			return nil, pathError(fs.ErrInvalid)
+			return "", nil, pathError(fs.ErrInvalid)
 		}
 		hostPath := filepath.Join(rootfsTarget, filepath.Join(resolved...), segment)
 		info, err := os.Lstat(hostPath)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		isLast := len(pending) == 0
 		switch {
 		case info.Mode()&fs.ModeSymlink != 0 && (!isLast || followLast):
 			if links++; links > maxLinks {
-				return nil, pathError(errTooManyLinks)
+				return "", nil, pathError(errTooManyLinks)
 			}
 			target, err := os.Readlink(hostPath)
 			if err != nil {
-				return nil, err
+				return "", nil, err
 			}
 			target = filepath.ToSlash(target)
 			if path.IsAbs(target) {
@@ -182,15 +189,17 @@ func statInRoot(rootfsTarget, name string, followLast bool) (fs.FileInfo, error)
 			}
 			pending = append(pathSegments(target), pending...)
 		case isLast:
-			return info, nil
+			return hostPath, info, nil
 		case !info.IsDir():
-			return nil, pathError(errNotDirectory)
+			return "", nil, pathError(errNotDirectory)
 		default:
 			resolved = append(resolved, segment)
 		}
 	}
 	// The path ends in "..", or is the root itself.
-	return os.Lstat(filepath.Join(rootfsTarget, filepath.Join(resolved...)))
+	hostPath := filepath.Join(rootfsTarget, filepath.Join(resolved...))
+	info, err := os.Lstat(hostPath)
+	return hostPath, info, err
 }
 
 func pathSegments(name string) []string {
