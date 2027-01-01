@@ -1,0 +1,26 @@
+thirdparty/trustinspector/Makefile
+  h_6a4cc5cdf68def 3
+thirdparty/trustinspector/certs.go
+  h_6a4cc5cdf68def 79,226-228,230-232
+thirdparty/trustinspector/keyrings_test.go
+  h_6a4cc5cdf68def 5-6,9-12,22-36,55-212,281-300
+thirdparty/trustinspector/main_test.go
+  h_6a4cc5cdf68def 448-455
+thirdparty/trustinspector/publickeys.go
+  h_6a4cc5cdf68def 1-151
+thirdparty/trustinspector/rootfs.go
+  h_6a4cc5cdf68def 119-132,396-397,402-403,463-467,472-483,589-593,624-627
+thirdparty/trustinspector/sweep.go
+  h_6a4cc5cdf68def 79,93-101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "062ab0849effe33faf3b3c384a7df1e319c432fa",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
