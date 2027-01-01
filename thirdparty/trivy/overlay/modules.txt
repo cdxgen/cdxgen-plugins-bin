@@ -7,7 +7,6 @@ github.com/bmatcuk/doublestar/v4
 github.com/cespare/xxhash/v2
 github.com/davecgh/go-spew
 github.com/docker/go-units
-github.com/dustin/go-humanize
 github.com/fatih/color
 github.com/fsnotify/fsnotify
 github.com/go-viper/mapstructure/v2
@@ -32,7 +31,6 @@ github.com/opencontainers/go-digest
 github.com/opencontainers/image-spec
 github.com/package-url/packageurl-go
 github.com/pkg/errors
-github.com/remyoudompheng/bigfft
 github.com/sagikazarmark/locafero
 github.com/samber/lo
 github.com/samber/oops
@@ -54,7 +52,3 @@ golang.org/x/sys
 golang.org/x/text
 golang.org/x/xerrors
 k8s.io/utils
-modernc.org/libc
-modernc.org/mathutil
-modernc.org/memory
-modernc.org/sqlite

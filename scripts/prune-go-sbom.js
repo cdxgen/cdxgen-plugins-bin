@@ -2,7 +2,7 @@
 //
 // `cdxgen -t go` reads go.mod, which lists every module in the build graph.
 // trivy-cdxgen vendors all of Trivy and cuts most of it out at build time
-// through overlay/patches, so go.mod names about four times the modules the
+// through an overlay, so go.mod names about four times the modules the
 // binary contains. The build info each Go binary embeds (`go version -m`) is
 // the exact list: this script keeps the components it names, adds any it names
 // that cdxgen missed, and rewires the dependency graph around the modules it

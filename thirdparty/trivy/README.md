@@ -43,9 +43,8 @@ the binary no longer carries fail with an explicit error instead of scanning
 some other way: `--server` (client/server mode), a `redis://` cache backend,
 `--sbom-sources`, `--output plugin=...`, `--download-java-db-only` and the
 `TRIVY_EXPERIMENTAL_RPM_ARCHIVE` variable, which makes upstream scan `.rpm`
-files; a failing command prints its error to stderr. The git commit and remote of a
-scanned directory are not read, since the CycloneDX output has no place for
-them. Result filtering
+files; a failing command prints its error to stderr. The git commit and remote of a scanned directory are not read,
+since the CycloneDX output has no place for them. Result filtering
 (`.trivyignore`, `--ignore-policy`, `--vex`) no longer runs: an SBOM-only scan
 has no findings for it to filter. Misconfiguration, secret, license and
 vulnerability scanning were already forced off, WASM modules in
@@ -194,7 +193,7 @@ go build -o build/trivy-cdxgen-full .
 
 A plain `go build` produces a working binary that links nearly all of Trivy:
 371 modules and 164 MB for linux-amd64. The Makefile targets instead build
-through an overlay, which links 60 modules and takes 17 MB:
+through an overlay, which links 54 modules and takes 13 MB:
 
 ```bash
 go mod vendor
@@ -243,3 +242,13 @@ To upgrade Trivy, change the version in `go.mod`, run `go mod tidy` and
 `make test`, and fix what they report. Run `make modules` to accept a changed
 module list, and review the difference: a large new module is usually an import
 that another small replacement can cut.
+
+### RPM Database Reader
+
+`rpmsqlite` is a small read-only driver for `rpmdb.sqlite` files, used in place
+of `modernc.org/sqlite`, whose SQL engine took 4 MB of the binary. go-rpmdb
+runs one query, `SELECT blob FROM Packages`, so the driver only walks the pages
+of that table. Its tests write databases with SQLite itself and compare what
+both read, and `go test ./rpmsqlite -fuzz FuzzRead` looks for inputs that make
+it fail. The driver never writes to the scanned tree, whereas SQLite removes the
+`-wal` and `-shm` files next to a database when it closes it.

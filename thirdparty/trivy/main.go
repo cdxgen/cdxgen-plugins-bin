@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/textproto"
@@ -26,7 +27,7 @@ import (
 	sbomio "github.com/aquasecurity/trivy/pkg/sbom/io"
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
 
-	_ "modernc.org/sqlite" // sqlite driver for RPM DB and Java DB
+	"trivy-cdxgen/rpmsqlite"
 )
 
 const (
@@ -71,6 +72,11 @@ type packageDecoration struct {
 	source                string
 	status                string
 	vendor                string
+}
+
+// go-rpmdb opens rpmdb.sqlite files through the database/sql driver "sqlite".
+func init() {
+	sql.Register("sqlite", rpmsqlite.Driver{})
 }
 
 func main() {
