@@ -35,9 +35,10 @@ each. Then the whole tree is swept for what lies anywhere else.
 
 | sourceType        | Locations (relative to the root)                                                                                                                                                                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ca-store`        | `etc/ssl/certs`, `etc/pki/tls/certs`, `etc/pki/ca-trust/extracted`, `etc/ssl/cert.pem`, `var/lib/ca-certificates`, `usr/share/pki/ca-trust-source/anchors`, `etc/pki/ca-trust/source/anchors`, `usr/local/share/ca-certificates`, ... |
-| `ca-blocklist`    | `etc/pki/ca-trust/source/{blocklist,blacklist}`, `usr/share/pki/ca-trust-source/{blocklist,blacklist}`                                                                                                                                |
-| `ca-deselected`   | entries prefixed `!` in `etc/ca-certificates.conf`, resolved under `usr/share/ca-certificates`                                                                                                                                        |
+| `ca-store`        | `etc/ssl/certs`, `etc/ssl/cert.pem`, `etc/pki/tls/certs`, `etc/pki/ca-trust/extracted`, `etc/ca-certificates/extracted`, `var/lib/ca-certificates`, `usr/share/ca-certificates`, `usr/local/share/ca-certificates`, and the p11-kit trust sources below |
+| `ca-blocklist`    | the `blocklist` and `blacklist` directories of the p11-kit trust sources, and any certificate a file marks as distrusted |
+| `ca-deselected`   | entries prefixed `!` in `etc/ca-certificates.conf`, resolved under `usr/share/ca-certificates`, and a certificate that a CA store lists without trusting it |
+| `repository-keyring` | the package manager keys listed under "Package manager keys" |
 | `java-truststore` | `cacerts`, `jssecacerts`, `*.jks`, `*.jceks`, `*.truststore`, `*.p12`/`*.pfx` files under JVM and application roots, detected by content                                                                                              |
 | `language-bundle` | `cacert.pem` bundles under `usr/lib`, `usr/local/lib`, `opt` (certifi, botocore, pip, ruby)                                                                                                                                           |
 | `server-config`   | `etc/nginx`, `etc/apache2`, `etc/httpd`, `etc/haproxy`, `etc/letsencrypt`, `etc/kubernetes/pki`, `var/lib/kubelet/pki`, `etc/docker/certs.d`, `etc/containerd/certs.d`, `etc/envoy`, `etc/traefik`                                    |
@@ -48,6 +49,42 @@ takes the more specific one's `sourceType`. The table walks leave
 `etc/ssl/private` and `etc/pki/tls/private` (relative to the scanned root) to
 the sweep.
 
+**Trust domains.** `trustDomain` names what a location is trusted for:
+`ca-store` for the CA store locations, the package manager (`apt`, `rpm`,
+`apk`, `pacman`, `xbps`, `portage`) for its keys, and `ca-distrusted` for a
+certificate the system distrusts. Everything else is `generic`, and a
+certificate with the sourceType `ca-deselected` is `generic` too.
+
+**p11-kit trust sources.** These are `etc/pki/ca-trust/source` and
+`usr/share/pki/ca-trust-source` (Fedora family), `etc/pki/trust` and
+`usr/share/pki/trust` (SUSE), and `etc/ca-certificates/trust-source` and
+`usr/share/ca-certificates/trust-source` (Arch). Their `*.p11-kit` files hold
+certificates with trust attributes, and the labels follow the rules of the
+p11-kit trust module. A certificate in a blocklist directory, or with
+`x-distrusted: true` in any directory, is distrusted. Any other certificate in
+an `anchors` directory is trusted. Directly in the source, a certificate is
+trusted only with `trusted: true`, so one without the attribute, and one in a
+plain PEM file, is `ca-deselected`. The purposes that a file attaches to a key
+become `trustAcceptedPurposes` and `trustRejectedPurposes`.
+
+#### Package manager keys
+
+| trustDomain | Locations (relative to the root) |
+| ----------- | -------------------------------- |
+| `apt`       | `etc/apt/trusted.gpg`, `etc/apt/trusted.gpg.d`, `etc/apt/keyrings`, `usr/share/keyrings`, and the key blocks in `Signed-By` fields of `etc/apt/sources.list.d/*.sources` |
+| `rpm`       | `etc/pki/rpm-gpg`, `usr/share/pki/rpm-gpg`, `usr/share/distribution-gpg-keys`, `usr/lib/rpm/gnupg/keys` and `usr/lib/rpm/pqkeys` (SUSE), `usr/lib/alt-gpgkeys` (ALT) |
+| `apk`       | `etc/apk/keys`, `usr/share/apk/keys`, `usr/lib/apk/keys` |
+| `pacman`    | `usr/share/pacman/keyrings`, `etc/pacman.d/gnupg/pubring.gpg` |
+| `xbps`      | `var/db/xbps/keys` |
+| `portage`   | `usr/share/openpgp-keys/gentoo-release.asc` |
+
+A file of any name in these directories is read when its first 4 KiB hold a
+key. OpenPGP keys are read in the binary and the armoured form. The apk keys
+are PEM `PUBLIC KEY` blocks, and an xbps key is such a block in base64 inside a
+property list. Keys of these two kinds have no OpenPGP fingerprint: they carry
+`format: "SPKI"`, `spkiSha256`, `keyName` and `keyBits`, and the signer an xbps
+file names is in `userIds`.
+
 #### The sweep
 
 The sweep walks the whole root once and reads every regular file the table did
@@ -56,8 +93,8 @@ not. It makes the same choice of files as cdxgen's own reader
 keystores and private keys:
 
 - A file named `cacerts` or `jssecacerts`, or ending in `.pem`, `.crt`,
-  `.cer`, `.der`, `.p7b`, `.p7c`, `.p12`, `.pfx`, `.jks`, `.jceks`,
-  `.truststore` or `.key`, in any letter case, is read in full. A table row
+  `.cer`, `.cert`, `.der`, `.p7b`, `.p7c`, `.p12`, `.pfx`, `.jks`, `.jceks`,
+  `.truststore`, `.key` or `.p11-kit`, in any letter case, is read in full. A table row
   that reads only some names (`language-bundle`, `java-truststore`) leaves the
   others to the sweep.
 - Of any other file the first 4 KiB are read, and the file is read in full only
@@ -87,9 +124,15 @@ The `host` command on Linux runs the table only, without the sweep.
 **The scan never leaves the root.** Every file is opened through Go's
 `os.Root`, which refuses a symlink leading outside the root in any path
 component: an image whose `etc/pki` or `etc/ssl/cert.pem` links to a host
-path is not credited with the host's certificates. Symlinks as the final
-component and non-regular files (FIFOs, devices, sockets) are skipped, and
-reported paths are always root-relative.
+path is not credited with the host's certificates. Non-regular files (FIFOs,
+devices, sockets) are skipped, and reported paths are always root-relative.
+
+The sweep skips symlinks. A symlink in a CA store, blocklist or package
+manager directory is resolved inside the root, as the scanned system would
+resolve it: an absolute target starts at the scanned root, and at most 40 links
+are followed. The certificates and public keys of the file it leads to get the
+`sourceType` and `trustDomain` of the directory the link is in, and `path` names
+the file, not the link.
 
 Formats are detected by content, not extension. Binary containers are
 recognized first (the JKS/JCEKS magic, the PKCS#12 PFX structure, DER
@@ -97,8 +140,9 @@ certificates, PKCS#7 SignedData per RFC 5652), so PEM text inside them (an
 alias, an extension) cannot shadow their entries; then PEM `CERTIFICATE` (and
 OpenSSL's legacy `X509 CERTIFICATE`), `TRUSTED CERTIFICATE` (the OpenSSL
 `X509_CERT_AUX` trust and reject lists become `trustAcceptedPurposes` and
-`trustRejectedPurposes`; OpenSSL rejects any purpose missing from a
-non-empty trust list), `PKCS7`, and private keys (see below). Certificate
+`trustRejectedPurposes`; OpenSSL rejects any purpose missing from the trust
+list, so a certificate with an empty one is not trusted, and one that rejects
+every purpose is distrusted), p11-kit files, `PKCS7`, and private keys (see below). Certificate
 revocation lists are not certificates and are passed over, also between the
 certificates of a DER file. Certificates with a negative serial number, which
 Go rejects by default but OpenSSL and Java accept, are parsed
@@ -199,7 +243,10 @@ that holds either has `keystoreReadable=true`. A store with only
 certificates, read in full, is not a material: its certificates are.
 
 **OpenPGP public keys.** Every key packet of a keyring (primary keys and
-subkeys alike) becomes one `kind: "public-key"` material. `algorithm` names
+subkeys alike) becomes one `kind: "public-key"` material. Every armoured block
+of a file is read, and a key that cannot be read does not hide the keys after
+it. An RSA, DSA or ElGamal key of version 4 that go-crypto refuses, such as an
+RSA key with an exponent wider than 31 bits, is described from its packet. `algorithm` names
 the OpenPGP public-key algorithm from the `packet.PublicKeyAlgorithm`
 constants of the go-crypto version the module vendors: RSA, ElGamal, DSA,
 ECDH, ECDSA, EdDSA, X25519, X448, Ed25519, Ed448, and the post-quantum
@@ -225,14 +272,18 @@ subpacket.
 cannot grow past the check). Each table directory walk reads at most 20,000
 files, visits at most 500,000 entries of any type and descends 12 levels. The
 sweep has its own counters with the same file and entry limits and descends 64
-levels. A bound hit that leaves something out adds an entry to the envelope's
+levels. At most 20,000 OpenPGP keys and 20,000 p11-kit objects are read from one
+file. A bound hit that leaves something out adds an entry to the envelope's
 `warnings` array, as does skipping issuer linking past 5,000 certificates.
 `certs` mode holds the files it is given to the same size and regular-file
 rules.
 
 **Limits.** cdxgen reads these itself in every mode, and trustinspector does
 not: `kubernetes.io/tls` Secrets in YAML files, certificate pins of Android
-network security XML files, and SSH and SubjectPublicKeyInfo public key files.
+network security XML files, SSH public key files, and OpenPGP and
+SubjectPublicKeyInfo public keys outside the package manager locations.
+trustinspector does not read the keys stored in an rpm database, GnuPG keybox
+files (`pubring.kbx`) or the key files of opkg.
 A file without one of the names above whose certificate or key starts after
 other text is not found.
 
@@ -305,8 +356,9 @@ carry certificate content, such as a SAN URI with credentials in it):
 | `hash-ml-dsa-key-in-certificate`                    | a HashML-DSA key, which RFC 9881 section 8.3 forbids in certificates                      |
 | `rejected`                                          | refused for a reason without a code: a damaged signature, algorithm OID or Extension structure |
 
-When one certificate is found in several files, `parseIssues` is the sorted
-union over its occurrences, so a code that belongs to a file rather than to
+When one certificate is found in several files, `parseIssues`,
+`trustAcceptedPurposes` and `trustRejectedPurposes` are the sorted union over its
+occurrences, so a code that belongs to a file rather than to
 the certificate (`trailing-data` in one PEM block) is reported whichever
 path sorts first.
 
@@ -492,8 +544,11 @@ key verified this one's signature (SHA-1 signatures included; the link means
 "signed by this key"). Cross-signed twins share one `spkiSha256` and stay
 separate materials; certificates are deduplicated by `certSha256` with
 **every** location kept in `paths` and every location kind in `sourceTypes`.
-`path` is the smallest path, preferring a trust-material file over a binary
-that embeds the certificate, and `sourceType`, `sha1`/`sha256` (that file's
+`path` is the location that says most about the trust in the material: a place
+that distrusts it, then a CA store, then a p11-kit trust source, then a package
+manager location, then any other file, and last a binary that embeds the
+certificate. Among equals it is the smallest path. What is distrusted in one
+place has no `trustAcceptedPurposes`. The fields `sourceType`, `sha1`/`sha256` (that file's
 digests), `trustDomain` and `fileExtension` follow it, so the report-1
 meaning of those fields holds.
 
@@ -571,7 +626,7 @@ facts about its public side:
   "materials": [
     {
       "kind": "certificate",
-      "path": "/etc/nginx/ssl/fullchain.pem",
+      "path": "/etc/ssl/certs/ca-certificates.crt",
       "paths": [
         "/etc/nginx/ssl/fullchain.pem",
         "/etc/ssl/certs/ca-certificates.crt",
@@ -579,15 +634,15 @@ facts about its public side:
         "/usr/local/bin/goapp"
       ],
       "name": "Shady Issuing CA 1",
-      "trustDomain": "generic",
-      "sourceType": "server-config",
+      "trustDomain": "ca-store",
+      "sourceType": "ca-store",
       "sourceTypes": [
         "ca-store",
         "embedded-binary",
         "language-bundle",
         "server-config"
       ],
-      "fileExtension": "pem",
+      "fileExtension": "crt",
       "sha256": "f00fbadc161add02fe807f872176ef20369a341fd1331324ea95a39db6821742",
       "algorithm": "RSA",
       "keyStrength": 2048,
