@@ -837,7 +837,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "romi"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "clap",
  "flate2",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "romi-core"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "aho-corasick",
  "brotli-decompressor",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "romi-linux"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "flate2",
  "md-5",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "romi-sbom"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "romi-core",
  "serde",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "romi-uefi"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "flate2",
  "lzma-rust2",

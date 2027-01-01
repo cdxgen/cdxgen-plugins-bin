@@ -48,7 +48,7 @@ romi notices                         print the licences of included data
 ```json
 {
   "schema": "romi/1",
-  "romi": { "version": "4.8.0", "databases": { "edk2Guids": "..." } },
+  "romi": { "version": "4.8.1", "databases": { "edk2Guids": "..." } },
   "input": { "name": "QEMU_EFI.fd", "size": 2097152, "sha256": "..." },
   "nodes": [],
   "identities": [],
