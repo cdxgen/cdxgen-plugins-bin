@@ -1,0 +1,21 @@
+thirdparty/trivy/overlay/_files/github.com/aquasecurity/trivy-db/pkg/vulnsrc/vulnerability/vulnerability.go
+  s_2c71fd598f6a89::t_5c8a555e6170e7 1-5
+thirdparty/trivy/overlay/packages/github.com/spf13/viper/internal/encoding/toml/toml.go
+  s_2c71fd598f6a89::t_0ec1fc77f356b0 1-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9292b4ab12f88a396e35508b094eea211a649289",
+  "prompts": {},
+  "sessions": {
+    "s_2c71fd598f6a89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80fa9ce9-896e-4bb5-ae64-46c66bf5bfd8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
