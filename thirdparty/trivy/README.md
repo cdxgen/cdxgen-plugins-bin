@@ -49,7 +49,7 @@ vulnerability scanning were already forced off, WASM modules in
 `~/.trivy/modules` are no longer loaded, and `version` reports only the Trivy
 version: the wrapper never reads the vulnerability DB, Java DB or checks
 bundle whose metadata upstream prints there. That version is the Trivy release
-pinned in `go.mod` with a `-cdx` suffix (`0.74.0-cdx`), since the binary is
+pinned in `go.mod` with a `-cdx` suffix (`0.77.0-cdx`), since the binary is
 this patched wrapper rather than Trivy itself.
 
 ### Default Output Format
@@ -180,22 +180,12 @@ For rpm packages, a path that the package marks as `%ghost` also gets a `GhostIn
 
 ## Build Notes
 
-The wrapper builds with Go 1.26 and the `jsonv2` experiment enabled — a
-pinned toolchain, not a floor (`make local` and every release target pass
-both):
+The wrapper builds with the Go release that `go.mod` names, or a newer one. It
+needs no experiment or toolchain setting:
 
 ```bash
-GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2 go build -o build/trivy-cdxgen-full .
+go build -o build/trivy-cdxgen-full .
 ```
-
-The `jsonv2` experiment is required for the JSON marshaling of enriched
-package metadata. Go 1.27 stabilised `encoding/json/v2` with a changed API
-(`json.SkipFunc` is gone), and the newest trivy release,
-`github.com/aquasecurity/trivy v0.74.0`, is still written against the
-experiment — so 1.27 cannot compile it. `go.mod` can only state a minimum
-version, which is why the ceiling is set by `GOTOOLCHAIN` here and in the
-Makefile. The rest of this repository's Go helpers are on 1.27; when a trivy
-release supports it, drop `GOTOOLCHAIN` and `GOEXPERIMENT` together.
 
 ### Slim Build
 

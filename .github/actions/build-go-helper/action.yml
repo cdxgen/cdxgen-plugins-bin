@@ -85,11 +85,11 @@ runs:
       # Two targets at a time: linking uses one CPU, and a link of trivy needs
       # too much memory to run four of them.
       if [[ "$TOOL" == "trivy" ]]; then
-        # This file target downloads the modules and the pinned Go toolchain.
+        # This file target downloads the modules.
         retry make .overlay/overlay.json
         make -j2 --output-sync=target windows linux darwin
         # The musl targets run in a container, where Go may have to download
-        # the pinned toolchain again, so the build itself is retried.
+        # the toolchain go.mod asks for, so the build itself is retried.
         image="$(grep -oE 'golang:[0-9][0-9A-Za-z.-]*' Makefile | sort -u)"
         retry docker pull "$image"
         RETRY_ATTEMPTS=3 retry make -j2 --output-sync=target linuxmusl

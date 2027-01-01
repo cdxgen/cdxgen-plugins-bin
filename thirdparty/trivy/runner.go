@@ -131,7 +131,12 @@ func showVersion(outputFormat string, w io.Writer) error {
 	return err
 }
 
+// initConfig mirrors the one in pkg/commands: an empty path disables the
+// config file.
 func initConfig(configFile string, pathChanged bool) error {
+	if configFile == "" {
+		return nil
+	}
 	viper.SetConfigFile(configFile)
 	viper.SetConfigType("yaml")
 	if err := viper.ReadInConfig(); err != nil {
@@ -269,6 +274,7 @@ func disabledAnalyzers(opts flag.Options) []analyzer.Type {
 		analyzers = append(analyzers, analyzer.TypeLanguages...)
 	}
 	analyzers = append(analyzers, analyzer.TypeSecret)
+	analyzers = append(analyzers, analyzer.TypeCrypto)
 	analyzers = append(analyzers, analyzer.TypeConfigFiles...)
 	analyzers = append(analyzers, analyzer.TypeLicenseFile)
 	analyzers = append(analyzers, analyzer.TypeHistoryDockerfile)

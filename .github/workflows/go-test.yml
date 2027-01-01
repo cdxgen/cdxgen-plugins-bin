@@ -68,9 +68,7 @@ jobs:
   # The three Go tools never had a CI job of their own: their unit tests only
   # ran if a developer remembered to run them locally, and go vet nowhere.
   # This mirrors the per-tool gates the Rust crates have (cdxrs-test.yml and
-  # friends). The trivy wrapper pins its toolchain exactly like its Makefile —
-  # go.mod states the same 1.26.12, and the GOEXPERIMENT is the compile-time
-  # key trivy v0.74.0 needs on the 1.26 line.
+  # friends).
   trivy_test:
     name: trivy-cdxgen test
     needs: changes

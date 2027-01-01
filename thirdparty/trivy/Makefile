@@ -3,15 +3,6 @@ appname := trivy-cdxgen
 sources := $(wildcard *.go)
 docker_cmd := docker
 
-# The toolchain is pinned, not merely floored. github.com/aquasecurity/trivy
-# v0.74.0 — the newest release — is written against encoding/json/v2 as Go 1.26
-# exposes it under GOEXPERIMENT=jsonv2, and Go 1.27 stabilised that package
-# with a changed API (json.SkipFunc is gone), so 1.27 cannot compile it. go.mod
-# states the same 1.26.12 this pin carries: the two move together. Every recipe
-# builds with the same toolchain whatever the host or CI has installed. Drop
-# both settings once a trivy release supports Go 1.27.
-GOPIN := GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2
-
 # Release binaries link only the parts of Trivy the wrapper can run. Trivy's
 # core packages import its misconfiguration, vulnerability, Kubernetes and
 # client/server stacks for a handful of constants and types, so a plain build
@@ -32,13 +23,13 @@ $(error go.mod does not require github.com/aquasecurity/trivy)
 endif
 ldflags := -s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=$(trivy_version)
 
-build = $(GOPIN) CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-$(1)-$(2)$(3)
+build = CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-$(1)-$(2)$(3)
 sha = cd build && sha256sum $(appname)-$(1)-$(2)$(3) > $(appname)-$(1)-$(2)$(3).sha256
 # go.mod names every module Trivy's build graph reaches, about four times what
 # the slim binary links. prune-go-sbom.js keeps the modules the built binaries
 # record in their build info, so the SBOM has to be generated before any of
 # them is UPX-packed.
-generate_sbom = $(GOPIN) cdxgen -t go -o build/sbom-trivy-postbuild.cdx.json && \
+generate_sbom = cdxgen -t go -o build/sbom-trivy-postbuild.cdx.json && \
 	node ../../scripts/prune-go-sbom.js build/sbom-trivy-postbuild.cdx.json build/$(appname)-*
 
 .PHONY: all windows darwin linux linuxmusl sbom clean test fmt fmt-check lint local
@@ -49,19 +40,19 @@ all: windows linux linuxmusl darwin sbom
 # requirements or the patches change. A patch that no longer applies to the
 # vendored Trivy fails here, before anything is built.
 $(overlay): go.mod go.sum $(wildcard overlay/*.go) $(wildcard overlay/patches/*.patch)
-	$(GOPIN) go mod vendor
-	$(GOPIN) go run ./overlay
+	go mod vendor
+	go run ./overlay
 
 # The tests run twice: against upstream Trivy, where they also check that the
 # overlay's inlined values and analyzer list still match upstream, and against
 # the patched build that ships.
 test: $(overlay)
-	$(GOPIN) go test ./...
-	$(GOPIN) go test $(slim) . ./overlay
+	go test ./...
+	go test $(slim) . ./overlay
 
 # A host binary for local checks, built exactly like the release binaries.
 local: $(overlay)
-	$(GOPIN) CGO_ENABLED=0 go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags)" -o build/$(appname)-local
+	CGO_ENABLED=0 go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags)" -o build/$(appname)-local
 
 # Only the wrapper's own sources: vendor/ and .overlay/ hold third-party code.
 gofiles = *.go overlay
@@ -73,8 +64,8 @@ fmt-check:
 	@test -z "$$(gofmt -l $(gofiles))" || { echo "gofmt needed on: $$(gofmt -l $(gofiles))"; exit 1; }
 
 lint: $(overlay)
-	$(GOPIN) go vet ./...
-	$(GOPIN) go vet $(slim) . ./overlay
+	go vet ./...
+	go vet $(slim) . ./overlay
 
 # `clean` is two lines on purpose: a target and its recipe on one line
 # (`clean: rm -rf build/`) parses `rm` as a PREREQUISITE, and the target then
@@ -115,15 +106,16 @@ build/linux_arm64: $(sources) $(overlay)
 # the caller's chmod/upx on them fails with EPERM (build.sh stages build/*
 # with `chmod +x`). HOME and GOPATH move to /tmp because the image's /root
 # and /go are not writable by an unprivileged uid, and go refuses to build
-# without a writable cache.
+# without a writable cache. GOTOOLCHAIN=auto lets Go download the release go.mod
+# asks for when the image carries an older one; the image sets it to local.
 build/linuxmusl_%: $(sources) $(overlay)
 	$(docker_cmd) run --rm \
 		--user "$(shell id -u):$(shell id -g)" \
-		-e HOME=/tmp -e GOPATH=/tmp/go \
+		-e HOME=/tmp -e GOPATH=/tmp/go -e GOTOOLCHAIN=auto \
 		-v "$(PWD)":/src \
 		-w /src \
-		golang:1.26-alpine \
-		sh -c 'GOTOOLCHAIN=go1.26.12 GOEXPERIMENT=jsonv2 CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-linuxmusl-$* && cd build && sha256sum $(appname)-linuxmusl-$* > $(appname)-linuxmusl-$*.sha256'
+		golang:1.27-alpine \
+		sh -c 'CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags) -extldflags=-Wl,-z,now,-z,relro" -o build/$(appname)-linuxmusl-$* && cd build && sha256sum $(appname)-linuxmusl-$* > $(appname)-linuxmusl-$*.sha256'
 
 build/linux_ppc64le: $(sources) $(overlay)
 	$(call build,linux,ppc64le,)

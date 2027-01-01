@@ -87,11 +87,6 @@ plugins\osquery\osqueryi-windows-amd64.exe --help
 Get-VerifiedFile -Uri "https://github.com/owasp-dep-scan/dosai/releases/download/v$dosaiVersion/$dosaiArchive" -Path plugins/dosai/dosai-windows-amd64.exe -ExpectedHash $dosaiArchiveSha256
 
 cd thirdparty\trivy
-# Mirror the Makefile's GOPIN: trivy v0.74.0 targets encoding/json/v2 as Go
-# 1.26 exposed it under GOEXPERIMENT=jsonv2. Go 1.27 stabilised the package
-# with a changed API (json.SkipFunc is gone), so pin the toolchain here too.
-$env:GOTOOLCHAIN = "go1.26.12"
-$env:GOEXPERIMENT = "jsonv2"
 $env:CGO_ENABLED = "0"
 # Mirror the Makefile's slim build: vendor the dependencies, apply
 # overlay/patches to the vendored Trivy and build through the overlay. A patch
@@ -112,11 +107,6 @@ if ($LASTEXITCODE -ne 0) { throw "go build failed for trivy-cdxgen" }
 copy build\* ..\..\plugins\trivy\
 Remove-Item build -Recurse -Force
 cd ..\..
-
-# golem and trustinspector require Go 1.27; drop the trivy-only pins.
-Remove-Item Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
-Remove-Item Env:GOEXPERIMENT -ErrorAction SilentlyContinue
-
 
 cd thirdparty\golem
 $env:CGO_ENABLED = "0"

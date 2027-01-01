@@ -62,21 +62,21 @@ before scanning, so none of those paths is reachable.
 
 --- a/github.com/aquasecurity/trivy/pkg/flag/report_flags.go
 +++ b/github.com/aquasecurity/trivy/pkg/flag/report_flags.go
-@@ -13,7 +13,6 @@
- 	"github.com/aquasecurity/trivy/pkg/cache"
+@@ -12,7 +12,6 @@
+ 	dbTypes "github.com/aquasecurity/trivy-db/pkg/types"
  	"github.com/aquasecurity/trivy/pkg/compliance/spec"
  	"github.com/aquasecurity/trivy/pkg/log"
 -	"github.com/aquasecurity/trivy/pkg/result"
  	"github.com/aquasecurity/trivy/pkg/types"
  	"github.com/aquasecurity/trivy/pkg/utils/fsutils"
  	xslices "github.com/aquasecurity/trivy/pkg/x/slices"
-@@ -68,7 +67,7 @@
+@@ -67,7 +66,7 @@
  	IgnoreFileFlag = Flag[string]{
  		Name:       "ignorefile",
  		ConfigName: "ignorefile",
 -		Default:    result.DefaultIgnoreFile,
 +		Default:    ".trivyignore", // trivy-cdxgen: result.DefaultIgnoreFile; result filtering is not linked
- 		Usage:      "specify .trivyignore file",
+ 		Usage:      "specify .trivyignore file (empty string disables loading)",
  	}
  	IgnorePolicyFlag = Flag[string]{
 
@@ -92,7 +92,7 @@ before scanning, so none of those paths is reachable.
  	"github.com/aquasecurity/trivy/pkg/types"
  	"github.com/aquasecurity/trivy/pkg/version/app"
  )
-@@ -542,19 +539,7 @@
+@@ -555,19 +552,7 @@
  	}
  }
  
@@ -113,7 +113,7 @@ before scanning, so none of those paths is reachable.
  
  // CacheOpts returns options for scan cache
  func (o *Options) CacheOpts() cache.Options {
-@@ -566,26 +551,13 @@
+@@ -579,26 +564,13 @@
  		RedisKey:    o.RedisKey,
  		RedisTLS:    o.RedisTLS,
  		TTL:         o.CacheTTL,
@@ -143,7 +143,7 @@ before scanning, so none of those paths is reachable.
  // SetOutputWriter sets an output writer.
  func (o *Options) SetOutputWriter(w io.Writer) {
  	o.outputWriter = w
-@@ -616,41 +588,9 @@
+@@ -629,41 +601,9 @@
  	return o.usedFlags
  }
  
@@ -196,10 +196,12 @@ before scanning, so none of those paths is reachable.
  
  	"golang.org/x/xerrors"
 -	corev1 "k8s.io/api/core/v1"
+-	"k8s.io/apimachinery/pkg/util/validation"
  )
- 
++
 +// trivy-cdxgen: the Kubernetes scanner is not linked, and neither is
-+// k8s.io/api. These are the parts of its core/v1 API this parser uses.
++// k8s.io/api. These are the parts of its core/v1 API this parser uses. No
++// command registers these flags, so toleration values are not validated.
 +type (
 +	taintEffect        string
 +	tolerationOperator string
@@ -219,11 +221,10 @@ before scanning, so none of those paths is reachable.
 +	TolerationOpEqual           tolerationOperator
 +	TolerationOpExists          tolerationOperator
 +}{"NoSchedule", "PreferNoSchedule", "NoExecute", "Equal", "Exists"}
-+
+ 
  var (
  	KubeConfigFlag = Flag[string]{
- 		Name:       "kubeconfig",
-@@ -113,7 +134,7 @@
+@@ -114,7 +135,7 @@
  type K8sOptions struct {
  	KubeConfig             string
  	K8sVersion             string
@@ -232,7 +233,7 @@ before scanning, so none of those paths is reachable.
  	NodeCollectorImageRef  string
  	NodeCollectorNamespace string
  	ExcludeOwned           bool
-@@ -214,28 +235,28 @@
+@@ -215,31 +236,28 @@
  	return nil
  }
  
@@ -255,15 +256,18 @@ before scanning, so none of those paths is reachable.
 +			taintEffect(tolerationParts[1]) != corev1.TaintEffectNoExecute {
 +			return []k8sToleration{}, errors.New("toleration effect must be a valid value")
  		}
- 		keyValue := strings.Split(tolerationParts[0], "=")
+ 		key, value, _ := strings.Cut(tolerationParts[0], "=")
+-		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
+-			return nil, xerrors.Errorf("invalid toleration value %q: %s", value, strings.Join(errs, "; "))
+-		}
  		operator := corev1.TolerationOpEqual
- 		if keyValue[1] == "" {
+ 		if value == "" {
  			operator = corev1.TolerationOpExists
  		}
 -		toleration := corev1.Toleration{
 +		toleration := k8sToleration{
- 			Key:      keyValue[0],
- 			Value:    keyValue[1],
+ 			Key:      key,
+ 			Value:    value,
  			Operator: operator,
 -			Effect:   corev1.TaintEffect(tolerationParts[1]),
 +			Effect:   taintEffect(tolerationParts[1]),
