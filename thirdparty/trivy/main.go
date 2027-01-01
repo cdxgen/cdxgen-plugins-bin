@@ -832,7 +832,7 @@ func trimVersionRequirement(value string) string {
 	if idx := strings.Index(value, " ("); idx >= 0 {
 		value = value[:idx]
 	}
-	if idx := strings.IndexAny(value, "<>="); idx >= 0 {
+	if idx := strings.IndexAny(value, "<>=~"); idx >= 0 {
 		value = value[:idx]
 	}
 	value = strings.TrimSpace(value)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aquasecurity/trivy/pkg/digest"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
@@ -43,6 +44,19 @@ F:bin
 R:busybox
 `
 
+func TestAPK3AnalyzerResolvesFuzzyVersionRequirement(t *testing.T) {
+	db := strings.Replace(apk3InstalledDBFixture, "D:so:libc.musl-aarch64.so.1 ", "D:musl~1.2 ", 1)
+	result, err := apk3PkgAnalyzer{}.Analyze(context.Background(), analysisInput(apk3InstalledDatabasePath, db))
+	if err != nil {
+		t.Fatalf("analyze apk3 db: %v", err)
+	}
+	for _, pkg := range result.PackageInfos[0].Packages {
+		if pkg.Name == "busybox" && !slices.Equal(pkg.DependsOn, []string{"musl@1.2.5-r10"}) {
+			t.Fatalf("unexpected busybox dependencies: %#v", pkg.DependsOn)
+		}
+	}
+}
+
 func TestAPK3AnalyzerParsesApkToolsThreeDatabase(t *testing.T) {
 	result, err := apk3PkgAnalyzer{}.Analyze(context.Background(), analysisInput(apk3InstalledDatabasePath, apk3InstalledDBFixture))
 	if err != nil {
@@ -77,6 +91,9 @@ func TestAPK3AnalyzerParsesApkToolsThreeDatabase(t *testing.T) {
 	}
 	if musl.Digest == "" || !strings.HasPrefix(string(musl.Digest), "sha1:") {
 		t.Fatalf("unexpected musl digest: %s", musl.Digest)
+	}
+	if !musl.HasDigestFrom(digest.SourceAPKInstalledDB) {
+		t.Fatalf("the musl digest has no source: %v", musl.Digests)
 	}
 
 	busybox := pkgs[1]

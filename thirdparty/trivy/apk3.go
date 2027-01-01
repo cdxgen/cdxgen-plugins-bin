@@ -44,7 +44,7 @@ const (
 	analyzerTypeAPK3          = analyzer.Type("apk3-pkg")
 	analyzerTypeAlpaquitaOS   = analyzer.Type("alpaquita-os")
 	analyzerTypeAlpaquitaLibc = analyzer.Type("alpaquita-libc")
-	analyzerVersionAPK3       = 1
+	analyzerVersionAPK3       = 2
 	analyzerVersionAlpaquita  = 1
 	osFamilyAlpaquita         = ftypes.OSType("alpaquita")
 	alpaquitaReleaseFile      = "etc/alpaquita-release"
@@ -290,6 +290,7 @@ func parseAPKInstalledDB(ctx context.Context, r io.Reader) ([]ftypes.Package, []
 		case "C:":
 			if d := decodeAPKChecksum(ctx, line[2:]); d != "" {
 				pkg.Digest = d
+				pkg.AddDigests(digest.NewSourcedDigest(d, digest.SourceAPKInstalledDB))
 			}
 		case "m:":
 			pkg.Maintainer = line[2:]
