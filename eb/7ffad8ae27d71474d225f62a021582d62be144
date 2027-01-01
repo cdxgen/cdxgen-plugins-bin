@@ -1,0 +1,16 @@
+thirdparty/trustinspector/keyrings_test.go
+  h_6a4cc5cdf68def 1-101
+thirdparty/trustinspector/main.go
+  h_6a4cc5cdf68def 15,678-683,685,687-700,702-709,711-726,728-729,731-732,734-741,743,745-749,751-754,759-819
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eb7ffad8ae27d71474d225f62a021582d62be144",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
