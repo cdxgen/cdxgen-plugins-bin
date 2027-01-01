@@ -1,12 +1,10 @@
 github.com/CycloneDX/cyclonedx-go
-github.com/ProtonMail/go-crypto
 github.com/agext/levenshtein
 github.com/aquasecurity/go-version
 github.com/aquasecurity/trivy
 github.com/aquasecurity/trivy-db
 github.com/bmatcuk/doublestar/v4
 github.com/cespare/xxhash/v2
-github.com/cloudflare/circl
 github.com/containerd/typeurl/v2
 github.com/davecgh/go-spew
 github.com/docker/go-units
@@ -19,7 +17,6 @@ github.com/google/licenseclassifier/v2
 github.com/google/uuid
 github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror
-github.com/klauspost/compress
 github.com/knqyf263/go-apk-version
 github.com/knqyf263/go-deb-version
 github.com/knqyf263/go-rpm-version
@@ -42,7 +39,6 @@ github.com/remyoudompheng/bigfft
 github.com/sagikazarmark/locafero
 github.com/samber/lo
 github.com/samber/oops
-github.com/sassoftware/go-rpmutils
 github.com/sergi/go-diff
 github.com/spf13/afero
 github.com/spf13/cast
@@ -53,13 +49,10 @@ github.com/stretchr/objx
 github.com/stretchr/testify
 github.com/subosito/gotenv
 github.com/tonistiigi/go-csvvalue
-github.com/ulikunitz/xz
-github.com/xi2/xz
 go.etcd.io/bbolt
 go.opentelemetry.io/otel
 go.opentelemetry.io/otel/trace
 go.yaml.in/yaml/v3
-golang.org/x/crypto
 golang.org/x/mod
 golang.org/x/sync
 golang.org/x/sys

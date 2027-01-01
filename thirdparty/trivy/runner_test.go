@@ -62,6 +62,12 @@ func TestCheckSupportedModesRejectsUnlinkedPaths(t *testing.T) {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
+	t.Run("rpm archives", func(t *testing.T) {
+		t.Setenv("TRIVY_EXPERIMENTAL_RPM_ARCHIVE", "true")
+		if err := checkSupportedModes(flag.Options{}); err == nil {
+			t.Error("expected an error")
+		}
+	})
 	if err := checkSupportedModes(flag.Options{CacheOptions: flag.CacheOptions{CacheBackend: "fs"}}); err != nil {
 		t.Errorf("fs cache: %v", err)
 	}

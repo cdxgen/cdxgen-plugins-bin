@@ -165,6 +165,8 @@ func checkSupportedModes(opts flag.Options) error {
 		// Upstream updates the Java DB and skips the scan; the wrapper never
 		// downloads it (--skip-java-db-update is forced).
 		return errors.New("--download-java-db-only is not supported by trivy-cdxgen")
+	case os.Getenv("TRIVY_EXPERIMENTAL_RPM_ARCHIVE") != "":
+		return errors.New("scanning .rpm files (TRIVY_EXPERIMENTAL_RPM_ARCHIVE) is not supported by trivy-cdxgen")
 	}
 	return nil
 }
@@ -279,9 +281,8 @@ func disabledAnalyzers(opts flag.Options) []analyzer.Type {
 	analyzers = append(analyzers, analyzer.TypeHistoryDockerfile)
 	// Executable digests are only looked up in Rekor, and --sbom-sources is rejected.
 	analyzers = append(analyzers, analyzer.TypeExecutable)
-	if os.Getenv("TRIVY_EXPERIMENTAL_RPM_ARCHIVE") == "" {
-		analyzers = append(analyzers, analyzer.TypeRpmArchive)
-	}
+	// Upstream runs it when TRIVY_EXPERIMENTAL_RPM_ARCHIVE is set, which is rejected.
+	analyzers = append(analyzers, analyzer.TypeRpmArchive)
 	return analyzers
 }
 
