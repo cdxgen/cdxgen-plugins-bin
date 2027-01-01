@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/CycloneDX/cyclonedx-go"
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
@@ -178,10 +180,22 @@ func TestTemporaryFilesAreRemoved(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("a process cannot be sent SIGTERM")
 		}
-		// The output is a pipe that nobody reads, so the scan cannot finish.
+		// The output is a full pipe that nobody reads, so the scan cannot finish.
 		pipe := filepath.Join(t.TempDir(), "pipe")
 		if output, err := exec.Command("mkfifo", pipe).CombinedOutput(); err != nil {
 			t.Skipf("mkfifo: %v: %s", err, output)
+		}
+		filled, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer filled.Close()
+		// Go has no deadlines for a pipe on macOS, where the write fails instead.
+		if err := filled.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil && !errors.Is(err, os.ErrNoDeadline) {
+			t.Fatal(err)
+		}
+		if _, err := filled.Write(make([]byte, 4<<20)); !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, syscall.EAGAIN) {
+			t.Fatalf("the pipe is not full: %v", err)
 		}
 		cmd, check := start(t, "rootfs", "--debug", "--output", pipe, rootfs)
 		stderr, err := cmd.StderrPipe()
