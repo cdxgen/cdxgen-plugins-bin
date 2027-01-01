@@ -244,6 +244,18 @@ func TestReplacementPathClassification(t *testing.T) {
 	}
 }
 
+// A directory is no module, so it has no package URL.
+func TestDirectoryReplacementHasNoPURL(t *testing.T) {
+	for _, path := range []string{"./dep", "/opt/dep", `C:\dep`, "D:/src/dep", `\\server\share\dep`} {
+		if purl := modulePURL(&model.Module{Path: path}); purl != "" {
+			t.Errorf("modulePURL(%q) = %q", path, purl)
+		}
+	}
+	if purl := modulePURL(&model.Module{Path: "example.com/dep", Version: "v1.2.3"}); purl != "pkg:golang/example.com/dep@v1.2.3" {
+		t.Errorf("modulePURL = %q", purl)
+	}
+}
+
 // TestTrustedProxyConfigSignals pins the trusted-proxy-config signal: every
 // framework switch that turns on forwarded-header handling reports one signal
 // with the framework (and the header family, where a literal names it), and
@@ -295,10 +307,13 @@ func TestTrustedProxyConfigSignals(t *testing.T) {
 }
 
 func TestAnalyzeSecurityAndComplianceEvidence(t *testing.T) {
+	// The build tags of the fixture name darwin and linux, so any other host
+	// loads it for linux.
+	var env []string
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("security fixture build tags target darwin/linux")
+		env = []string{"GOOS=linux"}
 	}
-	report, err := Analyze(Options{Dir: filepath.Join("..", "..", "testdata", "security"), IncludeLocal: true, CallGraphMode: "none", ToolVersion: "test"})
+	report, err := Analyze(Options{Dir: filepath.Join("..", "..", "testdata", "security"), Env: env, IncludeLocal: true, CallGraphMode: "none", ToolVersion: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}

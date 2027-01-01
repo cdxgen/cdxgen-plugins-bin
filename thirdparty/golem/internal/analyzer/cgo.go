@@ -692,8 +692,6 @@ func onlyInformational(categories []string) bool {
 	return len(categories) > 0
 }
 
-// underPath reports whether path names something inside root, both absolute
-// and cleaned by the caller.
 // underVendor reports whether path lies in a vendor directory of the module
 // rooted at moduleRoot. Vendored dependencies are part of the build, so a
 // go.mod copied into one does not make it a separate module.
@@ -710,6 +708,8 @@ func underVendor(moduleRoot, path string) bool {
 	return false
 }
 
+// underPath reports whether path names something inside root, both absolute
+// and cleaned by the caller.
 func underPath(path, root string) bool {
 	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
 }
@@ -851,12 +851,22 @@ func (a *Analyzer) ensureTextualFile(files map[string]*model.FileEvidence, path,
 	return files[path]
 }
 
+// cleanedDir returns a directory of `go env` in the form that file names have
+// in a load. The go command repeats the value the user set, which on Windows
+// may hold forward slashes.
+func cleanedDir(value string) string {
+	if value = strings.TrimSpace(value); value == "" {
+		return ""
+	}
+	return filepath.Clean(value)
+}
+
 // gocacheDir returns the build cache directory, falling back to the default
 // location when the probe could not answer. The fallback keeps build-cache
 // paths out of the report even on a probe failure.
 func gocacheDir(target buildTarget) string {
-	if dir := strings.TrimSpace(target.GOCACHE); dir != "" {
-		return filepath.Clean(dir)
+	if dir := cleanedDir(target.GOCACHE); dir != "" {
+		return dir
 	}
 	if cache, err := os.UserCacheDir(); err == nil {
 		return filepath.Join(cache, "go-build")

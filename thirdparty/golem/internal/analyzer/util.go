@@ -61,7 +61,7 @@ func convertModule(mod *packages.Module) *model.Module {
 }
 
 func modulePURL(mod *model.Module) string {
-	if mod == nil || mod.Path == "" || strings.HasPrefix(mod.Path, ".") || strings.HasPrefix(mod.Path, "/") {
+	if mod == nil || mod.Path == "" || isLocalReplacement(mod.Path, "") {
 		return ""
 	}
 	p := "pkg:golang/" + mod.Path

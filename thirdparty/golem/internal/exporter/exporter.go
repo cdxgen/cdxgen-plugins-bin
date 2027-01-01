@@ -86,7 +86,7 @@ func WriteMemorySafetySARIF(w io.Writer, report *model.Report, options SARIFOpti
 	}
 	sourceRoot := "file:///"
 	if options.BaseURI != "" {
-		sourceRoot = "file://" + filepath.ToSlash(filepath.Clean(options.BaseURI)) + "/"
+		sourceRoot = strings.TrimSuffix(fileURI(filepath.Clean(options.BaseURI)), "/") + "/"
 	}
 	toolName := nonEmptyString(options.ToolName, "golem")
 	document := memsafe.RenderSARIF(report.MemorySafetyFindings, registry, memsafe.SARIFOptions{

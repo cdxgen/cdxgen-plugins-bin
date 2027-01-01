@@ -130,7 +130,7 @@ func Analyze(options Options) (*model.Report, error) {
 		rootModules:    map[string]*model.Module{},
 		goroot:         loadGOROOT(target),
 		gocache:        gocacheDir(target),
-		modcache:       strings.TrimSpace(target.GOMODCACHE),
+		modcache:       cleanedDir(target.GOMODCACHE),
 		standardByPath: map[string]bool{},
 	}
 	a.indexPackages(pkgs)
