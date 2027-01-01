@@ -295,6 +295,7 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	}
 	if targetKind == targetRootfs {
 		nameOSPackages(report, target)
+		correctAPKSourceVersions(report.Results, target)
 	}
 	removeSelfDependencies(report.Results)
 	nameGoPrograms(report.Results)

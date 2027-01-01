@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -37,6 +38,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/licensing"
 	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
+	trivytypes "github.com/aquasecurity/trivy/pkg/types"
 )
 
 const (
@@ -306,6 +308,101 @@ func parseAPKInstalledDB(ctx context.Context, r io.Reader) ([]ftypes.Package, []
 	pkgs = uniqueAPKPkgs(pkgs)
 	resolveAPKDependencies(pkgs, provides)
 	return pkgs, installedFiles
+}
+
+// apkRecord is what the installed database states about the build of a package.
+type apkRecord struct {
+	name    string
+	version string
+	origin  string
+	commit  string
+}
+
+// apkBuild is one build of a source package. Its packages share the commit.
+type apkBuild struct {
+	origin string
+	commit string
+}
+
+// correctAPKSourceVersions replaces the source versions that Trivy gives to apk
+// packages. The installed database names the source package of a package (o:) but
+// not its version, and Trivy takes the version of the package itself. A
+// subpackage can have a version of its own: ruby4.0-irb 1.16.0-r5 is built from
+// ruby-4.0 4.0.10-r5.
+//
+// Within one build, the package named like the source has its version. Without
+// it, the source has the version that all installed packages of the build share.
+// Packages with different versions leave the version unknown, and none is given.
+func correctAPKSourceVersions(results trivytypes.Results, rootfsTarget string) {
+	records := make(map[string]apkRecord)
+	for _, dbPath := range apkDBPaths {
+		if data, ok := readRegularFile(rootfsTarget, dbPath); ok {
+			readAPKRecords(string(data), records)
+		}
+	}
+	versions := apkSourceVersions(records)
+	for _, result := range results {
+		if result.Class != trivytypes.ClassOSPkg {
+			continue
+		}
+		for i := range result.Packages {
+			pkg := &result.Packages[i]
+			record, ok := records[fmt.Sprintf("%s@%s", pkg.Name, pkg.Version)]
+			if ok && record.origin != "" && record.origin == pkg.SrcName {
+				pkg.SrcVersion = versions[apkBuild{record.origin, record.commit}]
+			}
+		}
+	}
+}
+
+// readAPKRecords adds the packages of an installed database to records, by name
+// and version.
+func readAPKRecords(data string, records map[string]apkRecord) {
+	var record apkRecord
+	flush := func() {
+		if record.name != "" && record.version != "" {
+			records[fmt.Sprintf("%s@%s", record.name, record.version)] = record
+		}
+		record = apkRecord{}
+	}
+	for line := range strings.Lines(data) {
+		line = strings.TrimRight(line, "\r\n")
+		if len(line) < 2 {
+			flush()
+			continue
+		}
+		switch line[:2] {
+		case "P:":
+			record.name = line[2:]
+		case "V:":
+			record.version = line[2:]
+		case "o:":
+			record.origin = line[2:]
+		case "c:":
+			record.commit = line[2:]
+		}
+	}
+	flush()
+}
+
+// apkSourceVersions returns the version of the source package of each build, and
+// an empty one where the packages disagree.
+func apkSourceVersions(records map[string]apkRecord) map[apkBuild]string {
+	named := make(map[apkBuild]string)
+	shared := make(map[apkBuild]string)
+	for _, record := range records {
+		build := apkBuild{record.origin, record.commit}
+		if record.name == record.origin {
+			named[build] = record.version
+		}
+		if version, ok := shared[build]; ok && version != record.version {
+			shared[build] = ""
+		} else if !ok {
+			shared[build] = record.version
+		}
+	}
+	maps.Copy(shared, named)
+	return shared
 }
 
 func parseAPKDependencies(line string) []string {
