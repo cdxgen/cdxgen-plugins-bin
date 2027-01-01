@@ -143,6 +143,47 @@ jobs:
             exit 1
           fi
 
+  # golem ships for Windows too. The parts run side by side because
+  # internal/analyzer alone takes longer than every other package together. Its
+  # two slowest tests, which visit every corpus case, have a part each, and the
+  # analyzer part skips exactly the names those two run, so a new test always
+  # lands in one of the parts.
+  golem_windows_test:
+    name: golem test (windows, ${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.golem == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: thirdparty/golem
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: packages
+            packages: $(go list ./... | grep -v '/internal/analyzer$')
+          - part: analyzer
+            packages: ./internal/analyzer
+            select: -skip '^(TestCorpus|TestSeamParity)$'
+          - part: corpus
+            packages: ./internal/analyzer
+            select: -run '^TestCorpus$'
+          - part: parity
+            packages: ./internal/analyzer
+            select: -run '^TestSeamParity$'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '^1.27.5'
+      - name: go test
+        run: go test -timeout 30m ${{ matrix.select }} ${{ matrix.packages }}
+
   trustinspector_test:
     name: trustinspector-cdxgen test
     needs: changes
@@ -170,7 +211,7 @@ jobs:
   required:
     name: go tests
     if: always()
-    needs: [changes, trivy_test, golem_test, trustinspector_test]
+    needs: [changes, trivy_test, golem_test, golem_windows_test, trustinspector_test]
     runs-on: ubuntu-latest
     permissions: {}
     defaults:
