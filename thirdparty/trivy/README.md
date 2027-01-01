@@ -72,6 +72,12 @@ The [helper egress test](../../.github/workflows/egress-test.yml) runs `rootfs` 
 
 Language package collection is limited to Go modules and Go binaries. This is because cdxgen handles other language ecosystems through its own analyzers (golem for Go, rusi for Rust, etc.). The package manager scan (OS-level packages) is retained as it provides critical SBOM data.
 
+Trivy drops the Go modules of a program that a dpkg, rpm or apk package owns, because the advisories of the distribution cover it. An SBOM has to name the modules that are compiled into a program, so the wrapper keeps them, whatever `--detection-priority` says. In the hardened images of Traefik and Prometheus, an OS package owns every Go program, and no module was listed before. Each module carries the path of its program in the `aquasecurity:trivy:FilePath` property. A module that is in two programs is listed once for each, and cdxgen merges the two into one component with both paths.
+
+### Temporary Files
+
+Trivy unpacks package databases into a `trivy-*` directory below the system's temporary directory. The wrapper removes its own when it ends, also after a failed scan and when it receives SIGINT or SIGTERM. It leaves the directories of other scans alone. After SIGKILL the directory stays behind.
+
 ### Output Suppression
 
 Noisy output (debug logs, progress indicators) is suppressed unless `--debug` is passed. This keeps the SBOM output clean and machine-parseable.
@@ -92,7 +98,7 @@ When the wrapper output is consumed by cdxgen, maintainer/vendor trust metadata 
 
 #### Files of Packages from Other Vendors
 
-Trivy lists the installed files of a package only when it takes the package to be the distribution's own. For rpm it compares the vendor with a fixed list, which leaves out Mageia, Anolis OS and openEuler as well as third-party repositories such as Docker's. For dpkg it leaves out maintainers on a list of third parties. Trivy needs the distinction to decide which language packages the OS package manager installed, so the wrapper does not change it. Instead, `osfiles.go` reads the files of every package that Trivy lists none for, and derives the commands, counts and ghost files from them in the same way. This happens after the scan, so the Go packages in the SBOM stay the same.
+Trivy lists the installed files of a package only when it takes the package to be the distribution's own. For rpm it compares the vendor with a fixed list, which leaves out Mageia, Anolis OS and openEuler as well as third-party repositories such as Docker's. For dpkg it leaves out maintainers on a list of third parties. After the scan, `osfiles.go` reads the files of every package that Trivy lists none for, and derives the commands, counts and ghost files from them in the same way.
 
 - rpm files come from all databases that Trivy looks for: Berkeley DB, ndb and sqlite, in `/usr/lib/sysimage/rpm` and `/var/lib/rpm`, and `/usr/share/rpm/rpmdb.sqlite`. As for other rpm packages, the list includes directories.
 - An rpm package that is installed for several architectures in the same version, such as `glibc.x86_64` and `glibc.i686`, has its files read by the wrapper too. Trivy gives all of them the files of the first one.
@@ -116,7 +122,7 @@ An image can list its dpkg packages twice, in `/var/lib/dpkg/status` and in one 
 
 #### Dependencies between OS Packages
 
-Trivy reads the `Depends` field of dpkg by package name, and gives an rpm requirement only one of the packages that list it in their provides. That leaves out `Pre-Depends`, virtual packages, and files that another rpm owns. `bash` in `debian:12` had no dependency on `libc6`, for example. After the scan, `dependencies.go` resolves the same databases again and adds what is missing. It works for recognised and other distributions alike and never removes a dependency. Trivy's graph is left as it is, so a package that the operating system component lists stays there, even if another package is now found to need it.
+Trivy reads the `Depends` field of dpkg by package name, and gives an rpm requirement only one of the packages that list it in their provides. That leaves out `Pre-Depends`, virtual packages, and files that another rpm owns. `bash` in `debian:12` had no dependency on `libc6`, for example. After the scan, `dependencies.go` resolves the same databases again and adds what is missing. It works for recognised and other distributions alike and removes nothing but the dependency of a package on itself, which Trivy reports for an apk package that needs something it provides. Otherwise Trivy's graph is left as it is, so a package that the operating system component lists stays there, even if another package is now found to need it.
 
 - **dpkg:** `Depends` and `Pre-Depends` are read, and weak fields such as `Recommends` are not. For `a | b`, every installed alternative counts, as in Trivy, whatever version the relation asks for. A virtual package follows the rules of dpkg: a dependency with a version needs a `Provides` entry with a fitting version, and the architecture has to fit, including `:any` and `Multi-Arch`.
 - **rpm:** every installed package that provides a capability counts, and so does every package that owns a required file, also when the two paths lead there through a symbolic link such as `/bin`. This is what `rpm -q --whatprovides` and `dnf repoquery --installed` answer. Rich dependencies such as `(a if b)` are evaluated, and `b` is not a dependency then. Versions of capabilities are not compared, because go-rpmdb does not read them. With two versions of a package installed side by side, such as two kernels, a dependency can therefore lead to both.

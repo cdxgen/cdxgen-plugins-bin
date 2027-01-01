@@ -7,7 +7,7 @@ package main
 // Pre-Depends, the virtual packages of dpkg, requirements on a file of another
 // rpm, and all but one provider of a capability. They are resolved here from the
 // package databases, after the scan, and added to the graph that Trivy built.
-// Nothing is taken out of it.
+// Nothing is taken out of it but the dependencies of packages on themselves.
 //
 // The databases come from the scanned image. One package can name a capability
 // that thousands of others provide, so the number of lookups is limited.
@@ -62,6 +62,20 @@ func (g *dependencyGraph) add(from, to string) {
 		g.edges[from] = make(map[string]struct{})
 	}
 	g.edges[from][to] = struct{}{}
+}
+
+// removeSelfDependencies drops the dependencies of packages on themselves. An apk
+// package can need something that it provides, and Trivy reports that. The encoder
+// would also take such a package to have a parent, and not link the operating
+// system to it.
+func removeSelfDependencies(results trivytypes.Results) {
+	for _, result := range results {
+		for i := range result.Packages {
+			pkg := &result.Packages[i]
+			pkgID := normalizePkgID(*pkg)
+			pkg.DependsOn = slices.DeleteFunc(pkg.DependsOn, func(id string) bool { return id == pkgID })
+		}
+	}
 }
 
 // addMissingDependencies adds the dependencies between the reported OS packages

@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"net/textproto"
 	"os"
+	"os/signal"
 	"path"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 	"github.com/spf13/cobra"
@@ -20,9 +23,11 @@ import (
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/flag"
+	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
 	sbomio "github.com/aquasecurity/trivy/pkg/sbom/io"
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
+	xos "github.com/aquasecurity/trivy/pkg/x/os"
 
 	"trivy-cdxgen/rpmsqlite"
 )
@@ -80,7 +85,19 @@ func main() {
 	_ = os.Setenv("TRIVY_OFFLINE_SCAN", "true")
 	_ = os.Setenv("TRIVY_DISABLE_TELEMETRY", "true")
 	_ = os.Setenv("TRIVY_SKIP_VERSION_CHECK", "true")
-	os.Exit(run())
+	stopping := removeTemporaryFilesOnSignal()
+	os.Exit(func() int {
+		// Runs after a failed scan as well. Nothing can be scanned after it in
+		// the same process.
+		defer removeTemporaryFiles()
+		status := run()
+		if stopping.Load() {
+			// The scan may have failed because its files are gone. The signal
+			// handler ends the process.
+			select {}
+		}
+		return status
+	}())
 }
 
 func run() int {
@@ -110,6 +127,42 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// removeTemporaryFiles removes the directory into which Trivy unpacks the package
+// databases, if this process has one. Other scans that run at the same time have
+// their own.
+func removeTemporaryFiles() {
+	// A scan that is still running can add a file while its directory is being
+	// removed. It cannot once the directory is gone.
+	var err error
+	for range 10 {
+		if err = xos.Cleanup(); err == nil {
+			return
+		}
+	}
+	log.Warn("The temporary files could not be removed", log.Err(err))
+}
+
+// removeTemporaryFilesOnSignal does the same when the process is told to stop, as
+// cdxgen does when a scan takes too long. It does not wait for the scan, and
+// exits with the status a shell reports for the signal. The result tells whether
+// a signal was received.
+func removeTemporaryFilesOnSignal() *atomic.Bool {
+	stopping := new(atomic.Bool)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		received := <-signals
+		stopping.Store(true)
+		removeTemporaryFiles()
+		status := 1
+		if number, ok := received.(syscall.Signal); ok {
+			status = 128 + int(number)
+		}
+		os.Exit(status)
+	}()
+	return stopping
 }
 
 func newRootfsCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
@@ -239,6 +292,8 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	if targetKind == targetRootfs {
 		nameOSPackages(report, target)
 	}
+	removeSelfDependencies(report.Results)
+	nameGoPrograms(report.Results)
 	bom, err := sbomio.NewEncoder(sbomio.WithBOMRef()).Encode(*report)
 	if err != nil {
 		return err
@@ -278,6 +333,22 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 
 	report.BOM = bom
 	return nil
+}
+
+// nameGoPrograms records the program that each Go module was found in as the
+// FilePath property of the module. Trivy names the program only in the component
+// above its modules, which cdxgen does not keep.
+func nameGoPrograms(results trivytypes.Results) {
+	for _, result := range results {
+		if result.Type != ftypes.GoBinary {
+			continue
+		}
+		for i := range result.Packages {
+			if result.Packages[i].FilePath == "" {
+				result.Packages[i].FilePath = result.Target
+			}
+		}
+	}
 }
 
 func collectPackageDecorations(results trivytypes.Results, databases packageDatabases, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {

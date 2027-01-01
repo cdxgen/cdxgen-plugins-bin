@@ -4,11 +4,8 @@ package main
 //
 // Trivy lists the files of a package only when it takes the package to be the
 // distribution's own: by a fixed list of vendors for rpm, and by a list of
-// third-party maintainers for dpkg. It uses the same lists to drop the language
-// packages that the OS package manager installed, so the wrapper leaves that
-// decision alone and reads the missing file lists from the package databases
-// itself. Nothing here reaches Trivy's system file filter, which runs before
-// the enrichment.
+// third-party maintainers for dpkg. The wrapper reads the missing file lists
+// from the package databases itself, after the scan.
 //
 // The root filesystem is untrusted. Databases are only read where Trivy's own
 // walker reads them: regular files that no symbolic link leads to, so a link

@@ -1,6 +1,6 @@
 package main
 
-// The analyzers and post handlers the wrapper registers.
+// The analyzers the wrapper registers.
 //
 // Upstream registers every analyzer through pkg/fanal/analyzer/all, which the
 // local scan service imports. Most of them never run here: applyCDXGenDefaults
@@ -10,6 +10,10 @@ package main
 // the others, and the scanners they pull in, out of the binary.
 // TestEnabledAnalyzersMatchUpstream pins this list against the analyzers
 // upstream would enable for the same options.
+//
+// Neither of Trivy's two post handlers is registered. The unpackaged handler
+// looks up executable digests in Rekor, and the executable analyzer that
+// produces them is disabled. initScannerConfig disables the system file filter.
 
 import (
 	_ "github.com/aquasecurity/trivy/pkg/fanal/analyzer/buildinfo"
@@ -27,9 +31,4 @@ import (
 	_ "github.com/aquasecurity/trivy/pkg/fanal/analyzer/repo/apk"
 
 	_ "github.com/aquasecurity/trivy/pkg/fanal/analyzer/language/golang/binary"
-
-	// Of the two post handlers, only the system file filter can act: the
-	// unpackaged handler looks up executable digests in Rekor, and the
-	// executable analyzer that produces them is disabled.
-	_ "github.com/aquasecurity/trivy/pkg/fanal/handler/sysfile"
 )

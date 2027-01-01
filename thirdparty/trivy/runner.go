@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -236,22 +235,22 @@ func initScannerConfig(opts flag.Options) (artifact.Option, trivytypes.ScanOptio
 	logger.Debug("Package types", log.Any("types", scanOptions.PkgTypes))
 	logger.Debug("Package relationships", log.Any("relationships", scanOptions.PkgRelationships))
 
-	// Disable the post handler for filtering system file when detection priority is comprehensive.
-	disabledHandlers := lo.Ternary(opts.DetectionPriority == ftypes.PriorityComprehensive,
-		[]ftypes.HandlerType{ftypes.SystemFileFilteringPostHandler}, nil)
-
 	return artifact.Option{
 		DisabledAnalyzers: disabledAnalyzers(opts),
-		DisabledHandlers:  disabledHandlers,
-		FilePatterns:      opts.FilePatterns,
-		Parallel:          opts.Parallel,
-		Offline:           opts.OfflineScan,
-		NoProgress:        opts.NoProgress || opts.Quiet,
-		Insecure:          opts.Insecure,
-		SBOMSources:       opts.SBOMSources,
-		RekorURL:          opts.RekorURL,
-		AWSRegion:         opts.Region,
-		AWSEndpoint:       opts.Endpoint,
+		// The system file filter drops the Go modules of every program that an
+		// OS package owns. That suits vulnerability scans, where the advisories
+		// of the distribution cover the program, but an SBOM has to name the
+		// modules that are compiled into it.
+		DisabledHandlers: []ftypes.HandlerType{ftypes.SystemFileFilteringPostHandler},
+		FilePatterns:     opts.FilePatterns,
+		Parallel:         opts.Parallel,
+		Offline:          opts.OfflineScan,
+		NoProgress:       opts.NoProgress || opts.Quiet,
+		Insecure:         opts.Insecure,
+		SBOMSources:      opts.SBOMSources,
+		RekorURL:         opts.RekorURL,
+		AWSRegion:        opts.Region,
+		AWSEndpoint:      opts.Endpoint,
 		// CycloneDX needs digests for package files.
 		FileChecksum:      true,
 		DetectionPriority: opts.DetectionPriority,
