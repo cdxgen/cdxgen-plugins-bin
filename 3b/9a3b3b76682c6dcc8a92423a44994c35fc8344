@@ -1,0 +1,21 @@
+.github/workflows/rusi-test.yml
+  s_e2efdd49f2b559::t_dc3a89abc0aad3 128-132,169-173,190,207-209,223
+docs/BUILD.md
+  s_e2efdd49f2b559::t_235e674d4510bd 134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3b9a3b3b76682c6dcc8a92423a44994c35fc8344",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
