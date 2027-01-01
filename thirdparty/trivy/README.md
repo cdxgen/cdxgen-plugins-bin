@@ -102,6 +102,8 @@ Trivy lists the installed files of a package only when it takes the package to b
 
 The scanned files are untrusted. Package databases are read only if they are regular files that no symbolic link inside the root filesystem leads to, which is how Trivy finds them. For rpm and dpkg alike, the wrapper lists at most 2 million files and 256 MiB of paths by itself. It reports a package that would exceed this without its files, and logs a warning.
 
+A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and a package with an unusable file list is reported without its files. Only the slim build has this patch.
+
 ### apk-tools 3.x and Alpaquita Linux
 
 Trivy's apk analyzer reads the installed-package database from `lib/apk/db/installed` and `usr/lib/apk/db/installed`, the apk-tools 2.x locations. apk-tools 3.x, shipped by BellSoft Alpaquita Linux, keeps the same paragraph text format at `var/lib/apk/db/installed`, and Alpaquita's os-release `ID` is not one Trivy maps to an OS family, so both its packages and its OS went undetected.
@@ -225,7 +227,7 @@ hardest:
   is otherwise kept. The underscore keeps the Go tool from building these
   files on their own.
 - `overlay/patches/*.patch` are unified diffs, for a file that is mostly kept.
-  Each starts with a description of the import it cuts and the reason.
+  Each starts with a description of what it changes and the reason.
 
 Replacements are ordinary Go code. When an upgrade makes Trivy use a name that
 a replacement lacks, the compiler reports it. A replacement whose package or
