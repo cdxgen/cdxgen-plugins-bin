@@ -32,6 +32,8 @@ Three environment variables control the enrichment, all defaulting to on:
 
 For rpm packages, `TRIVY_CDXGEN_INCLUDE_OS_FILES` also emits one GhostInstalledFile property per path that the package marks as `%ghost`. The package owns such a path but does not contain its content. For example, `glibc` owns `/etc/ld.so.cache`, but `ldconfig` writes it. The path is still listed as an InstalledFile, so a consumer that needs to know what a package really installed should leave out the paths that carry both properties.
 
+Upstream Trivy lists files only for packages of the distributions it knows, and not for packages of third-party repositories. The wrapper reads the file lists of the others from the rpm and dpkg databases, so that packages of Mageia, Anolis OS, openEuler or the Docker repository have the same file, command and ghost file properties. The [wrapper README](../thirdparty/trivy/README.md) describes where they come from and the limits that apply.
+
 The file inventory can produce large BOMs on desktop images. That is the intended behavior, and the switch exists for the scans where it is not.
 
 ## apk-tools 3.x and Alpaquita Linux

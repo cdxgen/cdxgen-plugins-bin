@@ -90,6 +90,16 @@ OS package components are enriched with additional metadata that cdxgen uses for
 
 When the wrapper output is consumed by cdxgen, maintainer/vendor trust metadata is further promoted into native CycloneDX component fields such as `authors` and `manufacturer` when that can be done without overwriting differing existing values.
 
+#### Files of Packages from Other Vendors
+
+Trivy lists the installed files of a package only when it takes the package to be the distribution's own. For rpm it compares the vendor with a fixed list, which leaves out Mageia, Anolis OS and openEuler as well as third-party repositories such as Docker's. For dpkg it leaves out maintainers on a list of third parties. Trivy needs the distinction to decide which language packages the OS package manager installed, so the wrapper does not change it. Instead, `osfiles.go` reads the files of every package that Trivy lists none for, and derives the commands, counts and ghost files from them in the same way. This happens after the scan, so the Go packages in the SBOM stay the same.
+
+- rpm files come from all databases that Trivy looks for: Berkeley DB, ndb and sqlite, in `/usr/lib/sysimage/rpm` and `/var/lib/rpm`, and `/usr/share/rpm/rpmdb.sqlite`. As for other rpm packages, the list includes directories.
+- dpkg files come from the `md5sums` file of the package, which Trivy reads too. It has no directories, symbolic links or conffiles. Only for a package without a usable `md5sums` file does the wrapper read the `.list` file, and it leaves out the directories.
+- apk packages always have their files, since Trivy has no such list for them.
+
+The scanned files are untrusted. Package databases are read only if they are regular files that no symbolic link inside the root filesystem leads to, which is how Trivy finds them. For rpm and dpkg alike, the wrapper lists at most 2 million files and 256 MiB of paths by itself. It reports a package that would exceed this without its files, and logs a warning.
+
 ### apk-tools 3.x and Alpaquita Linux
 
 Trivy's apk analyzer reads the installed-package database from `lib/apk/db/installed` and `usr/lib/apk/db/installed`, the apk-tools 2.x locations. apk-tools 3.x, shipped by BellSoft Alpaquita Linux, keeps the same paragraph text format at `var/lib/apk/db/installed`, and Alpaquita's os-release `ID` is not one Trivy maps to an OS family, so both its packages and its OS went undetected.

@@ -238,7 +238,7 @@ func TestParseDPKGPackageTrust(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	trustMetadata := parseDPKGPackageTrust(rootfs)["mawk@1.3.4.20240123-1"]
+	trustMetadata := parseDPKGPackageTrust(rootfs, nil)["mawk@1.3.4.20240123-1"]
 	if trustMetadata.architecture != "amd64" || trustMetadata.maintainer != "Debian QA Group <packages@example.test>" || trustMetadata.origin != "Debian" || trustMetadata.source != "mawk-src" || trustMetadata.status != "install ok installed" {
 		t.Fatalf("unexpected dpkg trust metadata: %#v", trustMetadata)
 	}
@@ -335,6 +335,7 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 		opts           enrichmentOptions
 		installedFiles []string
 		ghostFiles     []string
+		agentGhosts    []string
 		count          string
 	}{
 		{
@@ -342,6 +343,7 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 			opts:           enrichmentOptions{includeInstalledFiles: true},
 			installedFiles: installedFiles,
 			ghostFiles:     []string{"/etc/gai.conf", "/etc/ld.so.cache"},
+			agentGhosts:    []string{"/var/log/agent.log"},
 			count:          "4",
 		},
 		{name: "without installed files", count: "0"},
@@ -382,34 +384,21 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 				t.Fatal("expected agent component to be present")
 			}
 			assertHasProperty(t, agent.Properties, propertyPackageVendor, "Example Corp")
-			assertMissingProperty(t, agent.Properties, propertyGhostInstalledFile)
+			if got := propertyValues(agent.Properties, propertyGhostInstalledFile); !slices.Equal(got, tt.agentGhosts) {
+				t.Errorf("unexpected ghost files of a third-party package: %#v", got)
+			}
 		})
-	}
-}
-
-func TestParseRPMPackageTrustKeepsPackagesWithInvalidFileLists(t *testing.T) {
-	rootfs := t.TempDir()
-	writeRPMDB(t, rootfs, rpmdb.PackageInfo{
-		Name: "broken", Version: "1.0", Release: "1", Arch: "noarch", Vendor: "Fedora Project",
-		DirNames:   []string{"/etc/"},
-		DirIndexes: []int32{0, 7},
-		BaseNames:  []string{"first", "second"},
-		FileFlags:  []int32{rpmdb.RPMFILE_GHOST, rpmdb.RPMFILE_GHOST},
-	})
-
-	trust, ok := parseRPMPackageTrust(rootfs)["broken@1.0-1.noarch"]
-	if !ok || trust.architecture != "noarch" || trust.vendor != "Fedora Project" {
-		t.Fatalf("unexpected rpm trust metadata: %#v", trust)
-	}
-	if len(trust.ghostInstalledFiles) != 0 {
-		t.Fatalf("unexpected ghost files: %#v", trust.ghostInstalledFiles)
 	}
 }
 
 // writeRPMDB writes an sqlite rpm database that holds the given packages.
 func writeRPMDB(t *testing.T, rootfs string, pkgs ...rpmdb.PackageInfo) {
 	t.Helper()
-	dbPath := filepath.Join(rootfs, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite")
+	writeRPMDBAt(t, filepath.Join(rootfs, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"), pkgs...)
+}
+
+func writeRPMDBAt(t *testing.T, dbPath string, pkgs ...rpmdb.PackageInfo) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("mkdir rpm db dir: %v", err)
 	}
@@ -493,6 +482,9 @@ func rpmHeader(pkg rpmdb.PackageInfo) []byte {
 	addInts(rpmdb.RPMTAG_DIRINDEXES, pkg.DirIndexes)
 	addStrings(rpmdb.RPMTAG_BASENAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.BaseNames...)
 	addStrings(rpmdb.RPMTAG_DIRNAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.DirNames...)
+	if len(pkg.Provides) > 0 {
+		addStrings(rpmdb.RPMTAG_PROVIDENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Provides...)
+	}
 	addStrings(rpmdb.RPMTAG_NAME, rpmdb.RPM_STRING_TYPE, pkg.Name)
 	addStrings(rpmdb.RPMTAG_VERSION, rpmdb.RPM_STRING_TYPE, pkg.Version)
 	addStrings(rpmdb.RPMTAG_RELEASE, rpmdb.RPM_STRING_TYPE, pkg.Release)

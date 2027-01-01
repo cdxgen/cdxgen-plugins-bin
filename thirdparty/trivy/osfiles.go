@@ -1,0 +1,322 @@
+package main
+
+// File lists and package databases read from the scanned root filesystem.
+//
+// Trivy lists the files of a package only when it takes the package to be the
+// distribution's own: by a fixed list of vendors for rpm, and by a list of
+// third-party maintainers for dpkg. It uses the same lists to drop the language
+// packages that the OS package manager installed, so the wrapper leaves that
+// decision alone and reads the missing file lists from the package databases
+// itself. Nothing here reaches Trivy's system file filter, which runs before
+// the enrichment.
+//
+// The root filesystem is untrusted. Databases are only read where Trivy's own
+// walker reads them: regular files that no symbolic link leads to, so a link
+// cannot name a file of the host, and a pipe or device cannot block the scan.
+
+import (
+	"bufio"
+	"bytes"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
+
+	"github.com/aquasecurity/trivy/pkg/log"
+	trivytypes "github.com/aquasecurity/trivy/pkg/types"
+)
+
+const (
+	// maxListedPathLength is PATH_MAX on Linux. No longer path can exist.
+	maxListedPathLength = 4096
+	// The largest distribution images list a few hundred thousand files. An rpm
+	// header stores each directory name once, so a small database can describe
+	// a list of paths many times its own size.
+	maxListedFiles     = 2_000_000
+	maxListedPathBytes = 256 << 20
+)
+
+// rpmDBPaths are the rpm databases Trivy looks for: Berkeley DB, ndb and
+// sqlite, each in both locations, and the sqlite database of rpm-ostree.
+var rpmDBPaths = []string{
+	"usr/lib/sysimage/rpm/Packages",
+	"var/lib/rpm/Packages",
+	"usr/lib/sysimage/rpm/Packages.db",
+	"var/lib/rpm/Packages.db",
+	"usr/lib/sysimage/rpm/rpmdb.sqlite",
+	"var/lib/rpm/rpmdb.sqlite",
+	"usr/share/rpm/rpmdb.sqlite",
+}
+
+// fileListBudget bounds the files the wrapper lists on its own in one scan.
+type fileListBudget struct {
+	files     int
+	pathBytes int
+}
+
+func newFileListBudget() *fileListBudget {
+	return &fileListBudget{files: maxListedFiles, pathBytes: maxListedPathBytes}
+}
+
+// take reserves room for one path and reports whether there was any left.
+func (b *fileListBudget) take(pathLength int) bool {
+	if b.files < 1 || b.pathBytes < pathLength {
+		return false
+	}
+	b.files--
+	b.pathBytes -= pathLength
+	return true
+}
+
+// packagesWithoutFiles returns the IDs of the OS packages that Trivy lists no
+// files for.
+func packagesWithoutFiles(results trivytypes.Results) map[string]struct{} {
+	pkgIDs := make(map[string]struct{})
+	for _, result := range results {
+		if result.Class != trivytypes.ClassOSPkg {
+			continue
+		}
+		for _, pkg := range result.Packages {
+			if len(pkg.InstalledFiles) == 0 {
+				pkgIDs[normalizePkgID(pkg)] = struct{}{}
+			}
+		}
+	}
+	return pkgIDs
+}
+
+// regularFile returns the path on the host of a regular file in the root
+// filesystem, if neither the file nor a directory above it is a symbolic link.
+func regularFile(rootfsTarget, name string) (string, bool) {
+	if !filepath.IsLocal(filepath.FromSlash(name)) {
+		return "", false
+	}
+	hostPath := rootfsTarget
+	segments := strings.Split(name, "/")
+	for i, segment := range segments {
+		hostPath = filepath.Join(hostPath, segment)
+		info, err := os.Lstat(hostPath)
+		if err != nil {
+			return "", false
+		}
+		if i < len(segments)-1 && !info.IsDir() || i == len(segments)-1 && !info.Mode().IsRegular() {
+			return "", false
+		}
+	}
+	return hostPath, true
+}
+
+// readRegularFile reads a file that regularFile accepts.
+func readRegularFile(rootfsTarget, name string) ([]byte, bool) {
+	hostPath, ok := regularFile(rootfsTarget, name)
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(hostPath)
+	return data, err == nil
+}
+
+// parseRPMDatabases reads every rpm database of the root filesystem, as Trivy
+// does, and returns the packages by ID. It lists the files of the packages in
+// needFiles only. An ID that is in several databases keeps the metadata of the
+// first one.
+func parseRPMDatabases(rootfsTarget string, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+	packages := make(map[string]packageDecoration)
+	budget := newFileListBudget()
+	for _, dbPath := range rpmDBPaths {
+		hostPath, ok := regularFile(rootfsTarget, dbPath)
+		if !ok {
+			continue
+		}
+		db, err := rpmdb.Open(hostPath)
+		if err != nil {
+			continue
+		}
+		pkgList, err := db.ListPackages()
+		_ = db.Close()
+		if err != nil {
+			continue
+		}
+		fromDB := make(map[string]packageDecoration, len(pkgList))
+		for _, pkg := range pkgList {
+			pkgID := rpmPackageID(pkg)
+			_, listFiles := needFiles[pkgID]
+			files, ghostFiles := rpmPackageFiles(pkg, listFiles, budget)
+			decoration := packageDecoration{
+				architecture:        pkg.Arch,
+				source:              pkg.SourceRpm,
+				vendor:              pkg.Vendor,
+				installedFiles:      files,
+				ghostInstalledFiles: ghostFiles,
+			}
+			if opts.includeCapabilities {
+				decoration.capabilities = rpmPackageCapabilities(pkg)
+			}
+			fromDB[pkgID] = decoration
+		}
+		mergePackageMetadata(packages, fromDB)
+	}
+	return packages
+}
+
+// rpmPackageID returns the ID that Trivy's rpm analyzer gives a package. It
+// ends in a dot when the package has no architecture, as a gpg-pubkey has not.
+func rpmPackageID(pkg *rpmdb.PackageInfo) string {
+	return pkg.Name + "@" + pkg.Version + "-" + pkg.Release + "." + pkg.Arch
+}
+
+func rpmPackageCapabilities(pkg *rpmdb.PackageInfo) []string {
+	var capabilities []string
+	for _, capability := range pkg.Provides {
+		capability = strings.TrimSpace(capability)
+		if capability == "" || capability == pkg.Name || strings.HasPrefix(capability, "rpmlib(") {
+			continue
+		}
+		capabilities = append(capabilities, capability)
+	}
+	return capabilities
+}
+
+// rpmPackageFiles returns the files of a package when listFiles is set, and
+// always its ghost files. Both are empty when the file list is inconsistent, by
+// the checks of rpm itself, or when the budget is used up. The other metadata
+// of the package is still valid then.
+func rpmPackageFiles(pkg *rpmdb.PackageInfo, listFiles bool, budget *fileListBudget) (files, ghostFiles []string) {
+	if len(pkg.DirIndexes) != len(pkg.BaseNames) || len(pkg.DirNames) > len(pkg.BaseNames) {
+		return nil, nil
+	}
+	for i, baseName := range pkg.BaseNames {
+		dirIndex := int(pkg.DirIndexes[i])
+		if dirIndex < 0 || dirIndex >= len(pkg.DirNames) {
+			return nil, nil
+		}
+		isGhost := i < len(pkg.FileFlags) && pkg.FileFlags[i]&rpmdb.RPMFILE_GHOST != 0
+		if !listFiles && !isGhost {
+			continue
+		}
+		dirName := pkg.DirNames[dirIndex]
+		length := len(dirName) + len(baseName)
+		if length > maxListedPathLength {
+			continue
+		}
+		if !budget.take(length) {
+			warnFileListBudget(pkg.Name)
+			return nil, nil
+		}
+		file := path.Join(dirName, baseName)
+		if listFiles {
+			files = append(files, file)
+		}
+		if isGhost {
+			ghostFiles = append(ghostFiles, file)
+		}
+	}
+	return files, ghostFiles
+}
+
+func warnFileListBudget(pkgName string) {
+	log.Warn("The package databases list too many files, a package is reported without them", log.String("package", pkgName))
+}
+
+// dpkgPackageFiles returns the files of a dpkg package. Like Trivy, it prefers
+// the md5sums file, which has neither directories nor symbolic links nor
+// conffiles. A package without a usable one has its dpkg file list read, less
+// the directories.
+func dpkgPackageFiles(rootfsTarget, name, arch string, budget *fileListBudget) []string {
+	// The names come from the status file and must not lead to another directory.
+	if name == "" || strings.ContainsAny(name+arch, `/\`) {
+		return nil
+	}
+	const infoDir = "var/lib/dpkg/info/"
+	qualifiedName := name + ":" + arch
+	for _, md5sums := range []string{
+		infoDir + name + ".md5sums",
+		infoDir + qualifiedName + ".md5sums",
+		"var/lib/dpkg/status.d/" + name + ".md5sums",
+	} {
+		data, ok := readRegularFile(rootfsTarget, md5sums)
+		if !ok {
+			continue
+		}
+		files, ok := listedPaths(data, name, budget, func(line string) (string, bool) {
+			_, file, found := strings.Cut(line, "  ")
+			return "/" + file, found && file != ""
+		})
+		if ok && len(files) > 0 {
+			return files
+		}
+	}
+	for _, list := range []string{infoDir + name + ".list", infoDir + qualifiedName + ".list"} {
+		data, ok := readRegularFile(rootfsTarget, list)
+		if !ok {
+			continue
+		}
+		files, ok := listedPaths(data, name, budget, func(line string) (string, bool) {
+			return line, strings.HasPrefix(line, "/")
+		})
+		if ok {
+			return withoutDirectories(rootfsTarget, files)
+		}
+	}
+	return nil
+}
+
+// listedPaths reads one path from each line. It reports false when a line does
+// not have the expected format or the budget is used up.
+func listedPaths(data []byte, pkgName string, budget *fileListBudget, parse func(line string) (string, bool)) ([]string, bool) {
+	var files []string
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		if scanner.Text() == "" {
+			continue
+		}
+		file, ok := parse(scanner.Text())
+		if !ok {
+			return nil, false
+		}
+		if len(file) > maxListedPathLength {
+			continue
+		}
+		if !budget.take(len(file)) {
+			warnFileListBudget(pkgName)
+			return nil, false
+		}
+		files = append(files, file)
+	}
+	return files, scanner.Err() == nil
+}
+
+// withoutDirectories drops the paths that are directories, either because
+// another path is below them or because the root filesystem has a directory
+// there. A symbolic link to a directory is kept: the package installed the link.
+func withoutDirectories(rootfsTarget string, files []string) []string {
+	parents := make(map[string]struct{})
+	for _, file := range files {
+		parents[path.Dir(file)] = struct{}{}
+	}
+	// os.Root follows links such as /lib of a merged /usr, but not out of the
+	// root filesystem.
+	root, err := os.OpenRoot(rootfsTarget)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	var kept []string
+	for _, file := range files {
+		if _, isParent := parents[file]; isParent {
+			continue
+		}
+		name := strings.TrimPrefix(path.Clean(file), "/")
+		if !fs.ValidPath(name) || name == "." || name == "" {
+			continue
+		}
+		if info, err := root.Lstat(filepath.FromSlash(name)); err == nil && info.IsDir() {
+			continue
+		}
+		kept = append(kept, file)
+	}
+	return kept
+}

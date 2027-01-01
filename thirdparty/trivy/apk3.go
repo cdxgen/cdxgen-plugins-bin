@@ -23,7 +23,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -59,14 +58,11 @@ func init() {
 	analyzer.RegisterAnalyzer(alpaquitaLibcAnalyzer{})
 }
 
-// apkDBPaths returns the installed-package database locations of every apk-tools
-// generation, in the order they should be tried.
-func apkDBPaths(rootfsTarget string) []string {
-	return []string{
-		filepath.Join(rootfsTarget, "lib", "apk", "db", "installed"),
-		filepath.Join(rootfsTarget, "usr", "lib", "apk", "db", "installed"),
-		filepath.Join(rootfsTarget, "var", "lib", "apk", "db", "installed"),
-	}
+// apkDBPaths are the installed-package databases of every apk-tools generation.
+var apkDBPaths = []string{
+	"lib/apk/db/installed",
+	"usr/lib/apk/db/installed",
+	apk3InstalledDatabasePath,
 }
 
 type apk3PkgAnalyzer struct{}

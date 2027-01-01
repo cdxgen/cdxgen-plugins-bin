@@ -16,8 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
-
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
@@ -277,14 +275,14 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 func collectPackageDecorations(results trivytypes.Results, target string, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
 	decorations := make(map[string]packageDecoration)
 	rootfsTarget := ""
-	capabilitiesByPackage := make(map[string][]string)
-	trustMetadataByPackage := make(map[string]packageDecoration)
+	var metadataByPackage map[string]packageDecoration
 	if targetKind == targetRootfs {
 		rootfsTarget = target
-		if opts.includeCapabilities {
-			capabilitiesByPackage = collectPackageCapabilities(target)
+		var needFiles map[string]struct{}
+		if opts.includeInstalledFiles || opts.includeInstalledCmds {
+			needFiles = packagesWithoutFiles(results)
 		}
-		trustMetadataByPackage = collectPackageTrustMetadata(target)
+		metadataByPackage = collectPackageMetadata(target, opts, needFiles)
 	}
 	for _, result := range results {
 		if result.Class != trivytypes.ClassOSPkg {
@@ -293,29 +291,32 @@ func collectPackageDecorations(results trivytypes.Results, target string, target
 		for _, pkg := range result.Packages {
 			pkgID := normalizePkgID(pkg)
 			decoration := decorations[pkgID]
+			metadata := metadataByPackage[pkgID]
+			pkgFiles := pkg.InstalledFiles
+			if len(pkgFiles) == 0 {
+				pkgFiles = metadata.installedFiles
+			}
 			if opts.includeCapabilities {
-				decoration.capabilities = append(decoration.capabilities, capabilitiesByPackage[pkgID]...)
+				decoration.capabilities = append(decoration.capabilities, metadata.capabilities...)
 			}
 			if opts.includeInstalledFiles {
-				decoration.installedFiles = append(decoration.installedFiles, pkg.InstalledFiles...)
+				decoration.installedFiles = append(decoration.installedFiles, pkgFiles...)
 			}
 			if opts.includeInstalledCmds {
-				paths, installedCommands := extractInstalledCommands(rootfsTarget, pkg.InstalledFiles)
+				paths, installedCommands := extractInstalledCommands(rootfsTarget, pkgFiles)
 				decoration.installedCommandPaths = append(decoration.installedCommandPaths, paths...)
 				decoration.installedCommands = append(decoration.installedCommands, installedCommands...)
 			}
-			if trustDecoration, ok := trustMetadataByPackage[pkgID]; ok {
-				decoration.architecture = firstNonEmpty(trustDecoration.architecture, decoration.architecture)
-				decoration.maintainer = firstNonEmpty(trustDecoration.maintainer, decoration.maintainer)
-				decoration.origin = firstNonEmpty(trustDecoration.origin, decoration.origin)
-				decoration.source = firstNonEmpty(trustDecoration.source, decoration.source)
-				decoration.status = firstNonEmpty(trustDecoration.status, decoration.status)
-				decoration.vendor = firstNonEmpty(trustDecoration.vendor, decoration.vendor)
-				decoration.ghostInstalledFiles = append(decoration.ghostInstalledFiles, trustDecoration.ghostInstalledFiles...)
-			}
+			decoration.architecture = firstNonEmpty(metadata.architecture, decoration.architecture)
+			decoration.maintainer = firstNonEmpty(metadata.maintainer, decoration.maintainer)
+			decoration.origin = firstNonEmpty(metadata.origin, decoration.origin)
+			decoration.source = firstNonEmpty(metadata.source, decoration.source)
+			decoration.status = firstNonEmpty(metadata.status, decoration.status)
+			decoration.vendor = firstNonEmpty(metadata.vendor, decoration.vendor)
+			decoration.ghostInstalledFiles = append(decoration.ghostInstalledFiles, metadata.ghostInstalledFiles...)
 			installedFiles := uniqueSorted(decoration.installedFiles)
-			// Trivy reports no files for third-party packages. A ghost path
-			// is only kept when the same package also reports it as installed.
+			// A ghost path is only kept when the same package also reports it as
+			// installed, which no package does when installed files are left out.
 			ghostInstalledFiles := slices.DeleteFunc(uniqueSorted(decoration.ghostInstalledFiles), func(ghostFile string) bool {
 				_, found := slices.BinarySearch(installedFiles, ghostFile)
 				return !found
@@ -495,26 +496,24 @@ func uniqueSorted(values []string) []string {
 	return uniqueValues
 }
 
-func collectPackageCapabilities(rootfsTarget string) map[string][]string {
-	capabilitiesByPackage := make(map[string][]string)
-	mergePackageCapabilities(capabilitiesByPackage, parseAPKCapabilities(rootfsTarget))
-	mergePackageCapabilities(capabilitiesByPackage, parseDPKGCapabilities(rootfsTarget))
-	mergePackageCapabilities(capabilitiesByPackage, parseRPMCapabilities(rootfsTarget))
-	for pkgID, capabilities := range capabilitiesByPackage {
-		capabilitiesByPackage[pkgID] = uniqueSorted(capabilities)
+// collectPackageMetadata reads what the package databases of the root filesystem
+// record about each package, by Trivy's package ID. It lists the installed files
+// of the packages in needFiles only, since Trivy lists those of the others.
+func collectPackageMetadata(rootfsTarget string, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+	metadataByPackage := make(map[string]packageDecoration)
+	mergePackageMetadata(metadataByPackage, parseAPKPackageTrust(rootfsTarget))
+	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(rootfsTarget, needFiles))
+	mergePackageMetadata(metadataByPackage, parseRPMDatabases(rootfsTarget, opts, needFiles))
+	if opts.includeCapabilities {
+		mergePackageCapabilities(metadataByPackage, parseAPKCapabilities(rootfsTarget))
+		mergePackageCapabilities(metadataByPackage, parseDPKGCapabilities(rootfsTarget))
 	}
-	return capabilitiesByPackage
+	return metadataByPackage
 }
 
-func collectPackageTrustMetadata(rootfsTarget string) map[string]packageDecoration {
-	trustMetadataByPackage := make(map[string]packageDecoration)
-	mergePackageTrustMetadata(trustMetadataByPackage, parseAPKPackageTrust(rootfsTarget))
-	mergePackageTrustMetadata(trustMetadataByPackage, parseDPKGPackageTrust(rootfsTarget))
-	mergePackageTrustMetadata(trustMetadataByPackage, parseRPMPackageTrust(rootfsTarget))
-	return trustMetadataByPackage
-}
-
-func mergePackageTrustMetadata(dst map[string]packageDecoration, src map[string]packageDecoration) {
+// mergePackageMetadata adds the packages of another database. Metadata that is
+// already there wins, and the lists are joined.
+func mergePackageMetadata(dst map[string]packageDecoration, src map[string]packageDecoration) {
 	for pkgID, trustMetadata := range src {
 		existing := dst[pkgID]
 		existing.architecture = firstNonEmpty(existing.architecture, trustMetadata.architecture)
@@ -523,24 +522,28 @@ func mergePackageTrustMetadata(dst map[string]packageDecoration, src map[string]
 		existing.source = firstNonEmpty(existing.source, trustMetadata.source)
 		existing.status = firstNonEmpty(existing.status, trustMetadata.status)
 		existing.vendor = firstNonEmpty(existing.vendor, trustMetadata.vendor)
+		existing.capabilities = append(existing.capabilities, trustMetadata.capabilities...)
+		existing.installedFiles = append(existing.installedFiles, trustMetadata.installedFiles...)
 		existing.ghostInstalledFiles = append(existing.ghostInstalledFiles, trustMetadata.ghostInstalledFiles...)
 		dst[pkgID] = existing
 	}
 }
 
-func mergePackageCapabilities(dst map[string][]string, src map[string][]string) {
+func mergePackageCapabilities(dst map[string]packageDecoration, src map[string][]string) {
 	for pkgID, capabilities := range src {
-		dst[pkgID] = append(dst[pkgID], capabilities...)
+		existing := dst[pkgID]
+		existing.capabilities = append(existing.capabilities, capabilities...)
+		dst[pkgID] = existing
 	}
 }
 
 func parseAPKCapabilities(rootfsTarget string) map[string][]string {
-	for _, dbPath := range apkDBPaths(rootfsTarget) {
-		data, err := os.ReadFile(dbPath)
-		if err != nil {
+	capabilitiesByPackage := make(map[string][]string)
+	for _, dbPath := range apkDBPaths {
+		data, ok := readRegularFile(rootfsTarget, dbPath)
+		if !ok {
 			continue
 		}
-		capabilitiesByPackage := make(map[string][]string)
 		var currentName string
 		var currentVersion string
 		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
@@ -564,20 +567,18 @@ func parseAPKCapabilities(rootfsTarget string) map[string][]string {
 				}
 			}
 		}
-		if len(capabilitiesByPackage) > 0 {
-			return capabilitiesByPackage
-		}
 	}
-	return map[string][]string{}
+	return capabilitiesByPackage
 }
 
 func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
-	for _, dbPath := range apkDBPaths(rootfsTarget) {
-		data, err := os.ReadFile(dbPath)
-		if err != nil {
+	trustMetadataByPackage := make(map[string]packageDecoration)
+	for _, dbPath := range apkDBPaths {
+		data, ok := readRegularFile(rootfsTarget, dbPath)
+		if !ok {
 			continue
 		}
-		trustMetadataByPackage := make(map[string]packageDecoration)
+		fromDB := make(map[string]packageDecoration)
 		var currentName string
 		var currentVersion string
 		var current packageDecoration
@@ -585,7 +586,7 @@ func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			if currentName == "" || currentVersion == "" {
 				return
 			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s", currentName, currentVersion)] = current
+			fromDB[fmt.Sprintf("%s@%s", currentName, currentVersion)] = current
 		}
 		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 			if len(line) < 2 {
@@ -613,18 +614,16 @@ func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			}
 		}
 		flush()
-		if len(trustMetadataByPackage) > 0 {
-			return trustMetadataByPackage
-		}
+		mergePackageMetadata(trustMetadataByPackage, fromDB)
 	}
-	return map[string]packageDecoration{}
+	return trustMetadataByPackage
 }
 
 func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
 	capabilitiesByPackage := make(map[string][]string)
 	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, err := os.ReadFile(statusPath)
-		if err != nil {
+		data, ok := readRegularFile(rootfsTarget, statusPath)
+		if !ok {
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {
@@ -652,11 +651,12 @@ func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
 	return capabilitiesByPackage
 }
 
-func parseDPKGPackageTrust(rootfsTarget string) map[string]packageDecoration {
+func parseDPKGPackageTrust(rootfsTarget string, needFiles map[string]struct{}) map[string]packageDecoration {
 	trustMetadataByPackage := make(map[string]packageDecoration)
+	budget := newFileListBudget()
 	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, err := os.ReadFile(statusPath)
-		if err != nil {
+		data, ok := readRegularFile(rootfsTarget, statusPath)
+		if !ok {
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {
@@ -665,13 +665,19 @@ func parseDPKGPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			if name == "" || version == "" {
 				continue
 			}
-			trustMetadataByPackage[dpkgPackageID(name, version)] = packageDecoration{
+			pkgID := dpkgPackageID(name, version)
+			decoration := packageDecoration{
 				architecture: header.Get("Architecture"),
 				maintainer:   header.Get("Maintainer"),
 				origin:       header.Get("Origin"),
 				source:       header.Get("Source"),
 				status:       header.Get("Status"),
 			}
+			if _, listFiles := needFiles[pkgID]; listFiles {
+				decoration.installedFiles = dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)
+			}
+			trustMetadataByPackage[pkgID] = decoration
+
 		}
 	}
 	return trustMetadataByPackage
@@ -683,20 +689,20 @@ func dpkgPackageID(name, version string) string {
 	return name + "@" + version
 }
 
+// dpkgStatusPaths returns the status files below the root filesystem: the one of
+// dpkg, and the file for each package that distroless images have instead.
 func dpkgStatusPaths(rootfsTarget string) []string {
-	paths := []string{filepath.Join(rootfsTarget, "var", "lib", "dpkg", "status")}
-	statusDir := filepath.Join(rootfsTarget, "var", "lib", "dpkg", "status.d")
-	entries, err := os.ReadDir(statusDir)
+	paths := []string{"var/lib/dpkg/status"}
+	const statusDir = "var/lib/dpkg/status.d"
+	entries, err := os.ReadDir(filepath.Join(rootfsTarget, filepath.FromSlash(statusDir)))
 	if err != nil {
 		return paths
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+		if entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ".md5sums") {
+			paths = append(paths, statusDir+"/"+entry.Name())
 		}
-		paths = append(paths, filepath.Join(statusDir, entry.Name()))
 	}
-	sort.Strings(paths)
 	return paths
 }
 
@@ -728,101 +734,6 @@ func splitDebianCapabilities(provides string) []string {
 		}
 	}
 	return capabilities
-}
-
-func parseRPMCapabilities(rootfsTarget string) map[string][]string {
-	for _, dbPath := range []string{
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "usr", "share", "rpm", "rpmdb.sqlite"),
-	} {
-		if _, err := os.Stat(dbPath); err != nil {
-			continue
-		}
-		db, err := rpmdb.Open(dbPath)
-		if err != nil {
-			continue
-		}
-		pkgList, err := db.ListPackages()
-		_ = db.Close()
-		if err != nil {
-			continue
-		}
-		capabilitiesByPackage := make(map[string][]string)
-		for _, pkg := range pkgList {
-			arch := pkg.Arch
-			if arch == "" {
-				arch = "None"
-			}
-			pkgID := fmt.Sprintf("%s@%s-%s.%s", pkg.Name, pkg.Version, pkg.Release, arch)
-			for _, capability := range pkg.Provides {
-				capability = strings.TrimSpace(capability)
-				if capability == "" || capability == pkg.Name || strings.HasPrefix(capability, "rpmlib(") {
-					continue
-				}
-				capabilitiesByPackage[pkgID] = append(capabilitiesByPackage[pkgID], capability)
-			}
-		}
-		if len(capabilitiesByPackage) > 0 {
-			return capabilitiesByPackage
-		}
-	}
-	return map[string][]string{}
-}
-
-func parseRPMPackageTrust(rootfsTarget string) map[string]packageDecoration {
-	for _, dbPath := range []string{
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "usr", "share", "rpm", "rpmdb.sqlite"),
-	} {
-		if _, err := os.Stat(dbPath); err != nil {
-			continue
-		}
-		db, err := rpmdb.Open(dbPath)
-		if err != nil {
-			continue
-		}
-		pkgList, err := db.ListPackages()
-		_ = db.Close()
-		if err != nil {
-			continue
-		}
-		trustMetadataByPackage := make(map[string]packageDecoration)
-		for _, pkg := range pkgList {
-			arch := pkg.Arch
-			if arch == "" {
-				arch = "None"
-			}
-			var ghostFiles []string
-			// InstalledFiles returns no files when the package's file list is
-			// inconsistent. The trust metadata is still valid in that case.
-			files, _ := pkg.InstalledFiles()
-			for _, file := range files {
-				if int32(file.Flags)&rpmdb.RPMFILE_GHOST != 0 {
-					ghostFiles = append(ghostFiles, file.Path)
-				}
-			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s-%s.%s", pkg.Name, pkg.Version, pkg.Release, arch)] = packageDecoration{
-				architecture:        arch,
-				source:              pkg.SourceRpm,
-				vendor:              pkg.Vendor,
-				ghostInstalledFiles: ghostFiles,
-			}
-		}
-		if len(trustMetadataByPackage) > 0 {
-			return trustMetadataByPackage
-		}
-	}
-	return map[string]packageDecoration{}
 }
 
 func trimVersionRequirement(value string) string {
