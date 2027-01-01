@@ -72,7 +72,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 	if err := os.WriteFile(docPath, []byte("docs"), 0o644); err != nil {
 		t.Fatalf("write doc file: %v", err)
 	}
-	if err := os.WriteFile(statusPath, []byte("Package: bash\nVersion: 1.0-1\nStatus: install ok installed\nArchitecture: amd64\nMaintainer: Debian Bash Maintainers <bash@example.test>\nSource: bash-src\nProvides: shell-interpreter\n\n"), 0o644); err != nil {
+	if err := os.WriteFile(statusPath, []byte("Package: bash\nVersion: 1:1.0-1\nStatus: install ok installed\nArchitecture: amd64\nMaintainer: Debian Bash Maintainers <bash@example.test>\nSource: bash-src\nProvides: shell-interpreter\n\n"), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
 
@@ -89,7 +89,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 				Type:   ftypes.TargetType("deb"),
 				Packages: []ftypes.Package{
 					{
-						ID:             "bash@1.0",
+						ID:             "bash@1:1.0-1",
 						Name:           "bash",
 						Version:        "1.0",
 						InstalledFiles: []string{"/usr/bin/bash", "/usr/share/doc/bash/README"},
@@ -110,7 +110,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 		t.Fatal("expected BOM to be generated")
 	}
 
-	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0")
+	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1:1.0-1")
 	if pkgComponent == nil {
 		t.Fatal("expected package component to be present")
 	}
@@ -156,7 +156,7 @@ func TestEnrichReportBOMRetainsTrustMetadataWhenExecutionSignalsAreDisabled(t *t
 			Class:  trivytypes.ClassOSPkg,
 			Type:   ftypes.TargetType("deb"),
 			Packages: []ftypes.Package{{
-				ID:      "bash@1.0",
+				ID:      "bash@1.0-1",
 				Name:    "bash",
 				Version: "1.0",
 			}},
@@ -166,7 +166,7 @@ func TestEnrichReportBOMRetainsTrustMetadataWhenExecutionSignalsAreDisabled(t *t
 	if err := enrichReportBOM(&report, rootfs, targetRootfs, enrichmentOptions{}); err != nil {
 		t.Fatalf("enrich report bom: %v", err)
 	}
-	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0")
+	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0-1")
 	if pkgComponent == nil {
 		t.Fatal("expected package component to be present")
 	}
@@ -213,7 +213,7 @@ func TestParseDPKGCapabilities(t *testing.T) {
 		t.Fatalf("write status file: %v", err)
 	}
 	capabilities := parseDPKGCapabilities(rootfs)
-	got := capabilities["mawk@1.3.4.20240123"]
+	got := capabilities["mawk@1.3.4.20240123-1"]
 	if len(got) != 3 || got[0] != "awk" || got[1] != "editor" || got[2] != "text-editor" {
 		t.Fatalf("unexpected dpkg capabilities: %#v", got)
 	}
@@ -238,7 +238,7 @@ func TestParseDPKGPackageTrust(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	trustMetadata := parseDPKGPackageTrust(rootfs)["mawk@1.3.4.20240123"]
+	trustMetadata := parseDPKGPackageTrust(rootfs)["mawk@1.3.4.20240123-1"]
 	if trustMetadata.architecture != "amd64" || trustMetadata.maintainer != "Debian QA Group <packages@example.test>" || trustMetadata.origin != "Debian" || trustMetadata.source != "mawk-src" || trustMetadata.status != "install ok installed" {
 		t.Fatalf("unexpected dpkg trust metadata: %#v", trustMetadata)
 	}

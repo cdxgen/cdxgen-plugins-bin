@@ -16,7 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	debversion "github.com/knqyf263/go-deb-version"
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 
 	"github.com/aquasecurity/trivy/pkg/cache"
@@ -638,11 +637,7 @@ func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
 			if name == "" || version == "" {
 				continue
 			}
-			debVersion, err := debversion.NewVersion(version)
-			if err != nil {
-				continue
-			}
-			pkgID := fmt.Sprintf("%s@%s", name, debVersion.Version())
+			pkgID := dpkgPackageID(name, version)
 			provides := splitDebianCapabilities(header.Get("Provides"))
 			if len(provides) == 0 {
 				continue
@@ -670,11 +665,7 @@ func parseDPKGPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			if name == "" || version == "" {
 				continue
 			}
-			debVersion, err := debversion.NewVersion(version)
-			if err != nil {
-				continue
-			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s", name, debVersion.Version())] = packageDecoration{
+			trustMetadataByPackage[dpkgPackageID(name, version)] = packageDecoration{
 				architecture: header.Get("Architecture"),
 				maintainer:   header.Get("Maintainer"),
 				origin:       header.Get("Origin"),
@@ -684,6 +675,12 @@ func parseDPKGPackageTrust(rootfsTarget string) map[string]packageDecoration {
 		}
 	}
 	return trustMetadataByPackage
+}
+
+// dpkgPackageID returns the ID that Trivy's dpkg analyzer gives a package. It has
+// the whole version, with the epoch and the Debian revision.
+func dpkgPackageID(name, version string) string {
+	return name + "@" + version
 }
 
 func dpkgStatusPaths(rootfsTarget string) []string {
