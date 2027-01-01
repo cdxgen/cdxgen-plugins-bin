@@ -155,6 +155,10 @@ func removeTemporaryFilesOnSignal() *atomic.Bool {
 	go func() {
 		received := <-signals
 		stopping.Store(true)
+		// The scan may be creating its directory right now, and Cleanup passes
+		// over one that is not ready. This waits until it is. Without a
+		// directory it creates one, so that the scan cannot do so later.
+		xos.TempDir()
 		removeTemporaryFiles()
 		status := 1
 		if number, ok := received.(syscall.Signal); ok {
