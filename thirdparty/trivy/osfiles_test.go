@@ -320,6 +320,34 @@ func TestStatInRootStaysInTheRootFilesystem(t *testing.T) {
 	}
 }
 
+func TestEnrichReportBOMJoinsDPKGArchitectures(t *testing.T) {
+	rootfs := t.TempDir()
+	stanza := func(name, arch, status string) string {
+		return "Package: " + name + "\nVersion: 1.0-1\nStatus: " + status + "\nArchitecture: " + arch + "\n"
+	}
+	writeFile(t, rootfs, "var/lib/dpkg/status", strings.Join([]string{
+		stanza("both", "amd64", "install ok installed"),
+		stanza("both", "arm64", "install ok installed"),
+		stanza("removed", "arm64", "install ok installed"),
+		stanza("removed", "amd64", "deinstall ok config-files"),
+	}, "\n"), 0o644)
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, name := range []string{"both", "removed"} {
+			writeFile(t, rootfs, "var/lib/dpkg/info/"+name+":"+arch+".md5sums",
+				"0123  usr/lib/"+arch+"/"+name+".so\n4567  usr/share/doc/"+name+"/copyright\n", 0o644)
+		}
+	}
+	properties := enrich(t, rootfs, ftypes.Debian,
+		ftypes.Package{ID: "both@1.0-1", Name: "both", Version: "1.0", InstalledFiles: []string{"/usr/lib/arm64/both.so", "/usr/share/doc/both/copyright"}},
+		ftypes.Package{ID: "removed@1.0-1", Name: "removed", Version: "1.0", InstalledFiles: []string{"/usr/lib/arm64/removed.so"}},
+	)
+	assertValues(t, properties["both@1.0-1"], propertyInstalledFile, "/usr/lib/amd64/both.so", "/usr/lib/arm64/both.so", "/usr/share/doc/both/copyright")
+	assertValues(t, properties["both@1.0-1"], propertyPackageArchitecture, "arm64")
+	assertValues(t, properties["removed@1.0-1"], propertyInstalledFile, "/usr/lib/arm64/removed.so")
+	assertValues(t, properties["removed@1.0-1"], propertyPackageArchitecture, "arm64")
+	assertValues(t, properties["removed@1.0-1"], propertyPackageStatus, "install ok installed")
+}
+
 func TestDPKGStatusDirectoryIsNotALink(t *testing.T) {
 	outside := t.TempDir()
 	writeFile(t, outside, "host", "Package: host\nVersion: 1\n", 0o644)

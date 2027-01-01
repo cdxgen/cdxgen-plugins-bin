@@ -625,8 +625,7 @@ func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {
-			status := header.Get("Status")
-			if strings.Contains(status, "deinstall") || strings.Contains(status, "purge") {
+			if !dpkgInstalled(header.Get("Status")) {
 				continue
 			}
 			name := header.Get("Package")
@@ -650,35 +649,52 @@ func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
 }
 
 func parseDPKGPackageTrust(rootfsTarget string, needFiles map[string]struct{}) map[string]packageDecoration {
-	trustMetadataByPackage := make(map[string]packageDecoration)
-	budget := newFileListBudget()
+	var packages []textproto.MIMEHeader
+	stanzas := make(map[string]int)
 	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
 		data, ok := readRegularFile(rootfsTarget, statusPath)
 		if !ok {
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {
-			name := header.Get("Package")
-			version := header.Get("Version")
-			if name == "" || version == "" {
+			name, version := header.Get("Package"), header.Get("Version")
+			if name == "" || version == "" || !dpkgInstalled(header.Get("Status")) {
 				continue
 			}
-			pkgID := dpkgPackageID(name, version)
-			decoration := packageDecoration{
-				architecture: header.Get("Architecture"),
-				maintainer:   header.Get("Maintainer"),
-				origin:       header.Get("Origin"),
-				source:       header.Get("Source"),
-				status:       header.Get("Status"),
-			}
-			if _, listFiles := needFiles[pkgID]; listFiles {
-				decoration.installedFiles = dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)
-			}
-			trustMetadataByPackage[pkgID] = decoration
-
+			packages = append(packages, header)
+			stanzas[dpkgPackageID(name, version)]++
 		}
 	}
+
+	trustMetadataByPackage := make(map[string]packageDecoration)
+	budget := newFileListBudget()
+	for _, header := range packages {
+		name := header.Get("Package")
+		pkgID := dpkgPackageID(name, header.Get("Version"))
+		decoration := packageDecoration{
+			architecture: header.Get("Architecture"),
+			maintainer:   header.Get("Maintainer"),
+			origin:       header.Get("Origin"),
+			source:       header.Get("Source"),
+			status:       header.Get("Status"),
+		}
+		// A package that is installed for several architectures in the same
+		// version has one ID, so Trivy reports one package, with the
+		// architecture and the files of the last one. Its files are joined here.
+		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && stanzas[pkgID] > 1 {
+			decoration.installedFiles = append(trustMetadataByPackage[pkgID].installedFiles,
+				dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)...)
+		}
+		trustMetadataByPackage[pkgID] = decoration
+	}
 	return trustMetadataByPackage
+}
+
+// dpkgInstalled reports whether Trivy takes a package with this status to be
+// installed. A removed package keeps its entry as long as it has conffiles.
+func dpkgInstalled(status string) bool {
+	fields := strings.Fields(status)
+	return !slices.Contains(fields, "deinstall") && !slices.Contains(fields, "purge")
 }
 
 // dpkgPackageID returns the ID that Trivy's dpkg analyzer gives a package. It has
