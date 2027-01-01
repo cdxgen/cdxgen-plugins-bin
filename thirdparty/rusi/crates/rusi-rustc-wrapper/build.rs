@@ -92,6 +92,15 @@ const PROBES: &[Probe] = &[
                      matches!(elem, rustc_middle::mir::ProjectionElem::View(_))
                  }",
     },
+    // rust-lang/rust#167131 renamed `TypingEnv::fully_monomorphized` to
+    // `fully_monomorphized_no_rigid_aliases` (first nightly 2027-01-01,
+    // 1.103).
+    Probe {
+        cfg: "rusi_rustc_typing_env_no_rigid_aliases",
+        source: "pub fn probe<'tcx>() -> rustc_middle::ty::TypingEnv<'tcx> {
+                     rustc_middle::ty::TypingEnv::fully_monomorphized_no_rigid_aliases()
+                 }",
+    },
     // The predicates query renamed: `predicates_of` became
     // `explicit_clauses_of` returning `GenericClauses` (1.100). The
     // memory-safety impl-bound pass reads the clauses either way.

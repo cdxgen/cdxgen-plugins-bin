@@ -205,6 +205,23 @@ fn block_terminator<'a, 'tcx>(
     block.terminator.as_ref()
 }
 
+/// The typing environment of monomorphized code: no where-clauses in scope and
+/// every opaque type revealed. rust-lang/rust#167131 renamed the constructor
+/// and left its body unchanged. The variant it added beside it,
+/// `fully_monomorphized_invalidating_rigid_aliases`, is for types normalized
+/// in an environment that still hides opaque types. The types this wrapper
+/// passes come from `optimized_mir`, `mir_for_ctfe` and `instance_mir` bodies,
+/// where rustc has already revealed them, and rustc's own mono item collector
+/// reads such bodies with the constructor used here.
+#[cfg(rusi_rustc_typing_env_no_rigid_aliases)]
+fn fully_monomorphized_env<'tcx>() -> ty::TypingEnv<'tcx> {
+    ty::TypingEnv::fully_monomorphized_no_rigid_aliases()
+}
+#[cfg(not(rusi_rustc_typing_env_no_rigid_aliases))]
+fn fully_monomorphized_env<'tcx>() -> ty::TypingEnv<'tcx> {
+    ty::TypingEnv::fully_monomorphized()
+}
+
 /// The bounds an item declares, with their spans. rustc 1.99 names the query
 /// `clauses_of`; 1.98 names it `predicates_of`.
 #[cfg(rusi_rustc_clauses_of)]
@@ -932,7 +949,7 @@ impl EmbeddedCollector {
                     continue;
                 }
                 let body = tcx.instance_mir(instance.def);
-                let typing_env = ty::TypingEnv::fully_monomorphized();
+                let typing_env = fully_monomorphized_env();
                 for block in body.basic_blocks.iter() {
                     let Some(terminator) = block_terminator(block) else {
                         continue;
@@ -2334,8 +2351,7 @@ impl MirBlock {
                         )],
                         binop: None,
                         dest_type: Some(dest_ty.to_string()),
-                        dest_needs_drop: dest_ty
-                            .needs_drop(tcx, ty::TypingEnv::fully_monomorphized()),
+                        dest_needs_drop: dest_ty.needs_drop(tcx, fully_monomorphized_env()),
                     }));
                 }
                 _ => {}
@@ -2609,7 +2625,7 @@ impl AssignAction {
         let dest_path = place_to_path(debug_names, *dest);
         let dest_ty = body.local_decls[dest.local].ty;
         let dest_type = Some(dest_ty.to_string());
-        let dest_needs_drop = dest_ty.needs_drop(tcx, ty::TypingEnv::fully_monomorphized());
+        let dest_needs_drop = dest_ty.needs_drop(tcx, fully_monomorphized_env());
         match rvalue {
             Rvalue::Use(operand, _)
             | Rvalue::Cast(_, operand, _)

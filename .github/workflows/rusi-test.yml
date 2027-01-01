@@ -131,7 +131,9 @@ jobs:
   #   - 1.101.0: the first stable release with the probed
   #     `compiler_entrypoint` and `GenericArgs` handle forks, pinned for the
   #     same reason.
-  #   - the rolling nightly: the first leg to meet a fork still to come. Its
+  #   - the rolling nightly: the first leg to meet a fork still to come, and
+  #     the leg that covers the 1.103 forks, `ProjectionElem::View` and the
+  #     renamed `TypingEnv::fully_monomorphized`, until beta carries them. Its
   #     tests gate the check like every other row; it is the one row not
   #     linted, since nightly clippy moves on its own.
   #
