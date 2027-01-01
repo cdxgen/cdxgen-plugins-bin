@@ -1,0 +1,50 @@
+thirdparty/golem/internal/analyzer/analyzer_test.go
+  s_e2efdd49f2b559::t_ade6e138c64141 310-312,314,316
+  s_e2efdd49f2b559::t_5e3a2259108fb9 247-258
+thirdparty/golem/internal/exporter/exporter.go
+  s_e2efdd49f2b559::t_38202ea9527521 89
+thirdparty/golem/internal/exporter/sarif.go
+  s_e2efdd49f2b559::t_11b4abb172d0da 250-253,266-280
+thirdparty/golem/internal/analyzer/supplychain.go
+  s_e2efdd49f2b559::t_7f7fbaf879fce3 95-96,98
+thirdparty/golem/internal/overlay/overlay.go
+  s_e2efdd49f2b559::t_053cb13dabe458 124-128,134-135,139-140
+thirdparty/golem/internal/analyzer/buildenv.go
+  s_e2efdd49f2b559::t_b43b0a4e2608c1 9,64,91-101,110,125,268
+thirdparty/golem/internal/analyzer/offline.go
+  s_e2efdd49f2b559::t_7065e7fa774e47 96
+thirdparty/golem/internal/analyzer/cgo_gocheck.go
+  s_e2efdd49f2b559::t_d5af836cee451e 192,207
+thirdparty/golem/internal/native/cgoflags.go
+  s_e2efdd49f2b559::t_b715ed5c2c5210 441-446,452-458,467
+thirdparty/golem/internal/analyzer/util.go
+  s_e2efdd49f2b559::t_c1f74f28e1d8e3 64
+thirdparty/golem/internal/analyzer/buildenv_windows_test.go
+  s_e2efdd49f2b559::t_6cea0c9a3bd697 1-34
+thirdparty/golem/internal/analyzer/cgo.go
+  s_e2efdd49f2b559::t_857bc87e3fd160 711-712,854-863,868-869
+thirdparty/golem/internal/analyzer/report.go
+  s_e2efdd49f2b559::t_f28b6ed76f8fa7 133
+thirdparty/golem/internal/exporter/sarif_windows_test.go
+  s_e2efdd49f2b559::t_8d1b31dc2e1cf7 1-52
+thirdparty/golem/internal/native/cgoflags_windows_test.go
+  s_e2efdd49f2b559::t_9ce375b783f3cc 1-26
+thirdparty/golem/internal/overlay/overlay_windows_test.go
+  s_e2efdd49f2b559::t_8f5856257a7231 1-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4716d0781e8781876ed3742da7d2d87d94ae261",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
