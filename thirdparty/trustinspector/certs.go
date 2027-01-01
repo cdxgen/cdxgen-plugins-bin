@@ -76,7 +76,7 @@ func newMaterialAccumulator() *materialAccumulator {
 }
 
 func materialDedupKey(material *trustMaterial) string {
-	return material.Kind + "\x00" + firstNonEmpty(material.CertSHA256, material.Fingerprint, material.SHA256, material.dedupID, material.Path)
+	return material.Kind + "\x00" + firstNonEmpty(materialIdentity(*material), material.Path)
 }
 
 func (a *materialAccumulator) add(material *trustMaterial, location certLocation) {
@@ -223,7 +223,13 @@ func buildMaterialProperties(material *trustMaterial, location certLocation) []p
 	return uniqueProperties(values)
 }
 
+// materialIdentity names the asset a material describes: the digest of a
+// certificate, the fingerprint of an OpenPGP key, the SubjectPublicKeyInfo
+// digest of any other public key, and the file for the rest.
 func materialIdentity(material trustMaterial) string {
+	if material.Kind == "public-key" && material.Fingerprint == "" && material.SPKISHA256 != "" {
+		return material.SPKISHA256
+	}
 	return firstNonEmpty(material.CertSHA256, material.Fingerprint, material.SHA256, material.dedupID)
 }
 

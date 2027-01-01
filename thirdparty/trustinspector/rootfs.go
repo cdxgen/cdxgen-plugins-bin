@@ -116,9 +116,20 @@ func candidateDirs() []candidateDir {
 		files  bool
 		rels   []string
 	}{
-		{"apt", false, []string{"etc/apt/trusted.gpg.d", "usr/share/keyrings"}},
-		{"rpm", false, []string{"etc/pki/rpm-gpg", "usr/share/distribution-gpg-keys"}},
-		{"apk", false, []string{"etc/apk/keys"}},
+		// sources.list.d holds the keys written into Signed-By fields.
+		{"apt", false, []string{"etc/apt/trusted.gpg.d", "usr/share/keyrings", "etc/apt/keyrings", "etc/apt/sources.list.d"}},
+		{"apt", true, []string{"etc/apt/trusted.gpg"}},
+		// Fedora, distribution-gpg-keys, SUSE (pqkeys holds the certificates of
+		// its post-quantum signing keys) and ALT, in this order.
+		{"rpm", false, []string{"etc/pki/rpm-gpg", "usr/share/pki/rpm-gpg", "usr/share/distribution-gpg-keys", "usr/lib/rpm/gnupg/keys", "usr/lib/rpm/pqkeys", "usr/lib/alt-gpgkeys"}},
+		// Alpine and its relatives, and Chimera.
+		{"apk", false, []string{"etc/apk/keys", "usr/share/apk/keys", "usr/lib/apk/keys"}},
+		{"pacman", false, []string{"usr/share/pacman/keyrings"}},
+		// The keyring pacman verifies with, filled from the one above.
+		{"pacman", true, []string{"etc/pacman.d/gnupg/pubring.gpg"}},
+		{"xbps", false, []string{"var/db/xbps/keys"}},
+		// The key Gentoo's repos.conf verifies the repository with.
+		{"portage", true, []string{"usr/share/openpgp-keys/gentoo-release.asc"}},
 	} {
 		for _, rel := range row.rels {
 			dirs = append(dirs, candidateDir{rel: rel, isFile: row.files, sourceType: sourceTypeKeyring, trustDomain: row.domain})
@@ -382,12 +393,14 @@ func (s *rootScan) walkMaterialDir(row candidateDir) {
 }
 
 // wanted reports whether the table reads an entry: a regular file it has not
-// read yet, that the row's filter lets through.
+// read yet, that the row's filter lets through. In a keyring row a file of any name is read when its first
+// bytes hold a key.
 func (s *rootScan) wanted(name string, mode fs.FileMode, row candidateDir) bool {
 	if !mode.IsRegular() || s.collected[name] {
 		return false
 	}
-	return looksLikeTrustMaterialPath("/"+name, row.sourceType)
+	return looksLikeTrustMaterialPath("/"+name, row.sourceType) ||
+		(row.sourceType == sourceTypeKeyring && s.headHoldsPackageKey(name))
 }
 
 // collectEntry parses one file of a table row. It reports whether the entry was one the row reads.
@@ -447,9 +460,25 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 	// OpenPGP keyrings keep their report-1 handling. A file holding OpenPGP
 	// keys can hold certificates too, so both readers always run.
 	var entries []parsedEntry
-	openPGPMaterials := parseOpenPGPMaterials(data, relPath, sha1Value, sha256Value, trustDomain, sourceType, fileExtension)
+	openPGPData := data
+	if isAptSourcesFile(relPath) {
+		openPGPData = signedByKeys(data)
+	}
+	openPGPMaterials := parseOpenPGPMaterials(openPGPData, relPath, sha1Value, sha256Value, trustDomain, sourceType, fileExtension)
 	for i := range openPGPMaterials {
 		entries = append(entries, parsedEntry{material: &openPGPMaterials[i], location: location})
+	}
+
+	// Only a package manager location makes a bare public key trust material;
+	// cdxgen reads the public key files elsewhere itself.
+	if sourceType == sourceTypeKeyring {
+		keys, limited := parsePackageKeys(data)
+		if limited && warnings != nil {
+			warnings.add(fmt.Sprintf("PEM block limit (%d) reached in %s", pemScanLimit, relPath))
+		}
+		for _, key := range keys {
+			entries = append(entries, parsedEntry{material: key.material(relPath), location: location})
+		}
 	}
 
 	sniffed, err := sniffTrustMaterial(data, relPath)
@@ -557,6 +586,11 @@ func (l certLocation) withTrust(trust certTrust) certLocation {
 	return l
 }
 
+// isAptSourcesFile reports whether a path names a deb822 sources file of apt.
+func isAptSourcesFile(relPath string) bool {
+	return strings.HasSuffix(relPath, ".sources") && pathInLocation(relPath, "etc/apt/sources.list.d", false)
+}
+
 // inPrivateKeyDirectory reports whether a root-relative path lies in one of
 // the private key directories of the system.
 func inPrivateKeyDirectory(name string) bool {
@@ -587,6 +621,10 @@ func looksLikeTrustMaterialPath(relPath, sourceType string) bool {
 		return base == "cacert.pem"
 	case "java-truststore":
 		return isJavaKeystoreName(base)
+	case sourceTypeKeyring:
+		if isAptSourcesFile(relPath) {
+			return true
+		}
 	}
 	if base == "trusted.gpg" || strings.HasPrefix(base, "rpm-gpg-key") {
 		return true

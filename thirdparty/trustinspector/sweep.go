@@ -76,7 +76,7 @@ func isNamedCertificateFile(name string) bool {
 	if isJavaKeystoreName(base) {
 		return true
 	}
-	for _, suffix := range []string{".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key", p11KitSuffix} {
+	for _, suffix := range []string{".pem", ".crt", ".cer", ".cert", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key", p11KitSuffix} {
 		if strings.HasSuffix(base, suffix) {
 			return true
 		}
@@ -88,6 +88,15 @@ func isNamedCertificateFile(name string) bool {
 // looksLikeKeyMaterial to them.
 func (s *rootScan) headNamesKeyMaterial(name string) bool {
 	return s.headMatches(name, looksLikeKeyMaterial)
+}
+
+// headHoldsPackageKey reports whether the first bytes of a file in a keyring
+// directory name key material or hold the text form of a key, which can follow
+// a comment.
+func (s *rootScan) headHoldsPackageKey(name string) bool {
+	return s.headMatches(name, func(head []byte) bool {
+		return looksLikeKeyMaterial(head) || holdsPackageKeyText(head)
+	})
 }
 
 // headMatches applies a check to the first bytes of a regular file.
