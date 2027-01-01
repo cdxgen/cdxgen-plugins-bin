@@ -1,0 +1,23 @@
+thirdparty/trivy/README.md
+  s_e2efdd49f2b559::t_d0bf77966ebe7b 117-118
+thirdparty/trivy/distro.go
+  s_e2efdd49f2b559::t_0adc3d36002fea 21,206-207,209-211,242-254
+thirdparty/trivy/distro_test.go
+  s_e2efdd49f2b559::t_5b56d02de146e5 307-325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e40a1bcbe020e3de944770fa74beb1c7bdc54d8",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
