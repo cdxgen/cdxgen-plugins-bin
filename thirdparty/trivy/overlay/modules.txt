@@ -5,7 +5,6 @@ github.com/aquasecurity/trivy
 github.com/aquasecurity/trivy-db
 github.com/bmatcuk/doublestar/v4
 github.com/cespare/xxhash/v2
-github.com/containerd/typeurl/v2
 github.com/davecgh/go-spew
 github.com/docker/go-units
 github.com/dustin/go-humanize
@@ -34,7 +33,6 @@ github.com/opencontainers/image-spec
 github.com/package-url/packageurl-go
 github.com/pelletier/go-toml/v2
 github.com/pkg/errors
-github.com/planetscale/vtprotobuf
 github.com/remyoudompheng/bigfft
 github.com/sagikazarmark/locafero
 github.com/samber/lo
@@ -58,7 +56,6 @@ golang.org/x/sync
 golang.org/x/sys
 golang.org/x/text
 golang.org/x/xerrors
-google.golang.org/protobuf
 k8s.io/utils
 modernc.org/libc
 modernc.org/mathutil
