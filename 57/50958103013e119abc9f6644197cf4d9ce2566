@@ -1,0 +1,16 @@
+docs/TRUSTINSPECTOR.md
+  h_6a4cc5cdf68def 16,91-96,101
+thirdparty/trustinspector/README.md
+  h_6a4cc5cdf68def 38-41,52-87,96-97,127-135,143-145,246-249,275-276,283-286,359-361,547-551,629,637-638,645
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5750958103013e119abc9f6644197cf4d9ce2566",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}

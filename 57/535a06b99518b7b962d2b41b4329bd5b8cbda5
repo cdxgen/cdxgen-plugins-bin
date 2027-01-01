@@ -1,0 +1,25 @@
+thirdparty/trivy/README.md
+  s_e2efdd49f2b559::t_8892cbf5f14767 98,100
+thirdparty/trivy/main.go
+  s_e2efdd49f2b559::t_f2374533813c07 283,296,501
+thirdparty/trivy/osfiles.go
+  s_e2efdd49f2b559::t_39c2c30afbee71 74-80,87,89-96
+thirdparty/trivy/osfiles_test.go
+  s_e2efdd49f2b559::t_df58712a9e631d 117-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "57535a06b99518b7b962d2b41b4329bd5b8cbda5",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
