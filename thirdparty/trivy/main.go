@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 	"github.com/spf13/cobra"
 
 	"github.com/aquasecurity/trivy/pkg/cache"
@@ -243,7 +244,12 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 		return err
 	}
 
-	decorations := collectPackageDecorations(report.Results, target, targetKind, opts)
+	var databases packageDatabases
+	if targetKind == targetRootfs {
+		databases = readPackageDatabases(target)
+		addMissingDependencies(bom, report.Results, databases)
+	}
+	decorations := collectPackageDecorations(report.Results, databases, targetKind, opts)
 	for _, component := range bom.Components() {
 		if component.Type == core.TypeOS && report.Metadata.OS != nil {
 			component.Properties = appendProperties(component.Properties,
@@ -274,17 +280,17 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	return nil
 }
 
-func collectPackageDecorations(results trivytypes.Results, target string, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
+func collectPackageDecorations(results trivytypes.Results, databases packageDatabases, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
 	decorations := make(map[string]packageDecoration)
 	rootfsTarget := ""
 	var metadataByPackage map[string]packageDecoration
 	if targetKind == targetRootfs {
-		rootfsTarget = target
+		rootfsTarget = databases.rootfs
 		var needFiles map[string]struct{}
 		if opts.includeInstalledFiles || opts.includeInstalledCmds {
 			needFiles = packagesToList(results)
 		}
-		metadataByPackage = collectPackageMetadata(target, opts, needFiles)
+		metadataByPackage = collectPackageMetadata(databases, opts, needFiles)
 	}
 	for _, result := range results {
 		if result.Class != trivytypes.ClassOSPkg {
@@ -497,17 +503,34 @@ func uniqueSorted(values []string) []string {
 	return uniqueValues
 }
 
-// collectPackageMetadata reads what the package databases of the root filesystem
+// packageDatabases holds the dpkg and rpm databases of a root filesystem.
+type packageDatabases struct {
+	rootfs string
+	dpkg   []dpkgStanza
+	// rpm has the packages of each database.
+	rpm [][]*rpmdb.PackageInfo
+}
+
+func readPackageDatabases(rootfsTarget string) packageDatabases {
+	return packageDatabases{
+		rootfs: rootfsTarget,
+		dpkg:   readDpkgStanzas(rootfsTarget),
+		rpm:    readRPMDatabases(rootfsTarget),
+	}
+}
+
+// collectPackageMetadata collects what the package databases of the root filesystem
 // record about each package, by Trivy's package ID. It lists the installed files
 // of the packages in needFiles only, and uses Trivy's list for the others.
-func collectPackageMetadata(rootfsTarget string, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+func collectPackageMetadata(databases packageDatabases, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+	rootfsTarget := databases.rootfs
 	metadataByPackage := make(map[string]packageDecoration)
 	mergePackageMetadata(metadataByPackage, parseAPKPackageTrust(rootfsTarget))
-	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(rootfsTarget, needFiles))
-	mergePackageMetadata(metadataByPackage, parseRPMDatabases(rootfsTarget, opts, needFiles))
+	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(rootfsTarget, databases.dpkg, needFiles))
+	mergePackageMetadata(metadataByPackage, parseRPMDatabases(databases.rpm, opts, needFiles))
 	if opts.includeCapabilities {
 		mergePackageCapabilities(metadataByPackage, parseAPKCapabilities(rootfsTarget))
-		mergePackageCapabilities(metadataByPackage, parseDPKGCapabilities(rootfsTarget))
+		mergePackageCapabilities(metadataByPackage, parseDPKGCapabilities(databases.dpkg))
 	}
 	return metadataByPackage
 }
@@ -620,60 +643,28 @@ func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
 	return trustMetadataByPackage
 }
 
-func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
+func parseDPKGCapabilities(stanzas []dpkgStanza) map[string][]string {
 	capabilitiesByPackage := make(map[string][]string)
-	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, ok := readRegularFile(rootfsTarget, statusPath)
-		if !ok {
-			continue
-		}
-		for _, header := range parseDebianControlHeaders(data) {
-			if !dpkgInstalled(header.Get("Status")) {
-				continue
-			}
-			name := header.Get("Package")
-			version := header.Get("Version")
-			if name == "" || version == "" {
-				continue
-			}
-			pkgID := dpkgPackageID(name, version)
-			provides := splitDebianCapabilities(header.Get("Provides"))
-			if len(provides) == 0 {
-				continue
-			}
-			for _, capability := range provides {
-				if capability != name {
-					capabilitiesByPackage[pkgID] = append(capabilitiesByPackage[pkgID], capability)
-				}
+	for _, stanza := range stanzas {
+		for _, capability := range splitDebianCapabilities(stanza.header.Get("Provides")) {
+			if capability != stanza.name {
+				capabilitiesByPackage[stanza.id] = append(capabilitiesByPackage[stanza.id], capability)
 			}
 		}
 	}
 	return capabilitiesByPackage
 }
 
-func parseDPKGPackageTrust(rootfsTarget string, needFiles map[string]struct{}) map[string]packageDecoration {
-	var packages []textproto.MIMEHeader
-	stanzas := make(map[string]int)
-	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, ok := readRegularFile(rootfsTarget, statusPath)
-		if !ok {
-			continue
-		}
-		for _, header := range parseDebianControlHeaders(data) {
-			name, version := header.Get("Package"), header.Get("Version")
-			if name == "" || version == "" || !dpkgInstalled(header.Get("Status")) {
-				continue
-			}
-			packages = append(packages, header)
-			stanzas[dpkgPackageID(name, version)]++
-		}
+func parseDPKGPackageTrust(rootfsTarget string, stanzas []dpkgStanza, needFiles map[string]struct{}) map[string]packageDecoration {
+	copies := make(map[string]int)
+	for _, stanza := range stanzas {
+		copies[stanza.id]++
 	}
 
 	trustMetadataByPackage := make(map[string]packageDecoration)
 	budget := newFileListBudget()
-	for _, header := range packages {
-		name := header.Get("Package")
-		pkgID := dpkgPackageID(name, header.Get("Version"))
+	for _, stanza := range stanzas {
+		header, name, pkgID := stanza.header, stanza.name, stanza.id
 		// The file for a package below status.d has no status, for example, which
 		// the status file may have.
 		earlier := trustMetadataByPackage[pkgID]
@@ -687,13 +678,44 @@ func parseDPKGPackageTrust(rootfsTarget string, needFiles map[string]struct{}) m
 		// A package that is installed for several architectures in the same
 		// version has one ID, so Trivy reports one package, with the
 		// architecture and the files of the last one. Its files are joined here.
-		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && stanzas[pkgID] > 1 {
+		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && copies[pkgID] > 1 {
 			decoration.installedFiles = append(earlier.installedFiles,
 				dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)...)
 		}
 		trustMetadataByPackage[pkgID] = decoration
 	}
 	return trustMetadataByPackage
+}
+
+// dpkgStanza is the entry of an installed package in a status file.
+type dpkgStanza struct {
+	header textproto.MIMEHeader
+	name   string
+	id     string
+	// file counts the status files.
+	file int
+}
+
+func (s dpkgStanza) dpkgPackage() dpkgPackage {
+	return dpkgPackage{id: s.id, arch: s.header.Get("Architecture"), multiArch: s.header.Get("Multi-Arch")}
+}
+
+func readDpkgStanzas(rootfsTarget string) []dpkgStanza {
+	var stanzas []dpkgStanza
+	for file, statusPath := range dpkgStatusPaths(rootfsTarget) {
+		data, ok := readRegularFile(rootfsTarget, statusPath)
+		if !ok {
+			continue
+		}
+		for _, header := range parseDebianControlHeaders(data) {
+			name, version := header.Get("Package"), header.Get("Version")
+			if name == "" || version == "" || !dpkgInstalled(header.Get("Status")) {
+				continue
+			}
+			stanzas = append(stanzas, dpkgStanza{header: header, name: name, id: dpkgPackageID(name, version), file: file})
+		}
+	}
+	return stanzas
 }
 
 // dpkgInstalled reports whether Trivy takes a package with this status to be

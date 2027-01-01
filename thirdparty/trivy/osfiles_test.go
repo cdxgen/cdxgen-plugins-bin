@@ -149,7 +149,7 @@ func TestParseRPMDatabasesReadsEveryDatabase(t *testing.T) {
 	writeRPMDBAt(t, filepath.Join(rootfs, "var", "lib", "rpm", "rpmdb.sqlite"), pkg("second"), pkg("both"))
 
 	needFiles := map[string]struct{}{"first@1-1.noarch": {}, "second@1-1.noarch": {}}
-	packages := parseRPMDatabases(rootfs, enrichmentOptions{}, needFiles)
+	packages := parseRPMDatabases(readRPMDatabases(rootfs), enrichmentOptions{}, needFiles)
 	if len(packages) != 3 {
 		t.Fatalf("unexpected packages: %#v", packages)
 	}
@@ -173,7 +173,7 @@ func TestParseRPMDatabasesNamesUnreadableDatabase(t *testing.T) {
 	previous := slog.Default()
 	log.SetDefault(log.New(log.NewHandler(&output, &log.Options{})))
 	defer slog.SetDefault(previous)
-	if packages := parseRPMDatabases(rootfs, allEnrichment, nil); len(packages) != 1 {
+	if packages := parseRPMDatabases(readRPMDatabases(rootfs), allEnrichment, nil); len(packages) != 1 {
 		t.Errorf("unexpected packages: %#v", packages)
 	}
 	if got := output.String(); !strings.Contains(got, "could not be read") || strings.Count(got, unreadable) != 1 {
@@ -193,7 +193,7 @@ func TestParseRPMDatabasesKeepsPackagesWithInvalidFileLists(t *testing.T) {
 			pkg.FileFlags = []int32{rpmdb.RPMFILE_GHOST, rpmdb.RPMFILE_GHOST}
 			writeRPMDB(t, rootfs, pkg)
 			const pkgID = "broken@1.0-1.noarch"
-			got, ok := parseRPMDatabases(rootfs, allEnrichment, map[string]struct{}{pkgID: {}})[pkgID]
+			got, ok := parseRPMDatabases(readRPMDatabases(rootfs), allEnrichment, map[string]struct{}{pkgID: {}})[pkgID]
 			if !ok || got.architecture != "noarch" || got.vendor != "Example" {
 				t.Fatalf("unexpected metadata: %#v", got)
 			}
@@ -261,7 +261,7 @@ func TestAPKMetadataReadsEveryDatabase(t *testing.T) {
 	rootfs := t.TempDir()
 	writeFile(t, rootfs, "lib/apk/db/installed", "P:first\nV:1-r0\nA:x86_64\np:cmd:first\n\n", 0o644)
 	writeFile(t, rootfs, "var/lib/apk/db/installed", "P:second\nV:2-r0\nA:aarch64\np:cmd:second\n\n", 0o644)
-	metadata := collectPackageMetadata(rootfs, allEnrichment, nil)
+	metadata := collectPackageMetadata(readPackageDatabases(rootfs), allEnrichment, nil)
 	for pkgID, want := range map[string][2]string{"first@1-r0": {"x86_64", "cmd:first"}, "second@2-r0": {"aarch64", "cmd:second"}} {
 		got := metadata[pkgID]
 		if got.architecture != want[0] || !slices.Equal(got.capabilities, want[1:]) {

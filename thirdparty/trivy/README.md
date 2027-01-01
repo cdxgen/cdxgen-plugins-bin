@@ -114,6 +114,16 @@ An image can list its dpkg packages twice, in `/var/lib/dpkg/status` and in one 
 
 `overlay/patches/stable-results.patch` makes two other results repeatable. When a root filesystem has more than one rpm or apk database, the copy of a package in the path that sorts first is kept (`/usr/lib/sysimage/rpm` before `/var/lib/rpm`). When files such as `/etc/debian_version` and `/etc/os-release` name different systems, the answer no longer depends on which of them is read first: Debian and Red Hat give way to any other system, and Debian to Red Hat. Only the slim build has these patches.
 
+#### Dependencies between OS Packages
+
+Trivy reads the `Depends` field of dpkg by package name, and gives an rpm requirement only one of the packages that list it in their provides. That leaves out `Pre-Depends`, virtual packages, and files that another rpm owns. `bash` in `debian:12` had no dependency on `libc6`, for example. After the scan, `dependencies.go` resolves the same databases again and adds what is missing. It works for recognised and other distributions alike and never removes a dependency. Trivy's graph is left as it is, so a package that the operating system component lists stays there, even if another package is now found to need it.
+
+- **dpkg:** `Depends` and `Pre-Depends` are read, and weak fields such as `Recommends` are not. For `a | b`, every installed alternative counts, as in Trivy, whatever version the relation asks for. A virtual package follows the rules of dpkg: a dependency with a version needs a `Provides` entry with a fitting version, and the architecture has to fit, including `:any` and `Multi-Arch`.
+- **rpm:** every installed package that provides a capability counts, and so does every package that owns a required file, also when the two paths lead there through a symbolic link such as `/bin`. This is what `rpm -q --whatprovides` and `dnf repoquery --installed` answer. Rich dependencies such as `(a if b)` are evaluated, and `b` is not a dependency then. Versions of capabilities are not compared, because go-rpmdb does not read them. With two versions of a package installed side by side, such as two kernels, a dependency can therefore lead to both.
+- **apk** dependencies come from Trivy alone.
+
+A hostile database can name one capability in thousands of packages. The wrapper makes at most 500,000 lookups in one scan and then logs a warning. What it found until then, and everything Trivy reported, is kept.
+
 ### Names for Other Distributions
 
 Trivy knows a fixed list of distributions. It reads the packages of any other one too, but reports the operating system as `none` and gives the packages no purl. `distro.go` adds the names after the scan, from `ID` and `VERSION_ID` in os-release:

@@ -218,13 +218,10 @@ func readRegularFile(rootfsTarget, name string) ([]byte, bool) {
 	return data, err == nil
 }
 
-// parseRPMDatabases reads every rpm database of the root filesystem, as Trivy
-// does, and returns the packages by ID. It lists the files of the packages in
-// needFiles only. An ID that is in several databases keeps the metadata of the
-// first one.
-func parseRPMDatabases(rootfsTarget string, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
-	packages := make(map[string]packageDecoration)
-	budget := newFileListBudget()
+// readRPMDatabases returns the packages of every rpm database of the root
+// filesystem that can be read.
+func readRPMDatabases(rootfsTarget string) [][]*rpmdb.PackageInfo {
+	var databases [][]*rpmdb.PackageInfo
 	for _, dbPath := range rpmDBPaths {
 		hostPath, ok := regularFile(rootfsTarget, dbPath)
 		if !ok {
@@ -236,6 +233,18 @@ func parseRPMDatabases(rootfsTarget string, opts enrichmentOptions, needFiles ma
 				log.FilePath(dbPath), log.Err(err))
 			continue
 		}
+		databases = append(databases, pkgList)
+	}
+	return databases
+}
+
+// parseRPMDatabases returns the packages of all rpm databases by ID. It lists the
+// files of the packages in needFiles only. An ID that is in several databases
+// keeps the metadata of the first one.
+func parseRPMDatabases(databases [][]*rpmdb.PackageInfo, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+	packages := make(map[string]packageDecoration)
+	budget := newFileListBudget()
+	for _, pkgList := range databases {
 		fromDB := make(map[string]packageDecoration, len(pkgList))
 		for _, pkg := range pkgList {
 			pkgID := rpmPackageID(pkg)

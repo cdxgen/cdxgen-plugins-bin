@@ -212,7 +212,7 @@ func TestParseDPKGCapabilities(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	capabilities := parseDPKGCapabilities(rootfs)
+	capabilities := parseDPKGCapabilities(readDpkgStanzas(rootfs))
 	got := capabilities["mawk@1.3.4.20240123-1"]
 	if len(got) != 3 || got[0] != "awk" || got[1] != "editor" || got[2] != "text-editor" {
 		t.Fatalf("unexpected dpkg capabilities: %#v", got)
@@ -238,7 +238,7 @@ func TestParseDPKGPackageTrust(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	trustMetadata := parseDPKGPackageTrust(rootfs, nil)["mawk@1.3.4.20240123-1"]
+	trustMetadata := parseDPKGPackageTrust(rootfs, readDpkgStanzas(rootfs), nil)["mawk@1.3.4.20240123-1"]
 	if trustMetadata.architecture != "amd64" || trustMetadata.maintainer != "Debian QA Group <packages@example.test>" || trustMetadata.origin != "Debian" || trustMetadata.source != "mawk-src" || trustMetadata.status != "install ok installed" {
 		t.Fatalf("unexpected dpkg trust metadata: %#v", trustMetadata)
 	}
