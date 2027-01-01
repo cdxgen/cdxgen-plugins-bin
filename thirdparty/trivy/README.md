@@ -42,7 +42,9 @@ before is still accepted. The options that would select a code path
 the binary no longer carries fail with an explicit error instead of scanning
 some other way: `--server` (client/server mode), a `redis://` cache backend,
 `--sbom-sources`, `--output plugin=...` and `--download-java-db-only`; a
-failing command prints its error to stderr. Result filtering
+failing command prints its error to stderr. The git commit and remote of a
+scanned directory are not read, since the CycloneDX output has no place for
+them. Result filtering
 (`.trivyignore`, `--ignore-policy`, `--vex`) no longer runs: an SBOM-only scan
 has no findings for it to filter. Misconfiguration, secret, license and
 vulnerability scanning were already forced off, WASM modules in
@@ -191,7 +193,7 @@ go build -o build/trivy-cdxgen-full .
 
 A plain `go build` produces a working binary that links nearly all of Trivy:
 371 modules and 164 MB for linux-amd64. The Makefile targets instead build
-through an overlay, which links 87 modules and takes 22 MB:
+through an overlay, which links 73 modules and takes 19 MB:
 
 ```bash
 go mod vendor

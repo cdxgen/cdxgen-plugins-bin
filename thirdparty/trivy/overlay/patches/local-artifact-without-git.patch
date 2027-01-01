@@ -1,0 +1,52 @@
+NewArtifact opens the scanned directory as a git repository to read its commit
+and remote. That links go-git, and with it SSH, TLS, HTTP and OpenPGP. cdxgen
+scans unpacked root filesystems, and the CycloneDX output holds none of this
+metadata apart from the type of the root component.
+
+The body of extractGitInfo is commented out instead of removed, so that the
+patch still applies when upstream changes it.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/artifact/local/fs.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/artifact/local/fs.go
+@@ -12,8 +12,6 @@
+ 	"path/filepath"
+ 	"strings"
+ 
+-	"github.com/go-git/go-git/v5"
+-	"github.com/go-git/go-git/v5/plumbing"
+ 	"github.com/samber/lo"
+ 	"golang.org/x/sync/errgroup"
+ 	"golang.org/x/xerrors"
+@@ -90,7 +88,7 @@
+ 		} else {
+ 			art.logger.Debug("Repository is dirty, random cache key will be used")
+ 		}
+-	} else if !errors.Is(err, git.ErrRepositoryNotExists) {
++	} else if !errors.Is(err, errNotRepository) {
+ 		// Only log if the file path is a git repository
+ 		art.logger.Debug("Random cache key will be used", log.Err(err))
+ 	}
+@@ -100,9 +98,13 @@
+ 
+ // extractGitInfo extracts git repository information including clean status and metadata
+ // Returns clean status (for caching), metadata, and error
+-func extractGitInfo(dir string) (bool, artifact.RepoMetadata, error) {
+-	var metadata artifact.RepoMetadata
++func extractGitInfo(string) (bool, artifact.RepoMetadata, error) {
++	return false, artifact.RepoMetadata{}, errNotRepository
++}
++
++var errNotRepository = errors.New("git repositories are not read by trivy-cdxgen")
+ 
++/* trivy-cdxgen: the rest of extractGitInfo is left out with go-git.
+ 	repo, err := git.PlainOpen(dir)
+ 	if err != nil {
+ 		return false, metadata, xerrors.Errorf("failed to open git repository: %w", err)
+@@ -165,6 +167,7 @@
+ 	// Return clean status and metadata
+ 	return status.IsClean(), metadata, nil
+ }
++*/
+ 
+ func (a Artifact) Inspect(ctx context.Context) (artifact.Reference, error) {
+ 	// Calculate cache key
