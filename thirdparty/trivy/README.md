@@ -108,6 +108,12 @@ A malformed rpm database could make go-rpmdb panic, loop forever or use up the m
 
 A file that disappears during the scan, such as the `-shm` file that SQLite keeps beside a database in use, made Trivy stop without a result. `overlay/patches/walker-vanished-files.patch` leaves such a file out. Only the slim build has this patch.
 
+#### Several Package Databases
+
+An image can list its dpkg packages twice, in `/var/lib/dpkg/status` and in one file for each package below `/var/lib/dpkg/status.d`. The Debian based Docker Hardened Images do. Trivy resolves the dependencies within each file, so the copies from `status.d` have none, and it keeps the copy that a randomly ordered Go map returns first. About one scan in eight therefore reported no dependencies at all. `overlay/patches/dpkg-status-files.patch` resolves them over the packages of all files and leaves one entry for a package, with the maintainer, source, status and files of both copies. Distroless images, which have `status.d` only, get their dependencies this way too.
+
+`overlay/patches/stable-results.patch` makes two other results repeatable. When a root filesystem has more than one rpm or apk database, the copy of a package in the path that sorts first is kept (`/usr/lib/sysimage/rpm` before `/var/lib/rpm`). When files such as `/etc/debian_version` and `/etc/os-release` name different systems, the answer no longer depends on which of them is read first: Debian and Red Hat give way to any other system, and Debian to Red Hat. Only the slim build has these patches.
+
 ### Names for Other Distributions
 
 Trivy knows a fixed list of distributions. It reads the packages of any other one too, but reports the operating system as `none` and gives the packages no purl. `distro.go` adds the names after the scan, from `ID` and `VERSION_ID` in os-release:

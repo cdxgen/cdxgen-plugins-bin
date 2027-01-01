@@ -1,0 +1,125 @@
+An image can have the packages of dpkg twice: all of them in the status file,
+and each one in a file below status.d. Trivy resolves the dependencies of each
+file on its own, so a package from status.d has none, and it then keeps one of
+the two copies. The images that only have status.d never get dependencies.
+
+With this change the dependencies are resolved over the packages of all files,
+and a package has one entry with the metadata and the files of all its copies.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"bufio"
++	"cmp"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -121,6 +122,7 @@
+ 	}
+ 
+ 	packageFiles := make(map[string][]string)
++	pkgIDs := make(map[string]string)
+ 
+ 	// parse other files
+ 	err = fsutils.WalkDir(input.FS, ".", required, func(path string, _ fs.DirEntry, r io.Reader) error {
+@@ -131,12 +133,13 @@
+ 			if err != nil {
+ 				return xerrors.Errorf("failed to parse %s file: %w", path, err)
+ 			}
+-			packageFiles[strings.TrimSuffix(filepath.Base(path), md5sumsExtension)] = systemFiles
++			name := strings.TrimSuffix(filepath.Base(path), md5sumsExtension)
++			packageFiles[name] = lo.Union(packageFiles[name], systemFiles)
+ 			// Note: systemInstalledFiles will be populated later based on maintainer check
+ 			return nil
+ 		}
+ 		// parse status files
+-		infos, err := a.parseDpkgStatus(path, r, digests)
++		infos, err := a.parseDpkgStatus(path, r, digests, pkgIDs)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -146,16 +149,14 @@
+ 	if err != nil {
+ 		return nil, xerrors.Errorf("dpkg walk error: %w", err)
+ 	}
++	packageInfos = a.mergePackageInfos(packageInfos, pkgIDs)
+ 
+ 	// Map packages to their respective files.
+ 	// Third-party packages will NOT have their InstalledFiles populated to avoid filtering out
+ 	// language packages (npm, pip, etc.) installed by those third-party OS packages.
+ 	for i, pkgInfo := range packageInfos {
+ 		for j, pkg := range pkgInfo.Packages {
+-			installedFiles, found := packageFiles[pkg.Name]
+-			if !found {
+-				installedFiles = packageFiles[pkg.Name+":"+pkg.Arch]
+-			}
++			installedFiles := lo.Union(packageFiles[pkg.Name], packageFiles[pkg.Name+":"+pkg.Arch])
+ 
+ 			// Skip InstalledFiles for third-party packages
+ 			if isThirdPartyPackage(pkg.Maintainer) {
+@@ -241,7 +242,7 @@
+ }
+ 
+ // parseDpkgStatus parses /var/lib/dpkg/status or /var/lib/dpkg/status/*
+-func (a dpkgAnalyzer) parseDpkgStatus(filePath string, r io.Reader, digests map[string]digest.Digest) ([]types.PackageInfo, error) {
++func (a dpkgAnalyzer) parseDpkgStatus(filePath string, r io.Reader, digests map[string]digest.Digest, allIDs map[string]string) ([]types.PackageInfo, error) {
+ 	var pkg *types.Package
+ 	pkgs := make(map[string]*types.Package)
+ 	pkgIDs := make(map[string]string)
+@@ -267,7 +268,12 @@
+ 		return nil, xerrors.Errorf("scan error: %w", err)
+ 	}
+ 
+-	a.consolidateDependencies(pkgs, pkgIDs)
++	// The dependencies are resolved when all files are read.
++	for name, pkgID := range pkgIDs {
++		if _, ok := allIDs[name]; !ok {
++			allIDs[name] = pkgID
++		}
++	}
+ 
+ 	return []types.PackageInfo{
+ 		{
+@@ -390,6 +396,40 @@
+ 	//	adduser => adduser
+ 	s, _, _ = strings.Cut(s, "(")
+ 	return s
++}
++
++// mergePackageInfos leaves one entry for a package that several files have, such
++// as the status file and a file below status.d, and resolves the dependencies
++// over the packages of all files. The first file is preferred, and the others
++// add what it lacks.
++func (a dpkgAnalyzer) mergePackageInfos(infos []types.PackageInfo, pkgIDs map[string]string) []types.PackageInfo {
++	pkgs := make(map[string]*types.Package)
++	var merged []types.PackageInfo
++	for _, info := range infos {
++		kept := make(types.Packages, 0, len(info.Packages))
++		for _, pkg := range info.Packages {
++			first, ok := pkgs[pkg.ID]
++			if !ok {
++				kept = append(kept, pkg)
++				pkgs[pkg.ID] = &kept[len(kept)-1]
++				continue
++			}
++			first.DependsOn = lo.Union(first.DependsOn, pkg.DependsOn)
++			first.Maintainer = cmp.Or(first.Maintainer, pkg.Maintainer)
++			first.Arch = cmp.Or(first.Arch, pkg.Arch)
++			// A package without a source field has itself as its source.
++			if first.SrcName == first.Name && first.SrcVersion == first.Version {
++				first.SrcName, first.SrcEpoch = pkg.SrcName, pkg.SrcEpoch
++				first.SrcVersion, first.SrcRelease = pkg.SrcVersion, pkg.SrcRelease
++			}
++		}
++		if len(kept) > 0 || len(info.Packages) == 0 {
++			info.Packages = kept
++			merged = append(merged, info)
++		}
++	}
++	a.consolidateDependencies(pkgs, pkgIDs)
++	return merged
+ }
+ 
+ func (a dpkgAnalyzer) consolidateDependencies(pkgs map[string]*types.Package, pkgIDs map[string]string) {

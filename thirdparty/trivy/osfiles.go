@@ -337,22 +337,28 @@ func dpkgPackageFiles(rootfsTarget, name, arch string, budget *fileListBudget) [
 	}
 	const infoDir = "var/lib/dpkg/info/"
 	qualifiedName := name + ":" + arch
-	for _, md5sums := range []string{
-		infoDir + name + ".md5sums",
-		infoDir + qualifiedName + ".md5sums",
-		"var/lib/dpkg/status.d/" + name + ".md5sums",
-	} {
+	md5sumsFiles := func(md5sums string) []string {
 		data, ok := readRegularFile(rootfsTarget, md5sums)
 		if !ok {
-			continue
+			return nil
 		}
 		files, ok := listedPaths(data, name, budget, func(line string) (string, bool) {
 			_, file, found := strings.Cut(line, "  ")
 			return "/" + file, found && file != ""
 		})
-		if ok && len(files) > 0 {
-			return files
+		if !ok {
+			return nil
 		}
+		return files
+	}
+	files := md5sumsFiles(infoDir + name + ".md5sums")
+	if len(files) == 0 {
+		files = md5sumsFiles(infoDir + qualifiedName + ".md5sums")
+	}
+	// An image can have both directories.
+	files = append(files, md5sumsFiles("var/lib/dpkg/status.d/"+name+".md5sums")...)
+	if len(files) > 0 {
+		return files
 	}
 	for _, list := range []string{infoDir + name + ".list", infoDir + qualifiedName + ".list"} {
 		data, ok := readRegularFile(rootfsTarget, list)

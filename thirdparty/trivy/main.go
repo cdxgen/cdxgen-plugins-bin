@@ -674,18 +674,21 @@ func parseDPKGPackageTrust(rootfsTarget string, needFiles map[string]struct{}) m
 	for _, header := range packages {
 		name := header.Get("Package")
 		pkgID := dpkgPackageID(name, header.Get("Version"))
+		// The file for a package below status.d has no status, for example, which
+		// the status file may have.
+		earlier := trustMetadataByPackage[pkgID]
 		decoration := packageDecoration{
-			architecture: header.Get("Architecture"),
-			maintainer:   header.Get("Maintainer"),
-			origin:       header.Get("Origin"),
-			source:       header.Get("Source"),
-			status:       header.Get("Status"),
+			architecture: firstNonEmpty(header.Get("Architecture"), earlier.architecture),
+			maintainer:   firstNonEmpty(header.Get("Maintainer"), earlier.maintainer),
+			origin:       firstNonEmpty(header.Get("Origin"), earlier.origin),
+			source:       firstNonEmpty(header.Get("Source"), earlier.source),
+			status:       firstNonEmpty(header.Get("Status"), earlier.status),
 		}
 		// A package that is installed for several architectures in the same
 		// version has one ID, so Trivy reports one package, with the
 		// architecture and the files of the last one. Its files are joined here.
 		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && stanzas[pkgID] > 1 {
-			decoration.installedFiles = append(trustMetadataByPackage[pkgID].installedFiles,
+			decoration.installedFiles = append(earlier.installedFiles,
 				dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)...)
 		}
 		trustMetadataByPackage[pkgID] = decoration

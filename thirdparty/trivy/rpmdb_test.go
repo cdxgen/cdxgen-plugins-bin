@@ -113,9 +113,8 @@ func writeBDB(t *testing.T, dbPath string, damage func(hashPage, overflowPage []
 	writeFile(t, filepath.Dir(dbPath), filepath.Base(dbPath), string(bytes.Join(pages, nil)), 0o644)
 }
 
-// scannedFiles scans the root filesystem as the rootfs command does and returns
-// the installed files of each package.
-func scannedFiles(t *testing.T, rootfs string) map[string][]string {
+// scannedBOM scans the root filesystem as the rootfs command does.
+func scannedBOM(t *testing.T, rootfs string) *cyclonedx.BOM {
 	t.Helper()
 	output := filepath.Join(t.TempDir(), "bom.json")
 	globalFlags := flag.NewGlobalFlagGroup()
@@ -131,10 +130,18 @@ func scannedFiles(t *testing.T, rootfs string) map[string][]string {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var bom cyclonedx.BOM
-	if err := cyclonedx.NewBOMDecoder(f, cyclonedx.BOMFileFormatJSON).Decode(&bom); err != nil {
+	bom := new(cyclonedx.BOM)
+	if err := cyclonedx.NewBOMDecoder(f, cyclonedx.BOMFileFormatJSON).Decode(bom); err != nil {
 		t.Fatal(err)
 	}
+	return bom
+}
+
+// scannedFiles returns the installed files of each package in the root
+// filesystem.
+func scannedFiles(t *testing.T, rootfs string) map[string][]string {
+	t.Helper()
+	bom := scannedBOM(t, rootfs)
 	files := make(map[string][]string)
 	if bom.Components == nil {
 		return files
