@@ -505,7 +505,7 @@ func TestDeriveTrustDomainCdxgenTable(t *testing.T) {
 		{"etc/apk/keys\\etc/ssl/certs/a.pem", "ca-store"},
 		{"ETC\\SSL\\CERT.PEM", "generic"},
 		{"/etc/apk/keys/etc/ssl/certs/a.pem", "ca-store"},
-		{"etc/pki/ca-trust/source/blocklist/a.pem", "generic"},
+		{"etc/pki/ca-trust/source/blocklist/a.pem", "ca-distrusted"},
 		{"etc/pki/rpm-gpg/etc/ssl/certs/a.pem", "ca-store"},
 	} {
 		t.Run(row.in, func(t *testing.T) {

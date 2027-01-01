@@ -35,9 +35,13 @@ type certEntry struct {
 	unreadable bool
 	// trustAcceptedPurposes and trustRejectedPurposes come from the OpenSSL
 	// X509_CERT_AUX trust and reject lists of a "TRUSTED CERTIFICATE" PEM
-	// block; empty for ordinary certificates.
+	// block, or from the extensions a p11-kit file staples to the key; empty
+	// for ordinary certificates.
 	trustAcceptedPurposes []string
 	trustRejectedPurposes []string
+	// trust is what the file states about the certificate, when its format
+	// can: a p11-kit file, or the reject list of a "TRUSTED CERTIFICATE".
+	trust certTrust
 }
 
 // parse issue codes. They are fixed strings: crypto/x509's messages can embed
@@ -281,6 +285,18 @@ func unreadableEntry(stored []byte) certEntry {
 
 // readable reports whether the entry gives identity beyond its hash.
 func (e certEntry) readable() bool { return !e.unreadable }
+
+// spkiSHA256 is the digest of the SubjectPublicKeyInfo of the certificate,
+// empty when the entry cannot be read.
+func (e certEntry) spkiSHA256() string {
+	switch {
+	case e.cert != nil:
+		return sha256SumHex(e.cert.RawSubjectPublicKeyInfo)
+	case e.lenient != nil:
+		return sha256SumHex(e.lenient.spki)
+	}
+	return ""
+}
 
 // material builds the report material of an entry. position is the entry's
 // 1-based place among the certificate entries of its file or container.

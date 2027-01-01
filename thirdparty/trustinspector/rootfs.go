@@ -60,18 +60,46 @@ type candidateDir struct {
 	trustDomain string
 }
 
-// candidateDirs is the coverage table. Rows are read in cdxgen's order: the
-// ca-store rows, then the repository-keyring rows, then the ca-blocklist
-// rows, so a path that lies in rows of two domains answers for the CA store
-// (deriveTrustDomain takes the first row that holds the path, and
-// systemTrustDomainForPath in cdxgen's lib/inventory/rootfsCerts.js reads
-// its table the same way). sourceTypes follow PLAN section 4.1;
+// sourceTypeKeyring is the sourceType of the package manager rows.
+const sourceTypeKeyring = "repository-keyring"
+
+// The trust domains of the CA rows. The other domains are the package managers
+// whose keys a row holds.
+const (
+	domainCAStore = "ca-store"
+	// domainDistrusted is the domain of a certificate the system distrusts:
+	// one in a blocklist directory, or one that a file marks as distrusted.
+	domainDistrusted = "ca-distrusted"
+)
+
+// trustSources are the p11-kit trust sources of the distributions. Each has
+// its own blocklist (older releases: blacklist) and anchors directory.
+var trustSources = []string{
+	"etc/pki/ca-trust/source", "usr/share/pki/ca-trust-source", // Fedora family
+	"etc/pki/trust", "usr/share/pki/trust", // SUSE
+	"etc/ca-certificates/trust-source", "usr/share/ca-certificates/trust-source", // Arch
+}
+
+// candidateDirs is the coverage table. Its order decides the trust domain of
+// a path that lies in several rows, because deriveTrustDomain takes the first
+// row that holds the path: the ca-blocklist rows come first, so that no path
+// inside a blocklist reads as trusted, then the ca-store rows, then the
+// repository-keyring rows. sourceTypes follow PLAN section 4.1;
 // repository-keyring entries keep their report-1 sourceType. The
 // trustDomain of a row is the one deriveTrustDomain reports for every path
-// inside the location, so the report's trust domains are the rows of this
-// table and nothing else.
+// inside the location, so a trust domain comes from this table or from what a
+// file states about one certificate, and from nothing else.
 func candidateDirs() []candidateDir {
-	dirs := []candidateDir{
+	var dirs []candidateDir
+	for _, source := range trustSources {
+		for _, name := range []string{"blocklist", "blacklist"} {
+			dirs = append(dirs, candidateDir{rel: path.Join(source, name), sourceType: "ca-blocklist", trustDomain: domainDistrusted})
+		}
+	}
+	for _, source := range trustSources {
+		dirs = append(dirs, candidateDir{rel: source, sourceType: "ca-store", trustDomain: domainCAStore})
+	}
+	dirs = append(dirs, []candidateDir{
 		// ca-store: report-1's list plus the RHEL/Fedora and var/lib
 		// locations (update-ca-trust(8), update-ca-certificates(8)).
 		{rel: filepath.Join("etc", "ssl", "certs"), sourceType: "ca-store", trustDomain: "ca-store"},
@@ -79,21 +107,22 @@ func candidateDirs() []candidateDir {
 		{rel: filepath.Join("usr", "local", "share", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
 		{rel: filepath.Join("usr", "share", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
 		{rel: filepath.Join("etc", "pki", "tls", "certs"), sourceType: "ca-store", trustDomain: "ca-store"},
-		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "anchors"), sourceType: "ca-store", trustDomain: "ca-store"},
 		{rel: filepath.Join("etc", "pki", "ca-trust", "extracted"), sourceType: "ca-store", trustDomain: "ca-store"},
 		{rel: filepath.Join("var", "lib", "ca-certificates"), sourceType: "ca-store", trustDomain: "ca-store"},
-		{rel: filepath.Join("usr", "share", "pki", "ca-trust-source", "anchors"), sourceType: "ca-store", trustDomain: "ca-store"},
-		{rel: filepath.Join("etc", "apt", "trusted.gpg.d"), sourceType: "repository-keyring", trustDomain: "apt"},
-		{rel: filepath.Join("usr", "share", "keyrings"), sourceType: "repository-keyring", trustDomain: "apt"},
-		{rel: filepath.Join("etc", "pki", "rpm-gpg"), sourceType: "repository-keyring", trustDomain: "rpm"},
-		{rel: filepath.Join("usr", "share", "distribution-gpg-keys"), sourceType: "repository-keyring", trustDomain: "rpm"},
-		{rel: filepath.Join("etc", "apk", "keys"), sourceType: "repository-keyring", trustDomain: "apk"},
-		// ca-blocklist: p11-kit block and blacklist anchors. Debian ships
-		// "blacklist"; Fedora ships "blocklist".
-		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "blocklist"), sourceType: "ca-blocklist"},
-		{rel: filepath.Join("etc", "pki", "ca-trust", "source", "blacklist"), sourceType: "ca-blocklist"},
-		{rel: filepath.Join("usr", "share", "pki", "ca-trust-source", "blocklist"), sourceType: "ca-blocklist"},
-		{rel: filepath.Join("usr", "share", "pki", "ca-trust-source", "blacklist"), sourceType: "ca-blocklist"},
+		{rel: filepath.Join("etc", "ca-certificates", "extracted"), sourceType: "ca-store", trustDomain: "ca-store"},
+	}...)
+	for _, row := range []struct {
+		domain string
+		files  bool
+		rels   []string
+	}{
+		{"apt", false, []string{"etc/apt/trusted.gpg.d", "usr/share/keyrings"}},
+		{"rpm", false, []string{"etc/pki/rpm-gpg", "usr/share/distribution-gpg-keys"}},
+		{"apk", false, []string{"etc/apk/keys"}},
+	} {
+		for _, rel := range row.rels {
+			dirs = append(dirs, candidateDir{rel: rel, isFile: row.files, sourceType: sourceTypeKeyring, trustDomain: row.domain})
+		}
 	}
 	// server-config: server chain files and keys live here.
 	for _, rel := range []string{
@@ -185,15 +214,17 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 	})
 	for _, candidate := range candidates {
 		if candidate.isFile {
-			scan.collectFile(candidate.rel, candidate.sourceType)
+			if info, err := scan.root.Lstat(candidate.rel); err == nil {
+				scan.collectEntry(candidate.rel, info.Mode().Type(), candidate)
+			}
 			continue
 		}
-		scan.walkMaterialDir(candidate.rel, candidate.sourceType)
+		scan.walkMaterialDir(candidate)
 	}
 
 	// --extra-dir <rel>: generic directories requested on the command line.
 	for _, rel := range options.ExtraDirs {
-		scan.walkMaterialDir(path.Clean(filepath.ToSlash(rel)), "generic")
+		scan.walkMaterialDir(candidateDir{rel: path.Clean(filepath.ToSlash(rel)), sourceType: "generic"})
 	}
 
 	// --embedded: opt-in scan of the whole root for PEM blocks inside ELF,
@@ -309,10 +340,11 @@ func (w *warningList) list() []string {
 }
 
 // walkMaterialDir walks one candidate directory with the bounds from PLAN
-// section 4.1: symlinks and non-regular files skipped, 16 MiB per file,
-// 20,000 files read and 500,000 entries visited per tree, depth 12 (deeper
-// directories are not descended). Each bound hit adds an envelope warning.
-func (s *rootScan) walkMaterialDir(base, sourceType string) {
+// section 4.1: non-regular files skipped, 16 MiB per file, 20,000 files read
+// and 500,000 entries visited per tree, depth 12 (deeper directories are not
+// descended). Each bound hit adds an envelope warning.
+func (s *rootScan) walkMaterialDir(row candidateDir) {
+	base := row.rel
 	if info, err := s.root.Stat(base); err != nil || !info.IsDir() {
 		return
 	}
@@ -335,29 +367,38 @@ func (s *rootScan) walkMaterialDir(base, sourceType string) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || s.collected[name] || !looksLikeTrustMaterialPath("/"+name, sourceType) {
+		if fileCount >= maxFilesPerTree {
+			if s.wanted(name, d.Type(), row) {
+				s.warnings.add(fmt.Sprintf("file count limit (%d) reached in /%s", maxFilesPerTree, base))
+				return fs.SkipAll
+			}
 			return nil
 		}
-		fileCount++
-		if fileCount > maxFilesPerTree {
-			s.warnings.add(fmt.Sprintf("file count limit (%d) reached in /%s", maxFilesPerTree, base))
-			return fs.SkipAll
+		if s.collectEntry(name, d.Type(), row) {
+			fileCount++
 		}
-		s.collectFile(name, sourceType)
 		return nil
 	})
 }
 
-// collectFile parses one file of a table location, when its name passes the
-// location's filter.
-func (s *rootScan) collectFile(name, sourceType string) {
-	relPath := "/" + name
-	if s.collected[name] || !looksLikeTrustMaterialPath(relPath, sourceType) {
-		return
+// wanted reports whether the table reads an entry: a regular file it has not
+// read yet, that the row's filter lets through.
+func (s *rootScan) wanted(name string, mode fs.FileMode, row candidateDir) bool {
+	if !mode.IsRegular() || s.collected[name] {
+		return false
+	}
+	return looksLikeTrustMaterialPath("/"+name, row.sourceType)
+}
+
+// collectEntry parses one file of a table row. It reports whether the entry was one the row reads.
+func (s *rootScan) collectEntry(name string, mode fs.FileMode, row candidateDir) bool {
+	if !s.wanted(name, mode, row) {
+		return false
 	}
 	if data := s.loadFile(name); data != nil {
-		s.addEntries(parseFileMaterials(data, relPath, sourceType, s.warnings))
+		s.addEntries(parseFileMaterials(data, "/"+name, row.sourceType, s.warnings))
 	}
+	return true
 }
 
 // loadFile reads a file in full and marks it collected. It returns nil for a
@@ -391,8 +432,8 @@ type parsedEntry struct {
 // parseFileMaterials runs the format sniffers over one file's bytes and
 // returns one material per finding, each with its location record.
 func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warningList) []parsedEntry {
-	sha1Value, sha256Value := digestBytes(data)
 	trustDomain := deriveTrustDomain(relPath)
+	sha1Value, sha256Value := digestBytes(data)
 	fileExtension := strings.TrimPrefix(strings.ToLower(filepath.Ext(relPath)), ".")
 	location := certLocation{
 		path:          relPath,
@@ -420,7 +461,7 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 	}
 	for index, parsed := range sniffed.certificates {
 		material := parsed.material(relPath, index+1)
-		entries = append(entries, parsedEntry{material: material, location: location})
+		entries = append(entries, parsedEntry{material: material, location: location.withTrust(parsed.trust)})
 	}
 	for index, privateKey := range sniffed.privateKeys {
 		// A private key carries its container format and the facts about its
@@ -484,6 +525,44 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 	return entries
 }
 
+// withTrust returns the location with the labels for what the file states
+// about the trust of one certificate, by the rules of the p11-kit trust
+// module: distrust holds wherever it is stated, everything in an anchors
+// directory is trusted otherwise, and a certificate directly in a trust source
+// is trusted only when its file says so, which a plain certificate file
+// cannot.
+func (l certLocation) withTrust(trust certTrust) certLocation {
+	if trust == trustDistrusted {
+		l.sourceType, l.trustDomain = "ca-blocklist", domainDistrusted
+		return l
+	}
+	if l.trustDomain != domainCAStore {
+		return l
+	}
+	for _, source := range trustSources {
+		if !pathInLocation(l.path, source, false) {
+			continue
+		}
+		if pathInLocation(l.path, source+"/anchors", false) {
+			return l
+		}
+		if trust == trustUnstated {
+			trust = trustNeither
+		}
+	}
+	if trust == trustNeither {
+		// Listed in the store, but no anchor of it.
+		l.sourceType, l.trustDomain = "ca-deselected", "generic"
+	}
+	return l
+}
+
+// inPrivateKeyDirectory reports whether a root-relative path lies in one of
+// the private key directories of the system.
+func inPrivateKeyDirectory(name string) bool {
+	return strings.HasPrefix(name, "etc/ssl/private/") || strings.HasPrefix(name, "etc/pki/tls/private/")
+}
+
 // looksLikeTrustMaterialPath decides whether a table walk inspects a file. It
 // works on the root-relative path.
 //
@@ -499,7 +578,7 @@ func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warni
 // names; the content sniff then decides what the file really is.
 func looksLikeTrustMaterialPath(relPath, sourceType string) bool {
 	lowerPath := strings.TrimPrefix(strings.ToLower(filepath.ToSlash(relPath)), "/")
-	if strings.HasPrefix(lowerPath, "etc/ssl/private/") || strings.HasPrefix(lowerPath, "etc/pki/tls/private/") {
+	if inPrivateKeyDirectory(lowerPath) {
 		return false
 	}
 	base := strings.ToLower(filepath.Base(relPath))
@@ -517,7 +596,7 @@ func looksLikeTrustMaterialPath(relPath, sourceType string) bool {
 	if isJavaKeystoreName(base) {
 		return true
 	}
-	for _, suffix := range []string{".asc", ".gpg", ".pgp", ".pub", ".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key"} {
+	for _, suffix := range []string{".asc", ".gpg", ".pgp", ".pub", ".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key", p11KitSuffix} {
 		if strings.HasSuffix(lowerPath, suffix) {
 			return true
 		}

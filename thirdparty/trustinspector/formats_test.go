@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-func fixture(t *testing.T, name string) []byte {
+func fixture(t testing.TB, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "generated", name))
 	if err != nil {
