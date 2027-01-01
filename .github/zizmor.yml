@@ -4,5 +4,8 @@ rules:
   adhoc-packages:
     ignore:
       - native-builds.yml
-      - release.yml
-      - test.yml
+  # actions.lock pins the actions inside .github/actions as well, which zizmor
+  # does not take into account there.
+  unpinned-uses:
+    ignore:
+      - action.yml

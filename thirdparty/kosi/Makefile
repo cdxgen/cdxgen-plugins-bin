@@ -165,7 +165,7 @@ fat_jar := modules/kosi-cli/build/dist/kosi-all.jar
 KOSI_NATIVE_HEAP ?= 8g
 
 # Extra flags a platform may need at link time (e.g. the musl build's zlib
-# search path; set by the native-builds workflow).
+# search path; set by the build-kosi-native action).
 KOSI_NATIVE_LINKER_FLAGS ?=
 # The DeadlockWatchdog defaults (10s quiet interval, abort on timeout)
 # killed CI builds that were merely SLOW: the points-to analysis on a

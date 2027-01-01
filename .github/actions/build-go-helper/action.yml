@@ -1,0 +1,139 @@
+name: Build a Go helper
+description: >-
+  Builds trivy, golem or trustinspector for every platform, with the SBOM, and
+  uploads the artifact <tool>-build-all. Go cross-compiles, so one Linux x64
+  runner builds them all. The test suites run in go-test.yml, not here.
+
+inputs:
+  tool:
+    description: trivy, golem or trustinspector
+    required: true
+  cache:
+    description: >-
+      'true' reuses the binaries of an earlier run with the same inputs. Only
+      for pull requests and main; a release always builds.
+    default: 'false'
+  retention-days:
+    description: How long the artifact is kept
+    default: '1'
+
+runs:
+  using: composite
+  steps:
+  - name: Check the inputs
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      CACHE: ${{ inputs.cache }}
+    run: |
+      case "$TOOL" in
+        trivy|golem|trustinspector) ;;
+        *) echo "::error::unknown Go helper: $TOOL"; exit 1 ;;
+      esac
+      if [[ "$RUNNER_OS" != "Linux" ]]; then
+        echo "::error::the Go helpers are built on Linux, not on $RUNNER_OS"
+        exit 1
+      fi
+      case "$CACHE" in
+        true|false) ;;
+        *) echo "::error::cache must be 'true' or 'false', not '$CACHE'"; exit 1 ;;
+      esac
+
+  # Go is set up on a cache hit as well: the version that the range resolves to
+  # is part of the key.
+  - uses: actions/setup-go@v7.1.0
+    with:
+      go-version: '^1.27.5'
+      cache: false
+  - name: Compute the cache key
+    id: key
+    if: inputs.cache == 'true'
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+    run: |
+      bash .github/actions/cache-key.sh "$TOOL-build-all" go,cdxgen \
+        "thirdparty/$TOOL" package.json \
+        .github/actions/build-go-helper .github/actions/cache-key.sh \
+        scripts/prune-go-sbom.js scripts/retry.sh
+  # There are no restore-keys: a binary of other sources is worse than none.
+  - name: Restore the binaries
+    id: restore
+    if: inputs.cache == 'true'
+    uses: actions/cache/restore@v6.1.0
+    with:
+      path: thirdparty/${{ inputs.tool }}/build/
+      key: ${{ steps.key.outputs.key }}
+
+  - name: Use Node.js
+    if: steps.restore.outputs.cache-hit != 'true'
+    uses: actions/setup-node@v7.2.0
+    with:
+      node-version: 26.13.0
+      package-manager-cache: false
+  - name: Build
+    if: steps.restore.outputs.cache-hit != 'true'
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      CDXGEN_VERSION: ${{ steps.key.outputs.cdxgen || 'latest' }}
+      NODE_OPTIONS: --max_old_space_size=4096
+    run: |
+      retry() { bash "$GITHUB_WORKSPACE/scripts/retry.sh" "$@"; }
+      retry npm install -g "@cdxgen/cdxgen@$CDXGEN_VERSION"
+      cd "thirdparty/$TOOL"
+      # Two targets at a time: linking uses one CPU, and a link of trivy needs
+      # too much memory to run four of them.
+      if [[ "$TOOL" == "trivy" ]]; then
+        # This file target downloads the modules and the pinned Go toolchain.
+        retry make .overlay/overlay.json
+        make -j2 --output-sync=target windows linux darwin
+        # The musl targets run in a container, where Go may have to download
+        # the pinned toolchain again, so the build itself is retried.
+        image="$(grep -oE 'golang:[0-9][0-9A-Za-z.-]*' Makefile | sort -u)"
+        retry docker pull "$image"
+        RETRY_ATTEMPTS=3 retry make -j2 --output-sync=target linuxmusl
+      else
+        retry go mod download
+        make -j2 --output-sync=target windows linux linuxmusl darwin
+      fi
+      retry make sbom
+
+  - name: Check that every file is there
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+    run: |
+      cd "thirdparty/$TOOL/build"
+      case "$TOOL" in
+        golem) prefix=golem ;;
+        *) prefix="$TOOL-cdxgen" ;;
+      esac
+      files=("sbom-$TOOL-postbuild.cdx.json")
+      for binary in linux-amd64 linux-arm64 linux-arm linux-ppc64le linux-riscv64 \
+        linuxmusl-amd64 linuxmusl-arm64 darwin-amd64 darwin-arm64 \
+        windows-amd64.exe windows-arm64.exe
+      do
+        files+=("$prefix-$binary" "$prefix-$binary.sha256")
+      done
+      ls -l
+      for file in "${files[@]}"; do
+        [[ -s "$file" ]] || { echo "::error::$TOOL: $file was not built"; exit 1; }
+      done
+
+  # Saved here and not when the job ends, so that a later failure or a
+  # cancelled run does not lose the build.
+  - name: Save the binaries
+    if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+    uses: actions/cache/save@v6.1.0
+    with:
+      path: thirdparty/${{ inputs.tool }}/build/
+      key: ${{ steps.key.outputs.key }}
+  - name: Upload the binaries
+    uses: actions/upload-artifact@v7.0.2
+    with:
+      name: ${{ inputs.tool }}-build-all
+      path: thirdparty/${{ inputs.tool }}/build/
+      if-no-files-found: error
+      overwrite: true
+      retention-days: ${{ inputs.retention-days }}

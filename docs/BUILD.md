@@ -82,25 +82,41 @@ The manifest is data only. cdxgen parses it to attribute helper identity in `met
 
 ## Publishing
 
-Three channels are published from CI, and they are expected to move in this order:
+Three channels are published from CI. They do not wait for each other, and a release is complete when all of them are:
 
-1. This repository's platform packages, because cdxgen pins cdxrs by major version and falls back to JavaScript with a single log line on a mismatch. When a cdxrs release changes the major, publish here before releasing cdxgen.
+1. npm receives the platform packages and then the root package. Publish here before releasing cdxgen, because cdxgen pins cdxrs by major version and falls back to JavaScript with a single log line on a mismatch.
 2. GitHub Releases receive the raw binaries with `.sha256` sidecars, for example `golem-linuxmusl-amd64` and `golem-linuxmusl-amd64.sha256`.
 3. GHCR receives ORAS artifacts, one tag per binary:
 
 ```bash
-bash scripts/publish-helper-oras.sh <helper> <platform-tuple>
+bash scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/<helper> '<helper>-*'
 # produces ghcr.io/cdxgen/cdxgen-plugins-bin:<helper>-<tuple>
 # with checksum and, where built, an SBOM attachment
 ```
+
+### Finishing an interrupted release
+
+`release.yml` builds and packages everything once, keeps the result for 14 days, and publishes it from one job for npm, one for each helper on GHCR and one for the GitHub release. Each job retries when a service fails. npm versions and release assets that are already there are skipped, and a GHCR tag is pushed again with the same content. When a job still fails, run only the failed jobs again:
+
+```bash
+gh run rerun <run-id> --failed
+```
+
+Prefer this to a full new run, which builds the binaries again: npm keeps the files of the first run, so the checksums on GHCR and the GitHub release could differ from it. When the kept files have expired, a new run on the tag publishes what is missing:
+
+```bash
+gh workflow run release.yml --ref v<version>
+```
+
+The same command with a branch is a rehearsal. It builds and packages everything and checks the npm packages, and publishes nothing.
 
 ## CI workflows
 
 | Workflow                    | Job                                                                |
 | --------------------------- | ------------------------------------------------------------------ |
-| `test.yml`                  | repository-level checks, script tests                              |
-| `native-builds.yml`         | cross-platform builds of the custom helpers                        |
-| `release.yml`               | staged release: packaging, coverage, size, npm, releases, ORAS     |
+| `test.yml`                  | script tests, helper builds and packaging; fills the build cache   |
+| `native-builds.yml`         | sourcekitten builds; publishes helpers to GHCR on demand           |
+| `release.yml`               | builds from the tag, then publishes to npm, GHCR and the release   |
 | `golem-e2e.yml`             | end-to-end golem analysis against sample Go projects               |
 | `go-test.yml`               | Go helper unit tests (golem, trustinspector, trivy-cdxgen)         |
 | `kosi-test.yml`             | kosi Gradle build, corpus ratchet and golden gates                 |
@@ -112,6 +128,8 @@ bash scripts/publish-helper-oras.sh <helper> <platform-tuple>
 | `trivy-cdxgen-sbom-e2e.yml` | trivy-cdxgen SBOM assertions against sample images and rootfs      |
 | `docs.yml`                  | deploys the documentation site                                     |
 | `verify-actions-lock.yml`   | verifies workflow actions against `.github/workflows/actions.lock` |
+
+`test.yml` and `release.yml` build through the same composite actions in `.github/actions`. For pull requests, a helper is built again only when its sources, the package version or its toolchain changed, and otherwise comes from a cache that runs on `main` fill. A release never reads that cache.
 
 The workflows pin their third-party actions through `actions.lock`, so a tag reference in a workflow must match the locked release; `verify-actions-lock` is the gate that keeps a stray `uses:` from drifting. The rusi suite runs a matrix over stable, beta, the pinned releases 1.100.0 and 1.101.0, a pinned nightly and the rolling nightly, and the rolling nightly gates the required check: the embedded rustc wrapper compiles against a moving compiler, so a break should surface in CI the day the nightly changes, not in a user's terminal weeks later.
 

@@ -1,0 +1,152 @@
+name: Build a Rust helper
+description: >-
+  Builds rusi, cdxui, cdxrs or romi and uploads the artifact
+  <tool>-build-<family>. The linux family also holds the musl and Windows
+  binaries and the SBOM.
+
+inputs:
+  tool:
+    description: rusi, cdxui, cdxrs or romi
+    required: true
+  family:
+    description: linux (on a Linux x64 runner) or darwin (on a macOS runner)
+    required: true
+  cache:
+    description: >-
+      'true' reuses the binaries of an earlier run with the same inputs. Only
+      for pull requests and main; a release always builds.
+    default: 'false'
+  retention-days:
+    description: How long the artifact is kept
+    default: '1'
+
+runs:
+  using: composite
+  steps:
+  - name: Check the inputs
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      FAMILY: ${{ inputs.family }}
+      CACHE: ${{ inputs.cache }}
+    run: |
+      case "$TOOL" in
+        rusi|cdxui|cdxrs|romi) ;;
+        *) echo "::error::unknown Rust helper: $TOOL"; exit 1 ;;
+      esac
+      case "$FAMILY:$RUNNER_OS" in
+        linux:Linux|darwin:macOS) ;;
+        *) echo "::error::cannot build the family '$FAMILY' on $RUNNER_OS"; exit 1 ;;
+      esac
+      case "$CACHE" in
+        true|false) ;;
+        *) echo "::error::cache must be 'true' or 'false', not '$CACHE'"; exit 1 ;;
+      esac
+
+  - name: Compute the cache key
+    id: key
+    if: inputs.cache == 'true'
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      FAMILY: ${{ inputs.family }}
+    run: |
+      tools=rust-stable
+      if [[ "$FAMILY" == "linux" ]]; then
+        tools=rust-stable,cargo-zigbuild,zig,cdxgen
+      fi
+      bash .github/actions/cache-key.sh "$TOOL-build-$FAMILY" "$tools" \
+        "thirdparty/$TOOL" package.json \
+        .github/actions/build-rust-helper .github/actions/cache-key.sh \
+        scripts/thirdparty-downloads.sh scripts/retry.sh
+  # There are no restore-keys: a binary of other sources is worse than none.
+  - name: Restore the binaries
+    id: restore
+    if: inputs.cache == 'true'
+    uses: actions/cache/restore@v6.1.0
+    with:
+      path: thirdparty/${{ inputs.tool }}/build/
+      key: ${{ steps.key.outputs.key }}
+
+  - name: Use Node.js
+    if: steps.restore.outputs.cache-hit != 'true' && inputs.family == 'linux'
+    uses: actions/setup-node@v7.2.0
+    with:
+      node-version: 26.13.0
+      package-manager-cache: false
+  - name: Build
+    if: steps.restore.outputs.cache-hit != 'true'
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      FAMILY: ${{ inputs.family }}
+      ZIG_VERSION: ${{ steps.key.outputs.zig || 'latest' }}
+      CDXGEN_VERSION: ${{ steps.key.outputs.cdxgen || 'latest' }}
+      CARGO_NET_RETRY: '10'
+    run: |
+      retry() { bash "$GITHUB_WORKSPACE/scripts/retry.sh" "$@"; }
+      export PATH="$HOME/.cargo/bin:$PATH"
+      if ! command -v rustup >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+          --retry 5 --retry-all-errors --connect-timeout 30 \
+          --speed-limit 1024 --speed-time 60 \
+          -o "$RUNNER_TEMP/rustup-init.sh" https://sh.rustup.rs
+        retry sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
+      fi
+      if [[ "$FAMILY" == "linux" ]]; then
+        retry bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig" "$ZIG_VERSION"
+        export PATH="$HOME/.local/zig:$PATH"
+        zig version
+        retry npm install -g "@cdxgen/cdxgen@$CDXGEN_VERSION"
+      fi
+      cd "thirdparty/$TOOL"
+      retry make "bootstrap-$FAMILY"
+      # The crates are downloaded first, so that the build itself needs no
+      # network and a compile error is not retried.
+      retry cargo +stable fetch --locked
+      if [[ "$FAMILY" == "linux" ]]; then
+        make linux linuxmusl windows
+        retry make sbom
+      else
+        make darwin
+      fi
+
+  - name: Check that every file is there
+    shell: bash
+    env:
+      TOOL: ${{ inputs.tool }}
+      FAMILY: ${{ inputs.family }}
+    run: |
+      cd "thirdparty/$TOOL/build"
+      if [[ "$FAMILY" == "linux" ]]; then
+        binaries=(linux-amd64 linux-arm64 linux-arm linux-riscv64
+          linuxmusl-amd64 linuxmusl-arm64 windows-amd64.exe windows-arm64.exe)
+        files=("sbom-$TOOL-postbuild.cdx.json")
+      else
+        binaries=(darwin-amd64 darwin-arm64)
+        files=()
+      fi
+      for binary in "${binaries[@]}"; do
+        files+=("$TOOL-$binary" "$TOOL-$binary.sha256")
+      done
+      ls -l
+      for file in "${files[@]}"; do
+        [[ -s "$file" ]] || { echo "::error::$TOOL: $file was not built"; exit 1; }
+      done
+
+  # Saved here and not when the job ends, so that a later failure or a
+  # cancelled run does not lose the build.
+  - name: Save the binaries
+    if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+    uses: actions/cache/save@v6.1.0
+    with:
+      path: thirdparty/${{ inputs.tool }}/build/
+      key: ${{ steps.key.outputs.key }}
+  - name: Upload the binaries
+    uses: actions/upload-artifact@v7.0.2
+    with:
+      name: ${{ inputs.tool }}-build-${{ inputs.family }}
+      path: thirdparty/${{ inputs.tool }}/build/
+      if-no-files-found: error
+      overwrite: true
+      retention-days: ${{ inputs.retention-days }}
