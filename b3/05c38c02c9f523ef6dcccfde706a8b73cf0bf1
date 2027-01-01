@@ -1,0 +1,31 @@
+thirdparty/trivy/go.mod
+  s_e2efdd49f2b559::t_79c1a9af16f784 211
+thirdparty/trivy/main.go
+  s_0cb376f166bfad::t_79652aa762c147 640,668,680-685
+thirdparty/trivy/main_test.go
+  s_e2efdd49f2b559::t_4dcbd9c11e9fd6 75,92,113,159,169,216,241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b305c38c02c9f523ef6dcccfde706a8b73cf0bf1",
+  "prompts": {},
+  "sessions": {
+    "s_0cb376f166bfad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fe27f5f6-4694-4b85-b55d-421de68e0181",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
