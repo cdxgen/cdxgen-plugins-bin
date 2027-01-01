@@ -12,6 +12,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -674,53 +675,29 @@ type openPGPEntity struct {
 	UserIDs     []string
 }
 
-func readOpenPGPEntities(data []byte) ([]openPGPEntity, error) {
-	decoded := data
-	if bytes.Contains(data, []byte("-----BEGIN PGP")) {
-		block, err := armor.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-		decoded, err = io.ReadAll(block.Body)
-		if err != nil {
-			return nil, err
-		}
-	}
+// maxOpenPGPKeys bounds the keys read from one file.
+const maxOpenPGPKeys = 20000
 
-	reader := packet.NewReader(bytes.NewReader(decoded))
+// readOpenPGPEntities reads the public keys of a binary keyring, or of every
+// armoured public key block of a text file. A key that cannot be read is left
+// out and does not hide the others.
+func readOpenPGPEntities(data []byte) ([]openPGPEntity, error) {
 	var entities []openPGPEntity
-	var current *openPGPEntity
-	for {
-		pkt, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch value := pkt.(type) {
-		case *packet.PublicKey:
-			curve, _ := openPGPCurve(value)
-			entity := openPGPEntity{
-				Fingerprint: strings.ToUpper(hex.EncodeToString(value.Fingerprint[:])),
-				KeyID:       fmt.Sprintf("%016X", value.KeyId),
-				Algorithm:   publicKeyAlgorithm(value.PubKeyAlgo),
-				Curve:       curve.name,
-				KeyStrength: openPGPKeyStrength(value),
-				CreatedAt:   value.CreationTime.UTC().Format(time.RFC3339),
+	if bytes.Contains(data, []byte("-----BEGIN PGP")) {
+		eachPEMBlock(data, func(block pemBlock) {
+			if block.typ != "PGP PUBLIC KEY BLOCK" {
+				return
 			}
-			entities = append(entities, entity)
-			current = &entities[len(entities)-1]
-		case *packet.UserId:
-			if current != nil {
-				current.UserIDs = append(current.UserIDs, strings.TrimSpace(value.Id))
+			armored, err := armor.Decode(bytes.NewReader(block.text))
+			if err != nil {
+				return
 			}
-		case *packet.Signature:
-			if current != nil && value.KeyLifetimeSecs != nil && *value.KeyLifetimeSecs > 0 {
-				expires := currentCreatedAt(current.CreatedAt).Add(time.Duration(*value.KeyLifetimeSecs) * time.Second)
-				current.ExpiresAt = expires.UTC().Format(time.RFC3339)
+			if decoded, err := io.ReadAll(armored.Body); err == nil {
+				entities = appendOpenPGPEntities(entities, decoded)
 			}
-		}
+		})
+	} else {
+		entities = appendOpenPGPEntities(nil, data)
 	}
 	if len(entities) == 0 {
 		return nil, errors.New("no OpenPGP entities found")
@@ -729,6 +706,117 @@ func readOpenPGPEntities(data []byte) ([]openPGPEntity, error) {
 		entities[index].UserIDs = uniqueSortedStrings(entities[index].UserIDs)
 	}
 	return entities, nil
+}
+
+// The OpenPGP packets of a key (RFC 9580 section 5).
+const (
+	openPGPSecretKey    = 5
+	openPGPPublicKey    = 6
+	openPGPSecretSubkey = 7
+	openPGPUserID       = 13
+	openPGPPublicSubkey = 14
+	openPGPSignature    = 2
+)
+
+// appendOpenPGPEntities appends the public keys of a sequence of OpenPGP
+// packets.
+func appendOpenPGPEntities(entities []openPGPEntity, data []byte) []openPGPEntity {
+	reader := packet.NewOpaqueReader(bytes.NewReader(data))
+	// current is the key the user ids and signatures that follow belong to,
+	// nil after a key that could not be read.
+	var current *openPGPEntity
+	for len(entities) < maxOpenPGPKeys {
+		opaque, err := reader.Next()
+		if err != nil {
+			// The end of the data, or something that is not a packet.
+			break
+		}
+		switch opaque.Tag {
+		case openPGPSecretKey, openPGPSecretSubkey:
+			current = nil
+		case openPGPPublicKey, openPGPPublicSubkey:
+			current = nil
+			if entity, ok := readOpenPGPKey(opaque); ok {
+				entities = append(entities, entity)
+				current = &entities[len(entities)-1]
+			}
+		case openPGPUserID:
+			if current != nil {
+				current.UserIDs = append(current.UserIDs, strings.TrimSpace(string(opaque.Contents)))
+			}
+		case openPGPSignature:
+			if current == nil {
+				continue
+			}
+			parsed, err := opaque.Parse()
+			signature, ok := parsed.(*packet.Signature)
+			if err == nil && ok && signature.KeyLifetimeSecs != nil && *signature.KeyLifetimeSecs > 0 {
+				expires := currentCreatedAt(current.CreatedAt).Add(time.Duration(*signature.KeyLifetimeSecs) * time.Second)
+				current.ExpiresAt = expires.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	return entities
+}
+
+// readOpenPGPKey describes one public key packet. A version 4 key that
+// go-crypto refuses to use, such as an RSA key with an exponent wider than 31
+// bits, is described from the octets of the packet.
+func readOpenPGPKey(opaque *packet.OpaquePacket) (openPGPEntity, bool) {
+	body := opaque.Contents
+	parsed, err := opaque.Parse()
+	if key, ok := parsed.(*packet.PublicKey); ok && err == nil {
+		curve, _ := openPGPCurve(key)
+		return openPGPEntity{
+			Fingerprint: strings.ToUpper(hex.EncodeToString(key.Fingerprint[:])),
+			KeyID:       fmt.Sprintf("%016X", key.KeyId),
+			Algorithm:   publicKeyAlgorithm(key.PubKeyAlgo),
+			Curve:       curve.name,
+			KeyStrength: openPGPKeyStrength(key),
+			CreatedAt:   key.CreationTime.UTC().Format(time.RFC3339),
+		}, true
+	}
+	if len(body) < 8 || len(body) > 0xffff || body[0] != 4 {
+		return openPGPEntity{}, false
+	}
+	algorithm := packet.PublicKeyAlgorithm(body[5])
+	integers := 0
+	switch algorithm {
+	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSAEncryptOnly, packet.PubKeyAlgoRSASignOnly:
+		integers = 2
+	case packet.PubKeyAlgoElGamal:
+		integers = 3
+	case packet.PubKeyAlgoDSA:
+		integers = 4
+	default:
+		return openPGPEntity{}, false
+	}
+	// The key is its algorithm's count of multiprecision integers and nothing
+	// else; the first is the modulus or the prime.
+	rest := body[6:]
+	for range integers {
+		if len(rest) < 2 {
+			return openPGPEntity{}, false
+		}
+		size := (int(binary.BigEndian.Uint16(rest)) + 7) / 8
+		if size == 0 || len(rest) < 2+size {
+			return openPGPEntity{}, false
+		}
+		rest = rest[2+size:]
+	}
+	if len(rest) > 0 {
+		return openPGPEntity{}, false
+	}
+	// RFC 9580 section 5.5.4.2.
+	digest := sha1.Sum(append([]byte{0x99, byte(len(body) >> 8), byte(len(body))}, body...))
+	fingerprint := strings.ToUpper(hex.EncodeToString(digest[:]))
+	return openPGPEntity{
+		Fingerprint: fingerprint,
+		KeyID:       fingerprint[24:],
+		Algorithm:   publicKeyAlgorithm(algorithm),
+		KeyStrength: int(binary.BigEndian.Uint16(body[6:])),
+		CreatedAt:   time.Unix(int64(binary.BigEndian.Uint32(body[1:])), 0).UTC().Format(time.RFC3339),
+	}, true
 }
 
 func currentCreatedAt(value string) time.Time {
