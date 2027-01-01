@@ -569,6 +569,9 @@ func parseLabelledFile(data []byte, relPath, sourceType, trustDomain string, war
 		openPGPData = signedByKeys(data)
 	}
 	openPGPMaterials := parseOpenPGPMaterials(openPGPData, relPath, sha1Value, sha256Value, trustDomain, sourceType, fileExtension)
+	if len(openPGPMaterials) >= maxOpenPGPKeys && warnings != nil {
+		warnings.add(fmt.Sprintf("OpenPGP key limit (%d) reached in %s", maxOpenPGPKeys, relPath))
+	}
 	for i := range openPGPMaterials {
 		entries = append(entries, parsedEntry{material: &openPGPMaterials[i], location: location})
 	}

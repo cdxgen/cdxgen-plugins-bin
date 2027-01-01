@@ -277,6 +277,11 @@ func TestKeyListLimit(t *testing.T) {
 	if err != nil || len(entities) != maxOpenPGPKeys {
 		t.Errorf("%d keys, %v", len(entities), err)
 	}
+	warnings := &warningList{}
+	parseFileMaterials(bytes.Repeat(one, maxOpenPGPKeys+5), "/usr/share/keyrings/a.gpg", sourceTypeKeyring, warnings)
+	if list := warnings.list(); len(list) != 1 || !strings.Contains(list[0], "OpenPGP key limit") {
+		t.Errorf("warnings %v", list)
+	}
 }
 
 func FuzzPackageKeys(f *testing.F) {
