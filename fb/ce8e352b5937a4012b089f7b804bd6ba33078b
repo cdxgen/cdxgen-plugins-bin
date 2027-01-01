@@ -1,0 +1,54 @@
+docs/LESSON10.md
+  s_2c71fd598f6a89::t_59df3a2fca3409 35
+docs/TRIVY.md
+  s_2c71fd598f6a89::t_98871fd6180e7d 17
+scripts/prune-go-sbom.js
+  s_2c71fd598f6a89::t_5649d66865d2a3 5
+thirdparty/trivy/Makefile
+  s_2c71fd598f6a89::t_3acbd56c66060f 3,51,62,72
+thirdparty/trivy/README.md
+  s_2c71fd598f6a89::t_1a3709a39b9b97 46-47,196,245-254
+thirdparty/trivy/rpmsqlite/rpmsqlite.go
+  s_2c71fd598f6a89::t_392aba62411a80 1-34,38-289,291-401
+  s_e2efdd49f2b559::t_1c733789d93da9 35-37,290
+thirdparty/trivy/rpmsqlite/rpmsqlite_test.go
+  s_2c71fd598f6a89::t_06e762b4c3fbfb 1-214
+thirdparty/trivy/apk3.go
+  s_0cb376f166bfad::t_3cd89676b937d2 47,293
+thirdparty/trivy/apk3_test.go
+  s_0cb376f166bfad::t_2cfcdab02fd293 11,47-59,95-97
+thirdparty/trivy/main.go
+  s_0cb376f166bfad::t_66438ad6e3fc49 835
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fbce8e352b5937a4012b089f7b804bd6ba33078b",
+  "prompts": {},
+  "sessions": {
+    "s_0cb376f166bfad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fe27f5f6-4694-4b85-b55d-421de68e0181",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_2c71fd598f6a89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80fa9ce9-896e-4bb5-ae64-46c66bf5bfd8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
