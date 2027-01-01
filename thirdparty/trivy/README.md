@@ -194,7 +194,7 @@ go build -o build/trivy-cdxgen-full .
 
 A plain `go build` produces a working binary that links nearly all of Trivy:
 371 modules and 164 MB for linux-amd64. The Makefile targets instead build
-through an overlay, which links 63 modules and takes 17 MB:
+through an overlay, which links 60 modules and takes 17 MB:
 
 ```bash
 go mod vendor

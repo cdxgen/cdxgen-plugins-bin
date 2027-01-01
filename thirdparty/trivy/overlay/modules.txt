@@ -31,7 +31,6 @@ github.com/oklog/ulid/v2
 github.com/opencontainers/go-digest
 github.com/opencontainers/image-spec
 github.com/package-url/packageurl-go
-github.com/pelletier/go-toml/v2
 github.com/pkg/errors
 github.com/remyoudompheng/bigfft
 github.com/sagikazarmark/locafero
@@ -43,8 +42,6 @@ github.com/spf13/cast
 github.com/spf13/cobra
 github.com/spf13/pflag
 github.com/spf13/viper
-github.com/stretchr/objx
-github.com/stretchr/testify
 github.com/subosito/gotenv
 github.com/tonistiigi/go-csvvalue
 go.etcd.io/bbolt
