@@ -1,0 +1,25 @@
+.github/workflows/rusi-test.yml
+  s_e2efdd49f2b559::t_94137e8b5b9a51 134-136
+thirdparty/rusi/README.md
+  s_e2efdd49f2b559::t_3f7a3a7b6c3dfb 169-178
+thirdparty/rusi/crates/rusi-rustc-wrapper/build.rs
+  s_e2efdd49f2b559::t_c7df2e807d5a1c 95-103
+thirdparty/rusi/crates/rusi-rustc-wrapper/src/main.rs
+  s_e2efdd49f2b559::t_578084cad1cdf8 208-224,952,2354,2628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "61390f9224ac1b64bdc1572f4df71a115b5412a5",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
