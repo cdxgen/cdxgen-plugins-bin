@@ -1,0 +1,33 @@
+README.md
+  s_e2efdd49f2b559::t_6228b86e1bf018 39
+docs/TRIVY.md
+  s_e2efdd49f2b559::t_0d2a40fa11c062 39-44
+thirdparty/trivy/README.md
+  s_e2efdd49f2b559::t_612f64225e55c8 109-124
+thirdparty/trivy/distro.go
+  s_e2efdd49f2b559::t_64d1da66394601 1-254
+thirdparty/trivy/distro_test.go
+  s_e2efdd49f2b559::t_8cde8d008a271b 1-344
+thirdparty/trivy/main.go
+  s_e2efdd49f2b559::t_5e0fb644efd3e9 238-240
+thirdparty/trivy/main_test.go
+  s_e2efdd49f2b559::t_38034e0c111b88 464-466,484-486,491-492,498
+thirdparty/trivy/osfiles.go
+  s_e2efdd49f2b559::t_30f8262fde0511 150-156,169,174,180,184,192,194,200-202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d115df13cec5ac2e9c10158d27997079d4ddd3b7",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
