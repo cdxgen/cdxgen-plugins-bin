@@ -1,0 +1,21 @@
+thirdparty/trustinspector/keyrings_test.go
+  s_e2efdd49f2b559::t_582797f682805f 280-284
+thirdparty/trustinspector/rootfs.go
+  s_e2efdd49f2b559::t_42553d1746a4f9 572-574
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fc15e35d458ac7bf718ef97f7af93a321f6dd8b0",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
