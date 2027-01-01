@@ -1,0 +1,16 @@
+thirdparty/trivy/README.md
+  h_6a4cc5cdf68def 45-47,196
+thirdparty/trivy/overlay/patches/local-artifact-without-git.patch
+  h_6a4cc5cdf68def 1-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b02922c347961f60ba370b1a1e7d53cf918833d",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
