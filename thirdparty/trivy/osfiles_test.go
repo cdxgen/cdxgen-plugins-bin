@@ -270,3 +270,62 @@ func TestReadRegularFileDoesNotFollowLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestStatInRootStaysInTheRootFilesystem(t *testing.T) {
+	outside := t.TempDir()
+	writeFile(t, outside, "host", "", 0o755)
+	rootfs := t.TempDir()
+	writeFile(t, rootfs, "usr/bin/tool", "", 0o755)
+	writeFile(t, rootfs, "usr/share/data", "", 0o644)
+	for link, target := range map[string]string{
+		"bin":                   "usr/bin",
+		"usr/bin/absolute":      "/etc/alternatives/tool",
+		"etc/alternatives/tool": "/bin/tool",
+		"usr/bin/relative":      "../share/../bin/tool",
+		"usr/bin/above":         "../../../../../usr/bin/tool",
+		"usr/bin/host":          filepath.ToSlash(outside) + "/host",
+		"usr/bin/up":            "../../../" + filepath.Base(outside) + "/host",
+		"usr/bin/loop":          "loop",
+		"usr/bin/missing":       "/bin/none",
+		"usr/bin/through-file":  "/usr/share/data/tool",
+		"usr/root":              "/",
+	} {
+		symlink(t, target, filepath.Join(rootfs, filepath.FromSlash(link)))
+	}
+	for name, want := range map[string]bool{
+		"/usr/bin/tool":          true,
+		"/bin/tool":              true,
+		"/usr/bin/absolute":      true,
+		"/usr/bin/relative":      true,
+		"/usr/bin/above":         true,
+		"/usr/root/bin/tool":     true,
+		"/../usr/bin/tool":       true,
+		"/usr/bin/host":          false,
+		"/usr/bin/up":            false,
+		"/usr/bin/loop":          false,
+		"/usr/bin/missing":       false,
+		"/usr/bin/through-file":  false,
+		"/usr/bin/tool/..":       false,
+		"/usr/share/../bin":      false,
+		"/usr/share/data":        false,
+		"/usr/root":              false,
+		"/usr/bin/absolute/tool": false,
+	} {
+		if got := isExecutableOnDisk(rootfs, name); got != want {
+			t.Errorf("%s: executable = %v, want %v", name, got, want)
+		}
+	}
+	if info, err := statInRoot(rootfs, "/bin/absolute", false); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link itself is not described: %v, %v", info, err)
+	}
+}
+
+func TestDPKGStatusDirectoryIsNotALink(t *testing.T) {
+	outside := t.TempDir()
+	writeFile(t, outside, "host", "Package: host\nVersion: 1\n", 0o644)
+	rootfs := t.TempDir()
+	symlink(t, outside, filepath.Join(rootfs, "var", "lib", "dpkg", "status.d"))
+	if got := dpkgStatusPaths(rootfs); !slices.Equal(got, []string{"var/lib/dpkg/status"}) {
+		t.Errorf("unexpected status files: %q", got)
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"net/textproto"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -381,8 +380,7 @@ func looksLikeCommandPath(installedFile string) bool {
 }
 
 func isExecutableOnDisk(rootfsTarget, installedFile string) bool {
-	resolvedPath := filepath.Join(rootfsTarget, filepath.FromSlash(strings.TrimPrefix(installedFile, "/")))
-	info, err := os.Stat(resolvedPath)
+	info, err := statInRoot(rootfsTarget, installedFile, true)
 	if err != nil {
 		return os.IsPermission(err)
 	}
@@ -694,7 +692,11 @@ func dpkgPackageID(name, version string) string {
 func dpkgStatusPaths(rootfsTarget string) []string {
 	paths := []string{"var/lib/dpkg/status"}
 	const statusDir = "var/lib/dpkg/status.d"
-	entries, err := os.ReadDir(filepath.Join(rootfsTarget, filepath.FromSlash(statusDir)))
+	hostPath, info, ok := unlinkedPath(rootfsTarget, statusDir)
+	if !ok || !info.IsDir() {
+		return paths
+	}
+	entries, err := os.ReadDir(hostPath)
 	if err != nil {
 		return paths
 	}

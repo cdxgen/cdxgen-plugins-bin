@@ -13,14 +13,17 @@ package main
 // The root filesystem is untrusted. Databases are only read where Trivy's own
 // walker reads them: regular files that no symbolic link leads to, so a link
 // cannot name a file of the host, and a pipe or device cannot block the scan.
+// Where a link has to be followed, statInRoot resolves it inside the root.
 
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
@@ -37,6 +40,13 @@ const (
 	// a list of paths many times its own size.
 	maxListedFiles     = 2_000_000
 	maxListedPathBytes = 256 << 20
+	// maxLinks is the number of symbolic links that Linux follows in one path.
+	maxLinks = 40
+)
+
+var (
+	errTooManyLinks = errors.New("too many levels of symbolic links")
+	errNotDirectory = errors.New("not a directory")
 )
 
 // rpmDBPaths are the rpm databases Trivy looks for: Berkeley DB, ndb and
@@ -100,11 +110,11 @@ func packagesToList(results trivytypes.Results) map[string]struct{} {
 	return pkgIDs
 }
 
-// regularFile returns the path on the host of a regular file in the root
-// filesystem, if neither the file nor a directory above it is a symbolic link.
-func regularFile(rootfsTarget, name string) (string, bool) {
+// unlinkedPath returns the path on the host of a file or directory in the root
+// filesystem, if neither it nor a directory above it is a symbolic link.
+func unlinkedPath(rootfsTarget, name string) (string, fs.FileInfo, bool) {
 	if !filepath.IsLocal(filepath.FromSlash(name)) {
-		return "", false
+		return "", nil, false
 	}
 	hostPath := rootfsTarget
 	segments := strings.Split(name, "/")
@@ -112,13 +122,81 @@ func regularFile(rootfsTarget, name string) (string, bool) {
 		hostPath = filepath.Join(hostPath, segment)
 		info, err := os.Lstat(hostPath)
 		if err != nil {
-			return "", false
+			return "", nil, false
 		}
-		if i < len(segments)-1 && !info.IsDir() || i == len(segments)-1 && !info.Mode().IsRegular() {
-			return "", false
+		if i == len(segments)-1 {
+			return hostPath, info, info.Mode()&fs.ModeSymlink == 0
+		}
+		if !info.IsDir() {
+			return "", nil, false
 		}
 	}
-	return hostPath, true
+	return "", nil, false
+}
+
+// regularFile returns the path on the host of a regular file that unlinkedPath
+// accepts.
+func regularFile(rootfsTarget, name string) (string, bool) {
+	hostPath, info, ok := unlinkedPath(rootfsTarget, name)
+	return hostPath, ok && info.Mode().IsRegular()
+}
+
+// statInRoot describes the file that a path leads to for a process that has the
+// root filesystem as its root directory: an absolute link starts again at that
+// root, and ".." does not lead above it. With followLast unset, a link that is
+// the last element of the path is described itself. The host's own resolution
+// must not be used for this, since it would follow the links to host files.
+func statInRoot(rootfsTarget, name string, followLast bool) (fs.FileInfo, error) {
+	pathError := func(err error) error { return &fs.PathError{Op: "stat", Path: name, Err: err} }
+	pending := pathSegments(name)
+	var resolved []string
+	for links := 0; len(pending) > 0; {
+		segment := pending[0]
+		pending = pending[1:]
+		if segment == ".." {
+			resolved = resolved[:max(len(resolved)-1, 0)]
+			continue
+		}
+		// On Windows, a name such as C: or NUL would leave the root filesystem.
+		if !filepath.IsLocal(segment) {
+			return nil, pathError(fs.ErrInvalid)
+		}
+		hostPath := filepath.Join(rootfsTarget, filepath.Join(resolved...), segment)
+		info, err := os.Lstat(hostPath)
+		if err != nil {
+			return nil, err
+		}
+		isLast := len(pending) == 0
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0 && (!isLast || followLast):
+			if links++; links > maxLinks {
+				return nil, pathError(errTooManyLinks)
+			}
+			target, err := os.Readlink(hostPath)
+			if err != nil {
+				return nil, err
+			}
+			target = filepath.ToSlash(target)
+			if path.IsAbs(target) {
+				resolved = nil
+			}
+			pending = append(pathSegments(target), pending...)
+		case isLast:
+			return info, nil
+		case !info.IsDir():
+			return nil, pathError(errNotDirectory)
+		default:
+			resolved = append(resolved, segment)
+		}
+	}
+	// The path ends in "..", or is the root itself.
+	return os.Lstat(filepath.Join(rootfsTarget, filepath.Join(resolved...)))
+}
+
+func pathSegments(name string) []string {
+	return slices.DeleteFunc(strings.Split(name, "/"), func(segment string) bool {
+		return segment == "" || segment == "."
+	})
 }
 
 // readRegularFile reads a file that regularFile accepts.
@@ -309,23 +387,12 @@ func withoutDirectories(rootfsTarget string, files []string) []string {
 	for _, file := range files {
 		parents[path.Dir(file)] = struct{}{}
 	}
-	// os.Root follows links such as /lib of a merged /usr, but not out of the
-	// root filesystem.
-	root, err := os.OpenRoot(rootfsTarget)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
 	var kept []string
 	for _, file := range files {
 		if _, isParent := parents[file]; isParent {
 			continue
 		}
-		name := strings.TrimPrefix(path.Clean(file), "/")
-		if !fs.ValidPath(name) || name == "." || name == "" {
-			continue
-		}
-		if info, err := root.Lstat(filepath.FromSlash(name)); err == nil && info.IsDir() {
+		if info, err := statInRoot(rootfsTarget, file, false); err == nil && info.IsDir() {
 			continue
 		}
 		kept = append(kept, file)
