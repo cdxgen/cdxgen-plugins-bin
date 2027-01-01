@@ -1,0 +1,39 @@
+The walker stops the scan at the first file that is gone when it gets there, and
+Trivy then reports no package at all. A file can disappear after its directory
+was listed, when another program works in the tree: SQLite creates and removes
+the -wal and -shm files of rpmdb.sqlite, and a running system removes temporary
+files all the time.
+
+These changes leave out a file or directory that no longer exists. A missing
+root directory is still an error.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/walker/fs.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/walker/fs.go
+@@ -41,6 +41,9 @@
+ func (w *FS) WalkDirFunc(root string, fn WalkFunc, opt Option) fs.WalkDirFunc {
+ 	return func(filePath string, d fs.DirEntry, err error) error {
+ 		if err != nil {
++			if filePath != root && errors.Is(err, fs.ErrNotExist) {
++				return nil
++			}
+ 			return err
+ 		}
+ 
+@@ -65,11 +68,16 @@
+ 		}
+ 
+ 		info, err := d.Info()
++		if errors.Is(err, fs.ErrNotExist) {
++			return nil
++		}
+ 		if err != nil {
+ 			return xerrors.Errorf("file info error: %w", err)
+ 		}
+ 
+-		if err = fn(relPath, info, fileOpener(filePath)); err != nil {
++		if err = fn(relPath, info, fileOpener(filePath)); errors.Is(err, fs.ErrNotExist) {
++			return nil
++		} else if err != nil {
+ 			return xerrors.Errorf("failed to analyze file: %w", err)
+ 		}
+ 

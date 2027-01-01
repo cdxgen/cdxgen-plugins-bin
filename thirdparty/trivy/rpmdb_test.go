@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 	"github.com/spf13/cobra"
 
+	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
+	"github.com/aquasecurity/trivy/pkg/fanal/walker"
 	"github.com/aquasecurity/trivy/pkg/flag"
 )
 
@@ -148,6 +151,42 @@ func scannedFiles(t *testing.T, rootfs string) map[string][]string {
 		}
 	}
 	return files
+}
+
+// The walk lists a directory before it reads the files in it.
+func TestWalkSkipsVanishedFiles(t *testing.T) {
+	requirePatchedReaders(t)
+	rootfs := t.TempDir()
+	for _, name := range []string{"a", "b", "c", "d/e", "f"} {
+		writeFile(t, rootfs, name, name, 0o644)
+	}
+	var walked []string
+	err := walker.NewFS().Walk(rootfs, walker.Option{}, func(filePath string, _ os.FileInfo, opener analyzer.Opener) error {
+		switch filePath {
+		case "a":
+			for _, name := range []string{"b", "d"} {
+				if err := os.RemoveAll(filepath.Join(rootfs, name)); err != nil {
+					return err
+				}
+			}
+		case "c": // gone between the lookup and the opening of the file
+			if err := os.Remove(filepath.Join(rootfs, "c")); err != nil {
+				return err
+			}
+		}
+		file, err := opener()
+		if err != nil {
+			return fmt.Errorf("unable to open %s: %w", filePath, err)
+		}
+		walked = append(walked, filePath)
+		return file.Close()
+	})
+	if err != nil || !slices.Equal(walked, []string{"a", "f"}) {
+		t.Errorf("walked %q, error %v", walked, err)
+	}
+	if err := walker.NewFS().Walk(filepath.Join(rootfs, "missing"), walker.Option{}, nil); err == nil {
+		t.Error("expected an error for a missing root directory")
+	}
 }
 
 func TestScanSurvivesMalformedRPMDatabases(t *testing.T) {

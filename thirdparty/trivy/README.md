@@ -106,6 +106,8 @@ Whether an installed file is a command depends on the file that its path leads t
 
 A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and a package with an unusable file list is reported without its files. Only the slim build has this patch.
 
+A file that disappears during the scan, such as the `-shm` file that SQLite keeps beside a database in use, made Trivy stop without a result. `overlay/patches/walker-vanished-files.patch` leaves such a file out. Only the slim build has this patch.
+
 ### Names for Other Distributions
 
 Trivy knows a fixed list of distributions. It reads the packages of any other one too, but reports the operating system as `none` and gives the packages no purl. `distro.go` adds the names after the scan, from `ID` and `VERSION_ID` in os-release:
