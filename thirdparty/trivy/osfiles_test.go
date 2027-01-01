@@ -114,6 +114,26 @@ func TestEnrichReportBOMListsRPMFilesOfUnknownVendors(t *testing.T) {
 	assertValues(t, properties["known@1.0-1.x86_64"], propertyInstalledFile, "/etc/known.conf")
 }
 
+func TestEnrichReportBOMKeepsFilesOfArchitecturesApart(t *testing.T) {
+	rootfs := t.TempDir()
+	pkg := func(arch, dir string) rpmdb.PackageInfo {
+		return rpmdb.PackageInfo{
+			Name: "zlib", Version: "1.2.11", Release: "40.el9", Arch: arch, Vendor: "AlmaLinux",
+			DirNames: []string{dir}, DirIndexes: []int32{0}, BaseNames: []string{"libz.so.1"}, FileFlags: []int32{0},
+		}
+	}
+	writeRPMDB(t, rootfs, pkg("x86_64", "/usr/lib64/"), pkg("i686", "/usr/lib/"))
+
+	// Trivy gives both packages the files of the first one.
+	files := []string{"/usr/lib64/libz.so.1"}
+	properties := enrich(t, rootfs, ftypes.Alma,
+		ftypes.Package{ID: "zlib@1.2.11-40.el9.x86_64", Name: "zlib", Version: "1.2.11", Release: "40.el9", InstalledFiles: files},
+		ftypes.Package{ID: "zlib@1.2.11-40.el9.i686", Name: "zlib", Version: "1.2.11", Release: "40.el9", InstalledFiles: files},
+	)
+	assertValues(t, properties["zlib@1.2.11-40.el9.x86_64"], propertyInstalledFile, "/usr/lib64/libz.so.1")
+	assertValues(t, properties["zlib@1.2.11-40.el9.i686"], propertyInstalledFile, "/usr/lib/libz.so.1")
+}
+
 func TestParseRPMDatabasesReadsEveryDatabase(t *testing.T) {
 	rootfs := t.TempDir()
 	pkg := func(name string) rpmdb.PackageInfo {

@@ -71,17 +71,29 @@ func (b *fileListBudget) take(pathLength int) bool {
 	return true
 }
 
-// packagesWithoutFiles returns the IDs of the OS packages that Trivy lists no
-// files for.
-func packagesWithoutFiles(results trivytypes.Results) map[string]struct{} {
+// packagesToList returns the IDs of the OS packages whose files the wrapper has
+// to list itself: those that Trivy lists no files for, and those installed for
+// several architectures in the same version. Trivy looks a file list up by name,
+// version and release, so it gives all of the latter the files of the first one.
+func packagesToList(results trivytypes.Results) map[string]struct{} {
+	type release struct{ name, version, release string }
+	firstByRelease := make(map[release]string)
 	pkgIDs := make(map[string]struct{})
 	for _, result := range results {
 		if result.Class != trivytypes.ClassOSPkg {
 			continue
 		}
 		for _, pkg := range result.Packages {
+			pkgID := normalizePkgID(pkg)
 			if len(pkg.InstalledFiles) == 0 {
-				pkgIDs[normalizePkgID(pkg)] = struct{}{}
+				pkgIDs[pkgID] = struct{}{}
+			}
+			key := release{pkg.Name, pkg.Version, pkg.Release}
+			if first, ok := firstByRelease[key]; !ok {
+				firstByRelease[key] = pkgID
+			} else if first != pkgID {
+				pkgIDs[first] = struct{}{}
+				pkgIDs[pkgID] = struct{}{}
 			}
 		}
 	}

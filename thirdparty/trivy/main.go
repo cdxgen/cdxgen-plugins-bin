@@ -280,7 +280,7 @@ func collectPackageDecorations(results trivytypes.Results, target string, target
 		rootfsTarget = target
 		var needFiles map[string]struct{}
 		if opts.includeInstalledFiles || opts.includeInstalledCmds {
-			needFiles = packagesWithoutFiles(results)
+			needFiles = packagesToList(results)
 		}
 		metadataByPackage = collectPackageMetadata(target, opts, needFiles)
 	}
@@ -293,7 +293,7 @@ func collectPackageDecorations(results trivytypes.Results, target string, target
 			decoration := decorations[pkgID]
 			metadata := metadataByPackage[pkgID]
 			pkgFiles := pkg.InstalledFiles
-			if len(pkgFiles) == 0 {
+			if len(metadata.installedFiles) > 0 {
 				pkgFiles = metadata.installedFiles
 			}
 			if opts.includeCapabilities {
@@ -498,7 +498,7 @@ func uniqueSorted(values []string) []string {
 
 // collectPackageMetadata reads what the package databases of the root filesystem
 // record about each package, by Trivy's package ID. It lists the installed files
-// of the packages in needFiles only, since Trivy lists those of the others.
+// of the packages in needFiles only, and uses Trivy's list for the others.
 func collectPackageMetadata(rootfsTarget string, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
 	metadataByPackage := make(map[string]packageDecoration)
 	mergePackageMetadata(metadataByPackage, parseAPKPackageTrust(rootfsTarget))
