@@ -191,6 +191,8 @@ type rootScan struct {
 	// candidate directories (etc/ssl/certs/java/cacerts) is read once, by the
 	// more specific candidate, which is walked first.
 	collected map[string]bool
+	// linked records the files read through a symlink, per trust domain.
+	linked map[string]bool
 	// sweeps is set when the whole tree is swept after the table, which reads
 	// what lies too deep for a table walk.
 	sweeps bool
@@ -210,6 +212,7 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 		accumulator: newMaterialAccumulator(),
 		warnings:    &warningList{},
 		collected:   map[string]bool{},
+		linked:      map[string]bool{},
 		sweeps:      !options.TableOnly,
 	}
 	deselected := scan.deselectedCACertificates()
@@ -393,9 +396,13 @@ func (s *rootScan) walkMaterialDir(row candidateDir) {
 }
 
 // wanted reports whether the table reads an entry: a regular file it has not
-// read yet, that the row's filter lets through. In a keyring row a file of any name is read when its first
+// read yet, or a symlink in a row with a trust domain, that the row's filter
+// lets through. In a keyring row a file of any name is read when its first
 // bytes hold a key.
 func (s *rootScan) wanted(name string, mode fs.FileMode, row candidateDir) bool {
+	if mode == fs.ModeSymlink {
+		return row.trustDomain != "" && looksLikeTrustMaterialPath("/"+name, row.sourceType)
+	}
 	if !mode.IsRegular() || s.collected[name] {
 		return false
 	}
@@ -403,15 +410,107 @@ func (s *rootScan) wanted(name string, mode fs.FileMode, row candidateDir) bool 
 		(row.sourceType == sourceTypeKeyring && s.headHoldsPackageKey(name))
 }
 
-// collectEntry parses one file of a table row. It reports whether the entry was one the row reads.
+// collectEntry parses one file of a table row, or the file a symlink in it
+// leads to. It reports whether the entry was one the row reads.
 func (s *rootScan) collectEntry(name string, mode fs.FileMode, row candidateDir) bool {
 	if !s.wanted(name, mode, row) {
 		return false
+	}
+	if mode == fs.ModeSymlink {
+		s.collectLinked(name, row)
+		return true
 	}
 	if data := s.loadFile(name); data != nil {
 		s.addEntries(parseFileMaterials(data, "/"+name, row.sourceType, s.warnings))
 	}
 	return true
+}
+
+// collectLinked reads the file a symlink in a table row leads to, when that
+// file is in no row that says the same about it: a CA certificate or a package
+// key kept elsewhere and linked into the store or the keyring directory is
+// trusted, or distrusted, as if it were there. The material names the file
+// itself, not the link, and carries the sourceType and the trust domain of the
+// row. Private keys and keystores are left to the walk that finds the file.
+func (s *rootScan) collectLinked(link string, row candidateDir) {
+	name, ok := s.resolveLink(link)
+	if !ok || inPrivateKeyDirectory(name) {
+		return
+	}
+	relPath := "/" + name
+	domain := deriveTrustDomain(relPath)
+	if domain == row.trustDomain || (domain != "generic" && row.trustDomain != domainDistrusted) {
+		return
+	}
+	key := row.trustDomain + "\x00" + name
+	if s.linked[key] {
+		return
+	}
+	s.linked[key] = true
+	data, err := s.readFile(name, maxMaterialFileBytes)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	for _, entry := range parseLabelledFile(data, relPath, row.sourceType, row.trustDomain, s.warnings) {
+		if entry.material.Kind == "certificate" || entry.material.Kind == "public-key" {
+			s.accumulator.add(entry.material, entry.location)
+		}
+	}
+}
+
+// maxLinkHops bounds the symlinks followed for one file, and maxLinkParts the
+// path elements still to resolve.
+const (
+	maxLinkHops  = 40
+	maxLinkParts = 1024
+)
+
+// resolveLink follows the symlinks of a path inside the root, where the
+// scanned system would: an absolute target starts at the scanned root, and
+// ".." stops there. It returns the path of the regular file they lead to.
+func (s *rootScan) resolveLink(name string) (string, bool) {
+	pending := strings.Split(name, "/")
+	resolved := ""
+	hops := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if resolved = path.Dir(resolved); resolved == "." {
+				resolved = ""
+			}
+			continue
+		}
+		next := path.Join(resolved, part)
+		info, err := s.root.Lstat(next)
+		if err != nil {
+			return "", false
+		}
+		if info.Mode().Type() != fs.ModeSymlink {
+			if len(pending) == 0 {
+				return next, info.Mode().IsRegular()
+			}
+			resolved = next
+			continue
+		}
+		target, err := s.root.Readlink(next)
+		if err != nil {
+			return "", false
+		}
+		target = filepath.ToSlash(target)
+		parts := strings.Split(target, "/")
+		if hops++; hops > maxLinkHops || len(parts)+len(pending) > maxLinkParts {
+			return "", false
+		}
+		if path.IsAbs(target) {
+			resolved = ""
+		}
+		pending = append(parts, pending...)
+	}
+	return "", false
 }
 
 // loadFile reads a file in full and marks it collected. It returns nil for a
@@ -445,7 +544,12 @@ type parsedEntry struct {
 // parseFileMaterials runs the format sniffers over one file's bytes and
 // returns one material per finding, each with its location record.
 func parseFileMaterials(data []byte, relPath, sourceType string, warnings *warningList) []parsedEntry {
-	trustDomain := deriveTrustDomain(relPath)
+	return parseLabelledFile(data, relPath, sourceType, deriveTrustDomain(relPath), warnings)
+}
+
+// parseLabelledFile is parseFileMaterials for a file whose trust domain does
+// not follow from its path.
+func parseLabelledFile(data []byte, relPath, sourceType, trustDomain string, warnings *warningList) []parsedEntry {
 	sha1Value, sha256Value := digestBytes(data)
 	fileExtension := strings.TrimPrefix(strings.ToLower(filepath.Ext(relPath)), ".")
 	location := certLocation{
