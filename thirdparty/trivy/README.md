@@ -122,6 +122,14 @@ An OS analyzer would be the more obvious place, but Trivy merges the answers of 
 
 cdxgen names these packages itself when the wrapper does not, and the rules in both must stay the same. os-release belongs to the scanned image, so links are resolved inside the root filesystem, an `ID` with characters that os-release(5) does not allow is ignored, and a `VERSION_ID` that a purl cannot carry is left out of the `distro` qualifier. The properties `PkgID`, `PkgType`, `Class` and `Type` keep the values Trivy set, so `PkgType` is still `none`.
 
+#### Docker Hardened Images
+
+Newer Docker Hardened Images have the ID `dhi`. Docker rebuilds most of their packages and publishes its own advisories for them, as `pkg:apk/dhi/<name>` and `pkg:deb/dhi/<name>`. Other packages come from Alpine or Debian unchanged, either in the image of Docker or because a derived image installed them. The wrapper tells them apart by the maintainer in the package database: a package whose maintainer is `Docker Hardened Images <dhi@docker.com>` gets the namespace `dhi` and `distro=dhi-<VERSION_ID>`, and any other one gets `alpine` or `debian`. Images based on Debian contain `etc/debian_version`, so Trivy recognises them as Debian. They are the one case where the wrapper replaces a name that Trivy chose.
+
+The maintainer tells who built a package, not whether Docker's advisories cover it. Docker also covers the unchanged packages in the images it publishes, and [asks scanners](https://github.com/docker-hardened-images/advisories/blob/main/integration/upcoming-id-dhi/docs/offline-scanning.md) to find those by the image layers, which a root filesystem does not have. For these packages, the purl leads to the advisories of Alpine or Debian instead.
+
+Images that still have the ID `alpine` or `debian` are reported as Alpine or Debian, even where Docker built the packages, because their advisories use those names.
+
 ### apk-tools 3.x and Alpaquita Linux
 
 Trivy's apk analyzer reads the installed-package database from `lib/apk/db/installed` and `usr/lib/apk/db/installed`, the apk-tools 2.x locations. apk-tools 3.x, shipped by BellSoft Alpaquita Linux, keeps the same paragraph text format at `var/lib/apk/db/installed`, and Alpaquita's os-release `ID` is not one Trivy maps to an OS family, so both its packages and its OS went undetected.

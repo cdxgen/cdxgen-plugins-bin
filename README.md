@@ -36,7 +36,7 @@ A custom wrapper around [Trivy](https://github.com/aquasecurity/trivy) optimized
 - Defaults to CycloneDX SBOM output format
 - Forces offline, no-update, no-progress operation
 - Enriches OS package components with capability/provide metadata, installed command names, installed command paths, installed file counts, installed file paths, package trust-state metadata (architecture, origin, source, status, vendor), native CycloneDX supplier population from maintainer metadata, and OS lifecycle metadata (OS family, OS name, end-of-life date, extended support status)
-- Names the operating system and its packages, with purls, for distributions that Trivy does not recognise
+- Names the operating system and its packages, with purls, for distributions that Trivy does not recognise, and the packages that Docker builds for its hardened images
 
 **Environment variable controls:**
 

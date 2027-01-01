@@ -1,6 +1,7 @@
 package main
 
-// Names for the packages of distributions that Trivy does not recognise.
+// Names for the packages of distributions that Trivy does not recognise, and for
+// those that Docker builds for its hardened images.
 //
 // Trivy knows a fixed list of distributions. It reads the package databases of
 // any other one too, but reports the operating system as "none" and gives the
@@ -63,6 +64,22 @@ var namespaceAliases = map[string]string{
 	"opensuse-tumbleweed": "opensuse",
 }
 
+// Docker Hardened Images have packages that Docker built and can have packages
+// of the distribution they are based on, with separate advisories:
+// pkg:apk/dhi/... and pkg:deb/dhi/... for the former only. The maintainer in the
+// package database tells who built a package.
+const (
+	dhiID         = "dhi"
+	dhiMaintainer = "<dhi@docker.com>"
+)
+
+// dhiUpstream names the distributions that the images are based on by the type
+// of their packages.
+var dhiUpstream = map[string]string{
+	packageurl.TypeApk:    "alpine",
+	packageurl.TypeDebian: "debian",
+}
+
 // osRelease is what os-release says about the distribution.
 type osRelease struct {
 	id        string
@@ -74,7 +91,9 @@ type osRelease struct {
 
 // nameOSPackages gives the OS packages that have no purl one, and names the
 // operating system after the distribution. Trivy gives every OS package of a
-// distribution it recognises a purl, so a report of one is not changed.
+// distribution it recognises a purl, so a report of one is not changed. The
+// exception is an image of Docker that is based on Debian, which Trivy
+// recognises as Debian: the packages that Docker built are renamed.
 //
 // The result type, and with it the Type and PkgType properties, stays what Trivy
 // set it to. It decides how the encoder treats a result, so it must not come
@@ -91,7 +110,7 @@ func nameOSPackages(report *trivytypes.Report, rootfsTarget string) {
 		}
 		for i := range result.Packages {
 			pkg := &result.Packages[i]
-			if pkg.Name != "" && pkg.Version != "" && pkg.Identifier.PURL == nil {
+			if pkg.Name != "" && pkg.Version != "" && (pkg.Identifier.PURL == nil || release.builtByDocker(pkg)) {
 				packages = append(packages, pkg)
 			}
 		}
@@ -110,6 +129,10 @@ func nameOSPackages(report *trivytypes.Report, rootfsTarget string) {
 			pkg.Identifier.PURL = release.purl(purlType, pkg)
 		}
 	}
+}
+
+func (r osRelease) builtByDocker(pkg *ftypes.Package) bool {
+	return r.id == dhiID && strings.HasSuffix(pkg.Maintainer, dhiMaintainer)
 }
 
 // isRPM tells an rpm by its ID, the only one that goes on after the version: it
@@ -148,6 +171,13 @@ func (r osRelease) purl(purlType string, pkg *ftypes.Package) *packageurl.Packag
 	if pkg.Release != "" {
 		version += "-" + pkg.Release
 	}
+	namespace, distro := r.namespace, r.qualifier
+	if upstream, ok := dhiUpstream[purlType]; ok && r.id == dhiID && !r.builtByDocker(pkg) {
+		namespace = upstream
+		if distro != "" {
+			distro = upstream + strings.TrimPrefix(distro, dhiID)
+		}
+	}
 	var qualifiers packageurl.Qualifiers
 	add := func(key, value string) {
 		if value != "" {
@@ -158,7 +188,7 @@ func (r osRelease) purl(purlType string, pkg *ftypes.Package) *packageurl.Packag
 	if pkg.Arch != "None" {
 		add("arch", pkg.Arch)
 	}
-	add("distro", r.qualifier)
+	add("distro", distro)
 	if pkg.Epoch != 0 {
 		add("epoch", strconv.Itoa(pkg.Epoch))
 	}
@@ -170,7 +200,7 @@ func (r osRelease) purl(purlType string, pkg *ftypes.Package) *packageurl.Packag
 		// The purl types deb and apk have lower case names.
 		name = strings.ToLower(name)
 	}
-	return packageurl.NewPackageURL(purlType, r.namespace, name, version, qualifiers, "")
+	return packageurl.NewPackageURL(purlType, namespace, name, version, qualifiers, "")
 }
 
 // readDistro reads the distribution from os-release. ID_LIKE does not name it,

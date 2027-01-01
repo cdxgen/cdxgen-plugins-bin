@@ -342,3 +342,80 @@ func TestScanKeepsTheNamesOfKnownDistros(t *testing.T) {
 		t.Errorf("unexpected operating system: %q", got)
 	}
 }
+
+// The entries are taken from images of Docker, less the fields that do not
+// matter here. Images whose os-release has the ID of the distribution they are
+// based on have packages that Docker built too, but other advisories.
+func TestScanNamesPackagesOfDockerHardenedImages(t *testing.T) {
+	const (
+		docker = "Docker Hardened Images <dhi@docker.com>"
+		apk    = "P:busybox\nV:1.37.0_git20261218-r39\nA:x86_64\no:busybox\nm:" + docker + "\n\n" +
+			"P:make\nV:4.4.1-r4\nA:x86_64\no:make\nm:Runxi Yu <me@runxiyu.org>\n\n"
+		dpkg = "Package: zlib1g\nStatus: install ok installed\nVersion: 1:1.3.dfsg+really1.3.1-1+deb13u1+dhi0\n" +
+			"Source: zlib\nArchitecture: amd64\nMaintainer: " + docker + "\n\n" +
+			"Package: libc6\nStatus: install ok installed\nVersion: 2.41-12+deb13u6\n" +
+			"Source: glibc\nArchitecture: amd64\nMaintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>\n" +
+			"Original-Maintainer: " + docker + "\n\n"
+	)
+	for name, tt := range map[string]struct {
+		files map[string]string
+		purls map[string]string
+		os    string
+	}{
+		"Alpine": {
+			map[string]string{
+				"etc/os-release":       "ID=\"dhi\"\nID_LIKE=\"alpine\"\nVERSION_ID=\"3.24\"\n",
+				"etc/apk/repositories": "https://dhi.io/apk/alpine/v3.24/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/main\n",
+				"lib/apk/db/installed": apk,
+			},
+			map[string]string{
+				"busybox": "pkg:apk/dhi/busybox@1.37.0_git20261218-r39?arch=x86_64&distro=dhi-3.24",
+				"make":    "pkg:apk/alpine/make@4.4.1-r4?arch=x86_64&distro=alpine-3.24",
+			},
+			"dhi 3.24",
+		},
+		"Debian": {
+			map[string]string{
+				"etc/os-release":      "ID=\"dhi\"\nID_LIKE=\"debian\"\nVERSION_ID=\"13\"\n",
+				"etc/debian_version":  "13.8\n",
+				"var/lib/dpkg/status": dpkg,
+			},
+			map[string]string{
+				"zlib1g": "pkg:deb/dhi/zlib1g@1.3.dfsg%2Breally1.3.1-1%2Bdeb13u1%2Bdhi0?arch=amd64&distro=dhi-13&epoch=1",
+				"libc6":  "pkg:deb/debian/libc6@2.41-12%2Bdeb13u6?arch=amd64&distro=debian-13.8",
+			},
+			"dhi 13",
+		},
+		"Debian without debian_version": {
+			map[string]string{"etc/os-release": "ID=dhi\n", "var/lib/dpkg/status": dpkg},
+			map[string]string{
+				"zlib1g": "pkg:deb/dhi/zlib1g@1.3.dfsg%2Breally1.3.1-1%2Bdeb13u1%2Bdhi0?arch=amd64&distro=dhi&epoch=1",
+				"libc6":  "pkg:deb/debian/libc6@2.41-12%2Bdeb13u6?arch=amd64&distro=debian",
+			},
+			"dhi",
+		},
+		"ID of Alpine": {
+			map[string]string{
+				"etc/os-release":       "ID=alpine\nVERSION_ID=3.23\n",
+				"lib/apk/db/installed": apk,
+			},
+			map[string]string{
+				"busybox": "pkg:apk/alpine/busybox@1.37.0_git20261218-r39?arch=x86_64&distro=3.23",
+				"make":    "pkg:apk/alpine/make@4.4.1-r4?arch=x86_64&distro=3.23",
+			},
+			"alpine 3.23",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rootfs := t.TempDir()
+			for file, content := range tt.files {
+				writeFile(t, rootfs, file, content, 0o644)
+			}
+			document := scanRoot(t, rootfs)
+			assertPURLs(t, document, tt.purls)
+			if got := document.operatingSystem(); got != tt.os {
+				t.Errorf("unexpected operating system: %q", got)
+			}
+		})
+	}
+}
