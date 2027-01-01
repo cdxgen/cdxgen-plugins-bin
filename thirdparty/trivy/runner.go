@@ -26,7 +26,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/aquasecurity/trivy-db/pkg/db"
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	"github.com/aquasecurity/trivy/pkg/fanal/applier"
@@ -218,7 +217,7 @@ func scanRootfs(ctx context.Context, opts flag.Options) (trivytypes.Report, erro
 		return trivytypes.Report{}, fmt.Errorf("unable to initialize filesystem artifact: %w", err)
 	}
 
-	service := local.NewService(applier.NewApplier(c), ospkg.NewScanner(), langpkg.NewScanner(), vulnerability.NewClient(db.Config{}))
+	service := local.NewService(applier.NewApplier(c), ospkg.NewScanner(), langpkg.NewScanner(), vulnerability.NewClient(nil))
 	report, err := scan.NewService(service, art).ScanArtifact(ctx, scanOptions)
 	if err != nil {
 		return trivytypes.Report{}, fmt.Errorf("scan failed: %w", err)

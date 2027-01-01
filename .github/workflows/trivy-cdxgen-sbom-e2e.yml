@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
-      # `make local` builds through overlay/patches exactly like the release
+      # `make local` builds through the overlay exactly like the release
       # binaries, so the assertions below cover what ships.
       - name: Build local trivy-cdxgen
         working-directory: thirdparty/trivy

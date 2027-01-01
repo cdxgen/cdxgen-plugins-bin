@@ -6,10 +6,10 @@ docker_cmd := docker
 # Release binaries link only the parts of Trivy the wrapper can run. Trivy's
 # core packages import its misconfiguration, vulnerability, Kubernetes and
 # client/server stacks for a handful of constants and types, so a plain build
-# links all of them. overlay/patches cuts those imports; `go run ./overlay`
-# applies the patches to a vendored copy and writes a `go build -overlay`
-# file (Go refuses overlays inside GOMODCACHE, hence the vendoring). See
-# README.md.
+# links all of them. overlay/ holds small replacements for those packages;
+# `go run ./overlay` writes a `go build -overlay` file that puts them in place
+# of the vendored ones (Go refuses overlays inside GOMODCACHE, hence the
+# vendoring). See README.md.
 overlay := .overlay/overlay.json
 slim := -mod=vendor -overlay=$(overlay)
 
@@ -32,23 +32,27 @@ sha = cd build && sha256sum $(appname)-$(1)-$(2)$(3) > $(appname)-$(1)-$(2)$(3).
 generate_sbom = cdxgen -t go -o build/sbom-trivy-postbuild.cdx.json && \
 	node ../../scripts/prune-go-sbom.js build/sbom-trivy-postbuild.cdx.json build/$(appname)-*
 
-.PHONY: all windows darwin linux linuxmusl sbom clean test fmt fmt-check lint local
+.PHONY: all windows darwin linux linuxmusl sbom clean test modules fmt fmt-check lint local
 
 all: windows linux linuxmusl darwin sbom
 
 # The vendor directory and overlay are regenerated whenever the module
-# requirements or the patches change. A patch that no longer applies to the
-# vendored Trivy fails here, before anything is built.
-$(overlay): go.mod go.sum $(wildcard overlay/*.go) $(wildcard overlay/patches/*.patch)
+# requirements or the replacements change. A replacement whose target is gone
+# from the vendored Trivy fails here, before anything is built.
+$(overlay): go.mod go.sum $(shell find overlay -type f)
 	go mod vendor
 	go run ./overlay
 
 # The tests run twice: against upstream Trivy, where they also check that the
-# overlay's inlined values and analyzer list still match upstream, and against
-# the patched build that ships.
+# values in overlay/packages and the analyzer list still match upstream, and
+# against the slim build that ships.
 test: $(overlay)
 	go test ./...
 	go test $(slim) . ./overlay
+
+# Rewrites overlay/modules.txt, the list of modules the slim build links.
+modules: $(overlay)
+	UPDATE_MODULES=1 go test -count=1 -run TestLinkedModules ./overlay
 
 # A host binary for local checks, built exactly like the release binaries.
 local: $(overlay)

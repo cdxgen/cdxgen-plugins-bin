@@ -88,12 +88,12 @@ Get-VerifiedFile -Uri "https://github.com/owasp-dep-scan/dosai/releases/download
 
 cd thirdparty\trivy
 $env:CGO_ENABLED = "0"
-# Mirror the Makefile's slim build: vendor the dependencies, apply
-# overlay/patches to the vendored Trivy and build through the overlay. A patch
-# that no longer applies must stop the build, not fall back to a full one.
+# Mirror the Makefile's slim build: vendor the dependencies and build through
+# the overlay. A replacement that no longer fits the vendored Trivy must stop
+# the build, not fall back to a full one.
 Invoke-WithRetry -Name "go mod vendor for trivy-cdxgen" -Action { go mod vendor }
 go run ./overlay
-if ($LASTEXITCODE -ne 0) { throw "overlay/patches no longer apply to the vendored Trivy" }
+if ($LASTEXITCODE -ne 0) { throw "overlay/ no longer fits the vendored Trivy" }
 # Mirror the Makefile's trivy_version: the Trivy release from go.mod, with a
 # -cdx suffix because this is the patched wrapper, not Trivy itself.
 $trivyRequire = Select-String -Path go.mod -Pattern '^\s*github\.com/aquasecurity/trivy v(\S+)' | Select-Object -First 1

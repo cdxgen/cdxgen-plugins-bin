@@ -35,14 +35,14 @@ the wrapper runs is linked (see [Slim Build](#slim-build)):
   Trivy subcommand;
 - only the analyzers the wrapper can enable are registered (`analyzers.go`),
   in place of `pkg/fanal/analyzer/all`;
-- `overlay/patches` cuts the imports that linked the rest.
+- `overlay` replaces the packages that linked the rest.
 
 Every flag, environment variable and `trivy.yaml` key `rootfs` accepted
 before is still accepted. The options that would select a code path
 the binary no longer carries fail with an explicit error instead of scanning
 some other way: `--server` (client/server mode), a `redis://` cache backend,
 `--sbom-sources`, `--output plugin=...` and `--download-java-db-only`; a
-failing command now prints its error to stderr. Result filtering
+failing command prints its error to stderr. Result filtering
 (`.trivyignore`, `--ignore-policy`, `--vex`) no longer runs: an SBOM-only scan
 has no findings for it to filter. Misconfiguration, secret, license and
 vulnerability scanning were already forced off, WASM modules in
@@ -189,36 +189,54 @@ go build -o build/trivy-cdxgen-full .
 
 ### Slim Build
 
-A plain `go build` produces a working binary that links nearly all of Trivy.
-The Makefile targets instead build through `overlay/patches`, a set of
-unified diffs against the pinned Trivy release:
+A plain `go build` produces a working binary that links nearly all of Trivy:
+371 modules and 164 MB for linux-amd64. The Makefile targets instead build
+through an overlay, which links 87 modules and takes 22 MB:
 
 ```bash
 go mod vendor
-go run ./overlay    # patches vendor/ copies into .overlay/, writes .overlay/overlay.json
+go run ./overlay    # writes .overlay/overlay.json
 go build -mod=vendor -overlay=.overlay/overlay.json .
 ```
 
-Go refuses `-overlay` replacements for files inside `GOMODCACHE`, which is
-why the build vendors first; `vendor/` itself is never modified. Each patch
-starts with a description of the import it cuts and why the code behind it
-cannot run under the options the wrapper forces. Most replace a constant or a
-type with its value, or remove a function the wrapper never calls.
+Go refuses `-overlay` replacements for files inside `GOMODCACHE`, which is why
+the build vendors first. `vendor/` itself is never modified. The `overlay`
+directory holds three kinds of replacement, from the easiest to maintain to the
+hardest:
+
+- `overlay/packages/<import path>` replaces a whole package. It holds the few
+  names that the remaining code still uses, and returns an error or nothing
+  where upstream would do work the wrapper never asks for.
+- `overlay/_files/<import path>/<file>.go` replaces one file of a package that
+  is otherwise kept. The underscore keeps the Go tool from building these
+  files on their own.
+- `overlay/patches/*.patch` are unified diffs, for a file that is mostly kept.
+  Each starts with a description of the import it cuts and the reason.
+
+Replacements are ordinary Go code. When an upgrade makes Trivy use a name that
+a replacement lacks, the compiler reports it. A replacement whose package or
+file is gone, and a patch whose context does not match exactly once, stop
+`go run ./overlay`.
 
 One cut matters beyond its own size. `text/template` finds methods by name
 through reflection, and a reachable caller makes the Go linker keep every
-exported method of every reachable type. Trivy's progress bar
-(`github.com/cheggaaa/pb`, reached through the vulnerability detectors) was
-the last reachable caller; `go build -ldflags=-dumpdep` shows whether one is
-back, as an edge into `text/template.(*state).evalField <ReflectMethod>`.
+exported method of every reachable type. `go build -ldflags=-dumpdep` shows
+whether one is back, as an edge into
+`text/template.(*state).evalField <ReflectMethod>`.
 
-`make test` runs the tests twice: against upstream Trivy and against the
-patched build. The upstream pass also checks every inlined value against the
-package it came from (`overlay/upstream`), and `TestEnabledAnalyzersMatchUpstream`
-passes in both only if `analyzers.go` registers exactly the analyzers
-upstream would run for cdxgen's options.
+`make test` runs the tests twice, against upstream Trivy and against the slim
+build. Three tests watch the overlay:
 
-When upgrading Trivy, `go run ./overlay` fails on any patch whose context no
-longer matches exactly once, rather than guessing. Regenerate that patch
-against the new release with `diff -u`, keeping the `a/` and `b/` paths
-relative to `vendor/`, then run `make test`.
+- `overlay/upstream` compares the values in `overlay/packages` with the Trivy
+  packages they stand in for.
+- `TestEnabledAnalyzersMatchUpstream` passes in both runs only if
+  `analyzers.go` registers exactly the analyzers upstream would run for
+  cdxgen's options.
+- `TestLinkedModules` compares the modules of the slim build with
+  `overlay/modules.txt`, so a new dependency does not slip in, and reports a
+  replaced package that nothing imports any more.
+
+To upgrade Trivy, change the version in `go.mod`, run `go mod tidy` and
+`make test`, and fix what they report. Run `make modules` to accept a changed
+module list, and review the difference: a large new module is usually an import
+that another small replacement can cut.
