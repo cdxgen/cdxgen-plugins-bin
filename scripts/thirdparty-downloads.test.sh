@@ -72,8 +72,55 @@ if (verify_sha256 "$wrong_hash_fixture" "000000000000000000000000000000000000000
 fi
 [[ ! -f "$wrong_hash_fixture" ]]
 
+# The fake curl records its arguments and writes "damaged" for the first
+# DAMAGED_COUNT calls, and "intact" after that.
+fetch_dir="$(mktemp -d)"
+trap 'rm -rf "$fetch_dir"' EXIT
+mkdir "$fetch_dir/bin"
+cat > "$fetch_dir/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CURL_LOG"
+[[ -z "${CURL_STATUS:-}" ]] || exit "$CURL_STATUS"
+content=intact
+[[ "$(wc -l < "$CURL_LOG")" -gt "$DAMAGED_COUNT" ]] || content=damaged
+while [[ "$1" != "-o" ]]; do shift; done
+printf '%s' "$content" > "$2"
+EOF
+chmod +x "$fetch_dir/bin/curl"
+export CURL_LOG="$fetch_dir/curl.log"
+printf 'intact' > "$fetch_dir/expected"
+intact_sha256="$(sha256_file "$fetch_dir/expected")"
+
+fetch_with_fake_curl() {
+  : > "$CURL_LOG"
+  (PATH="$fetch_dir/bin:$PATH" fetch_verified https://example.com/file "$fetch_dir/out" "$intact_sha256") 2>/dev/null
+}
+DAMAGED_COUNT=0 fetch_with_fake_curl
+[[ "$(wc -l < "$CURL_LOG")" -eq 1 ]]
+for option in --fail "--proto =https" --retry-all-errors --retry-max-time --connect-timeout --speed-limit --speed-time --max-time; do
+  grep -q -- "$option" "$CURL_LOG"
+done
+
+DAMAGED_COUNT=2 fetch_with_fake_curl
+[[ "$(wc -l < "$CURL_LOG")" -eq 3 ]]
+[[ "$(cat "$fetch_dir/out")" == intact ]]
+
+if DAMAGED_COUNT=99 fetch_with_fake_curl; then
+  echo "a file with a wrong checksum was accepted" >&2
+  exit 1
+fi
+[[ "$(wc -l < "$CURL_LOG")" -eq 3 ]]
+[[ ! -e "$fetch_dir/out" ]]
+
+# curl has already retried when it reports a failure, so it runs only once.
+if CURL_STATUS=28 fetch_with_fake_curl; then
+  echo "a failed download was accepted" >&2
+  exit 1
+fi
+[[ "$(wc -l < "$CURL_LOG")" -eq 1 ]]
+
 zig_index_fixture="$(mktemp "${TMPDIR:-/tmp}/zig-index.XXXXXX.json")"
-trap 'rm -f "$zig_index_fixture" "$wrong_hash_fixture"' EXIT
+trap 'rm -rf "$zig_index_fixture" "$wrong_hash_fixture" "$fetch_dir"' EXIT
 cat > "$zig_index_fixture" <<'EOF'
 {
   "master": {

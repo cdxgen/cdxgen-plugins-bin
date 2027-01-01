@@ -47,6 +47,37 @@ verify_sha256() {
   fi
 }
 
+# Downloads one file. Every failure is retried, including HTTP errors that curl
+# does not count as transient, with curl's own doubling wait between attempts.
+# An attempt ends after 30 seconds below 1 KB/s or after 15 minutes in total,
+# and no new attempt starts once 30 minutes have passed.
+fetch_url() {
+  local url="$1"
+  local output_path="$2"
+  curl --fail --location --proto '=https' --tlsv1.2 \
+    --connect-timeout 20 --speed-limit 1024 --speed-time 30 --max-time 900 \
+    --retry 7 --retry-all-errors --retry-max-time 1800 \
+    --silent --show-error "$url" -o "$output_path"
+}
+
+# A mismatched checksum can come from a damaged transfer, so the file is fetched
+# up to three times. The last copy has to pass verify_sha256, which exits.
+fetch_verified() {
+  local url="$1"
+  local output_path="$2"
+  local expected_sha256="$3"
+  local attempt
+  for attempt in 1 2; do
+    fetch_url "$url" "$output_path" || return
+    if [[ "$(sha256_file "$output_path")" == "$expected_sha256" ]]; then
+      return 0
+    fi
+    echo "SHA-256 mismatch for $output_path (attempt $attempt of 3), downloading it again" >&2
+  done
+  fetch_url "$url" "$output_path" || return
+  verify_sha256 "$output_path" "$expected_sha256"
+}
+
 resolve_asset() {
   local asset_key="$1"
   case "$asset_key" in
@@ -143,8 +174,7 @@ download_asset() {
   resolve_asset "$asset_key"
   mkdir -p "$(dirname "$output_path")"
   echo "Downloading ${asset_filename}" >&2
-  curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 --silent --show-error "$asset_url" -o "$output_path"
-  verify_sha256 "$output_path" "$asset_sha256"
+  fetch_verified "$asset_url" "$output_path" "$asset_sha256"
 }
 
 copy_tree() {
@@ -237,9 +267,7 @@ install_upx() {
 }
 
 fetch_zig_index() {
-  local output_path="$1"
-  curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 \
-    --silent --show-error "https://ziglang.org/download/index.json" -o "$output_path"
+  fetch_url "https://ziglang.org/download/index.json" "$1"
 }
 
 resolve_zig_download() {
@@ -327,9 +355,7 @@ install_zig() {
   local archive_path="$tmpdir/$asset_filename"
   mkdir -p "$(dirname "$destination_dir")"
   echo "Downloading $asset_filename" >&2
-  curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 \
-    --silent --show-error "$asset_url" -o "$archive_path"
-  verify_sha256 "$archive_path" "$asset_sha256"
+  fetch_verified "$asset_url" "$archive_path" "$asset_sha256"
 
   tar -xf "$archive_path" -C "$tmpdir"
   local extracted_dir
