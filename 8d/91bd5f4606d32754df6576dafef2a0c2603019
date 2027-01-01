@@ -1,0 +1,25 @@
+thirdparty/trivy/README.md
+  s_2c71fd598f6a89::t_90b25e7cb72449 44-46,197
+thirdparty/trivy/overlay/_files/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/rpm/archive.go
+  s_2c71fd598f6a89::t_f2dae41f7c6a18 1-5
+thirdparty/trivy/runner.go
+  s_2c71fd598f6a89::t_b465bf71d040f4 168-169,284-285
+thirdparty/trivy/runner_test.go
+  s_2c71fd598f6a89::t_bfcbd28a9d8c06 65-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8d91bd5f4606d32754df6576dafef2a0c2603019",
+  "prompts": {},
+  "sessions": {
+    "s_2c71fd598f6a89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80fa9ce9-896e-4bb5-ae64-46c66bf5bfd8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
