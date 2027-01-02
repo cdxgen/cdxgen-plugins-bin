@@ -91,8 +91,8 @@ func (a *materialAccumulator) add(material *trustMaterial, location certLocation
 		// to a file whose format has them, so neither may depend on which file
 		// was read first.
 		mergeSorted(&existing.ParseIssues, material.ParseIssues)
-		mergeSorted(&existing.TrustAcceptedPurposes, material.TrustAcceptedPurposes)
-		mergeSorted(&existing.TrustRejectedPurposes, material.TrustRejectedPurposes)
+		mergePurposes(&existing.TrustAcceptedPurposes, material.TrustAcceptedPurposes)
+		mergePurposes(&existing.TrustRejectedPurposes, material.TrustRejectedPurposes)
 	}
 	if material.Kind == "certificate" && material.CertSHA256 != "" && material.node != nil {
 		if _, ok := a.certs[material.CertSHA256]; !ok {
@@ -609,6 +609,38 @@ func mergeSorted(list *[]string, values []string) {
 	if len(values) > 0 {
 		*list = unionSorted(*list, values)
 	}
+}
+
+// maxTrustPurposes bounds the accepted and the rejected purposes of one
+// material. Real trust lists have fewer than ten.
+const maxTrustPurposes = 100
+
+// mergePurposes is mergeSorted for the purposes of a trust list. It keeps one
+// purpose more than the limit, so that limitPurposes can tell that some are
+// missing. The first ones in the sort order stay, whatever order the lists come in.
+func mergePurposes(list *[]string, values []string) {
+	mergeSorted(list, values)
+	if len(*list) > maxTrustPurposes {
+		*list = (*list)[:maxTrustPurposes+1]
+	}
+}
+
+// limitPurposes cuts the trust purposes of the materials to the limit and
+// returns a warning for each material that had more.
+func limitPurposes(materials []trustMaterial) []string {
+	var warnings []string
+	for i := range materials {
+		material, cut := &materials[i], false
+		for _, list := range []*[]string{&material.TrustAcceptedPurposes, &material.TrustRejectedPurposes} {
+			if len(*list) > maxTrustPurposes {
+				*list, cut = (*list)[:maxTrustPurposes], true
+			}
+		}
+		if cut {
+			warnings = append(warnings, fmt.Sprintf("trust purpose limit (%d) reached for a certificate in %s", maxTrustPurposes, material.Path))
+		}
+	}
+	return warnings
 }
 
 // unionSorted returns the sorted union of two string lists.

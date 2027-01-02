@@ -439,6 +439,7 @@ func runCerts(args []string) error {
 		}
 	}
 	materials := accumulator.resolve()
+	warnings.add(limitPurposes(materials)...)
 	if issuerWarnings := linkIssuers(materials, accumulator.certs); len(issuerWarnings) > 0 {
 		warnings.add(issuerWarnings...)
 	}
@@ -526,10 +527,9 @@ func runHost(args []string) error {
 	default:
 		// Linux: the host scan is a rootfs scan of /, without --embedded
 		// (PLAN section 4.2).
-		scanMaterials, scanWarnings, err := inspectLinuxHostTrustMaterials("/")
-		if err == nil {
-			materials = scanMaterials
-			warnings = scanWarnings
+		var err error
+		if materials, warnings, err = inspectLinuxHostTrustMaterials("/"); err != nil {
+			warnings = append(warnings, fmt.Sprintf("host scan: %v", err))
 		}
 	}
 	return writeJSON(output{Materials: materials, HostFindings: findings, Warnings: warnings})
@@ -538,7 +538,18 @@ func runHost(args []string) error {
 // writeJSON stamps the schema, tool and version envelope onto the report
 // without moving the payload keys, so existing consumers keep working.
 func writeJSON(out output) error {
+	writeWarningLines(os.Stderr, out.Warnings)
 	return writeJSONTo(os.Stdout, out)
+}
+
+// writeWarningLines writes the envelope warnings for programs that do not look
+// into the report. Each of them means that the result is not complete.
+func writeWarningLines(w io.Writer, warnings []string) {
+	for _, warning := range warnings {
+		if fields, err := json.Marshal(map[string]string{"message": warning}); err == nil {
+			fmt.Fprintf(w, "cdxgen-warning: trust-materials-incomplete %s\n", fields)
+		}
+	}
 }
 
 // writeJSONTo writes the stamped report to w through the streaming walker

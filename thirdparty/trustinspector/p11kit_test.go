@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -224,4 +228,82 @@ func FuzzP11Kit(f *testing.F) {
 			parseFileMaterials(file, "/usr/share/pki/trust/a.p11-kit", "ca-store", nil)
 		}
 	})
+}
+
+// sameKeyCertificates returns certificates that differ, but have one key.
+func sameKeyCertificates(t *testing.T, count int) [][]byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificates := make([][]byte, count)
+	for i := range certificates {
+		template := &x509.Certificate{SerialNumber: big.NewInt(int64(i + 1))}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certificates[i] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	return certificates
+}
+
+// The purposes of all extensions for a key were collected without a limit, and
+// every certificate with the key got a copy of its own.
+func TestP11KitPurposesAreLimitedAndShared(t *testing.T) {
+	certificates := sameKeyCertificates(t, 3)
+	// Each extension has 50 purposes, 1.2.<number>.
+	extension := func(first int) string {
+		list := []byte{0x30, 0x81, 50 * 5}
+		for i := first; i < first+50; i++ {
+			list = append(list, 0x06, 0x03, 0x2a, byte(0x80|i>>7), byte(i&0x7f))
+		}
+		return p11KitExtension(t, certificates[0], oidExtKeyUsage, list)
+	}
+	var file strings.Builder
+	for first := 200; first < 1200; first += 50 {
+		file.WriteString(extension(first))
+	}
+	for _, certificate := range certificates {
+		file.WriteString(p11KitCertificate(certificate, "trusted: true"))
+	}
+	entries, _ := parseP11Kit([]byte(file.String()))
+	if len(entries) != len(certificates) {
+		t.Fatalf("%d certificates", len(entries))
+	}
+	for _, entry := range entries {
+		if got := entry.trustAcceptedPurposes; len(got) != maxTrustPurposes+1 || &got[0] != &entries[0].trustAcceptedPurposes[0] {
+			t.Errorf("%d purposes, or a copy of them", len(got))
+		}
+	}
+
+	// A file that is read earlier or later does not change which ones stay.
+	var want []string
+	for _, name := range []string{"a", "z"} {
+		root := t.TempDir()
+		writeFileRel(t, root, "etc/pki/ca-trust/source/m.p11-kit", []byte(file.String()))
+		writeFileRel(t, root, "etc/pki/ca-trust/source/"+name+".p11-kit",
+			[]byte(extension(150)+p11KitCertificate(certificates[0], "trusted: true")))
+		materials, warnings := scanAll(t, root, scanOptions{})
+		if len(materials) != len(certificates) || len(warnings) == 0 || !strings.Contains(warnings[0], "trust purpose limit (100) reached") {
+			t.Fatalf("%d materials, warnings %q", len(materials), warnings)
+		}
+		index := slices.IndexFunc(materials, func(material trustMaterial) bool { return len(material.Paths) == 2 })
+		got := materials[index].TrustAcceptedPurposes
+		if want == nil {
+			want = got
+		}
+		if len(got) != maxTrustPurposes || !slices.Equal(got, want) {
+			t.Errorf("%d purposes: %q", len(got), got)
+		}
+	}
+}
+
+func TestWarningLinesForPrograms(t *testing.T) {
+	var output strings.Builder
+	writeWarningLines(&output, []string{"file over 16 MiB skipped: /a\nb"})
+	if got, want := output.String(), `cdxgen-warning: trust-materials-incomplete {"message":"file over 16 MiB skipped: /a\nb"}`+"\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }

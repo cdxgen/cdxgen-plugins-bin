@@ -73,7 +73,7 @@ func TestLinkedTrustMaterial(t *testing.T) {
 		"etc/ssl/certs/outside.pem":                   outside + "/secret.pem",
 		"etc/ssl/certs/climbing.pem":                  "../../../../../../../../../../../.." + outside + "/secret.pem",
 		"etc/ssl/certs/key.pem":                       "/etc/ssl/private/key.pem",
-		"usr/share/pki/ca-trust-source/anchors/a.pem": strings.Repeat("./", maxLinkParts+1) + "b.pem",
+		"usr/share/pki/ca-trust-source/anchors/a.pem": strings.Repeat("./", 1100) + "b.pem",
 	} {
 		path := filepath.Join(root, link)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

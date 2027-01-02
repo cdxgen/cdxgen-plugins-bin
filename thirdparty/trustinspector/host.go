@@ -47,6 +47,7 @@ func inspectDarwinHostTrustMaterials() ([]trustMaterial, []string) {
 // stores (an intermediate in one store to its root in another).
 func resolveHostMaterials(accumulator *materialAccumulator, warnings []string) ([]trustMaterial, []string) {
 	materials := accumulator.resolve()
+	warnings = append(warnings, limitPurposes(materials)...)
 	return materials, append(warnings, linkIssuers(materials, accumulator.certs)...)
 }
 

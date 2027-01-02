@@ -193,6 +193,7 @@ type rootScan struct {
 	collected map[string]bool
 	// linked records the files read through a symlink, per trust domain.
 	linked map[string]bool
+	links  linkResolver
 	// sweeps is set when the whole tree is swept after the table, which reads
 	// what lies too deep for a table walk.
 	sweeps bool
@@ -213,6 +214,7 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 		warnings:    &warningList{},
 		collected:   map[string]bool{},
 		linked:      map[string]bool{},
+		links:       newLinkResolver(confined),
 		sweeps:      !options.TableOnly,
 	}
 	deselected := scan.deselectedCACertificates()
@@ -253,6 +255,10 @@ func scanRootfsTrustMaterials(root string, options scanOptions) ([]trustMaterial
 
 	materials := scan.accumulator.resolve()
 	applyCADeselected(materials, deselected)
+	scan.warnings.add(limitPurposes(materials)...)
+	if scan.links.exhausted() {
+		scan.warnings.add(fmt.Sprintf("path lookup limit (%d) reached for symbolic links", maxLinkLookups))
+	}
 	if issuerWarnings := linkIssuers(materials, scan.accumulator.certs); len(issuerWarnings) > 0 {
 		scan.warnings.add(issuerWarnings...)
 	}
@@ -433,7 +439,7 @@ func (s *rootScan) collectEntry(name string, mode fs.FileMode, row candidateDir)
 // itself, not the link, and carries the sourceType and the trust domain of the
 // row. Private keys and keystores are left to the walk that finds the file.
 func (s *rootScan) collectLinked(link string, row candidateDir) {
-	name, ok := s.resolveLink(link)
+	name, ok := s.links.regularFile(link)
 	if !ok || inPrivateKeyDirectory(name) {
 		return
 	}
@@ -456,61 +462,6 @@ func (s *rootScan) collectLinked(link string, row candidateDir) {
 			s.accumulator.add(entry.material, entry.location)
 		}
 	}
-}
-
-// maxLinkHops bounds the symlinks followed for one file, and maxLinkParts the
-// path elements still to resolve.
-const (
-	maxLinkHops  = 40
-	maxLinkParts = 1024
-)
-
-// resolveLink follows the symlinks of a path inside the root, where the
-// scanned system would: an absolute target starts at the scanned root, and
-// ".." stops there. It returns the path of the regular file they lead to.
-func (s *rootScan) resolveLink(name string) (string, bool) {
-	pending := strings.Split(name, "/")
-	resolved := ""
-	hops := 0
-	for len(pending) > 0 {
-		part := pending[0]
-		pending = pending[1:]
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			if resolved = path.Dir(resolved); resolved == "." {
-				resolved = ""
-			}
-			continue
-		}
-		next := path.Join(resolved, part)
-		info, err := s.root.Lstat(next)
-		if err != nil {
-			return "", false
-		}
-		if info.Mode().Type() != fs.ModeSymlink {
-			if len(pending) == 0 {
-				return next, info.Mode().IsRegular()
-			}
-			resolved = next
-			continue
-		}
-		target, err := s.root.Readlink(next)
-		if err != nil {
-			return "", false
-		}
-		target = filepath.ToSlash(target)
-		parts := strings.Split(target, "/")
-		if hops++; hops > maxLinkHops || len(parts)+len(pending) > maxLinkParts {
-			return "", false
-		}
-		if path.IsAbs(target) {
-			resolved = ""
-		}
-		pending = append(parts, pending...)
-	}
-	return "", false
 }
 
 // loadFile reads a file in full and marks it collected. It returns nil for a

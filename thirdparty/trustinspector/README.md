@@ -273,10 +273,24 @@ cannot grow past the check). Each table directory walk reads at most 20,000
 files, visits at most 500,000 entries of any type and descends 12 levels. The
 sweep has its own counters with the same file and entry limits and descends 64
 levels. At most 20,000 OpenPGP keys and 20,000 p11-kit objects are read from one
-file. A bound hit that leaves something out adds an entry to the envelope's
+file. A certificate has at most 100 accepted and 100 rejected trust purposes, and the
+symbolic links of a scan are followed for at most 5 million path elements, each
+link once. A bound hit that leaves something out adds an entry to the envelope's
 `warnings` array, as does skipping issuer linking past 5,000 certificates.
 `certs` mode holds the files it is given to the same size and regular-file
 rules.
+
+**Warnings for programs.** Every entry of the `warnings` array means that the
+result is not complete. All modes also write each one to stderr as a line that
+starts with a fixed prefix, and the exit status stays 0:
+
+```text
+cdxgen-warning: trust-materials-incomplete {"message":"file over 16 MiB skipped: /etc/ssl/certs/large.pem"}
+```
+
+The prefix is followed by a code and a JSON object, in the format that the
+[trivy wrapper](../trivy/README.md) uses. `trust-materials-incomplete` is the only
+code of trustinspector. There is one line for each entry, so at most 101.
 
 **Limits.** cdxgen reads these itself in every mode, and trustinspector does
 not: `kubernetes.io/tls` Secrets in YAML files, certificate pins of Android

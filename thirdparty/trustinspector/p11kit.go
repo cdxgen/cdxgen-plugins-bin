@@ -113,15 +113,16 @@ func parseP11Kit(data []byte) (entries []certEntry, limited bool) {
 		}
 		names := extensionPurposes(object.value)
 		if object.objectID == oidExtKeyUsage {
-			byKey[key].accepted = append(byKey[key].accepted, names...)
+			mergePurposes(&byKey[key].accepted, names)
 		} else {
-			byKey[key].rejected = append(byKey[key].rejected, names...)
+			mergePurposes(&byKey[key].rejected, names)
 		}
 	}
 	for index := range entries {
 		if limits := byKey[entries[index].spkiSHA256()]; limits != nil {
-			entries[index].trustAcceptedPurposes = uniqueSortedStrings(limits.accepted)
-			entries[index].trustRejectedPurposes = uniqueSortedStrings(limits.rejected)
+			// The certificates of one key share the lists, which nothing changes.
+			entries[index].trustAcceptedPurposes = limits.accepted
+			entries[index].trustRejectedPurposes = limits.rejected
 		}
 	}
 	return entries, limited
