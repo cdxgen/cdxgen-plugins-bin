@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/textproto"
 	"os"
 	"os/signal"
@@ -352,16 +353,17 @@ func nameGoPrograms(results trivytypes.Results) {
 
 func collectPackageDecorations(results trivytypes.Results, databases packageDatabases, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
 	decorations := make(map[string]packageDecoration)
-	rootfsTarget := ""
+	var rootfs *rootFilesystem
 	var metadataByPackage map[string]packageDecoration
 	if targetKind == targetRootfs {
-		rootfsTarget = databases.rootfs
+		rootfs = databases.rootfs
 		var needFiles map[string]struct{}
 		if opts.includeInstalledFiles || opts.includeInstalledCmds {
 			needFiles = packagesToList(results)
 		}
 		metadataByPackage = collectPackageMetadata(databases, opts, needFiles)
 	}
+	budget := newFileListBudget()
 	for _, result := range results {
 		if result.Class != trivytypes.ClassOSPkg {
 			continue
@@ -374,6 +376,11 @@ func collectPackageDecorations(results trivytypes.Results, databases packageData
 			if len(metadata.installedFiles) > 0 {
 				pkgFiles = metadata.installedFiles
 			}
+			// Trivy gives the same list to all packages with one name.
+			if !budget.takeList(pkgFiles) {
+				warnFileListBudget(pkg.Name)
+				pkgFiles = nil
+			}
 			if opts.includeCapabilities {
 				decoration.capabilities = append(decoration.capabilities, metadata.capabilities...)
 			}
@@ -381,7 +388,7 @@ func collectPackageDecorations(results trivytypes.Results, databases packageData
 				decoration.installedFiles = append(decoration.installedFiles, pkgFiles...)
 			}
 			if opts.includeInstalledCmds {
-				paths, installedCommands := extractInstalledCommands(rootfsTarget, pkgFiles)
+				paths, installedCommands := extractInstalledCommands(rootfs, pkgFiles)
 				decoration.installedCommandPaths = append(decoration.installedCommandPaths, paths...)
 				decoration.installedCommands = append(decoration.installedCommands, installedCommands...)
 			}
@@ -424,14 +431,14 @@ func normalizePkgID(pkg ftypes.Package) string {
 	return fmt.Sprintf("%s@%s", pkg.Name, pkg.Version)
 }
 
-func extractInstalledCommands(rootfsTarget string, installedFiles []string) ([]string, []string) {
+func extractInstalledCommands(rootfs *rootFilesystem, installedFiles []string) ([]string, []string) {
 	var commandPaths []string
 	var commandNames []string
 	for _, installedFile := range uniqueSorted(installedFiles) {
 		if !looksLikeCommandPath(installedFile) {
 			continue
 		}
-		if rootfsTarget != "" && !isExecutableOnDisk(rootfsTarget, installedFile) {
+		if rootfs != nil && !rootfs.isExecutable(installedFile) {
 			continue
 		}
 		commandPaths = append(commandPaths, installedFile)
@@ -458,10 +465,10 @@ func looksLikeCommandPath(installedFile string) bool {
 	return false
 }
 
-func isExecutableOnDisk(rootfsTarget, installedFile string) bool {
-	info, err := statInRoot(rootfsTarget, installedFile, true)
+func (r *rootFilesystem) isExecutable(installedFile string) bool {
+	_, info, err := r.stat(installedFile, true)
 	if err != nil {
-		return os.IsPermission(err)
+		return errors.Is(err, fs.ErrPermission)
 	}
 	if info.IsDir() {
 		return false
@@ -575,7 +582,7 @@ func uniqueSorted(values []string) []string {
 
 // packageDatabases holds the dpkg and rpm databases of a root filesystem.
 type packageDatabases struct {
-	rootfs string
+	rootfs *rootFilesystem
 	dpkg   []dpkgStanza
 	// rpm has the packages of each database.
 	rpm [][]*rpmdb.PackageInfo
@@ -583,7 +590,7 @@ type packageDatabases struct {
 
 func readPackageDatabases(rootfsTarget string) packageDatabases {
 	return packageDatabases{
-		rootfs: rootfsTarget,
+		rootfs: newRootFilesystem(rootfsTarget),
 		dpkg:   readDpkgStanzas(rootfsTarget),
 		rpm:    readRPMDatabases(rootfsTarget),
 	}
@@ -593,10 +600,10 @@ func readPackageDatabases(rootfsTarget string) packageDatabases {
 // record about each package, by Trivy's package ID. It lists the installed files
 // of the packages in needFiles only, and uses Trivy's list for the others.
 func collectPackageMetadata(databases packageDatabases, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
-	rootfsTarget := databases.rootfs
+	rootfsTarget := databases.rootfs.target
 	metadataByPackage := make(map[string]packageDecoration)
 	mergePackageMetadata(metadataByPackage, parseAPKPackageTrust(rootfsTarget))
-	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(rootfsTarget, databases.dpkg, needFiles))
+	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(databases.rootfs, databases.dpkg, needFiles))
 	mergePackageMetadata(metadataByPackage, parseRPMDatabases(databases.rpm, opts, needFiles))
 	if opts.includeCapabilities {
 		mergePackageCapabilities(metadataByPackage, parseAPKCapabilities(rootfsTarget))
@@ -725,14 +732,14 @@ func parseDPKGCapabilities(stanzas []dpkgStanza) map[string][]string {
 	return capabilitiesByPackage
 }
 
-func parseDPKGPackageTrust(rootfsTarget string, stanzas []dpkgStanza, needFiles map[string]struct{}) map[string]packageDecoration {
+func parseDPKGPackageTrust(rootfs *rootFilesystem, stanzas []dpkgStanza, needFiles map[string]struct{}) map[string]packageDecoration {
 	copies := make(map[string]int)
 	for _, stanza := range stanzas {
 		copies[stanza.id]++
 	}
 
 	trustMetadataByPackage := make(map[string]packageDecoration)
-	budget := newFileListBudget()
+	fileLists := newDpkgFileLists(rootfs)
 	for _, stanza := range stanzas {
 		header, name, pkgID := stanza.header, stanza.name, stanza.id
 		// The file for a package below status.d has no status, for example, which
@@ -750,7 +757,7 @@ func parseDPKGPackageTrust(rootfsTarget string, stanzas []dpkgStanza, needFiles 
 		// architecture and the files of the last one. Its files are joined here.
 		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && copies[pkgID] > 1 {
 			decoration.installedFiles = append(earlier.installedFiles,
-				dpkgPackageFiles(rootfsTarget, name, decoration.architecture, budget)...)
+				fileLists.packageFiles(name, decoration.architecture)...)
 		}
 		trustMetadataByPackage[pkgID] = decoration
 	}
@@ -775,10 +782,6 @@ func readDpkgStanzas(rootfsTarget string) []dpkgStanza {
 	for file, statusPath := range dpkgStatusPaths(rootfsTarget) {
 		data, ok := readRegularFile(rootfsTarget, statusPath)
 		if !ok {
-			if _, exists := regularFile(rootfsTarget, statusPath); exists {
-				log.Warn("A dpkg database could not be read, its packages are missing",
-					warningCode(warnDatabaseUnreadable), log.FilePath(statusPath))
-			}
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {

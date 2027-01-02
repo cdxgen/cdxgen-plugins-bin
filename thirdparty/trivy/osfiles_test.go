@@ -292,7 +292,7 @@ func TestReadRegularFileDoesNotFollowLinks(t *testing.T) {
 	}
 }
 
-func TestStatInRootStaysInTheRootFilesystem(t *testing.T) {
+func TestPathsStayInTheRootFilesystem(t *testing.T) {
 	outside := t.TempDir()
 	writeFile(t, outside, "host", "", 0o755)
 	rootfs := t.TempDir()
@@ -313,6 +313,7 @@ func TestStatInRootStaysInTheRootFilesystem(t *testing.T) {
 	} {
 		symlink(t, target, filepath.Join(rootfs, filepath.FromSlash(link)))
 	}
+	shared := newRootFilesystem(rootfs)
 	for name, want := range map[string]bool{
 		"/usr/bin/tool":          true,
 		"/bin/tool":              true,
@@ -332,11 +333,15 @@ func TestStatInRootStaysInTheRootFilesystem(t *testing.T) {
 		"/usr/root":              false,
 		"/usr/bin/absolute/tool": false,
 	} {
-		if got := isExecutableOnDisk(rootfs, name); got != want {
+		if got := newRootFilesystem(rootfs).isExecutable(name); got != want {
 			t.Errorf("%s: executable = %v, want %v", name, got, want)
 		}
+		// What is remembered from other paths must not change the answer.
+		if got := shared.isExecutable(name); got != want {
+			t.Errorf("%s after other paths: executable = %v, want %v", name, got, want)
+		}
 	}
-	if info, err := statInRoot(rootfs, "/bin/absolute", false); err != nil || info.Mode()&os.ModeSymlink == 0 {
+	if _, info, err := newRootFilesystem(rootfs).stat("/bin/absolute", false); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the link itself is not described: %v, %v", info, err)
 	}
 }

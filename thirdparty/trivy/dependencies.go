@@ -15,7 +15,6 @@ package main
 import (
 	"maps"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -30,9 +29,6 @@ import (
 const (
 	// The packages of a large desktop need a tenth of these lookups.
 	maxDependencyLookups = 500_000
-	// Only the directories of files with the name of a required file are
-	// resolved.
-	maxResolvedDirectories = 10_000
 	// No real version or nesting comes close to these.
 	maxDebianVersionLength = 1024
 	maxRichDepth           = 32
@@ -275,18 +271,18 @@ func parseDebianVersion(text string) (debversion.Version, bool) {
 type rpmResolver struct {
 	graph     *dependencyGraph
 	providers map[string][]int
-	// owners has the packages of each required file by its resolved path.
-	owners map[string][]int
-	dirs   *directoryResolver
+	// owners has the packages of each required file.
+	owners map[fileKey][]int
+	dirs   *fileDirectories
 }
 
 // addRPM adds the dependencies between the packages of one rpm database. All
 // providers of a capability count, as in "rpm -q --whatprovides".
-func (g *dependencyGraph) addRPM(rootfsTarget string, packages []*rpmdb.PackageInfo) {
+func (g *dependencyGraph) addRPM(rootfs *rootFilesystem, packages []*rpmdb.PackageInfo) {
 	resolver := rpmResolver{
 		graph:     g,
 		providers: make(map[string][]int),
-		dirs:      &directoryResolver{rootfsTarget: rootfsTarget, resolved: make(map[string]string)},
+		dirs:      &fileDirectories{rootfs: rootfs, numbers: make(map[string]int), resolved: make(map[string]int)},
 	}
 	for i, pkg := range packages {
 		for _, capability := range pkg.Provides {
@@ -327,7 +323,7 @@ func appendIndex(indexes []int, i int) []int {
 // requirement and that of the package can lead to the same file through
 // different directories, such as /bin and /usr/bin.
 func (r *rpmResolver) findOwners(packages []*rpmdb.PackageInfo) {
-	required := make(map[string]struct{})
+	required := make(map[fileKey]struct{})
 	names := make(map[string]struct{})
 	for _, pkg := range packages {
 		for _, requirement := range pkg.Requires {
@@ -336,14 +332,17 @@ func (r *rpmResolver) findOwners(packages []*rpmdb.PackageInfo) {
 				paths = strings.Fields(requirement)
 			}
 			for _, file := range paths {
-				if file = strings.Trim(file, "()"); strings.HasPrefix(file, "/") {
-					required[r.dirs.file(file)] = struct{}{}
-					names[path.Base(file)] = struct{}{}
+				if file = strings.Trim(file, "()"); !strings.HasPrefix(file, "/") {
+					continue
+				}
+				if key, ok := r.dirs.file(file); ok {
+					required[key] = struct{}{}
+					names[key.name] = struct{}{}
 				}
 			}
 		}
 	}
-	r.owners = make(map[string][]int, len(required))
+	r.owners = make(map[fileKey][]int, len(required))
 	if len(required) == 0 {
 		return
 	}
@@ -351,6 +350,9 @@ func (r *rpmResolver) findOwners(packages []*rpmdb.PackageInfo) {
 		if len(pkg.DirIndexes) != len(pkg.BaseNames) {
 			continue
 		}
+		// A header has each directory once, for any number of files.
+		const unknown, unusable = 0, -1
+		directories := make([]int, len(pkg.DirNames))
 		for j, name := range pkg.BaseNames {
 			if _, ok := names[name]; !ok {
 				continue
@@ -359,7 +361,16 @@ func (r *rpmResolver) findOwners(packages []*rpmdb.PackageInfo) {
 			if dirIndex < 0 || dirIndex >= len(pkg.DirNames) {
 				break
 			}
-			file := r.dirs.file(pkg.DirNames[dirIndex] + name)
+			if directories[dirIndex] == unknown {
+				directories[dirIndex] = unusable
+				if number, ok := r.dirs.directory(pkg.DirNames[dirIndex]); ok {
+					directories[dirIndex] = number + 1
+				}
+			}
+			if directories[dirIndex] == unusable {
+				continue
+			}
+			file := fileKey{directories[dirIndex] - 1, name}
 			if _, ok := required[file]; ok {
 				r.owners[file] = appendIndex(r.owners[file], i)
 			}
@@ -379,7 +390,9 @@ func (r *rpmResolver) resolve(requirement string) []int {
 	}
 	packages := r.providers[requirement]
 	if strings.HasPrefix(requirement, "/") {
-		packages = r.union(packages, r.owners[r.dirs.file(requirement)])
+		if file, ok := r.dirs.file(requirement); ok {
+			packages = r.union(packages, r.owners[file])
+		}
 	}
 	if !r.graph.spend(len(packages)) {
 		return nil
@@ -500,28 +513,48 @@ func (p *richParser) word() string {
 	return word
 }
 
-// directoryResolver follows the symbolic links in the directories of a path.
-type directoryResolver struct {
-	rootfsTarget string
-	resolved     map[string]string
+// fileDirectories numbers the directories of files by the directory that they
+// lead to, so that the files of two paths can be compared without the paths.
+type fileDirectories struct {
+	rootfs *rootFilesystem
+	// numbers has the directories as the databases write them, and resolved the
+	// same ones without symbolic links.
+	numbers  map[string]int
+	resolved map[string]int
 }
 
-// file returns the path of a file below its resolved directory, or the path
-// itself when the directory does not exist or too many were resolved.
-func (r *directoryResolver) file(name string) string {
-	dir, base := path.Split(path.Clean(name))
-	if target, ok := r.resolved[dir]; ok {
-		return path.Join(target, base)
+// fileKey is a file by the number of its directory and its name.
+type fileKey struct {
+	directory int
+	name      string
+}
+
+// directory returns the number of a directory, or of the path itself when it does
+// not exist. No file is in a directory with a longer path than Linux allows.
+func (d *fileDirectories) directory(name string) (int, bool) {
+	if len(name) > maxListedPathLength {
+		return 0, false
 	}
-	if len(name) > maxListedPathLength || len(r.resolved) == maxResolvedDirectories {
-		return path.Join(dir, base)
-	}
-	target := dir
-	if hostPath, _, err := resolveInRoot(r.rootfsTarget, dir, true); err == nil {
-		if relative, err := filepath.Rel(r.rootfsTarget, hostPath); err == nil {
-			target = "/" + filepath.ToSlash(relative)
+	number, ok := d.numbers[name]
+	if !ok {
+		target := path.Clean("/" + name)
+		if resolved, _, err := d.rootfs.stat(target, true); err == nil {
+			target = "/" + resolved
 		}
+		if number, ok = d.resolved[target]; !ok {
+			number = len(d.resolved)
+			d.resolved[target] = number
+		}
+		d.numbers[name] = number
 	}
-	r.resolved[dir] = target
-	return path.Join(target, base)
+	return number, true
+}
+
+func (d *fileDirectories) file(name string) (fileKey, bool) {
+	if len(name) > maxListedPathLength {
+		return fileKey{}, false
+	}
+	dir, base := path.Split(path.Clean(name))
+	number, ok := d.directory(dir)
+	return fileKey{number, base}, ok
 }

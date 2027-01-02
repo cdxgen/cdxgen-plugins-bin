@@ -7,10 +7,7 @@ package main
 // third-party maintainers for dpkg. The wrapper reads the missing file lists
 // from the package databases itself, after the scan.
 //
-// The root filesystem is untrusted. Databases are only read where Trivy's own
-// walker reads them: regular files that no symbolic link leads to, so a link
-// cannot name a file of the host, and a pipe or device cannot block the scan.
-// Where a link has to be followed, statInRoot resolves it inside the root.
+// The root filesystem is untrusted, see rootfs.go.
 
 import (
 	"bufio"
@@ -18,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,16 +36,12 @@ const (
 	// a list of paths many times its own size.
 	maxListedFiles     = 2_000_000
 	maxListedPathBytes = 256 << 20
+	// The md5sums file of the largest packages takes a few megabytes.
+	maxDpkgListSize  = 32 << 20
+	maxDpkgListBytes = 512 << 20
 	// maxRPMDatabaseSize bounds the copies of an rpm database and of its
 	// write-ahead log, as in the rpm analyzer.
 	maxRPMDatabaseSize = 1 << 30
-	// maxLinks is the number of symbolic links that Linux follows in one path.
-	maxLinks = 40
-)
-
-var (
-	errTooManyLinks = errors.New("too many levels of symbolic links")
-	errNotDirectory = errors.New("not a directory")
 )
 
 // rpmDBPaths are the rpm databases Trivy looks for: Berkeley DB, ndb and
@@ -63,6 +55,8 @@ var rpmDBPaths = []string{
 	"var/lib/rpm/rpmdb.sqlite",
 	"usr/share/rpm/rpmdb.sqlite",
 }
+
+var errFileListBudget = errors.New("the package databases list too many files")
 
 // fileListBudget bounds the files the wrapper lists on its own in one scan.
 type fileListBudget struct {
@@ -81,6 +75,23 @@ func (b *fileListBudget) take(pathLength int) bool {
 	}
 	b.files--
 	b.pathBytes -= pathLength
+	return true
+}
+
+// takeList reserves room for a whole list, or for none of it.
+func (b *fileListBudget) takeList(files []string) bool {
+	if len(files) > b.files {
+		return false
+	}
+	pathBytes := 0
+	for _, file := range files {
+		pathBytes += len(file)
+	}
+	if pathBytes > b.pathBytes {
+		return false
+	}
+	b.files -= len(files)
+	b.pathBytes -= pathBytes
 	return true
 }
 
@@ -111,114 +122,6 @@ func packagesToList(results trivytypes.Results) map[string]struct{} {
 		}
 	}
 	return pkgIDs
-}
-
-// unlinkedPath returns the path on the host of a file or directory in the root
-// filesystem, if neither it nor a directory above it is a symbolic link.
-func unlinkedPath(rootfsTarget, name string) (string, fs.FileInfo, bool) {
-	if !filepath.IsLocal(filepath.FromSlash(name)) {
-		return "", nil, false
-	}
-	hostPath := rootfsTarget
-	segments := strings.Split(name, "/")
-	for i, segment := range segments {
-		hostPath = filepath.Join(hostPath, segment)
-		info, err := os.Lstat(hostPath)
-		if err != nil {
-			return "", nil, false
-		}
-		if i == len(segments)-1 {
-			return hostPath, info, info.Mode()&fs.ModeSymlink == 0
-		}
-		if !info.IsDir() {
-			return "", nil, false
-		}
-	}
-	return "", nil, false
-}
-
-// regularFile returns the path on the host of a regular file that unlinkedPath
-// accepts.
-func regularFile(rootfsTarget, name string) (string, bool) {
-	hostPath, info, ok := unlinkedPath(rootfsTarget, name)
-	return hostPath, ok && info.Mode().IsRegular()
-}
-
-// statInRoot describes the file that a path leads to for a process that has the
-// root filesystem as its root directory: an absolute link starts again at that
-// root, and ".." does not lead above it. With followLast unset, a link that is
-// the last element of the path is described itself. The host's own resolution
-// must not be used for this, since it would follow the links to host files.
-func statInRoot(rootfsTarget, name string, followLast bool) (fs.FileInfo, error) {
-	_, info, err := resolveInRoot(rootfsTarget, name, followLast)
-	return info, err
-}
-
-// resolveInRoot does the same as statInRoot, and also returns the path on the host
-// of the file that the links lead to.
-func resolveInRoot(rootfsTarget, name string, followLast bool) (string, fs.FileInfo, error) {
-	pathError := func(err error) error { return &fs.PathError{Op: "stat", Path: name, Err: err} }
-	pending := pathSegments(name)
-	var resolved []string
-	for links := 0; len(pending) > 0; {
-		segment := pending[0]
-		pending = pending[1:]
-		if segment == ".." {
-			resolved = resolved[:max(len(resolved)-1, 0)]
-			continue
-		}
-		// On Windows, a name such as C: or NUL would leave the root filesystem.
-		if !filepath.IsLocal(segment) {
-			return "", nil, pathError(fs.ErrInvalid)
-		}
-		hostPath := filepath.Join(rootfsTarget, filepath.Join(resolved...), segment)
-		info, err := os.Lstat(hostPath)
-		if err != nil {
-			return "", nil, err
-		}
-		isLast := len(pending) == 0
-		switch {
-		case info.Mode()&fs.ModeSymlink != 0 && (!isLast || followLast):
-			if links++; links > maxLinks {
-				return "", nil, pathError(errTooManyLinks)
-			}
-			target, err := os.Readlink(hostPath)
-			if err != nil {
-				return "", nil, err
-			}
-			target = filepath.ToSlash(target)
-			if path.IsAbs(target) {
-				resolved = nil
-			}
-			pending = append(pathSegments(target), pending...)
-		case isLast:
-			return hostPath, info, nil
-		case !info.IsDir():
-			return "", nil, pathError(errNotDirectory)
-		default:
-			resolved = append(resolved, segment)
-		}
-	}
-	// The path ends in "..", or is the root itself.
-	hostPath := filepath.Join(rootfsTarget, filepath.Join(resolved...))
-	info, err := os.Lstat(hostPath)
-	return hostPath, info, err
-}
-
-func pathSegments(name string) []string {
-	return slices.DeleteFunc(strings.Split(name, "/"), func(segment string) bool {
-		return segment == "" || segment == "."
-	})
-}
-
-// readRegularFile reads a file that regularFile accepts.
-func readRegularFile(rootfsTarget, name string) ([]byte, bool) {
-	hostPath, ok := regularFile(rootfsTarget, name)
-	if !ok {
-		return nil, false
-	}
-	data, err := os.ReadFile(hostPath)
-	return data, err == nil
 }
 
 // copyRegularFile copies a file that regularFile accepts.
@@ -389,84 +292,133 @@ func warnFileListBudget(pkgName string) {
 	log.Warn("The package databases list too many files, a package is reported without them", warningCode(warnPackageFilesMissing), log.String("package", pkgName))
 }
 
-// dpkgPackageFiles returns the files of a dpkg package. Like Trivy, it prefers
-// the md5sums file, which has neither directories nor symbolic links nor
-// conffiles. A package without a usable one has its dpkg file list read, less
-// the directories.
-func dpkgPackageFiles(rootfsTarget, name, arch string, budget *fileListBudget) []string {
+// dpkgFileLists reads the file lists of dpkg packages. The entries of many
+// packages can lead to the same list, so each one is read once.
+type dpkgFileLists struct {
+	rootfs *rootFilesystem
+	budget *fileListBudget
+	// unread is what is left of maxDpkgListBytes.
+	unread int64
+	lists  map[string]dpkgFileList
+}
+
+// dpkgFileList holds the paths in one file, and whether it could be used.
+type dpkgFileList struct {
+	files []string
+	ok    bool
+}
+
+func newDpkgFileLists(rootfs *rootFilesystem) *dpkgFileLists {
+	return &dpkgFileLists{
+		rootfs: rootfs, budget: newFileListBudget(), unread: maxDpkgListBytes, lists: make(map[string]dpkgFileList),
+	}
+}
+
+// packageFiles returns the files of a dpkg package. Like Trivy, it prefers the
+// md5sums file, which has neither directories nor symbolic links nor conffiles. A
+// package without a usable one has its dpkg file list read, less the directories.
+func (l *dpkgFileLists) packageFiles(name, arch string) []string {
 	// The names come from the status file and must not lead to another directory.
 	if name == "" || strings.ContainsAny(name+arch, `/\`) {
 		return nil
 	}
 	const infoDir = "var/lib/dpkg/info/"
 	qualifiedName := name + ":" + arch
-	md5sumsFiles := func(md5sums string) []string {
-		data, ok := readRegularFile(rootfsTarget, md5sums)
-		if !ok {
-			return nil
-		}
-		files, ok := listedPaths(data, name, budget, func(line string) (string, bool) {
-			_, file, found := strings.Cut(line, "  ")
-			return "/" + file, found && file != ""
-		})
-		if !ok {
-			return nil
-		}
-		return files
-	}
-	files := md5sumsFiles(infoDir + name + ".md5sums")
+	files := l.md5sums(infoDir + name + ".md5sums")
 	if len(files) == 0 {
-		files = md5sumsFiles(infoDir + qualifiedName + ".md5sums")
+		files = l.md5sums(infoDir + qualifiedName + ".md5sums")
 	}
 	// An image can have both directories.
-	files = append(files, md5sumsFiles("var/lib/dpkg/status.d/"+name+".md5sums")...)
-	if len(files) > 0 {
+	distroless := l.md5sums("var/lib/dpkg/status.d/" + name + ".md5sums")
+	if len(files)+len(distroless) == 0 {
+		for _, list := range []string{infoDir + name + ".list", infoDir + qualifiedName + ".list"} {
+			if read := l.pathList(list); read.ok {
+				files = read.files
+				break
+			}
+		}
+	}
+	if !l.budget.takeList(files) || !l.budget.takeList(distroless) {
+		warnFileListBudget(name)
+		return nil
+	}
+	if len(distroless) == 0 {
 		return files
 	}
-	for _, list := range []string{infoDir + name + ".list", infoDir + qualifiedName + ".list"} {
-		data, ok := readRegularFile(rootfsTarget, list)
-		if !ok {
-			continue
-		}
-		files, ok := listedPaths(data, name, budget, func(line string) (string, bool) {
-			return line, strings.HasPrefix(line, "/")
-		})
-		if ok {
-			return withoutDirectories(rootfsTarget, files)
-		}
-	}
-	return nil
+	return slices.Concat(files, distroless)
 }
 
-// listedPaths reads one path from each line. It reports false when a line does
-// not have the expected format or the budget is used up.
-func listedPaths(data []byte, pkgName string, budget *fileListBudget, parse func(line string) (string, bool)) ([]string, bool) {
+func (l *dpkgFileLists) md5sums(path string) []string {
+	return l.read(path, func(line string) (string, bool) {
+		_, file, found := strings.Cut(line, "  ")
+		return "/" + file, found && file != ""
+	}).files
+}
+
+func (l *dpkgFileLists) pathList(path string) dpkgFileList {
+	if _, known := l.lists[path]; !known {
+		list := l.read(path, func(line string) (string, bool) { return line, strings.HasPrefix(line, "/") })
+		list.files = withoutDirectories(l.rootfs, list.files)
+		l.lists[path] = list
+	}
+	return l.lists[path]
+}
+
+// read returns the paths in a file with one path in each line. The list is empty
+// when a line does not have the expected format or a limit is reached.
+func (l *dpkgFileLists) read(path string, parse func(line string) (string, bool)) dpkgFileList {
+	if list, known := l.lists[path]; known {
+		return list
+	}
+	list := dpkgFileList{}
+	if hostPath, ok := regularFile(l.rootfs.target, path); ok {
+		data, err := readLimited(hostPath, min(maxDpkgListSize, l.unread))
+		if err == nil {
+			l.unread -= int64(len(data))
+			list.files, list.ok, err = listedPaths(data, l.budget, parse)
+		}
+		if err != nil {
+			log.Warn("A file list of dpkg could not be read", warningCode(warnPackageFilesMissing), log.FilePath(path), log.Err(err))
+		}
+	}
+	l.lists[path] = list
+	return list
+}
+
+// listedPaths reads one path from each line. It reports false when a line does not
+// have the expected format, and an error when the list does not fit in the budget,
+// which it does not use up.
+func listedPaths(data []byte, budget *fileListBudget, parse func(line string) (string, bool)) ([]string, bool, error) {
 	var files []string
+	left := *budget
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
-		if scanner.Text() == "" {
+		line := scanner.Text()
+		if line == "" {
 			continue
 		}
-		file, ok := parse(scanner.Text())
+		file, ok := parse(line)
 		if !ok {
-			return nil, false
+			return nil, false, nil
 		}
 		if len(file) > maxListedPathLength {
 			continue
 		}
-		if !budget.take(len(file)) {
-			warnFileListBudget(pkgName)
-			return nil, false
+		if !left.take(len(file)) {
+			return nil, false, errFileListBudget
 		}
 		files = append(files, file)
 	}
-	return files, scanner.Err() == nil
+	if scanner.Err() != nil {
+		return nil, false, nil
+	}
+	return files, true, nil
 }
 
 // withoutDirectories drops the paths that are directories, either because
 // another path is below them or because the root filesystem has a directory
 // there. A symbolic link to a directory is kept: the package installed the link.
-func withoutDirectories(rootfsTarget string, files []string) []string {
+func withoutDirectories(rootfs *rootFilesystem, files []string) []string {
 	parents := make(map[string]struct{})
 	for _, file := range files {
 		parents[path.Dir(file)] = struct{}{}
@@ -476,7 +428,7 @@ func withoutDirectories(rootfsTarget string, files []string) []string {
 		if _, isParent := parents[file]; isParent {
 			continue
 		}
-		if info, err := statInRoot(rootfsTarget, file, false); err == nil && info.IsDir() {
+		if _, info, err := rootfs.stat(file, false); err == nil && info.IsDir() {
 			continue
 		}
 		kept = append(kept, file)

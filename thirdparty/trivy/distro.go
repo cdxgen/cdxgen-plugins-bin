@@ -16,7 +16,6 @@ package main
 // same in both, so that a package has one purl whichever of the two names it.
 
 import (
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -145,9 +144,10 @@ func isRPM(pkg *ftypes.Package) bool {
 // string when the root filesystem has neither a dpkg nor an apk database, or
 // both.
 func dpkgOrAPK(rootfsTarget string) string {
+	rootfs := newRootFilesystem(rootfsTarget)
 	exists := func(names ...string) bool {
 		for _, name := range names {
-			if _, err := statInRoot(rootfsTarget, name, true); err == nil {
+			if _, _, err := rootfs.stat(name, true); err == nil {
 				return true
 			}
 		}
@@ -251,12 +251,13 @@ func isOpenWrt(rootfsTarget string, osRelease map[string]string) bool {
 
 // readReleaseFile returns the fields of the first of the files that can be read.
 func readReleaseFile(rootfsTarget string, names ...string) map[string]string {
+	rootfs := newRootFilesystem(rootfsTarget)
 	for _, name := range names {
-		hostPath, info, err := resolveInRoot(rootfsTarget, name, true)
+		resolved, info, err := rootfs.stat(name, true)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxOSReleaseBytes {
 			continue
 		}
-		data, err := os.ReadFile(hostPath)
+		data, err := readLimited(rootfs.hostPath(resolved), maxOSReleaseBytes)
 		if err != nil {
 			continue
 		}

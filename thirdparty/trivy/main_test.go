@@ -33,7 +33,7 @@ func TestExtractInstalledCommandsUsesExecutableBitsForRootfs(t *testing.T) {
 		t.Fatalf("write non-exec file: %v", err)
 	}
 
-	paths, commands := extractInstalledCommands(rootfs, []string{"/usr/bin/bash", "/usr/bin/README", "/usr/share/doc/bash/README"})
+	paths, commands := extractInstalledCommands(newRootFilesystem(rootfs), []string{"/usr/bin/bash", "/usr/bin/README", "/usr/share/doc/bash/README"})
 	if len(paths) != 1 || paths[0] != "/usr/bin/bash" {
 		t.Fatalf("unexpected command paths: %#v", paths)
 	}
@@ -44,7 +44,7 @@ func TestExtractInstalledCommandsUsesExecutableBitsForRootfs(t *testing.T) {
 
 func TestExtractInstalledCommandsSkipsMissingFiles(t *testing.T) {
 	rootfs := t.TempDir()
-	paths, commands := extractInstalledCommands(rootfs, []string{"/usr/bin/missing-demo"})
+	paths, commands := extractInstalledCommands(newRootFilesystem(rootfs), []string{"/usr/bin/missing-demo"})
 	if len(paths) != 0 {
 		t.Fatalf("expected no command paths for missing file, got %#v", paths)
 	}
@@ -239,7 +239,7 @@ func TestParseDPKGPackageTrust(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	trustMetadata := parseDPKGPackageTrust(rootfs, readDpkgStanzas(rootfs), nil)["mawk@1.3.4.20240123-1"]
+	trustMetadata := parseDPKGPackageTrust(newRootFilesystem(rootfs), readDpkgStanzas(rootfs), nil)["mawk@1.3.4.20240123-1"]
 	if trustMetadata.architecture != "amd64" || trustMetadata.maintainer != "Debian QA Group <packages@example.test>" || trustMetadata.origin != "Debian" || trustMetadata.source != "mawk-src" || trustMetadata.status != "install ok installed" {
 		t.Fatalf("unexpected dpkg trust metadata: %#v", trustMetadata)
 	}

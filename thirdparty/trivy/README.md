@@ -104,6 +104,7 @@ The line starts with the prefix, ends with a line break and contains no other on
 | `package-database-incomplete` | Some packages of a database are missing, because their entries or a part of it are damaged. |
 | `package-files-missing`       | A package is reported, but not its files, or not the commands among them.                   |
 | `dependencies-incomplete`     | Some dependencies between OS packages are missing, because there were too many to look up.  |
+| `path-lookup-limit`           | The scan needed too many path lookups, so commands, files or dependencies can be missing.  |
 
 [trustinspector](../trustinspector/README.md) writes lines of the same format.
 
@@ -131,9 +132,9 @@ Trivy lists the installed files of a package only when it takes the package to b
 - dpkg packages installed for several architectures in the same version are a single component in Trivy, with the architecture and the files of only one of them. The wrapper adds the files of the others and leaves the component as it is.
 - apk packages always have their files, since Trivy has no such list for them.
 
-The scanned files are untrusted. Package databases are read only if they are regular files that no symbolic link inside the root filesystem leads to, which is how Trivy finds them. For rpm and dpkg alike, the wrapper lists at most 2 million files and 256 MiB of paths by itself. It reports a package that would exceed this without its files, and logs a warning.
+The scanned files are untrusted. Package databases are read only if they are regular files that no symbolic link inside the root filesystem leads to, which is how Trivy finds them. For rpm and dpkg alike, the wrapper lists at most 2 million files and 256 MiB of paths by itself. It reads each dpkg file list once, however many packages name it, and only if it has at most 32 MiB, with 512 MiB for all lists of a scan. A single status file may have 512 MiB. It reports a package that would exceed this without its files, and logs a warning.
 
-Whether an installed file is a command depends on the file that its path leads to. The wrapper follows symbolic links as a process with that root directory would: an absolute link such as `/bin/bash -> /usr/bin/bash` starts again at the root filesystem, and no link leads to a file of the host.
+Whether an installed file is a command depends on the file that its path leads to. The wrapper follows symbolic links as a process with that root directory would: an absolute link such as `/bin/bash -> /usr/bin/bash` starts again at the root filesystem, and no link leads to a file of the host. It remembers where each link leads, so a link is followed once in a scan. After 5 million path lookups, which only a hostile image needs, it logs a warning and leaves out the commands and files it can no longer check.
 
 A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and so are the packages behind a fault that SQLite reports. A package with an unusable file list is reported without its files. Only the slim build has this patch.
 

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 )
@@ -202,9 +201,8 @@ func TestDependencyLookupsAreLimited(t *testing.T) {
 			"Depends": {"x"}, "Provides": {"x"},
 		}})
 	}
-	start := time.Now()
 	for name, resolve := range map[string]func(*dependencyGraph){
-		"rpm":  func(graph *dependencyGraph) { graph.addRPM(t.TempDir(), packages) },
+		"rpm":  func(graph *dependencyGraph) { graph.addRPM(newRootFilesystem(t.TempDir()), packages) },
 		"dpkg": func(graph *dependencyGraph) { graph.addDpkg(stanzas) },
 	} {
 		graph := newDependencyGraph()
@@ -217,7 +215,35 @@ func TestDependencyLookupsAreLimited(t *testing.T) {
 			t.Errorf("%s: %d dependencies, %d lookups left", name, edges, graph.lookups)
 		}
 	}
-	if elapsed := time.Since(start); elapsed > 20*time.Second {
-		t.Errorf("took %v", elapsed)
+}
+
+// The directory of many files is long, and was joined to each name before its
+// length was checked.
+func TestFileOwnersResolveEachDirectoryOnce(t *testing.T) {
+	const count = 10_000
+	rootfsTarget := t.TempDir()
+	writeFile(t, rootfsTarget, "usr/bin/tool", "", 0o755)
+	symlink(t, "usr/bin", filepath.Join(rootfsTarget, "bin"))
+	needs := rpmWith("needs", []string{"/bin/tool"}, nil)
+	owner := rpmWith("owner", nil, nil)
+	long := rpmWith("long", nil, nil)
+	for range count {
+		owner.BaseNames = append(owner.BaseNames, "tool")
+		owner.DirIndexes = append(owner.DirIndexes, 0)
+		long.BaseNames = append(long.BaseNames, "tool")
+		long.DirIndexes = append(long.DirIndexes, 0)
+	}
+	owner.DirNames = []string{"/usr/bin/"}
+	long.DirNames = []string{"/" + strings.Repeat("y", 1<<20)}
+
+	rootfs := newRootFilesystem(rootfsTarget)
+	graph := newDependencyGraph()
+	graph.addRPM(rootfs, []*rpmdb.PackageInfo{&needs, &owner, &long})
+	got := graph.edges[rpmPackageID(&needs)]
+	if _, ok := got[rpmPackageID(&owner)]; !ok || len(got) != 1 {
+		t.Errorf("unexpected dependencies: %v", graph.edges)
+	}
+	if used := maxPathLookups - rootfs.lookups; used > 20 {
+		t.Errorf("%d path lookups for two directories", used)
 	}
 }
