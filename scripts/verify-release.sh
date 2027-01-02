@@ -115,10 +115,19 @@ verify_remaining_items() {
   local check="$1"
   local target="$2"
   local item problem
+  local draft
   local failing=()
 
   PROBLEMS=()
   if [[ "$check" == "check_release_asset" ]]; then
+    if ! draft="$(release_is_draft "$target")"; then
+      PROBLEMS=("release $target could not be read, so none of its assets are verified")
+      return 1
+    fi
+    if [[ "$draft" != "false" ]]; then
+      PROBLEMS=("release $target is a draft, which nobody can download")
+      return 1
+    fi
     if ! RELEASE_LISTING="$(list_release_assets "$target")"; then
       PROBLEMS=("release $target could not be read, so none of its assets are verified")
       return 1

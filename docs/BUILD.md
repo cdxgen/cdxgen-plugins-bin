@@ -84,29 +84,34 @@ The manifest is data only. cdxgen parses it to attribute helper identity in `met
 
 Three channels are published from CI. They do not wait for each other, and a release is complete when all of them are:
 
-1. npm receives the platform packages and then the root package. Publish here before releasing cdxgen, because cdxgen pins cdxrs by major version and falls back to JavaScript with a single log line on a mismatch.
-2. GitHub Releases receive the raw binaries with `.sha256` sidecars, for example `golem-linuxmusl-amd64` and `golem-linuxmusl-amd64.sha256`.
-3. GHCR receives ORAS artifacts, one tag per binary:
+1. npm receives the platform packages and then the root package, which waits until all of them are there. Publish here before releasing cdxgen, because cdxgen pins cdxrs by major version and falls back to JavaScript with a single log line on a mismatch.
+2. GitHub Releases receive the raw binaries with `.sha256` sidecars, for example `golem-linuxmusl-amd64` and `golem-linuxmusl-amd64.sha256`. The release is a draft until it holds all files, and a draft that exists already is completed and published in the same way.
+3. GHCR receives ORAS artifacts, two tags per binary:
 
 ```bash
 bash scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/<helper> '<helper>-*'
-# produces ghcr.io/cdxgen/cdxgen-plugins-bin:<helper>-<tuple>
+# produces ghcr.io/cdxgen/cdxgen-plugins-bin:<helper>-<tuple>-<version>
+# and moves ghcr.io/cdxgen/cdxgen-plugins-bin:<helper>-<tuple> to it
 # with checksum and, where built, an SBOM attachment
 ```
 
+Only the newest release moves what has no version in its name. The GHCR tag without a version stays where it is when its annotation `org.opencontainers.image.version` names a newer one, the GitHub release is marked as the latest only when it is, and npm packages of an older version get the tag `release-<major>.<minor>` instead of `latest`. All releases share one concurrency group, so they never publish at the same time. A manual run of `native-builds.yml` publishes helpers between releases with the suffix `-dev` and moves no other tag.
+
 ### Finishing an interrupted release
 
-`release.yml` builds and packages everything once, keeps the result for 14 days, and publishes it from one job for npm, one for each helper on GHCR and one for the GitHub release. Each job retries when a service fails. npm versions and release assets that are already there are skipped, and a GHCR tag is pushed again with the same content. When a job still fails, run only the failed jobs again:
+`release.yml` builds and packages everything once, keeps the result for 14 days, and publishes it from one job for npm, one for each helper on GHCR and one for the GitHub release. Each job retries when a service fails. npm versions and release assets that are already there are skipped after a comparison of their digests, and a GHCR tag is pushed again with the same content. When a job still fails, run only the failed jobs again:
 
 ```bash
 gh run rerun <run-id> --failed
 ```
 
-Prefer this to a full new run, which builds the binaries again: npm keeps the files of the first run, so the checksums on GHCR and the GitHub release could differ from it. When the kept files have expired, a new run on the tag publishes what is missing:
+A new run on the tag, or "Re-run all jobs", builds the binaries again, and they differ from the first ones:
 
 ```bash
 gh workflow run release.yml --ref v<version>
 ```
+
+npm cannot replace a version. If it already has a package of the first build, the new run therefore stops before anything is published, and names the packages. Only the first run can then finish the release, while its files are kept, and a new version is needed after that. As long as npm has no package of the version, a new run replaces what is on GHCR and in the GitHub release. The last job, "release complete", compares every npm package with the files of the run, so a release with packages of two builds does not pass.
 
 The same command with a branch is a rehearsal. It builds and packages everything and checks the npm packages, and publishes nothing.
 
@@ -115,7 +120,7 @@ The same command with a branch is a rehearsal. It builds and packages everything
 | Workflow                    | Job                                                                |
 | --------------------------- | ------------------------------------------------------------------ |
 | `test.yml`                  | script tests, helper builds and packaging; fills the build cache   |
-| `native-builds.yml`         | sourcekitten builds; publishes helpers to GHCR on demand           |
+| `native-builds.yml`         | sourcekitten builds; publishes `-dev` helpers to GHCR on demand     |
 | `release.yml`               | builds from the tag, then publishes to npm, GHCR and the release   |
 | `golem-e2e.yml`             | end-to-end golem analysis against sample Go projects               |
 | `go-test.yml`               | Go helper unit tests (golem, trustinspector, trivy-cdxgen)         |

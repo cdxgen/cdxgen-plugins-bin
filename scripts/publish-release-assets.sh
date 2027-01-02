@@ -6,6 +6,8 @@ RELEASE_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly RELEASE_SCRIPTS_DIR
 # shellcheck source=/dev/null
 source "$RELEASE_SCRIPTS_DIR/retry.sh"
+# shellcheck source=/dev/null
+source "$RELEASE_SCRIPTS_DIR/version-order.sh"
 # This provides sha256_file.
 # shellcheck source=/dev/null
 source "$RELEASE_SCRIPTS_DIR/thirdparty-downloads.sh"
@@ -22,6 +24,8 @@ Usage:
 
 Creates the GitHub release for the tag if there is none and uploads the files,
 leaving out those that the release already holds with the same size and digest.
+A new release is a draft until it holds all the files, and is published then. So
+is a draft that exists already.
 
 GitHub calls are retried; RETRY_ATTEMPTS and RETRY_DELAY are described in
 retry.sh. Outside a clone of the repository, set GH_REPO.
@@ -74,11 +78,39 @@ ensure_release() {
     echo "Could not read release ${tag}: ${error_text}" >&2
     return 1
   fi
-  if gh release create "$tag" --verify-tag --generate-notes; then
+  if gh release create "$tag" --draft --verify-tag --generate-notes; then
     return 0
   fi
   # Another job may have created the release in the meantime.
   gh release view "$tag" --json tagName >/dev/null 2>&1
+}
+
+# Prints "true" for a release that only the maintainers can see.
+release_is_draft() {
+  gh release view "$1" --json isDraft --jq .isDraft
+}
+
+# One attempt at making a draft public. It becomes the latest release, unless a
+# newer one is.
+publish_draft_release() {
+  local tag="$1"
+  local draft latest
+  local is_latest=true
+
+  draft="$(release_is_draft "$tag")" || return 1
+  if [[ "$draft" == "false" ]]; then
+    return 0
+  fi
+  if ! latest="$(gh release view --json tagName --jq .tagName 2>&1)"; then
+    if [[ "$latest" != *"release not found"* ]]; then
+      echo "Could not read the latest release: ${latest}" >&2
+      return 1
+    fi
+  elif version_is_newer "$latest" "$tag"; then
+    is_latest=false
+  fi
+  echo "Publishing the draft of release $tag"
+  gh release edit "$tag" --draft=false --latest="$is_latest"
 }
 
 # Removes the files that the release already holds from the pending list.
@@ -154,6 +186,11 @@ main() {
     fi
   fi
   echo "Release $tag holds all $# files"
+
+  if ! retry_command publish_draft_release "$tag"; then
+    echo "Release $tag is still a draft and could not be published" >&2
+    exit 1
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

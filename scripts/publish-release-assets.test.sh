@@ -15,11 +15,19 @@ export RELEASE="$tmpdir/release"
 # The fake release is a directory of assets. VIEW_FAILURES makes the first views
 # fail with a server error. An upload that includes BAD_FILE fails UPLOAD_FAILURES
 # times. CONCURRENT_CREATE makes creation fail because the release then exists.
+# The release is a draft while DRAFT exists. LATEST is the latest release, and
+# there is none without it.
+export DRAFT="$tmpdir/draft"
 cat > "$fake_bin_dir/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
 case "$2" in
   view)
+    if [[ "$3" == --json ]]; then
+      [[ -n "${LATEST:-}" ]] || { echo "release not found" >&2; exit 1; }
+      echo "$LATEST"
+      exit 0
+    fi
     if [[ "$(grep -c '^release view' "$GH_LOG")" -le "${VIEW_FAILURES:-0}" ]]; then
       echo "HTTP 502: Bad Gateway" >&2
       exit 1
@@ -27,6 +35,9 @@ case "$2" in
     if [[ ! -d "$RELEASE" ]]; then
       echo "release not found" >&2
       exit 1
+    fi
+    if [[ "$*" == *"--json isDraft"* ]]; then
+      [[ -e "$DRAFT" ]] && echo true || echo false
     fi
     [[ "$*" == *"--json assets"* ]] || exit 0
     for asset in "$RELEASE"/*; do
@@ -38,7 +49,11 @@ case "$2" in
     ;;
   create)
     mkdir "$RELEASE"
+    [[ "$*" != *" --draft "* ]] || touch "$DRAFT"
     [[ -z "${CONCURRENT_CREATE:-}" ]] || exit 1
+    ;;
+  edit)
+    rm "$DRAFT"
     ;;
   upload)
     if [[ "$* " == *"/${BAD_FILE:-none} "* ]] &&
@@ -77,13 +92,15 @@ count() {
 # A missing release is created, and twelve files go up in two batches.
 run v1 "${files[@]}"
 [[ "$status" -eq 0 && "$(count upload)" -eq 2 ]]
-grep -Fxq 'release create v1 --verify-tag --generate-notes' "$GH_LOG"
+grep -Fxq 'release create v1 --draft --verify-tag --generate-notes' "$GH_LOG"
+# It becomes public after the last file.
+[[ "$(tail -n 1 "$GH_LOG")" == 'release edit v1 --draft=false --latest=true' ]]
 [[ "$(grep -c '^release upload v1 .* --clobber$' "$GH_LOG")" -eq 2 ]]
 diff -r "$tmpdir/files" "$RELEASE"
 
 # A second run has nothing to do.
 run v1 "${files[@]}"
-[[ "$status" -eq 0 && "$(count upload)" -eq 0 && "$(count create)" -eq 0 ]]
+[[ "$status" -eq 0 && "$(count upload)" -eq 0 && "$(count create)" -eq 0 && "$(count edit)" -eq 0 ]]
 
 # Different content of the same size is uploaded again, and nothing else is.
 printf 'CONTENT 03' > "$RELEASE/tool-03"
@@ -110,6 +127,16 @@ BAD_FILE=tool-02 UPLOAD_FAILURES=99 run v1 "${files[@]}"
 [[ "$(tail -n 1 "$tmpdir/stderr")" == "  $tmpdir/files/tool-02" ]]
 grep -q '^1 of 12 files could not be uploaded' "$tmpdir/stderr"
 [[ "$(find "$RELEASE" -type f | wc -l)" -eq 11 ]]
+[[ -e "$DRAFT" && "$(count edit)" -eq 0 ]]
+
+# The next run completes the draft and publishes it. The newest release stays
+# the latest one.
+LATEST=v1.10.0 run v1.9.0 "${files[@]}"
+[[ "$status" -eq 0 && "$(count create)" -eq 0 && "$(count upload)" -eq 1 && ! -e "$DRAFT" ]]
+[[ "$(tail -n 1 "$GH_LOG")" == 'release edit v1.9.0 --draft=false --latest=false' ]]
+touch "$DRAFT"
+LATEST=v1.8.9 run v1.9.0 "${files[@]}"
+[[ "$status" -eq 0 && "$(tail -n 1 "$GH_LOG")" == 'release edit v1.9.0 --draft=false --latest=true' ]]
 
 # A server error is not taken for a missing release.
 VIEW_FAILURES=2 run v1 "${files[@]}"

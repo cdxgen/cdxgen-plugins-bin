@@ -130,13 +130,19 @@ files=("$tool_dir/kosi-linux-amd64" "$tool_dir/kosi-windows-amd64.exe" "$tool_di
 asset() {
   printf '{"name":"%s","size":%d,"digest":"%s"}' "${1##*/}" "$(wc -c < "$1")" "${2-sha256:$(sha256 "$1")}"
 }
-printf '{"assets":[%s,%s,%s]}' "$(asset "${files[0]}")" "$(asset "${files[1]}")" "$(asset "${files[2]}")" > "$ASSETS_JSON"
+printf '{"isDraft":false,"assets":[%s,%s,%s]}' "$(asset "${files[0]}")" "$(asset "${files[1]}")" "$(asset "${files[2]}")" > "$ASSETS_JSON"
 LAG=1 run assets v1 "${files[@]}"
-[[ "$status" -eq 0 && "$(calls)" -eq 2 ]]
+[[ "$status" -eq 0 && "$(calls)" -eq 3 ]]
+cp "$ASSETS_JSON" "$tmpdir/complete.json"
+sed 's/"isDraft":false/"isDraft":true/' "$tmpdir/complete.json" > "$ASSETS_JSON"
+run assets v1 "${files[@]}"
+[[ "$status" -ne 0 ]]
+grep -q '^  release v1 is a draft, which nobody can download$' "$tmpdir/stderr"
+cp "$tmpdir/complete.json" "$ASSETS_JSON"
 LAG=99 run assets v1 "${files[@]}"
 [[ "$status" -ne 0 ]]
 grep -q '^  release v1 could not be read' "$tmpdir/stderr"
-printf '{"assets":[%s,%s]}' "$(asset "${files[0]}" sha256:bad)" "$(asset "${files[1]}" "")" > "$ASSETS_JSON"
+printf '{"isDraft":false,"assets":[%s,%s]}' "$(asset "${files[0]}" sha256:bad)" "$(asset "${files[1]}" "")" > "$ASSETS_JSON"
 run assets v1 "${files[@]}"
 [[ "$status" -ne 0 ]]
 grep -q '^  kosi-linux-amd64: release v1 has size 7, digest sha256:bad, expected digest sha256:' "$tmpdir/stderr"
