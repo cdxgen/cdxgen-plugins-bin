@@ -1,0 +1,43 @@
+thirdparty/trustinspector/README.md
+  s_e2efdd49f2b559::t_fad5cd9283e546 276-278,283-293
+  s_e2efdd49f2b559::t_725378f6a1e738 294
+thirdparty/trustinspector/certs.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 94-95,614-644
+  s_e2efdd49f2b559::t_65dd3d162447be 645
+thirdparty/trustinspector/Makefile
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 3
+thirdparty/trustinspector/host.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 50
+thirdparty/trustinspector/rootfs.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 196,217,258-261,442
+thirdparty/trustinspector/links_test.go
+  s_e2efdd49f2b559::t_5e14eaea65f2d4 1-91
+thirdparty/trustinspector/main.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 442,541,545-552
+  s_e2efdd49f2b559::t_8706965280ad1c 530-532
+  s_e2efdd49f2b559::t_22adc3494ace62 553-554
+thirdparty/trustinspector/rootfs_unix_test.go
+  s_e2efdd49f2b559::t_5e14eaea65f2d4 76
+thirdparty/trustinspector/links.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 1-150
+thirdparty/trustinspector/p11kit_test.go
+  s_e2efdd49f2b559::t_fad5cd9283e546 4-6,10,232-309
+thirdparty/trustinspector/p11kit.go
+  s_e2efdd49f2b559::t_77ca0d5a3f3986 116,118,123-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a3f55dcf0b4f19c57454964ffcf9096fca35b48",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
