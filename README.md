@@ -324,7 +324,9 @@ Individual helper binaries are published to GitHub Container Registry using ORAS
 - `ghcr.io/cdxgen/cdxgen-plugins-bin:golem-linuxmusl-amd64`
 - `ghcr.io/cdxgen/cdxgen-plugins-bin:trustinspector-cdxgen-linuxmusl-arm64`
 
-ORAS tags include the binary, its SHA-256 checksum sidecar, and optionally a CycloneDX SBOM of the binary itself.
+These tags follow the newest release. Each release also has tags with its version, such as `golem-linuxmusl-amd64-4.8.1`, which is also in the annotation `org.opencontainers.image.version`.
+
+Both include the binary, its SHA-256 checksum sidecar, and optionally a CycloneDX SBOM of the binary itself.
 
 ## Build Process
 

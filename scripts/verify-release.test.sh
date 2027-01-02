@@ -97,19 +97,31 @@ for name in kosi-linux-amd64 kosi-windows-amd64.exe kosi-portable.jar; do
   tag="${name%.exe}"
   printf '{"layers":[{"digest":"sha256:%s"},{"digest":"sha256:0"}]}' "$(sha256 "$tool_dir/$name")" \
     > "$MANIFESTS/${tag%.jar}"
+  cp "$MANIFESTS/${tag%.jar}" "$MANIFESTS/${tag%.jar}-4.8.1"
 done
+export HELPER_VERSION=4.8.1
 run ghcr ghcr.io/o/r "$tool_dir" 'kosi-*'
-[[ "$status" -eq 0 && "$(calls)" -eq 3 ]]
+[[ "$status" -eq 0 && "$(calls)" -eq 6 ]]
 grep -Fxq 'oras manifest fetch ghcr.io/o/r:kosi-portable' "$CALL_LOG"
+grep -Fxq 'oras manifest fetch ghcr.io/o/r:kosi-portable-4.8.1' "$CALL_LOG"
 LAG=2 run ghcr ghcr.io/o/r "$tool_dir" 'kosi-*'
-[[ "$status" -eq 0 && "$(calls)" -eq 5 ]]
-rm "$MANIFESTS/kosi-portable"
+[[ "$status" -eq 0 && "$(calls)" -eq 8 ]]
+# The tag without a version can hold a newer release, and no older one.
+newer='{"layers":[],"annotations":{"org.opencontainers.image.version":"VERSION"}}'
+echo "${newer/VERSION/4.10.0}" > "$MANIFESTS/kosi-portable"
+run ghcr ghcr.io/o/r "$tool_dir" 'kosi-*'
+[[ "$status" -eq 0 ]]
+echo "${newer/VERSION/4.8.0}" > "$MANIFESTS/kosi-portable"
+run ghcr ghcr.io/o/r "$tool_dir" 'kosi-*'
+[[ "$status" -ne 0 ]]
+grep -q '^  ghcr.io/o/r:kosi-portable: no layer has the digest ' "$tmpdir/stderr"
+rm "$MANIFESTS/kosi-portable" "$MANIFESTS/kosi-portable-4.8.1"
 printf 'rebuilt' > "$tool_dir/kosi-linux-amd64"
 run ghcr ghcr.io/o/r "$tool_dir" 'kosi-*'
 [[ "$status" -ne 0 ]]
 grep -q '^2 of 3 ghcr items' "$tmpdir/stderr"
-grep -q '^  ghcr.io/o/r:kosi-portable: the manifest could not be fetched$' "$tmpdir/stderr"
-grep -q "^  ghcr.io/o/r:kosi-linux-amd64: no layer has the digest sha256:$(sha256 "$tool_dir/kosi-linux-amd64") " "$tmpdir/stderr"
+grep -q '^  ghcr.io/o/r:kosi-portable-4.8.1: the manifest could not be fetched$' "$tmpdir/stderr"
+grep -q "^  ghcr.io/o/r:kosi-linux-amd64-4.8.1: no layer has the digest sha256:$(sha256 "$tool_dir/kosi-linux-amd64") " "$tmpdir/stderr"
 run ghcr ghcr.io/o/r "$tool_dir" 'nothing-*'
 [[ "$status" -ne 0 && "$(calls)" -eq 0 ]]
 

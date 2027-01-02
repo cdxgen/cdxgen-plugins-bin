@@ -56,21 +56,39 @@ check_npm_package() {
   fi
 }
 
-check_helper_tag() {
-  local reference digest manifest
-  reference="$1:$(helper_tag "$2")"
-  digest="sha256:$(sha256_file "$2")"
-  if ! manifest="$(oras manifest fetch "$reference")"; then
-    echo "$reference: the manifest could not be fetched"
-    return 1
-  fi
-  if ! node -e '
+# Succeeds when a layer of the manifest has the digest.
+manifest_has_layer() {
+  node -e '
     const { layers = [] } = JSON.parse(process.argv[1]);
     process.exit(layers.some((layer) => layer.digest === process.argv[2]) ? 0 : 1);
-  ' "$manifest" "$digest" 2>/dev/null; then
+  ' "$1" "$2" 2>/dev/null
+}
+
+# The tag with the version must hold the file. So must the one without, unless it
+# holds a newer version.
+check_helper_tag() {
+  local version plain_reference reference digest manifest held
+  version="$(helper_version)" || return 1
+  plain_reference="$1:$(helper_tag "$2")"
+  digest="sha256:$(sha256_file "$2")"
+  for reference in "${plain_reference}-${version}" "$plain_reference"; do
+    if [[ "$version" == "dev" && "$reference" == "$plain_reference" ]]; then
+      continue
+    fi
+    if ! manifest="$(oras manifest fetch "$reference")"; then
+      echo "$reference: the manifest could not be fetched"
+      return 1
+    fi
+    if manifest_has_layer "$manifest" "$digest"; then
+      continue
+    fi
+    if [[ "$reference" == "$plain_reference" ]] && held="$(manifest_version "$manifest" 2>/dev/null)" &&
+      version_is_newer "$held" "$version"; then
+      continue
+    fi
     echo "$reference: no layer has the digest $digest of $2"
     return 1
-  fi
+  done
 }
 
 check_release_asset() {

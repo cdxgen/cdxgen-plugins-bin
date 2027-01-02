@@ -23,9 +23,12 @@ on:
     tags:
     - 'v*'
   workflow_dispatch:
-# Runs for one tag wait for each other. A release is never cancelled halfway.
+# All releases wait for each other, whatever their tag, because they move the
+# same tags on GHCR and npm. A release is never cancelled halfway. GitHub keeps
+# one waiting run only: a third release cancels the one that waits before it has
+# started, and that one has to be started again.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
 
 # https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token
@@ -136,14 +139,14 @@ jobs:
     - uses: $/.github/actions/build-packages
     - name: Check the npm packages
       run: bash ./scripts/publish-npm-packages.sh --dry-run packages/*/ .
-    # An artifact does not keep the execute bits, and npm packs the mode it
-    # finds, so the files travel in a tar archive.
-    - name: Archive the packaged files
     # No publishing job starts when this fails, so that npm, GHCR and the GitHub
     # release never hold files of different builds.
     - name: Check that npm has no other build of this version
       if: startsWith(github.ref, 'refs/tags/v')
       run: bash ./scripts/publish-npm-packages.sh --check packages/*/ .
+    # An artifact does not keep the execute bits, and npm packs the mode it
+    # finds, so the files travel in a tar archive.
+    - name: Archive the packaged files
       run: tar -cf release-files.tar packages plugins
     - name: Upload the packaged files
       uses: actions/upload-artifact@v7.0.2
