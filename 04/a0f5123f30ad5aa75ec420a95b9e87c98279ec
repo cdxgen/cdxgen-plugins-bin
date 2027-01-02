@@ -1,0 +1,25 @@
+thirdparty/trivy/lines_test.go
+  s_e2efdd49f2b559::t_1b108eceba0d64 1-47
+thirdparty/trivy/overlay/patches/apk-long-lines.patch
+  s_e2efdd49f2b559::t_dfdb1e7e7c2706 1-40
+thirdparty/trivy/apk3.go
+  s_e2efdd49f2b559::t_00c013011de081 53-55,248,267,310-313
+thirdparty/trivy/overlay/patches/dpkg-status-files.patch
+  s_e2efdd49f2b559::t_8b5cfd9c5683de 9-10,174-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "04a0f5123f30ad5aa75ec420a95b9e87c98279ec",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
