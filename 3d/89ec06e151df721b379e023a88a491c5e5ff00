@@ -1,0 +1,29 @@
+scripts/verify-release.test.sh
+  s_e2efdd49f2b559::t_8c5c0e2ae84547 133,135-141,145
+scripts/publish-release-assets.test.sh
+  s_e2efdd49f2b559::t_8c5c0e2ae84547 18-20,26-30,39-41,52,55-57,95-97,103,130-139
+scripts/verify-release.sh
+  s_e2efdd49f2b559::t_88e5cf7a06f617 118,123-130
+scripts/publish-release-assets.sh
+  s_e2efdd49f2b559::t_88e5cf7a06f617 9-10,27-28,81,88-115,189-193
+docs/BUILD.md
+  s_e2efdd49f2b559::t_49553203b63951 87-89,93-94,98-99,102,108,114
+  s_e2efdd49f2b559::t_008fd4831bb537 123
+  s_e2efdd49f2b559::t_f88cdfd6da180b 115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3d89ec06e151df721b379e023a88a491c5e5ff00",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
