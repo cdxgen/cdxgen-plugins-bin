@@ -16,6 +16,8 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/aquasecurity/trivy/pkg/log"
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
+	xos "github.com/aquasecurity/trivy/pkg/x/os"
 )
 
 const (
@@ -37,6 +40,9 @@ const (
 	// a list of paths many times its own size.
 	maxListedFiles     = 2_000_000
 	maxListedPathBytes = 256 << 20
+	// maxRPMDatabaseSize bounds the copies of an rpm database and of its
+	// write-ahead log, as in the rpm analyzer.
+	maxRPMDatabaseSize = 1 << 30
 	// maxLinks is the number of symbolic links that Linux follows in one path.
 	maxLinks = 40
 )
@@ -215,20 +221,50 @@ func readRegularFile(rootfsTarget, name string) ([]byte, bool) {
 	return data, err == nil
 }
 
+// copyRegularFile copies a file that regularFile accepts.
+func copyRegularFile(rootfsTarget, name, target string, limit int64) error {
+	hostPath, ok := regularFile(rootfsTarget, name)
+	if !ok {
+		return fmt.Errorf("%s is not a regular file", name)
+	}
+	src, err := os.Open(hostPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.Create(target)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	size, err := io.Copy(dst, io.LimitReader(src, limit+1))
+	if err != nil {
+		return err
+	}
+	if size > limit {
+		return fmt.Errorf("%s is larger than %d bytes", name, limit)
+	}
+	return dst.Close()
+}
+
 // readRPMDatabases returns the packages of every rpm database of the root
 // filesystem that can be read.
 func readRPMDatabases(rootfsTarget string) [][]*rpmdb.PackageInfo {
 	var databases [][]*rpmdb.PackageInfo
 	for _, dbPath := range rpmDBPaths {
-		hostPath, ok := regularFile(rootfsTarget, dbPath)
-		if !ok {
+		if _, ok := regularFile(rootfsTarget, dbPath); !ok {
 			continue
 		}
-		pkgList, err := readRPMDatabase(hostPath)
-		if err != nil {
+		pkgList, err := readRPMDatabase(rootfsTarget, dbPath)
+		switch {
+		case err != nil && len(pkgList) == 0:
 			log.Warn("An rpm database could not be read, its packages are reported without their metadata",
-				log.FilePath(dbPath), log.Err(err))
+				warningCode(warnDatabaseUnreadable), log.FilePath(dbPath), log.Err(err))
 			continue
+		case err != nil:
+			// The same words as in the rpm analyzer, so that it is said once.
+			log.Warn("An rpm database could not be read completely, packages are missing",
+				warningCode(warnDatabaseIncomplete), log.FilePath(dbPath), log.Err(err))
 		}
 		databases = append(databases, pkgList)
 	}
@@ -264,8 +300,29 @@ func parseRPMDatabases(databases [][]*rpmdb.PackageInfo, opts enrichmentOptions,
 	return packages
 }
 
-func readRPMDatabase(hostPath string) ([]*rpmdb.PackageInfo, error) {
-	db, err := rpmdb.Open(hostPath)
+// readRPMDatabase returns the packages that can be read, also with an error. It
+// reads a private copy, because SQLite writes beside a database that it opens: a
+// database in WAL mode, such as that of Photon, gets a -shm file, and the log is
+// removed in the end. The scanned directory can be read-only, and another
+// process can hold a lock on the database.
+func readRPMDatabase(rootfsTarget, dbPath string) ([]*rpmdb.PackageInfo, error) {
+	tempDir, err := xos.MkdirTemp("", "rpmdb-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tempDir)
+	dbCopy := filepath.Join(tempDir, "Packages")
+	if err := copyRegularFile(rootfsTarget, dbPath, dbCopy, maxRPMDatabaseSize); err != nil {
+		return nil, err
+	}
+	// A log that cannot be read is reported by the rpm analyzer. A rollback
+	// journal is never copied: it can name a file of the host, which SQLite would
+	// delete.
+	if err := copyRegularFile(rootfsTarget, dbPath+"-wal", dbCopy+"-wal", maxRPMDatabaseSize); err != nil {
+		_ = os.Remove(dbCopy + "-wal")
+	}
+
+	db, err := rpmdb.Open(dbCopy)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +386,7 @@ func rpmPackageFiles(pkg *rpmdb.PackageInfo, listFiles bool, budget *fileListBud
 }
 
 func warnFileListBudget(pkgName string) {
-	log.Warn("The package databases list too many files, a package is reported without them", log.String("package", pkgName))
+	log.Warn("The package databases list too many files, a package is reported without them", warningCode(warnPackageFilesMissing), log.String("package", pkgName))
 }
 
 // dpkgPackageFiles returns the files of a dpkg package. Like Trivy, it prefers

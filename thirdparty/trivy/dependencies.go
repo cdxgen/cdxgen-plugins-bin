@@ -89,7 +89,7 @@ func addMissingDependencies(bom *core.BOM, results trivytypes.Results, databases
 		graph.addRPM(databases.rootfs, packages)
 	}
 	if graph.lookups < 0 {
-		log.Warn("The package databases have too many dependencies, some are not reported")
+		log.Warn("The package databases have too many dependencies, some are not reported", warningCode(warnDependenciesIncomplete))
 	}
 
 	osTypes := make(map[string]struct{})

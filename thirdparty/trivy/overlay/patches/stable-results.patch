@@ -4,7 +4,8 @@ first copy of a package is kept. The answers about the operating system are
 merged in the order in which the analyzers finish, and the order matters.
 
 With this change the databases are read in the order of their paths, and the
-answers are put in order before they are merged.
+answers are put in order before they are merged. A package database that cannot
+be read gives a warning, where Trivy only had a debug message.
 
 --- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/analyzer.go
 +++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/analyzer.go
@@ -24,12 +25,10 @@ answers are put in order before they are merged.
  	OS                   ftypes.OS
  	Repository           *ftypes.Repository
  	PackageInfos         []ftypes.PackageInfo
-@@ -274,6 +276,40 @@
- 
- 	// Cryptographic assets
+@@ -276,6 +278,40 @@
  	slices.SortStableFunc(r.CryptoAssets, ftypes.CompareCryptoAssets)
-+}
-+
+ }
+ 
 +// mergeOS works out the OS from all answers so far. The analyzers finish in any
 +// order, and OS.Merge depends on the order. Debian and Red Hat come first, since
 +// the others replace them, and a short version comes before a longer one.
@@ -62,9 +61,11 @@ answers are put in order before they are merged.
 +	for _, os := range r.osAnswers {
 +		r.OS.Merge(os)
 +	}
- }
- 
++}
++
  func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
+ 	if newResult == nil || newResult.isEmpty() {
+ 		return
 @@ -285,7 +321,7 @@
  	r.m.Lock()
  	defer r.m.Unlock()
@@ -74,6 +75,38 @@ answers are put in order before they are merged.
  
  	if newResult.Repository != nil {
  		r.Repository = newResult.Repository
+@@ -492,6 +528,7 @@
+ 		rc, err := opener()
+ 		if errors.Is(err, fs.ErrPermission) {
+ 			ag.logger.Debug("Permission error", log.FilePath(filePath))
++			ag.warnUnreadable(a.Type(), filePath, err)
+ 			break
+ 		} else if err != nil {
+ 			return xerrors.Errorf("unable to open %s: %w", filePath, err)
+@@ -529,6 +566,7 @@
+ 					return analyzeErr
+ 				default:
+ 					ag.logger.Debug("Analysis error", log.Err(analyzeErr))
++					ag.warnUnreadable(a.Type(), filePath, analyzeErr)
+ 					return nil
+ 				}
+ 			}
+@@ -540,6 +578,15 @@
+ 	return nil
+ }
+ 
++// warnUnreadable names a package database that no packages were read from.
++func (ag AnalyzerGroup) warnUnreadable(analyzerType Type, filePath string, err error) {
++	switch analyzerType {
++	case TypeApk, TypeRpm, "apk3-pkg":
++		ag.logger.Warn("A package database could not be read, its packages are missing", log.String("cdxgen_code", "package-database-unreadable"),
++			log.FilePath(filePath), log.Err(err))
++	}
++}
++
+ // RequiredPostAnalyzers returns a list of analyzer types that require the given file.
+ func (ag AnalyzerGroup) RequiredPostAnalyzers(filePath string, info os.FileInfo) []Type {
+ 	if info.IsDir() {
 --- a/github.com/knqyf263/nested/nested.go
 +++ b/github.com/knqyf263/nested/nested.go
 @@ -2,6 +2,7 @@

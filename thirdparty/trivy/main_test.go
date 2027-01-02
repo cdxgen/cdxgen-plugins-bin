@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -402,56 +403,19 @@ func writeRPMDBAt(t *testing.T, dbPath string, pkgs ...rpmdb.PackageInfo) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("mkdir rpm db dir: %v", err)
 	}
-	// Two b-tree leaves of the largest page size hold the schema and the rows.
-	const pageSize = 65536
-	page := func(start int, records ...[]byte) []byte {
-		data := make([]byte, pageSize)
-		data[start] = 0x0d
-		binary.BigEndian.PutUint16(data[start+3:], uint16(len(records)))
-		end := pageSize
-		for i, record := range records {
-			cell := slices.Concat(sqliteVarint(len(record)), sqliteVarint(i+1), record)
-			end -= len(cell)
-			copy(data[end:], cell)
-			binary.BigEndian.PutUint16(data[start+8+2*i:], uint16(end))
-		}
-		return data
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open rpm db: %v", err)
 	}
-	text := func(value string) (int, []byte) { return 13 + 2*len(value), []byte(value) }
-	record := func(types []int, values ...[]byte) []byte {
-		var header []byte
-		for _, t := range types {
-			header = append(header, sqliteVarint(t)...)
-		}
-		return slices.Concat([]byte{byte(len(header) + 1)}, header, bytes.Join(values, nil))
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB NOT NULL)"); err != nil {
+		t.Fatalf("create rpm db table: %v", err)
 	}
-
-	table, tableValue := text("table")
-	name, nameValue := text("Packages")
-	statement, statementValue := text("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB NOT NULL)")
-	schema := page(100, record([]int{table, name, name, 1, statement},
-		tableValue, nameValue, nameValue, []byte{2}, statementValue))
-	copy(schema, "SQLite format 3\x00\x00\x01") // the page size 65536 is stored as 1
-	var rows [][]byte
 	for _, pkg := range pkgs {
-		header := rpmHeader(pkg)
-		rows = append(rows, record([]int{0, 12 + 2*len(header)}, header))
+		if _, err := db.Exec("INSERT INTO Packages (blob) VALUES (?)", rpmHeader(pkg)); err != nil {
+			t.Fatalf("insert rpm package %s: %v", pkg.Name, err)
+		}
 	}
-	if err := os.WriteFile(dbPath, append(schema, page(0, rows...)...), 0o644); err != nil {
-		t.Fatalf("write rpm db: %v", err)
-	}
-}
-
-// sqliteVarint encodes an integer below 1<<21 as SQLite does.
-func sqliteVarint(v int) []byte {
-	encoded := []byte{byte(v>>14) | 0x80, byte(v>>7) | 0x80, byte(v & 0x7f)}
-	switch {
-	case v < 1<<7:
-		return encoded[2:]
-	case v < 1<<14:
-		return encoded[1:]
-	}
-	return encoded
 }
 
 // rpmHeader encodes a package as an rpm header: the number of index entries,

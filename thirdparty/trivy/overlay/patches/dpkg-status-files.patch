@@ -6,6 +6,8 @@ the two copies. The images that only have status.d never get dependencies.
 With this change the dependencies are resolved over the packages of all files,
 and a package has one entry with the metadata and the files of all its copies.
 
+Packages that cannot be read are left out with a warning.
+
 --- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
 +++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
 @@ -2,6 +2,7 @@
@@ -16,7 +18,17 @@ and a package has one entry with the metadata and the files of all its copies.
  	"context"
  	"errors"
  	"fmt"
-@@ -121,6 +122,7 @@
+@@ -106,6 +107,9 @@
+ 	}
+ )
+ 
++// incomplete marks a warning that packages are missing.
++var incomplete = log.String("cdxgen_code", "package-database-incomplete")
++
+ func (a dpkgAnalyzer) PostAnalyze(_ context.Context, input analyzer.PostAnalysisInput) (*analyzer.AnalysisResult, error) {
+ 	var systemInstalledFiles []string
+ 	var packageInfos []types.PackageInfo
+@@ -121,6 +125,7 @@
  	}
  
  	packageFiles := make(map[string][]string)
@@ -24,7 +36,7 @@ and a package has one entry with the metadata and the files of all its copies.
  
  	// parse other files
  	err = fsutils.WalkDir(input.FS, ".", required, func(path string, _ fs.DirEntry, r io.Reader) error {
-@@ -131,12 +133,13 @@
+@@ -131,12 +136,13 @@
  			if err != nil {
  				return xerrors.Errorf("failed to parse %s file: %w", path, err)
  			}
@@ -40,7 +52,7 @@ and a package has one entry with the metadata and the files of all its copies.
  		if err != nil {
  			return err
  		}
-@@ -146,16 +149,14 @@
+@@ -146,15 +152,19 @@
  	if err != nil {
  		return nil, xerrors.Errorf("dpkg walk error: %w", err)
  	}
@@ -54,12 +66,16 @@ and a package has one entry with the metadata and the files of all its copies.
 -			installedFiles, found := packageFiles[pkg.Name]
 -			if !found {
 -				installedFiles = packageFiles[pkg.Name+":"+pkg.Arch]
--			}
-+			installedFiles := lo.Union(packageFiles[pkg.Name], packageFiles[pkg.Name+":"+pkg.Arch])
++			// Many packages can have one name, so the lists are not copied.
++			installedFiles := packageFiles[pkg.Name]
++			if files := packageFiles[pkg.Name+":"+pkg.Arch]; len(installedFiles) == 0 {
++				installedFiles = files
++			} else if len(files) > 0 {
++				installedFiles = lo.Union(installedFiles, files)
+ 			}
  
  			// Skip InstalledFiles for third-party packages
- 			if isThirdPartyPackage(pkg.Maintainer) {
-@@ -241,7 +242,7 @@
+@@ -241,7 +251,7 @@
  }
  
  // parseDpkgStatus parses /var/lib/dpkg/status or /var/lib/dpkg/status/*
@@ -68,8 +84,21 @@ and a package has one entry with the metadata and the files of all its copies.
  	var pkg *types.Package
  	pkgs := make(map[string]*types.Package)
  	pkgIDs := make(map[string]string)
-@@ -267,7 +268,12 @@
- 		return nil, xerrors.Errorf("scan error: %w", err)
+@@ -250,7 +260,7 @@
+ 	for scanner.Scan() {
+ 		header, err := scanner.Header()
+ 		if !errors.Is(err, io.EOF) && err != nil {
+-			a.logger.Warn("Parse error", log.FilePath(filePath), log.Err(err))
++			a.logger.Warn("A package could not be read", incomplete, log.FilePath(filePath), log.Err(err))
+ 			continue
+ 		}
+ 
+@@ -264,10 +274,15 @@
+ 	}
+ 
+ 	if err := scanner.Err(); err != nil {
+-		return nil, xerrors.Errorf("scan error: %w", err)
++		a.logger.Warn("A dpkg database could not be read completely, packages are missing", incomplete, log.FilePath(filePath), log.Err(err))
  	}
  
 -	a.consolidateDependencies(pkgs, pkgIDs)
@@ -82,12 +111,28 @@ and a package has one entry with the metadata and the files of all its copies.
  
  	return []types.PackageInfo{
  		{
-@@ -390,6 +396,40 @@
- 	//	adduser => adduser
- 	s, _, _ = strings.Cut(s, "(")
+@@ -321,7 +336,7 @@
+ 	}
+ 
+ 	if v, err := debVersion.NewVersion(pkg.Version); err != nil {
+-		a.logger.Warn("Invalid version", log.String("OS", "debian"),
++		a.logger.Warn("Invalid version", incomplete, log.String("OS", "debian"),
+ 			log.String("package", pkg.Name), log.String("version", pkg.Version))
+ 		return nil
+ 	} else {
+@@ -332,7 +347,7 @@
+ 	}
+ 
+ 	if v, err := debVersion.NewVersion(pkg.SrcVersion); err != nil {
+-		a.logger.Warn("Invalid source version", log.String("OS", "debian"),
++		a.logger.Warn("Invalid source version", incomplete, log.String("OS", "debian"),
+ 			log.String("package", pkg.Name), log.String("version", pkg.SrcVersion))
+ 		return nil
+ 	} else {
+@@ -392,6 +407,40 @@
  	return s
-+}
-+
+ }
+ 
 +// mergePackageInfos leaves one entry for a package that several files have, such
 +// as the status file and a file below status.d, and resolves the dependencies
 +// over the packages of all files. The first file is preferred, and the others
@@ -120,6 +165,8 @@ and a package has one entry with the metadata and the files of all its copies.
 +	}
 +	a.consolidateDependencies(pkgs, pkgIDs)
 +	return merged
- }
- 
++}
++
  func (a dpkgAnalyzer) consolidateDependencies(pkgs map[string]*types.Package, pkgIDs map[string]string) {
+ 	for _, pkg := range pkgs {
+ 		// e.g. libc6 => libc6@2.31-13+deb11u4

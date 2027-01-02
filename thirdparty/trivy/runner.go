@@ -73,7 +73,7 @@ func newRootCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			log.InitLogger(opts.Debug, opts.Quiet)
+			initLogger(opts.Debug, opts.Quiet)
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -1,6 +1,6 @@
 PATH  := $(PATH):/usr/local/go/bin:$HOME/go/bin:
 appname := trivy-cdxgen
-sources := $(wildcard *.go rpmsqlite/*.go)
+sources := $(wildcard *.go)
 docker_cmd := docker
 
 # Release binaries link only the parts of Trivy the wrapper can run. Trivy's
@@ -48,7 +48,7 @@ $(overlay): go.mod go.sum $(shell find overlay -type f)
 # against the slim build that ships.
 test: $(overlay)
 	go test ./...
-	go test $(slim) . ./overlay ./rpmsqlite
+	go test $(slim) . ./overlay
 
 # Rewrites overlay/modules.txt, the list of modules the slim build links.
 modules: $(overlay)
@@ -59,7 +59,7 @@ local: $(overlay)
 	CGO_ENABLED=0 go build $(slim) -trimpath -buildvcs=false -ldflags "$(ldflags)" -o build/$(appname)-local
 
 # Only the wrapper's own sources: vendor/ and .overlay/ hold third-party code.
-gofiles = *.go overlay rpmsqlite
+gofiles = *.go overlay
 
 fmt:
 	gofmt -w $(gofiles)
@@ -69,7 +69,7 @@ fmt-check:
 
 lint: $(overlay)
 	go vet ./...
-	go vet $(slim) . ./overlay ./rpmsqlite
+	go vet $(slim) . ./overlay
 
 # `clean` is two lines on purpose: a target and its recipe on one line
 # (`clean: rm -rf build/`) parses `rm` as a PREREQUISITE, and the target then

@@ -14,7 +14,7 @@ Only two commands survive: `rootfs` for an unpacked filesystem, and `version`. T
 
 ## Binary size
 
-Removing commands is not enough to shrink the binary: Trivy's core packages import its misconfiguration, vulnerability, Kubernetes and client/server stacks for a handful of constants and types, so a plain build links almost all of Trivy. The wrapper runs its own scan pipeline in place of Trivy's `pkg/commands`, registers only the analyzers it can enable, and builds through `thirdparty/trivy/overlay`, a set of small replacements for the packages that link the rest. It also reads `rpmdb.sqlite` files with a small driver of its own instead of a complete SQL engine. The darwin-arm64 binary is about 13 MB instead of 157 MB, and the packages it reports are the same. The [wrapper README](../thirdparty/trivy/README.md) describes the mechanism and the steps for a Trivy upgrade.
+Removing commands is not enough to shrink the binary: Trivy's core packages import its misconfiguration, vulnerability, Kubernetes and client/server stacks for a handful of constants and types, so a plain build links almost all of Trivy. The wrapper runs its own scan pipeline in place of Trivy's `pkg/commands`, registers only the analyzers it can enable, and builds through `thirdparty/trivy/overlay`, a set of small replacements for the packages that link the rest. The darwin-arm64 binary is about 16 MB instead of 157 MB, and the packages it reports are the same. The [wrapper README](../thirdparty/trivy/README.md) describes the mechanism and the steps for a Trivy upgrade.
 
 ## OS package enrichment
 

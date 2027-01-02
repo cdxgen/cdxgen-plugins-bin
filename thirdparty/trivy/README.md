@@ -82,6 +82,31 @@ Trivy unpacks package databases into a `trivy-*` directory below the system's te
 
 Noisy output (debug logs, progress indicators) is suppressed unless `--debug` is passed. This keeps the SBOM output clean and machine-parseable.
 
+### Warnings for Programs
+
+The exit status is 0 when a scan succeeds, also when a part of the result is missing. Every warning that means an incomplete result is therefore written to stderr twice: as a normal log line, and as a line for programs in this format:
+
+```text
+cdxgen-warning: <code> <JSON object>
+```
+
+For example:
+
+```text
+cdxgen-warning: package-database-incomplete {"err":"error during importing header: ...","file_path":"var/lib/rpm/rpmdb.sqlite","message":"An rpm database could not be read completely, packages are missing"}
+```
+
+The line starts with the prefix, ends with a line break and contains no other one. `--quiet` turns the log off, but not these lines. The object always has a `message` for people. Other fields depend on the warning: `file_path` is relative to the root filesystem, `package` is a package name, `err` the reason. They can come from the scanned image, so a reader must not trust them, and they are cut after 400 bytes. The same warning is written once, and there are at most 20 lines for one code, then one that says that further ones are left out. New codes and fields can be added. A program should treat a code it does not know as an incomplete result too.
+
+| Code                          | Meaning                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------- |
+| `package-database-unreadable` | No package could be read from a database, or only without its metadata.                     |
+| `package-database-incomplete` | Some packages of a database are missing, because their entries or a part of it are damaged. |
+| `package-files-missing`       | A package is reported, but not its files, or not the commands among them.                   |
+| `dependencies-incomplete`     | Some dependencies between OS packages are missing, because there were too many to look up.  |
+
+[trustinspector](../trustinspector/README.md) writes lines of the same format.
+
 ### OS Package Enrichment
 
 OS package components are enriched with additional metadata that cdxgen uses for compliance-grade SBOM output:
@@ -110,7 +135,7 @@ The scanned files are untrusted. Package databases are read only if they are reg
 
 Whether an installed file is a command depends on the file that its path leads to. The wrapper follows symbolic links as a process with that root directory would: an absolute link such as `/bin/bash -> /usr/bin/bash` starts again at the root filesystem, and no link leads to a file of the host.
 
-A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and a package with an unusable file list is reported without its files. Only the slim build has this patch.
+A malformed rpm database could make go-rpmdb panic, loop forever or use up the memory, and a single malformed package made Trivy drop all of them. `overlay/patches/malformed-rpm-databases.patch` adds the missing checks for Berkeley DB, ndb and the package headers. Malformed entries are left out with a warning, and so are the packages behind a fault that SQLite reports. A package with an unusable file list is reported without its files. Only the slim build has this patch.
 
 A file that disappears during the scan, such as the `-shm` file that SQLite keeps beside a database in use, made Trivy stop without a result. `overlay/patches/walker-vanished-files.patch` leaves such a file out. Only the slim build has this patch.
 
@@ -256,8 +281,8 @@ go build -o build/trivy-cdxgen-full .
 ### Slim Build
 
 A plain `go build` produces a working binary that links nearly all of Trivy:
-371 modules and 164 MB for linux-amd64. The Makefile targets instead build
-through an overlay, which links 54 modules and takes 13 MB:
+372 modules and 164 MB for linux-amd64. The Makefile targets instead build
+through an overlay, which links 60 modules and takes 17 MB:
 
 ```bash
 go mod vendor
@@ -309,13 +334,23 @@ that another small replacement can cut.
 
 ### RPM Database Reader
 
-`rpmsqlite` is a small read-only driver for `rpmdb.sqlite` files, used in place
-of `modernc.org/sqlite`, whose SQL engine took 4 MB of the binary. go-rpmdb
-runs one query, `SELECT blob FROM Packages`, so the driver only walks the pages
-of that table. Its tests write databases with SQLite itself and compare what
-both read, and `go test ./rpmsqlite -fuzz FuzzRead` looks for inputs that make
-it fail. The driver never writes to the scanned tree, whereas SQLite removes the
-`-wal` and `-shm` files next to a database when it closes it. The driver takes
-no locks either. SQLite locks a database in WAL mode, such as that of Photon, so
-a scan could lose the package metadata while another one read the same tree. A
-database that cannot be read is named in a warning.
+go-rpmdb reads `rpmdb.sqlite` files with `modernc.org/sqlite`, which is SQLite
+itself, translated to Go. It takes about 4 MB of the binary. A small reader for
+this one table took its place for a while, but SQLite accepts files that the
+format description does not allow, such as a cell pointer with extra high bits.
+One changed byte could then hide packages that every other tool still sees. The
+tests in `sqlite_test.go` damage databases at random places and compare the
+result with what SQLite reads.
+
+SQLite never opens the scanned file. It works on a private copy in the temporary
+directory of the scan, together with a copy of the write-ahead log
+(`rpmdb.sqlite-wal`) if there is one. So nothing is written to the scanned tree,
+the tree can be read-only, and no lock is needed while another process uses the
+database, which matters for Photon and its database in WAL mode. Each copy is
+limited to 1 GiB. A log that is a symbolic link or too large is left out with a
+warning. A rollback journal is never copied, because it can name a file of the
+host that SQLite would then delete.
+
+The schema belongs to the scanned image too. `Packages` has to be a real table
+with a stored `blob` column, and its rows may not be larger than the file, so
+that an endless view or rows that share their pages cannot keep the scan busy.

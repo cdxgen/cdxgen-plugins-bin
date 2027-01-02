@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/textproto"
@@ -29,7 +28,7 @@ import (
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
 
-	"trivy-cdxgen/rpmsqlite"
+	_ "modernc.org/sqlite" // go-rpmdb opens rpmdb.sqlite files with the driver "sqlite"
 )
 
 const (
@@ -74,11 +73,6 @@ type packageDecoration struct {
 	source                string
 	status                string
 	vendor                string
-}
-
-// go-rpmdb opens rpmdb.sqlite files through the database/sql driver "sqlite".
-func init() {
-	sql.Register("sqlite", rpmsqlite.Driver{})
 }
 
 func main() {
@@ -781,6 +775,10 @@ func readDpkgStanzas(rootfsTarget string) []dpkgStanza {
 	for file, statusPath := range dpkgStatusPaths(rootfsTarget) {
 		data, ok := readRegularFile(rootfsTarget, statusPath)
 		if !ok {
+			if _, exists := regularFile(rootfsTarget, statusPath); exists {
+				log.Warn("A dpkg database could not be read, its packages are missing",
+					warningCode(warnDatabaseUnreadable), log.FilePath(statusPath))
+			}
 			continue
 		}
 		for _, header := range parseDebianControlHeaders(data) {
