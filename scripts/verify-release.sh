@@ -27,6 +27,10 @@ Usage:
 Checks that a release is complete and changes nothing. Items that fail are
 checked again, because a registry can take a while to show a new version;
 RETRY_ATTEMPTS and RETRY_DELAY are described in retry.sh.
+
+The npm packages must have the content of their directories, so that a release
+with packages of two builds does not pass. HELPER_VERSION is described in
+publish-helper-oras.sh.
 EOF
 }
 
@@ -38,8 +42,12 @@ check_npm_package() {
     echo "$2: its name and version could not be read"
     return 1
   fi
-  if ! state="$(npm_version_state "$spec")"; then
-    echo "$spec: the npm registry could not be read"
+  if ! state="$(npm_package_state "$2" "$spec")"; then
+    echo "$spec: its state on npm could not be determined"
+    return 1
+  fi
+  if [[ "$state" == "different" ]]; then
+    echo "$spec: npm has the content of another build"
     return 1
   fi
   if [[ "$state" != "published" ]]; then

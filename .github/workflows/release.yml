@@ -7,9 +7,14 @@ name: Release npm package
 #
 #   gh run rerun <run-id> --failed
 #
-# When the files of the run have expired, start a new run on the same tag:
+# The files of a run are kept for 14 days. A new run on the same tag builds other
+# files:
 #
 #   gh workflow run release.yml --ref v<version>
+#
+# It can replace everything except what is on npm, so it stops before it
+# publishes anything when npm already has a package of the version. Such a
+# release can only be finished by its own run, or by a new version.
 #
 # On a branch a manual run is a rehearsal: it builds and packages everything
 # and checks the npm packages, but publishes nothing.
@@ -134,6 +139,11 @@ jobs:
     # An artifact does not keep the execute bits, and npm packs the mode it
     # finds, so the files travel in a tar archive.
     - name: Archive the packaged files
+    # No publishing job starts when this fails, so that npm, GHCR and the GitHub
+    # release never hold files of different builds.
+    - name: Check that npm has no other build of this version
+      if: startsWith(github.ref, 'refs/tags/v')
+      run: bash ./scripts/publish-npm-packages.sh --check packages/*/ .
       run: tar -cf release-files.tar packages plugins
     - name: Upload the packaged files
       uses: actions/upload-artifact@v7.0.2
@@ -173,7 +183,7 @@ jobs:
     - name: Publish
       run: |
         tar -xf release-files.tar
-        # The root package goes last, when the platform packages exist.
+        # The root package goes last, and only when the platform packages exist.
         bash ./scripts/publish-npm-packages.sh packages/*/ .
 
   publish_ghcr:
@@ -285,5 +295,17 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Check that npm has every package
-      run: bash ./scripts/verify-release.sh npm packages/*/ .
+    # The same version as in the jobs above, since the tarballs are compared.
+    - name: Use Node.js
+      uses: actions/setup-node@v7.2.0
+      with:
+        node-version: 26.13.0
+        package-manager-cache: false
+    - name: Download the packaged files
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: release-files
+    - name: Check that npm has every package of this build
+      run: |
+        tar -xf release-files.tar
+        bash ./scripts/verify-release.sh npm packages/*/ .

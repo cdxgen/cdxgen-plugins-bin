@@ -18,16 +18,20 @@ export ASSETS_JSON="$tmpdir/assets.json"
 cat > "$fake_bin_dir/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >> "$CALL_LOG"
-[[ "$1" == view ]] || exit 9
+[[ "$1" == view || "$*" == "pack --dry-run --json "* ]] || exit 9
 if [[ -n "${NPM_BROKEN:-}" ]]; then
   echo "npm error code ECONNRESET" >&2
   exit 1
+fi
+if [[ "$1" == pack ]]; then
+  printf '[{"integrity":"sha512-%s"}]\n' "$(cat content)"
+  exit 0
 fi
 if [[ "$2" == *absent* || "$(wc -l < "$CALL_LOG")" -le "${LAG:-0}" ]]; then
   echo "npm error code E404" >&2
   exit 1
 fi
-echo "${2##*@}"
+echo "sha512-A"
 EOF
 cat > "$fake_bin_dir/oras" <<'EOF'
 #!/usr/bin/env bash
@@ -63,11 +67,18 @@ sha256() {
 for name in one two absent-a absent-b; do
   mkdir "$tmpdir/$name"
   printf '{"name":"@scope/%s","version":"1.2.3"}\n' "$name" > "$tmpdir/$name/package.json"
+  echo A > "$tmpdir/$name/content"
 done
 run npm "$tmpdir/one" "$tmpdir/two"
-[[ "$status" -eq 0 && "$(calls)" -eq 2 ]]
+[[ "$status" -eq 0 && "$(calls)" -eq 4 ]]
 LAG=1 run npm "$tmpdir/one" "$tmpdir/two"
-[[ "$status" -eq 0 && "$(calls)" -eq 3 ]]
+[[ "$status" -eq 0 && "$(calls)" -eq 5 ]]
+# Packages of two builds.
+echo B > "$tmpdir/two/content"
+run npm "$tmpdir/one" "$tmpdir/two"
+[[ "$status" -ne 0 ]]
+grep -q '^1 of 2 npm items are not verified:$' "$tmpdir/stderr"
+grep -q '^  @scope/two@1.2.3: npm has the content of another build$' "$tmpdir/stderr"
 run npm "$tmpdir/absent-a" "$tmpdir/one" "$tmpdir/absent-b" "$tmpdir/nowhere"
 [[ "$status" -ne 0 ]]
 grep -q '^3 of 4 npm items are not verified:$' "$tmpdir/stderr"
@@ -76,7 +87,7 @@ grep -q '^  @scope/absent-b@1.2.3: not on the npm registry$' "$tmpdir/stderr"
 grep -q '^  .*/nowhere: its name and version could not be read$' "$tmpdir/stderr"
 NPM_BROKEN=1 run npm "$tmpdir/one"
 [[ "$status" -ne 0 ]]
-grep -q '^  @scope/one@1.2.3: the npm registry could not be read$' "$tmpdir/stderr"
+grep -q '^  @scope/one@1.2.3: its state on npm could not be determined$' "$tmpdir/stderr"
 
 tool_dir="$tmpdir/tools"
 mkdir "$tool_dir"
