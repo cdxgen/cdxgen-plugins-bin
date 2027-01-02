@@ -1,0 +1,40 @@
+Trivy reads the lines of an apk database into a buffer of 64 KiB. A longer one,
+such as the provides of a package, ended the list of packages without a word.
+The buffer now has 16 MiB, and a line that does not fit gives a warning. So does
+a package that is left out because of its version.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/apk/apk.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/apk/apk.go
+@@ -31,6 +31,10 @@
+ 
+ var requiredFiles = []string{"lib/apk/db/installed", "usr/lib/apk/db/installed"}
+ 
++// maxLineLength is the longest line that is read. All provides of a package are in
++// one line, which can be longer than the 64 KiB of a scanner.
++const maxLineLength = 16 << 20
++
+ type alpinePkgAnalyzer struct{}
+ 
+ func newAlpinePkgAnalyzer() *alpinePkgAnalyzer { return &alpinePkgAnalyzer{} }
+@@ -38,7 +42,12 @@
+ func (a alpinePkgAnalyzer) Analyze(ctx context.Context, input analyzer.AnalysisInput) (*analyzer.AnalysisResult, error) {
+ 	ctx = log.WithContextPrefix(ctx, "apk")
+ 	scanner := bufio.NewScanner(input.Content)
++	scanner.Buffer(nil, maxLineLength)
+ 	parsedPkgs, installedFiles := a.parseApkInfo(ctx, scanner)
++	if err := scanner.Err(); err != nil {
++		log.WarnContext(ctx, "An apk database could not be read completely, packages are missing", log.String("cdxgen_code", "package-database-incomplete"),
++			log.FilePath(input.FilePath), log.Err(err))
++	}
+ 
+ 	return &analyzer.AnalysisResult{
+ 		PackageInfos: []types.PackageInfo{
+@@ -80,7 +89,7 @@
+ 		case "V:":
+ 			version = line[2:]
+ 			if !apkVersion.Valid(version) {
+-				log.WarnContext(ctx, "Invalid version found",
++				log.WarnContext(ctx, "Invalid version found", log.String("cdxgen_code", "package-database-incomplete"),
+ 					log.String("name", pkg.Name), log.String("version", version))
+ 				continue
+ 			}

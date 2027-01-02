@@ -6,6 +6,7 @@ import (
 	"go/build"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,7 +61,7 @@ func effectiveLoadEnv(extra []string, cgoEnabled string) ([]string, error) {
 	base := os.Environ()
 	out := make([]string, 0, len(base)+len(extra)+1)
 	for _, entry := range base {
-		if key, _, _ := strings.Cut(entry, "="); overrides[key] {
+		if key, _, _ := cutEnv(entry); overrides[key] {
 			continue
 		}
 		out = append(out, entry)
@@ -87,6 +88,17 @@ func effectiveLoadEnv(extra []string, cgoEnabled string) ([]string, error) {
 	return out, nil
 }
 
+// cutEnv splits an environment entry into its name and value. Windows does not
+// tell the case of a name apart, so there cgo_enabled is CGO_ENABLED, as it is
+// for the go command.
+func cutEnv(entry string) (key, value string, ok bool) {
+	key, value, ok = strings.Cut(entry, "=")
+	if runtime.GOOS == "windows" {
+		key = strings.ToUpper(key)
+	}
+	return key, value, ok
+}
+
 // withEnv sets one variable in a load environment, where nil stands for the
 // process environment.
 func withEnv(env []string, key, value string) []string {
@@ -95,7 +107,7 @@ func withEnv(env []string, key, value string) []string {
 	}
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
-		if name, _, _ := strings.Cut(entry, "="); name != key {
+		if name, _, _ := cutEnv(entry); name != key {
 			out = append(out, entry)
 		}
 	}
@@ -110,7 +122,7 @@ func withEnv(env []string, key, value string) []string {
 // go1.27.4, and a report cannot assume the host runs one of them.
 func cgoEnabledFor(environ []string) string {
 	for _, entry := range environ {
-		if value, ok := strings.CutPrefix(entry, "CGO_ENABLED="); ok && strings.TrimSpace(value) != "" {
+		if key, value, _ := cutEnv(entry); key == "CGO_ENABLED" && strings.TrimSpace(value) != "" {
 			return ""
 		}
 	}
@@ -253,7 +265,7 @@ func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 func cgoEnvOverrideNames(environ []string) []string {
 	var names []string
 	for _, entry := range environ {
-		key, value, _ := strings.Cut(entry, "=")
+		key, value, _ := cutEnv(entry)
 		if value == "" {
 			continue
 		}

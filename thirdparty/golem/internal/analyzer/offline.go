@@ -93,7 +93,7 @@ func inModuleCache(cache, requirement string) bool {
 func lookupEnv(env []string, key string) string {
 	value := ""
 	for _, entry := range env {
-		if name, v, _ := strings.Cut(entry, "="); name == key {
+		if name, v, _ := cutEnv(entry); name == key {
 			value = v
 		}
 	}

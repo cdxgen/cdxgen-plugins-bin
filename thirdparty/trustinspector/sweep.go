@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -77,7 +76,7 @@ func isNamedCertificateFile(name string) bool {
 	if isJavaKeystoreName(base) {
 		return true
 	}
-	for _, suffix := range []string{".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key"} {
+	for _, suffix := range []string{".pem", ".crt", ".cer", ".cert", ".der", ".p7b", ".p7c", ".p12", ".pfx", ".jks", ".jceks", ".truststore", ".key", p11KitSuffix} {
 		if strings.HasSuffix(base, suffix) {
 			return true
 		}
@@ -88,6 +87,20 @@ func isNamedCertificateFile(name string) bool {
 // headNamesKeyMaterial reads the first bytes of a file and applies
 // looksLikeKeyMaterial to them.
 func (s *rootScan) headNamesKeyMaterial(name string) bool {
+	return s.headMatches(name, looksLikeKeyMaterial)
+}
+
+// headHoldsPackageKey reports whether the first bytes of a file in a keyring
+// directory name key material or hold the text form of a key, which can follow
+// a comment.
+func (s *rootScan) headHoldsPackageKey(name string) bool {
+	return s.headMatches(name, func(head []byte) bool {
+		return looksLikeKeyMaterial(head) || holdsPackageKeyText(head)
+	})
+}
+
+// headMatches applies a check to the first bytes of a regular file.
+func (s *rootScan) headMatches(name string, matches func([]byte) bool) bool {
 	file, err := s.root.Open(name)
 	if err != nil {
 		return false
@@ -103,7 +116,7 @@ func (s *rootScan) headNamesKeyMaterial(name string) bool {
 	if err != nil && read == 0 {
 		return false
 	}
-	return looksLikeKeyMaterial(head[:read])
+	return matches(head[:read])
 }
 
 // collectSwept reads one file of the sweep for certificates, keystores and
@@ -171,10 +184,11 @@ func onlyMentionsPEM(data []byte) bool {
 // table, by the rules of deriveCryptoSourceType in cdxgen. name is relative to
 // the root, without a leading slash.
 func sweepSourceType(name string) string {
-	for _, candidate := range candidateDirs() {
-		if candidate.trustDomain == "ca-store" && pathInLocation(name, filepath.ToSlash(candidate.rel), candidate.isFile) {
-			return "ca-store"
-		}
+	switch deriveTrustDomain(name) {
+	case domainCAStore:
+		return "ca-store"
+	case domainDistrusted:
+		return "ca-blocklist"
 	}
 	if pathInLocation(name, "certifi", false) || pathInLocation(name, "botocore", false) {
 		return "language-bundle"

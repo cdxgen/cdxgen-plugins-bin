@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aquasecurity/trivy/pkg/digest"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
+	trivytypes "github.com/aquasecurity/trivy/pkg/types"
 	"github.com/package-url/packageurl-go"
 )
 
@@ -42,6 +45,19 @@ p:cmd:sh
 F:bin
 R:busybox
 `
+
+func TestAPK3AnalyzerResolvesFuzzyVersionRequirement(t *testing.T) {
+	db := strings.Replace(apk3InstalledDBFixture, "D:so:libc.musl-aarch64.so.1 ", "D:musl~1.2 ", 1)
+	result, err := apk3PkgAnalyzer{}.Analyze(context.Background(), analysisInput(apk3InstalledDatabasePath, db))
+	if err != nil {
+		t.Fatalf("analyze apk3 db: %v", err)
+	}
+	for _, pkg := range result.PackageInfos[0].Packages {
+		if pkg.Name == "busybox" && !slices.Equal(pkg.DependsOn, []string{"musl@1.2.5-r10"}) {
+			t.Fatalf("unexpected busybox dependencies: %#v", pkg.DependsOn)
+		}
+	}
+}
 
 func TestAPK3AnalyzerParsesApkToolsThreeDatabase(t *testing.T) {
 	result, err := apk3PkgAnalyzer{}.Analyze(context.Background(), analysisInput(apk3InstalledDatabasePath, apk3InstalledDBFixture))
@@ -78,6 +94,9 @@ func TestAPK3AnalyzerParsesApkToolsThreeDatabase(t *testing.T) {
 	if musl.Digest == "" || !strings.HasPrefix(string(musl.Digest), "sha1:") {
 		t.Fatalf("unexpected musl digest: %s", musl.Digest)
 	}
+	if !musl.HasDigestFrom(digest.SourceAPKInstalledDB) {
+		t.Fatalf("the musl digest has no source: %v", musl.Digests)
+	}
 
 	busybox := pkgs[1]
 	// so:libc.musl-aarch64.so.1 resolves to the package providing it, while the
@@ -88,6 +107,80 @@ func TestAPK3AnalyzerParsesApkToolsThreeDatabase(t *testing.T) {
 
 	if !slices.Equal(result.SystemInstalledFiles, []string{"lib/libc.musl-aarch64.so.1", "bin/busybox"}) {
 		t.Fatalf("unexpected system installed files: %#v", result.SystemInstalledFiles)
+	}
+}
+
+func TestCorrectAPKSourceVersions(t *testing.T) {
+	db := `P:ruby-4.0
+V:4.0.10-r5
+o:ruby-4.0
+c:288f
+
+P:ruby4.0-irb
+V:1.16.0-r5
+o:ruby-4.0
+c:288f
+
+P:libssl3
+V:3.5.9-r0
+o:openssl
+c:old
+
+P:openssl
+V:3.5.10-r0
+o:openssl
+c:new
+
+P:libcrypto3
+V:3.5.9-r0
+o:openssl
+c:old
+
+P:python3-pip
+V:25.0-r1
+o:python3
+c:aaaa
+
+P:python3-tk
+V:3.14.0-r1
+o:python3
+c:aaaa
+
+P:local
+V:1.0-r0
+`
+	rootfs := t.TempDir()
+	dbPath := filepath.Join(rootfs, "lib", "apk", "db", "installed")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte(db), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Trivy gives every source package the version of the package.
+	result := trivytypes.Result{Class: trivytypes.ClassOSPkg}
+	result.Packages, _ = parseAPKInstalledDB(context.Background(), strings.NewReader(db))
+	results := trivytypes.Results{result}
+	correctAPKSourceVersions(results, rootfs)
+
+	want := map[string]string{
+		"ruby-4.0":    "4.0.10-r5",
+		"ruby4.0-irb": "4.0.10-r5",
+		// An older build than that of the installed openssl package.
+		"libssl3":    "3.5.9-r0",
+		"libcrypto3": "3.5.9-r0",
+		"openssl":    "3.5.10-r0",
+		// The source is not installed and its packages disagree.
+		"python3-pip": "",
+		"python3-tk":  "",
+		"local":       "",
+	}
+	got := make(map[string]string)
+	for _, pkg := range results[0].Packages {
+		got[pkg.Name] = pkg.SrcVersion
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("unexpected source versions: %#v", got)
 	}
 }
 

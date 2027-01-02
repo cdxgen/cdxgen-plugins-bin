@@ -15,11 +15,10 @@ sha256sum plugins/dosai/dosai-linuxmusl-amd64 > plugins/dosai/dosai-linuxmusl-am
 # the package carries a real musl binary instead of the glibc linux-amd64
 # artifact an older draft pulled from the ghcr image here. A missing binary
 # is a loud staging failure, never a quiet swap.
-# kosi natives are staged into ../../plugins/kosi by build.sh, from
-# thirdparty/kosi/build - built there (test.yml's kosi_*_prebuild jobs) or
-# pulled from the ghcr cache (release.yml). This script no longer races a
-# concurrent native-builds run for a cache tag; a missing binary is a loud
-# failure here and in check-plugin-coverage.sh, never a quiet omission.
+# build.sh stages the kosi natives into ../../plugins/kosi from
+# thirdparty/kosi/build, where .github/actions/build-kosi-native puts them for
+# a pull request and for a release. A missing binary fails here and in
+# check-plugin-coverage.sh.
 [ -f "../../plugins/kosi/kosi-linuxmusl-amd64" ] || {
   echo "kosi-linuxmusl-amd64 missing from plugins/kosi; the caller must stage it first" >&2
   exit 1

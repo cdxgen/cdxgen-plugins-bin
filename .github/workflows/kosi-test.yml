@@ -63,11 +63,18 @@ jobs:
   # Unit tests + the fixture-tier corpus ratchet (both modes) + digest goldens.
   # Every tier task named in the docs is exercised here; a renamed or missing
   # tier task fails this job.
+  # The two parts run side by side, because one after the other takes longer
+  # than any other check of a pull request.
   test:
-    name: gradle build + corpusQuick + golden
+    name: ${{ matrix.part == 'build' && 'gradle build' || 'corpusQuick + golden' }}
     needs: changes
     if: needs.changes.outputs.kosi == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [build, corpus]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -88,17 +95,22 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: node "$GITHUB_WORKSPACE/scripts/maven-central-mirror.js"
       - name: Gradle build (unit + fixture tiers)
+        if: matrix.part == 'build'
         run: ./gradlew -Pkosi.testHeapGb=6 build --no-daemon
       - name: Corpus ratchet (fixtures tier, security + all)
+        if: matrix.part == 'corpus'
         run: ./gradlew -Pkosi.testHeapGb=6 corpusQuick --no-daemon
       - name: Digest goldens
+        if: matrix.part == 'corpus'
         run: ./gradlew -Pkosi.testHeapGb=6 golden --no-daemon
       - name: PSI reflection metadata is current
+        if: matrix.part == 'build'
         # Derived from the jar, not traced from a run: a Kotlin syntax kind
         # the fixtures do not contain used to kill the native binary at the
         # first file that used it (R98).
         run: make psi-metadata-check
       - name: Tier task presence
+        if: matrix.part == 'corpus'
         run: ./gradlew -Pkosi.testHeapGb=6 corpusTierList --no-daemon --console=plain -q
 
   # Pinned real-repo tiers. Fetches through git into .corpus-cache/ at exact

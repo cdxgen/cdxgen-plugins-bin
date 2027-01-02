@@ -1,0 +1,264 @@
+name: Build a kosi native image
+description: >-
+  Builds kosi for the platform of the runner, runs the binary on its own and
+  uploads the artifact kosi-build-<platform>. linux-amd64 also builds
+  linuxmusl-amd64, kosi-portable.jar and the SBOM.
+
+inputs:
+  platform:
+    description: >-
+      linux-amd64, linux-arm64 or darwin-arm64. native-image cannot
+      cross-compile, so the runner has to be of the same platform. The
+      platforms without a native image are listed with their reasons in
+      scripts/plugin-platform-support.sh.
+    required: true
+  cache:
+    description: >-
+      'true' reuses the binaries of an earlier run with the same inputs. Only
+      for pull requests and main; a release always builds.
+    default: 'false'
+  retention-days:
+    description: How long the artifact is kept
+    default: '1'
+
+runs:
+  using: composite
+  steps:
+  - name: Check the inputs
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+      CACHE: ${{ inputs.cache }}
+    run: |
+      case "$PLATFORM:$RUNNER_OS-$RUNNER_ARCH" in
+        linux-amd64:Linux-X64|linux-arm64:Linux-ARM64|darwin-arm64:macOS-ARM64) ;;
+        *) echo "::error::cannot build kosi for '$PLATFORM' on $RUNNER_OS $RUNNER_ARCH"; exit 1 ;;
+      esac
+      case "$CACHE" in
+        true|false) ;;
+        *) echo "::error::cache must be 'true' or 'false', not '$CACHE'"; exit 1 ;;
+      esac
+
+  # Java is set up on a cache hit as well: the smoke tests read the classes of
+  # the JDK that JAVA_HOME names.
+  - uses: actions/setup-java@v6.3.0
+    with:
+      distribution: corretto
+      java-version: 21
+  # A reused binary reports the commit that it was built from in `kosi version`.
+  - name: Compute the cache key
+    id: key
+    if: inputs.cache == 'true'
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+    run: |
+      tools=java
+      if [[ "$PLATFORM" == "linux-amd64" ]]; then
+        tools=java,cdxgen
+      fi
+      bash .github/actions/cache-key.sh "kosi-build-$PLATFORM" "$tools" \
+        thirdparty/kosi package.json \
+        .github/actions/build-kosi-native .github/actions/cache-key.sh \
+        scripts/maven-central-mirror.js scripts/retry.sh
+  # There are no restore-keys: a binary of other sources is worse than none.
+  - name: Restore the binaries
+    id: restore
+    if: inputs.cache == 'true'
+    uses: actions/cache/restore@v6.1.0
+    with:
+      path: |
+        thirdparty/kosi/build/kosi-*
+        thirdparty/kosi/build/sbom-kosi-*
+      key: ${{ steps.key.outputs.key }}
+
+  - name: Use Node.js
+    if: steps.restore.outputs.cache-hit != 'true'
+    uses: actions/setup-node@v7.2.0
+    with:
+      node-version: 26.13.0
+      package-manager-cache: false
+  - name: Route Maven Central through Google's mirror
+    if: steps.restore.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+    shell: bash
+    run: node ./scripts/maven-central-mirror.js
+  - name: Install the pinned GraalVM
+    if: steps.restore.outputs.cache-hit != 'true'
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+    run: |
+      # The toolchain is part of the build contract: kosi's Makefile refuses
+      # any other version.
+      case "$PLATFORM" in
+        linux-amd64)
+          asset=linux-x64
+          sha256=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          ;;
+        linux-arm64)
+          asset=linux-aarch64
+          sha256=7e8a3fbc2e4c28566107039a298cef690d86a37599a8e50536fc5a65b7f1bd56
+          ;;
+        darwin-arm64)
+          asset=macos-aarch64
+          sha256=ebfab1d74420f355a459076162012d6835fa6068bd9d2f230f1fcaf7ee0dd923
+          ;;
+      esac
+      archive="$RUNNER_TEMP/graalvm.tar.gz"
+      curl --fail --location --proto '=https' --silent --show-error \
+        --retry 5 --retry-all-errors --connect-timeout 30 \
+        --speed-limit 1024 --speed-time 60 -o "$archive" \
+        "https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_${asset}_bin.tar.gz"
+      echo "$sha256  $archive" | shasum -a 256 -c -
+      mkdir -p "$HOME/tools"
+      tar xzf "$archive" -C "$HOME/tools/"
+      rm -f "$archive"
+  # The distribution's zlib1g-dev is linked against glibc and useless to the
+  # musl image, which needs -lz against musl.
+  - name: Build musl zlib
+    if: steps.restore.outputs.cache-hit != 'true' && inputs.platform == 'linux-amd64'
+    shell: bash
+    run: |
+      retry() { bash "$GITHUB_WORKSPACE/scripts/retry.sh" "$@"; }
+      retry sudo apt-get update
+      retry sudo apt-get install -y musl-tools
+      archive="$RUNNER_TEMP/zlib.tar.gz"
+      curl --fail --location --proto '=https' --silent --show-error \
+        --retry 5 --retry-all-errors --connect-timeout 30 \
+        --speed-limit 1024 --speed-time 60 -o "$archive" \
+        https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+      echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  $archive" | shasum -a 256 -c -
+      mkdir -p "$RUNNER_TEMP/zlib" "$HOME/musl-zlib/lib"
+      tar xzf "$archive" -C "$RUNNER_TEMP/zlib" --strip-components=1
+      cd "$RUNNER_TEMP/zlib"
+      # zlib's ./configure chokes on the musl-gcc wrapper ('compiler error
+      # reporting is too harsh'), so the objects are compiled directly.
+      objs=()
+      for src in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
+        musl-gcc -O2 -D_LARGEFILE64_SOURCE=1 -c "$src.c"
+        objs+=("$src.o")
+      done
+      ar rc "$HOME/musl-zlib/lib/libz.a" "${objs[@]}"
+  - name: Generate the SBOM
+    if: steps.restore.outputs.cache-hit != 'true' && inputs.platform == 'linux-amd64'
+    shell: bash
+    env:
+      CDXGEN_VERSION: ${{ steps.key.outputs.cdxgen || 'latest' }}
+      NODE_OPTIONS: --max_old_space_size=4096
+    run: |
+      retry() { bash "$GITHUB_WORKSPACE/scripts/retry.sh" "$@"; }
+      retry npm install -g "@cdxgen/cdxgen@$CDXGEN_VERSION"
+      cd thirdparty/kosi
+      mkdir -p build
+      # cdxgen reads the dependencies from Gradle and not from the binaries, so
+      # it runs first, while the directory holds only the sources.
+      retry make sbom
+      # A Gradle daemon left behind would take memory from native-image.
+      ./gradlew --stop
+  - name: Build
+    if: steps.restore.outputs.cache-hit != 'true'
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+    run: |
+      cd thirdparty/kosi
+      # Gradle downloads the dependencies while it builds the jar. The native
+      # images need no network and are not retried.
+      bash "$GITHUB_WORKSPACE/scripts/retry.sh" make fat-jar
+      case "$PLATFORM" in
+        linux-amd64)
+          export KOSI_NATIVE_LINKER_FLAGS="-H:NativeLinkerOption=-L$HOME/musl-zlib/lib"
+          make linux linuxmusl
+          # The jar that the natives are built from is the documented fallback
+          # for the platforms without a native. It is the same on every
+          # architecture, so only this platform stages it.
+          cp modules/kosi-cli/build/dist/kosi-all.jar build/kosi-portable.jar
+          (cd build && sha256sum kosi-portable.jar > kosi-portable.jar.sha256)
+          ;;
+        linux-arm64) make linux ;;
+        darwin-arm64) make darwin ;;
+      esac
+
+  - name: Check that every file is there
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+    run: |
+      cd thirdparty/kosi/build
+      files=("kosi-$PLATFORM" "kosi-$PLATFORM.sha256")
+      if [[ "$PLATFORM" == "linux-amd64" ]]; then
+        files+=(kosi-linuxmusl-amd64 kosi-linuxmusl-amd64.sha256
+          kosi-portable.jar kosi-portable.jar.sha256 sbom-kosi-postbuild.cdx.json)
+      fi
+      ls -l
+      for file in "${files[@]}"; do
+        [[ -s "$file" ]] || { echo "::error::kosi: $file was not built"; exit 1; }
+      done
+  - name: Isolated binary smoke test
+    shell: bash
+    env:
+      PLATFORM: ${{ inputs.platform }}
+    run: |
+      # kosi ships as one file, so it is tested as one file: copied away from
+      # the build directory, which native-image fills with libawt* libraries
+      # that a user does not have.
+      isolated="$RUNNER_TEMP/kosi-isolated"
+      mkdir -p "$isolated"
+      cp "thirdparty/kosi/build/kosi-$PLATFORM" "$isolated/"
+      cd "$isolated"
+      "./kosi-$PLATFORM" version | tee version.json
+      python3 -c 'import json,sys; c=json.load(open("version.json"))["components"]; bad={k:v for k,v in c.items() if v!="available"}; sys.exit(f"components unavailable in an isolated binary: {bad}" if bad else 0)'
+      "./kosi-$PLATFORM" analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out report.json
+      grep -q 'taint/untrusted-input-to-process-exec' report.json
+  - name: Isolated binary smoke test of kosi-linuxmusl-amd64 in Alpine
+    if: inputs.platform == 'linux-amd64'
+    shell: bash
+    run: |
+      # The musl image ships for Alpine, where the assumptions of a static
+      # image break, so it runs there with the same checks. The resolved
+      # backend only reads <JAVA_HOME>/lib/modules, so Alpine's own JDK is
+      # enough.
+      output="$RUNNER_TEMP/kosi-musl"
+      mkdir -p "$output"
+      bash ./scripts/retry.sh docker pull alpine:3.20
+      docker run --rm \
+        -v "$GITHUB_WORKSPACE/thirdparty/kosi:/kosi:ro" \
+        -v "$output:/output" \
+        alpine:3.20 sh -euc '
+          for attempt in 1 2 3 4 5; do
+            if apk add --no-cache openjdk21 >/dev/null; then break; fi
+            sleep 10
+          done
+          mkdir -p /tmp/kosi-isolated
+          cp /kosi/build/kosi-linuxmusl-amd64 /tmp/kosi-isolated/
+          cd /tmp/kosi-isolated
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+          test -f "$JAVA_HOME/lib/modules"
+          ./kosi-linuxmusl-amd64 version > /output/version.json
+          ./kosi-linuxmusl-amd64 analyze --dir /kosi/fixtures/command-exec --backend resolved --dataflow all --out /output/report.json
+        '
+      cd "$output"
+      python3 -c 'import json,sys; c=json.load(open("version.json"))["components"]; bad={k:v for k,v in c.items() if v!="available"}; sys.exit(f"components unavailable in an isolated binary: {bad}" if bad else 0)'
+      grep -q 'taint/untrusted-input-to-process-exec' report.json
+
+  # Saved after the smoke tests, so that a broken binary is never reused, and
+  # before the job ends, so that a cancelled run does not lose the build.
+  - name: Save the binaries
+    if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+    uses: actions/cache/save@v6.1.0
+    with:
+      path: |
+        thirdparty/kosi/build/kosi-*
+        thirdparty/kosi/build/sbom-kosi-*
+      key: ${{ steps.key.outputs.key }}
+  # Only these files ship; native-image leaves JDK libraries next to them.
+  - name: Upload the binaries
+    uses: actions/upload-artifact@v7.0.2
+    with:
+      name: kosi-build-${{ inputs.platform }}
+      path: |
+        thirdparty/kosi/build/kosi-*
+        thirdparty/kosi/build/sbom-kosi-*
+      if-no-files-found: error
+      overwrite: true
+      retention-days: ${{ inputs.retention-days }}

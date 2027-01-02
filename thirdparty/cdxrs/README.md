@@ -84,7 +84,8 @@ that host then gets its authenticated concurrency and rate budget. A 403
 or 429 that reports a spent quota sets `quotaExhausted` (and `retryAfterSecs`
 when the host gave a wait) on the result. `cdxrs schema-version` lists
 `fetch-github-token` under `capabilities` so a caller can tell this build from
-one that ignores the field.
+one that ignores the field, and `fetch-deps-dev` when its rate table has a row
+for `api.deps.dev` (at most 4 requests in flight, at least 100 ms apart).
 
 A batch may also carry a `policy` object, which names trusted hosts and the
 literal parts of internal package names. A request to any other host whose path

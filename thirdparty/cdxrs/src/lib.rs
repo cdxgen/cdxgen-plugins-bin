@@ -20,9 +20,14 @@ pub const CDXRS_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SUPPORTED_SPEC_VERSIONS: &[&str] = &["1.6", "1.7"];
 
 /// Optional behaviours a caller can detect before relying on them, printed by
-/// `cdxrs schema-version`. `fetch-github-token`: a `fetch` request may carry
+/// `cdxrs schema-version`. `fetch-deps-dev`: the rate table has a row for
+/// api.deps.dev. `fetch-github-token`: a `fetch` request may carry
 /// `githubToken`, sent as a bearer token with that request alone when it goes
 /// over https to github.com or api.github.com. `fetch-internal-policy`: a
 /// `fetch` batch may carry `policy`, and requests it rules out are answered
 /// `refused-internal` without being sent.
-pub const CAPABILITIES: &[&str] = &["fetch-github-token", "fetch-internal-policy"];
+pub const CAPABILITIES: &[&str] = &[
+    "fetch-deps-dev",
+    "fetch-github-token",
+    "fetch-internal-policy",
+];

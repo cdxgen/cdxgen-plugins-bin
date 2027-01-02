@@ -189,7 +189,7 @@ func scanGocheckSetenv(fset *token.FileSet, file *ast.File, path string) []cgoGo
 // GODEBUG that turns cgo checking off. Only the fact is reported.
 func gocheckDisabledInEnv(environ []string) bool {
 	for _, entry := range environ {
-		key, value, ok := strings.Cut(entry, "=")
+		key, value, ok := cutEnv(entry)
 		if ok && key == "GODEBUG" && gocheckValueDisables(value) {
 			return true
 		}
@@ -204,7 +204,7 @@ func gocheck2EnabledInEnv(experiment string, environ []string) bool {
 		return true
 	}
 	for _, entry := range environ {
-		key, value, ok := strings.Cut(entry, "=")
+		key, value, ok := cutEnv(entry)
 		if ok && key == "GOEXPERIMENT" && experimentListHas(value, "cgocheck2") {
 			return true
 		}

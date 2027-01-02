@@ -1,498 +1,244 @@
 name: Build npm package
 
-# merge_group lets the merge queue re-run the required checks (the linux
-# prebuilds for rusi, cdxui and kosi) on the speculative merge commit; the
-# darwin and windows packaging jobs skip those builds via their if:.
+# pull_request and workflow_dispatch run every job. merge_group re-runs the
+# linux prebuilds of rusi, cdxui and kosi, which are required checks, on the
+# speculative merge commit and skips the rest. A push to main runs only the
+# prebuild jobs: they fill the cache that pull requests read, since a pull
+# request cannot read the caches of another one or of the merge queue.
 on:
   pull_request:
   merge_group:
   workflow_dispatch:
+  push:
+    branches: [main]
+# A newer push replaces the older run of the same pull request or of main.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.head_ref || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 # https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token
 permissions: {}
 
+env:
+  # Whether the prebuild jobs may reuse the binaries of an earlier run with the
+  # same inputs. A manual run and the merge queue build everything.
+  USE_CACHE: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
 jobs:
+  # The ids of the jobs below are required checks in the branch protection of
+  # main, so a renamed job or a matrix would leave every pull request waiting.
+  # The build steps are in .github/actions, which release.yml uses as well.
+  # `$/` names this repository at the commit of the workflow; actions.lock covers
+  # the actions used inside it, which it cannot do for a `./` path.
   rusi_linux_prebuild:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
+    - uses: $/.github/actions/build-rust-helper
       with:
-        node-version: 26.13.0
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build Rusi Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload Rusi Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: rusi-build-linux
-        path: thirdparty/rusi/build/
-        if-no-files-found: error
-        retention-days: 1
+        tool: rusi
+        family: linux
+        cache: ${{ env.USE_CACHE }}
   rusi_darwin_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Build Rusi Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload Rusi Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
+    - uses: $/.github/actions/build-rust-helper
       with:
-        name: rusi-build-darwin
-        path: |
-          thirdparty/rusi/build/rusi-darwin-*
-          thirdparty/rusi/build/rusi-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
+        tool: rusi
+        family: darwin
+        cache: ${{ env.USE_CACHE }}
   cdxui_linux_prebuild:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
+    - uses: $/.github/actions/build-rust-helper
       with:
-        node-version: 26.13.0
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build cdxui Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxui
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload cdxui Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxui-build-linux
-        path: thirdparty/cdxui/build/
-        if-no-files-found: error
-        retention-days: 1
+        tool: cdxui
+        family: linux
+        cache: ${{ env.USE_CACHE }}
   cdxui_darwin_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Build cdxui Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxui
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload cdxui Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
+    - uses: $/.github/actions/build-rust-helper
       with:
-        name: cdxui-build-darwin
-        path: |
-          thirdparty/cdxui/build/cdxui-darwin-*
-          thirdparty/cdxui/build/cdxui-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
+        tool: cdxui
+        family: darwin
+        cache: ${{ env.USE_CACHE }}
   cdxrs_linux_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
+    - uses: $/.github/actions/build-rust-helper
       with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build cdxrs Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxrs
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload cdxrs Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxrs-build-linux
-        path: thirdparty/cdxrs/build/
-        if-no-files-found: error
-        retention-days: 1
+        tool: cdxrs
+        family: linux
+        cache: ${{ env.USE_CACHE }}
   cdxrs_darwin_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Build cdxrs Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxrs
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload cdxrs Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
+    - uses: $/.github/actions/build-rust-helper
       with:
-        name: cdxrs-build-darwin
-        path: |
-          thirdparty/cdxrs/build/cdxrs-darwin-*
-          thirdparty/cdxrs/build/cdxrs-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
-
+        tool: cdxrs
+        family: darwin
+        cache: ${{ env.USE_CACHE }}
   romi_linux_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
+    - uses: $/.github/actions/build-rust-helper
       with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build romi Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/romi
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload romi Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: romi-build-linux
-        path: thirdparty/romi/build/
-        if-no-files-found: error
-        retention-days: 1
+        tool: romi
+        family: linux
+        cache: ${{ env.USE_CACHE }}
   romi_darwin_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Build romi Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/romi
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload romi Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
+    - uses: $/.github/actions/build-rust-helper
       with:
-        name: romi-build-darwin
-        path: |
-          thirdparty/romi/build/romi-darwin-*
-          thirdparty/romi/build/romi-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
-  # kosi builds its own natives here, like every other built plugin, instead
-  # of waiting on native-builds.yml to push a ghcr cache tag: that run takes
-  # 30-60 minutes and the flavour scripts waited six, so PR packaging raced a
-  # workflow it could never win against. Every platform kosi CLAIMS
-  # (scripts/plugin-platform-support.sh) is built by one of these three jobs;
-  # the rest are named exemptions served by the kosi-portable.jar fallback.
+        tool: romi
+        family: darwin
+        cache: ${{ env.USE_CACHE }}
+  # The Go helpers are packaged only, like the darwin ones, so the merge queue
+  # skips them; go-test.yml tests them there.
+  trivy_prebuild:
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-go-helper
+      with:
+        tool: trivy
+        cache: ${{ env.USE_CACHE }}
+  golem_prebuild:
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-go-helper
+      with:
+        tool: golem
+        cache: ${{ env.USE_CACHE }}
+  trustinspector_prebuild:
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-go-helper
+      with:
+        tool: trustinspector
+        cache: ${{ env.USE_CACHE }}
+  # Every platform that kosi claims (scripts/plugin-platform-support.sh) is
+  # built by one of these three jobs, since native-image cannot cross-compile.
+  # The others are named exemptions served by the kosi-portable.jar fallback.
   kosi_linux_prebuild:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.3.0
+    - uses: $/.github/actions/build-kosi-native
       with:
-        distribution: corretto
-        java-version: 21
-    - name: Use Node.js
-      if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-    - name: Route Maven Central through Google's mirror
-      if: runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Build musl zlib (the musl static link needs -lz against musl)
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y musl-tools
-        # zlib's ./configure chokes on the musl-gcc wrapper ('compiler error
-        # reporting is too harsh'), so compile the objects directly — the
-        # distro's zlib1g-dev is glibc-linked and useless to the musl image.
-        curl -fsSL -o /tmp/zlib.tar.gz \
-          https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
-        mkdir -p /tmp/zlibsrc
-        tar xzf /tmp/zlib.tar.gz -C /tmp/zlibsrc --strip-components=1
-        pushd /tmp/zlibsrc
-        objs=()
-        for src in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
-          musl-gcc -O2 -D_LARGEFILE64_SOURCE=1 -c "$src.c"
-          objs+=("$src.o")
-        done
-        ar rc libz.a "${objs[@]}"
-        mkdir -p "$HOME/musl-zlib/lib"
-        cp libz.a "$HOME/musl-zlib/lib/"
-        popd
-        echo "KOSI_NATIVE_LINKER_FLAGS=-H:NativeLinkerOption=-L$HOME/musl-zlib/lib" >> "$GITHUB_ENV"
-    - name: Build kosi linux-amd64 and linuxmusl-amd64 natives
-      run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
-        # R66: the toolchain is part of the build contract; pinned here to the
-        # same digest native-builds.yml uses.
-        echo "b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7  /tmp/graalvm.tar.gz" | sha256sum -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        pushd thirdparty/kosi
-        make linux linuxmusl
-        popd
-    - name: Isolated binary smoke (kosi-linux-amd64)
-      run: |
-        # kosi ships as ONE file, so it is smoke-tested as one file: copied
-        # away from the build directory native-image fills with libawt*
-        # jdk_library artifacts (R97 — every published binary before this
-        # reported all components unavailable outside ./build).
-        mkdir -p /tmp/kosi-isolated
-        cp thirdparty/kosi/build/kosi-linux-amd64 /tmp/kosi-isolated/
-        cd /tmp/kosi-isolated
-        ./kosi-linux-amd64 version | tee /tmp/version.json
-        python3 -c 'import json,sys; c=json.load(open("/tmp/version.json"))["components"]; bad={k:v for k,v in c.items() if v!="available"}; sys.exit(f"components unavailable in an isolated binary: {bad}" if bad else 0)'
-        ./kosi-linux-amd64 analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out /tmp/c.json
-        grep -q 'taint/untrusted-input-to-process-exec' /tmp/c.json
-    - name: Isolated binary smoke (kosi-linuxmusl-amd64, in alpine)
-      run: |
-        # The musl image is BUILT here and was executed nowhere else — no job
-        # ran it, and alpine is exactly where a static image's assumptions
-        # break. It ships for the musl userland, so it is smoke-tested inside
-        # it: an alpine container, isolated directory, binary only, the same
-        # component + one-resolved-tier-finding assertion the other three
-        # smokes make. The resolved tier needs a modular JDK home on the
-        # machine (JAVA_HOME/--jdk-home) like every kosi image; kosi only
-        # READS <home>/lib/modules, so the distro's JDK is enough.
-        docker run --rm -v "$GITHUB_WORKSPACE/thirdparty/kosi:/kosi:ro" alpine:3.20 sh -c '
-          apk add --no-cache openjdk21 python3 >/dev/null
-          mkdir -p /tmp/kosi-isolated
-          cp /kosi/build/kosi-linuxmusl-amd64 /tmp/kosi-isolated/
-          cd /tmp/kosi-isolated
-          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
-          ./kosi-linuxmusl-amd64 version > /tmp/version.json
-          python3 -c "import json,sys; c=json.load(open(\"/tmp/version.json\"))[\"components\"]; bad={k:v for k,v in c.items() if v!=\"available\"}; sys.exit(\"components unavailable in an isolated binary: \"+str(bad) if bad else 0)"
-          ./kosi-linuxmusl-amd64 analyze --dir /kosi/fixtures/command-exec --backend resolved --dataflow all --out /tmp/c.json
-          grep -q "taint/untrusted-input-to-process-exec" /tmp/c.json
-        '
-    - name: Upload kosi Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: kosi-build-linux
-        path: |
-          thirdparty/kosi/build/kosi-linux-amd64*
-          thirdparty/kosi/build/kosi-linuxmusl-amd64*
-        if-no-files-found: error
-        retention-days: 1
+        platform: linux-amd64
+        cache: ${{ env.USE_CACHE }}
   kosi_linux_arm64_prebuild:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.3.0
+    - uses: $/.github/actions/build-kosi-native
       with:
-        distribution: corretto
-        java-version: 21
-    - name: Use Node.js
-      if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-    - name: Route Maven Central through Google's mirror
-      if: runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Build kosi linux-arm64 native
-      run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-aarch64_bin.tar.gz
-        echo "7e8a3fbc2e4c28566107039a298cef690d86a37599a8e50536fc5a65b7f1bd56  /tmp/graalvm.tar.gz" | sha256sum -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        # No linuxmusl here: GraalVM does not support musl static images on
-        # linux-aarch64, which is why linuxmusl-arm64 is a declared exemption.
-        pushd thirdparty/kosi
-        make linux
-        popd
-    - name: Isolated binary smoke (kosi-linux-arm64)
-      run: |
-        # kosi ships as ONE file, so it is smoke-tested as one file: copied
-        # away from the build directory native-image fills with libawt*
-        # jdk_library artifacts (R97 — every published binary before this
-        # reported all components unavailable outside ./build).
-        mkdir -p /tmp/kosi-isolated
-        cp thirdparty/kosi/build/kosi-linux-arm64 /tmp/kosi-isolated/
-        cd /tmp/kosi-isolated
-        ./kosi-linux-arm64 version | tee /tmp/version.json
-        python3 -c 'import json,sys; c=json.load(open("/tmp/version.json"))["components"]; bad={k:v for k,v in c.items() if v!="available"}; sys.exit(f"components unavailable in an isolated binary: {bad}" if bad else 0)'
-        ./kosi-linux-arm64 analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out /tmp/c.json
-        grep -q 'taint/untrusted-input-to-process-exec' /tmp/c.json
-    - name: Upload kosi Linux arm64 helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: kosi-build-linux-arm64
-        path: |
-          thirdparty/kosi/build/kosi-linux-arm64*
-        if-no-files-found: error
-        retention-days: 1
+        platform: linux-arm64
+        cache: ${{ env.USE_CACHE }}
   kosi_darwin_prebuild:
     if: github.event_name != 'merge_group'
     runs-on: macos-15
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-java@v6.3.0
+    - uses: $/.github/actions/build-kosi-native
       with:
-        distribution: corretto
-        java-version: 21
-    - name: Use Node.js
-      if: runner.environment == 'github-hosted'
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-    - name: Route Maven Central through Google's mirror
-      if: runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Build kosi darwin-arm64 native
-      run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_macos-aarch64_bin.tar.gz
-        echo "ebfab1d74420f355a459076162012d6835fa6068bd9d2f230f1fcaf7ee0dd923  /tmp/graalvm.tar.gz" | shasum -a 256 -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        # darwin-amd64 has no GraalVM at all for JDK 25, in Community or
-        # Oracle; it is an exemption, not a build this job is missing.
-        pushd thirdparty/kosi
-        make darwin
-        popd
-    - name: Isolated binary smoke (kosi-darwin-arm64)
-      run: |
-        # kosi ships as ONE file, so it is smoke-tested as one file: copied
-        # away from the build directory native-image fills with libawt*
-        # jdk_library artifacts (R97 — every published binary before this
-        # reported all components unavailable outside ./build).
-        mkdir -p /tmp/kosi-isolated
-        cp thirdparty/kosi/build/kosi-darwin-arm64 /tmp/kosi-isolated/
-        cd /tmp/kosi-isolated
-        ./kosi-darwin-arm64 version | tee /tmp/version.json
-        python3 -c 'import json,sys; c=json.load(open("/tmp/version.json"))["components"]; bad={k:v for k,v in c.items() if v!="available"}; sys.exit(f"components unavailable in an isolated binary: {bad}" if bad else 0)'
-        ./kosi-darwin-arm64 analyze --dir "$GITHUB_WORKSPACE/thirdparty/kosi/fixtures/command-exec" --backend resolved --dataflow all --out /tmp/c.json
-        grep -q 'taint/untrusted-input-to-process-exec' /tmp/c.json
-    - name: Upload kosi Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: kosi-build-darwin
-        path: |
-          thirdparty/kosi/build/kosi-darwin-arm64*
-        if-no-files-found: error
-        retention-days: 1
+        platform: darwin-arm64
+        cache: ${{ env.USE_CACHE }}
   rusi_memsafe_gate:
-    if: github.event_name != 'merge_group'
+    if: github.event_name != 'merge_group' && github.event_name != 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -506,7 +252,7 @@ jobs:
     - name: Install Rust toolchains
       run: |
         if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
         # The memory-safety command resolves the `auto` toolchain to nightly
@@ -514,7 +260,7 @@ jobs:
         # rustc-dev and rust-src components on that toolchain. Without them
         # the backend reports itself unsupported, the command degrades to zero
         # findings and the gate fails for the wrong reason.
-        rustup toolchain install nightly --profile minimal --component rustc-dev --component rust-src
+        bash ./scripts/retry.sh rustup toolchain install nightly --profile minimal --component rustc-dev --component rust-src
     - name: Build the rusi CLI
       run: |
         cd thirdparty/rusi
@@ -612,7 +358,41 @@ jobs:
         node scripts/memsafe/validate.js findings /tmp/findings-memsafe-trust.json
         node scripts/memsafe/validate.js sarif /tmp/findings-memsafe-trust.sarif
         node scripts/memsafe/validate.js inventory /tmp/api-inventory.json
+  # The tests of the scripts that package and publish. They need no prebuilt
+  # file, so they report early.
+  packaging_tests:
+    if: github.event_name != 'merge_group' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: Use Node.js
+      uses: actions/setup-node@v7.2.0
+      with:
+        node-version: 26.13.0
+        package-manager-cache: false
+    - name: Run packaging helper tests
+      run: |
+        bash ./scripts/assert-trivy-cdxgen-sbom.test.sh
+        bash ./scripts/check-package-size.test.sh
+        bash ./scripts/check-plugin-coverage.test.sh
+        bash ./scripts/thirdparty-downloads.test.sh
+        bash ./scripts/stage-built-plugins.test.sh
+        bash ./scripts/retry.test.sh
+        bash ./scripts/publish-helper-oras.test.sh
+        bash ./scripts/publish-npm-packages.test.sh
+        bash ./scripts/publish-release-assets.test.sh
+        bash ./scripts/verify-release.test.sh
+        bash ./scripts/root-package-publish.test.sh
+        node --test ./scripts/generate-metadata.test.js ./scripts/dotnet-bundle-sbom.test.js ./scripts/prune-go-sbom.test.js ./scripts/thin-macho.test.js ./scripts/check-versions.test.js ./scripts/memsafe/memsafe.test.js ./scripts/maven-central-mirror.test.js ./scripts/egress-test.test.js
+  # Branch protection counts a skipped job as passed, so this job also runs when
+  # a job it needs failed, and fails in its first step.
   pkg:
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && github.event_name != 'push' }}
     needs:
     - rusi_linux_prebuild
     - rusi_darwin_prebuild
@@ -622,239 +402,37 @@ jobs:
     - cdxrs_darwin_prebuild
     - romi_linux_prebuild
     - romi_darwin_prebuild
+    - trivy_prebuild
+    - golem_prebuild
+    - trustinspector_prebuild
     - kosi_linux_prebuild
     - kosi_linux_arm64_prebuild
     - kosi_darwin_prebuild
+    - packaging_tests
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        registry-url: https://registry.npmjs.org/
-    - uses: actions/setup-go@v7.1.0
-      with:
-        go-version: '^1.27.5'
-    - uses: actions/setup-python@v7.1.0
-      with:
-        python-version: '3.13'
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@v4.4.0
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v4.4.1
-    - uses: oras-project/setup-oras@v2.0.5
-    - run: oras version
-    - name: Trim CI agent
-      run: |
-        chmod +x contrib/free_disk_space.sh
-        ./contrib/free_disk_space.sh
-    - name: Run packaging helper tests
-      run: |
-        bash ./scripts/assert-trivy-cdxgen-sbom.test.sh
-        bash ./scripts/check-package-size.test.sh
-        bash ./scripts/check-plugin-coverage.test.sh
-        bash ./scripts/thirdparty-downloads.test.sh
-        bash ./scripts/stage-built-plugins.test.sh
-        bash ./scripts/publish-helper-oras.test.sh
-        bash ./scripts/root-package-publish.test.sh
-        node --test ./scripts/generate-metadata.test.js ./scripts/dotnet-bundle-sbom.test.js ./scripts/prune-go-sbom.test.js ./scripts/thin-macho.test.js ./scripts/check-versions.test.js ./scripts/memsafe/memsafe.test.js ./scripts/maven-central-mirror.test.js ./scripts/egress-test.test.js
-    - name: Download Rusi helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: rusi-build-linux
-        path: thirdparty/rusi/build
-    - name: Download Rusi Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: rusi-build-darwin
-        path: thirdparty/rusi/build
-    - name: Download cdxui Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxui-build-linux
-        path: thirdparty/cdxui/build
-    - name: Download cdxui Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxui-build-darwin
-        path: thirdparty/cdxui/build
-    - name: Download cdxrs Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxrs-build-linux
-        path: thirdparty/cdxrs/build
-    - name: Download cdxrs Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxrs-build-darwin
-        path: thirdparty/cdxrs/build
-    - name: Download romi Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: romi-build-linux
-        path: thirdparty/romi/build
-    - name: Download romi Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: romi-build-darwin
-        path: thirdparty/romi/build
-    - name: Download kosi Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: kosi-build-linux
-        path: thirdparty/kosi/build
-    - name: Download kosi Linux arm64 helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: kosi-build-linux-arm64
-        path: thirdparty/kosi/build
-    - name: Download kosi Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: kosi-build-darwin
-        path: thirdparty/kosi/build
-    - name: Build
-      run: |
-        npm install -g @cdxgen/cdxgen
-        bash ./scripts/thirdparty-downloads.sh install-upx linux-amd64 ./upx
-        sudo install -m 0755 ./upx /usr/local/bin/upx
-        rm -f ./upx
-        # kosi arrives prebuilt from the three kosi_*_prebuild jobs, so
-        # build.sh takes its `make sbom` path and no GraalVM toolchain is
-        # needed in this job.
-        chmod +x thirdparty/kosi/build/kosi-*
-        bash build.sh
-        [[ -f packages/linuxmusl-amd64/plugins/golem/golem-linuxmusl-amd64 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/golem/golem-linuxmusl-amd64.sha256 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/rusi/rusi-linuxmusl-amd64 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/rusi/rusi-linuxmusl-amd64.sha256 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/trustinspector/trustinspector-cdxgen-linuxmusl-amd64 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/trustinspector/trustinspector-cdxgen-linuxmusl-amd64.sha256 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/golem/golem-linuxmusl-arm64 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/golem/golem-linuxmusl-arm64.sha256 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/rusi/rusi-linuxmusl-arm64 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/rusi/rusi-linuxmusl-arm64.sha256 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/trustinspector/trustinspector-cdxgen-linuxmusl-arm64 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/trustinspector/trustinspector-cdxgen-linuxmusl-arm64.sha256 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/dosai/dosai-linuxmusl-amd64 ]]
-        [[ -f packages/linuxmusl-amd64/plugins/dosai/dosai-linuxmusl-amd64.sha256 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/dosai/dosai-linuxmusl-arm64 ]]
-        [[ -f packages/linuxmusl-arm64/plugins/dosai/dosai-linuxmusl-arm64.sha256 ]]
-        [[ -f packages/darwin-arm64/plugins/rusi/rusi-darwin-arm64 ]]
-        [[ -f packages/darwin-arm64/plugins/rusi/rusi-darwin-arm64.sha256 ]]
-        [[ -f packages/darwin-amd64/plugins/rusi/rusi-darwin-amd64 ]]
-        [[ -f packages/darwin-amd64/plugins/rusi/rusi-darwin-amd64.sha256 ]]
-        [[ -f packages/darwin-arm64/plugins/cdxui/cdxui-darwin-arm64 ]]
-        [[ -f packages/darwin-arm64/plugins/cdxui/cdxui-darwin-arm64.sha256 ]]
-        [[ -f packages/darwin-amd64/plugins/cdxui/cdxui-darwin-amd64 ]]
-        [[ -f packages/darwin-amd64/plugins/cdxui/cdxui-darwin-amd64.sha256 ]]
-        [[ -f packages/windows-amd64/plugins/rusi/rusi-windows-amd64.exe ]]
-        [[ -f packages/windows-amd64/plugins/rusi/rusi-windows-amd64.exe.sha256 ]]
-        [[ -f packages/windows-amd64/plugins/cdxui/cdxui-windows-amd64.exe ]]
-        [[ -f packages/windows-amd64/plugins/cdxui/cdxui-windows-amd64.exe.sha256 ]]
-        # The darwin-arm64 osquery app ships only its arm64 half: a thin
-        # 64-bit Mach-O (cf fa ed fe) whose CPU type is arm64 (0c 00 00 01).
-        [[ "$(od -An -tx1 -N8 packages/darwin-arm64/plugins/osquery/osqueryi-darwin-arm64.app/Contents/MacOS/osqueryd | tr -d ' \n')" == "cffaedfe0c000001" ]]
-        # kosi on every platform it claims. check-plugin-coverage.sh inside
-        # build.sh is the authority, but it reads its exemptions from a table
-        # someone can edit; these four lines are the second opinion.
-        for kosi_platform in linux-amd64 linux-arm64 linuxmusl-amd64 darwin-arm64; do
-          [[ -f "packages/$kosi_platform/plugins/kosi/kosi-$kosi_platform" ]]
-          [[ -f "packages/$kosi_platform/plugins/kosi/kosi-$kosi_platform.sha256" ]]
-        done
-        bash ./scripts/root-package-publish.test.sh
-        # npm rejects a dry-run publish of a version the registry already has,
-        # which fails every PR between a release and the next version bump.
-        # Validate the tarball with npm pack in that window instead.
-        pkg_spec="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
-        if npm view "$pkg_spec" version >/dev/null 2>&1; then
-          echo "$pkg_spec is already published; checking the tarball with npm pack --dry-run"
-          npm pack --dry-run
-        else
-          npm publish --dry-run
-        fi
+    - name: Check the jobs this one needs
       env:
-        NODE_OPTIONS: --max_old_space_size=4096        
-    - name: Upload packaged plugins
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: packaged-plugins
-        path: packages/
-        if-no-files-found: error
-        retention-days: 1
-  pkg_publish:
-    needs: pkg
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        package_name:
-        - windows-amd64
-        - linux-amd64
-        - linux-arm64
-        - linuxmusl-amd64
-        - linuxmusl-arm64
-        - linux-riscv64
-        - linux-arm
-        - windows-arm64
-        - darwin-arm64
-        - darwin-amd64
-        - ppc64
-    steps:
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        registry-url: https://registry.npmjs.org/
-    - name: Download packaged plugins
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: packaged-plugins
-        path: .
-    - name: Verify package publish dry-run
+        NEEDS: ${{ toJSON(needs) }}
       run: |
-        package_name='${{ matrix.package_name }}'
-        package_dir=''
-        for candidate in \
-          "packages/${package_name}" \
-          "${package_name}" \
-          "packages/packages/${package_name}"
-        do
-          if [[ -d "$candidate" ]]; then
-            package_dir="$candidate"
-            break
-          fi
-        done
-
-        if [[ -z "$package_dir" ]]; then
-          echo "Downloaded package directory not found for ${package_name}" >&2
-          find . -maxdepth 3 -type d | sort >&2
+        failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) (\(.value.result))"' <<< "$NEEDS")"
+        if [[ -n "$failed" ]]; then
+          echo "::error::cannot package, these jobs did not succeed: ${failed//$'\n'/, }"
           exit 1
         fi
-
-        pushd "$package_dir"
-        # npm rejects a dry-run publish of a version the registry already has,
-        # which fails every PR between a release and the next version bump.
-        # Validate the tarball with npm pack in that window instead.
-        pkg_spec="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
-        if npm view "$pkg_spec" version >/dev/null 2>&1; then
-          echo "$pkg_spec is already published; checking the tarball with npm pack --dry-run"
-          npm pack --dry-run
-        else
-          npm publish --dry-run
-        fi
-        popd
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-packages
+    - name: Check the npm packages
+      run: bash ./scripts/publish-npm-packages.sh --dry-run packages/*/ .
   winpkg:
-    if: github.event_name != 'merge_group'
+    if: github.event_name != 'merge_group' && github.event_name != 'push'
     runs-on: windows-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -865,18 +443,13 @@ jobs:
       uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
-        registry-url: https://registry.npmjs.org/
+        package-manager-cache: false
     - uses: actions/setup-go@v7.1.0
       with:
         go-version: '^1.27.5'
         cache: false
-    - uses: actions/setup-python@v7.1.0
-      with:
-        python-version: '3.13'
     - name: Build
-      run: |
-        npm install -g @cdxgen/cdxgen
-        .\build.ps1
+      run: .\build.ps1
     - name: Windows trustinspector E2E smoke
       shell: pwsh
       run: |
@@ -931,15 +504,32 @@ jobs:
           throw 'trustinspector paths output did not include Authenticode status properties.'
         }
 
-  # The result that branch protection requires. The matrix job names change with
-  # the matrix, and a job skipped by a failed dependency counts as passed, so
-  # this job fails unless every job succeeded. The packaging jobs
-  # do not run in the merge queue, where this job passes.
+  # One result for the whole workflow. A skipped job counts as passed, so this
+  # job fails unless every job succeeded. The merge queue and a push to main
+  # skip jobs on purpose, and there a skipped job is fine.
   required:
     name: npm package
     if: always()
-    needs: [pkg, pkg_publish, winpkg]
+    needs:
+    - rusi_linux_prebuild
+    - rusi_darwin_prebuild
+    - cdxui_linux_prebuild
+    - cdxui_darwin_prebuild
+    - cdxrs_linux_prebuild
+    - cdxrs_darwin_prebuild
+    - romi_linux_prebuild
+    - romi_darwin_prebuild
+    - trivy_prebuild
+    - golem_prebuild
+    - trustinspector_prebuild
+    - kosi_linux_prebuild
+    - kosi_linux_arm64_prebuild
+    - kosi_darwin_prebuild
+    - packaging_tests
+    - pkg
+    - winpkg
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Check the results
@@ -949,7 +539,7 @@ jobs:
         run: |
           for result in $RESULTS; do
             case "$EVENT_NAME:$result" in
-              *:success|merge_group:skipped) ;;
+              *:success|merge_group:skipped|push:skipped) ;;
               *) echo "::error::a job ended with: $result"; exit 1 ;;
             esac
           done

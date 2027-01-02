@@ -33,7 +33,7 @@ func TestExtractInstalledCommandsUsesExecutableBitsForRootfs(t *testing.T) {
 		t.Fatalf("write non-exec file: %v", err)
 	}
 
-	paths, commands := extractInstalledCommands(rootfs, []string{"/usr/bin/bash", "/usr/bin/README", "/usr/share/doc/bash/README"})
+	paths, commands := extractInstalledCommands(newRootFilesystem(rootfs), []string{"/usr/bin/bash", "/usr/bin/README", "/usr/share/doc/bash/README"})
 	if len(paths) != 1 || paths[0] != "/usr/bin/bash" {
 		t.Fatalf("unexpected command paths: %#v", paths)
 	}
@@ -44,7 +44,7 @@ func TestExtractInstalledCommandsUsesExecutableBitsForRootfs(t *testing.T) {
 
 func TestExtractInstalledCommandsSkipsMissingFiles(t *testing.T) {
 	rootfs := t.TempDir()
-	paths, commands := extractInstalledCommands(rootfs, []string{"/usr/bin/missing-demo"})
+	paths, commands := extractInstalledCommands(newRootFilesystem(rootfs), []string{"/usr/bin/missing-demo"})
 	if len(paths) != 0 {
 		t.Fatalf("expected no command paths for missing file, got %#v", paths)
 	}
@@ -73,7 +73,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 	if err := os.WriteFile(docPath, []byte("docs"), 0o644); err != nil {
 		t.Fatalf("write doc file: %v", err)
 	}
-	if err := os.WriteFile(statusPath, []byte("Package: bash\nVersion: 1.0-1\nStatus: install ok installed\nArchitecture: amd64\nMaintainer: Debian Bash Maintainers <bash@example.test>\nSource: bash-src\nProvides: shell-interpreter\n\n"), 0o644); err != nil {
+	if err := os.WriteFile(statusPath, []byte("Package: bash\nVersion: 1:1.0-1\nStatus: install ok installed\nArchitecture: amd64\nMaintainer: Debian Bash Maintainers <bash@example.test>\nSource: bash-src\nProvides: shell-interpreter\n\n"), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 				Type:   ftypes.TargetType("deb"),
 				Packages: []ftypes.Package{
 					{
-						ID:             "bash@1.0",
+						ID:             "bash@1:1.0-1",
 						Name:           "bash",
 						Version:        "1.0",
 						InstalledFiles: []string{"/usr/bin/bash", "/usr/share/doc/bash/README"},
@@ -111,7 +111,7 @@ func TestEnrichReportBOMAddsOSPackageMetadata(t *testing.T) {
 		t.Fatal("expected BOM to be generated")
 	}
 
-	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0")
+	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1:1.0-1")
 	if pkgComponent == nil {
 		t.Fatal("expected package component to be present")
 	}
@@ -157,7 +157,7 @@ func TestEnrichReportBOMRetainsTrustMetadataWhenExecutionSignalsAreDisabled(t *t
 			Class:  trivytypes.ClassOSPkg,
 			Type:   ftypes.TargetType("deb"),
 			Packages: []ftypes.Package{{
-				ID:      "bash@1.0",
+				ID:      "bash@1.0-1",
 				Name:    "bash",
 				Version: "1.0",
 			}},
@@ -167,7 +167,7 @@ func TestEnrichReportBOMRetainsTrustMetadataWhenExecutionSignalsAreDisabled(t *t
 	if err := enrichReportBOM(&report, rootfs, targetRootfs, enrichmentOptions{}); err != nil {
 		t.Fatalf("enrich report bom: %v", err)
 	}
-	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0")
+	pkgComponent := findComponentByProperty(report.BOM, core.PropertyPkgID, "bash@1.0-1")
 	if pkgComponent == nil {
 		t.Fatal("expected package component to be present")
 	}
@@ -213,8 +213,8 @@ func TestParseDPKGCapabilities(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	capabilities := parseDPKGCapabilities(rootfs)
-	got := capabilities["mawk@1.3.4.20240123"]
+	capabilities := parseDPKGCapabilities(readDpkgStanzas(rootfs))
+	got := capabilities["mawk@1.3.4.20240123-1"]
 	if len(got) != 3 || got[0] != "awk" || got[1] != "editor" || got[2] != "text-editor" {
 		t.Fatalf("unexpected dpkg capabilities: %#v", got)
 	}
@@ -239,7 +239,7 @@ func TestParseDPKGPackageTrust(t *testing.T) {
 	if err := os.WriteFile(statusPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write status file: %v", err)
 	}
-	trustMetadata := parseDPKGPackageTrust(rootfs)["mawk@1.3.4.20240123"]
+	trustMetadata := parseDPKGPackageTrust(newRootFilesystem(rootfs), readDpkgStanzas(rootfs), nil)["mawk@1.3.4.20240123-1"]
 	if trustMetadata.architecture != "amd64" || trustMetadata.maintainer != "Debian QA Group <packages@example.test>" || trustMetadata.origin != "Debian" || trustMetadata.source != "mawk-src" || trustMetadata.status != "install ok installed" {
 		t.Fatalf("unexpected dpkg trust metadata: %#v", trustMetadata)
 	}
@@ -336,6 +336,7 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 		opts           enrichmentOptions
 		installedFiles []string
 		ghostFiles     []string
+		agentGhosts    []string
 		count          string
 	}{
 		{
@@ -343,6 +344,7 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 			opts:           enrichmentOptions{includeInstalledFiles: true},
 			installedFiles: installedFiles,
 			ghostFiles:     []string{"/etc/gai.conf", "/etc/ld.so.cache"},
+			agentGhosts:    []string{"/var/log/agent.log"},
 			count:          "4",
 		},
 		{name: "without installed files", count: "0"},
@@ -383,34 +385,21 @@ func TestEnrichReportBOMMarksRPMGhostFiles(t *testing.T) {
 				t.Fatal("expected agent component to be present")
 			}
 			assertHasProperty(t, agent.Properties, propertyPackageVendor, "Example Corp")
-			assertMissingProperty(t, agent.Properties, propertyGhostInstalledFile)
+			if got := propertyValues(agent.Properties, propertyGhostInstalledFile); !slices.Equal(got, tt.agentGhosts) {
+				t.Errorf("unexpected ghost files of a third-party package: %#v", got)
+			}
 		})
-	}
-}
-
-func TestParseRPMPackageTrustKeepsPackagesWithInvalidFileLists(t *testing.T) {
-	rootfs := t.TempDir()
-	writeRPMDB(t, rootfs, rpmdb.PackageInfo{
-		Name: "broken", Version: "1.0", Release: "1", Arch: "noarch", Vendor: "Fedora Project",
-		DirNames:   []string{"/etc/"},
-		DirIndexes: []int32{0, 7},
-		BaseNames:  []string{"first", "second"},
-		FileFlags:  []int32{rpmdb.RPMFILE_GHOST, rpmdb.RPMFILE_GHOST},
-	})
-
-	trust, ok := parseRPMPackageTrust(rootfs)["broken@1.0-1.noarch"]
-	if !ok || trust.architecture != "noarch" || trust.vendor != "Fedora Project" {
-		t.Fatalf("unexpected rpm trust metadata: %#v", trust)
-	}
-	if len(trust.ghostInstalledFiles) != 0 {
-		t.Fatalf("unexpected ghost files: %#v", trust.ghostInstalledFiles)
 	}
 }
 
 // writeRPMDB writes an sqlite rpm database that holds the given packages.
 func writeRPMDB(t *testing.T, rootfs string, pkgs ...rpmdb.PackageInfo) {
 	t.Helper()
-	dbPath := filepath.Join(rootfs, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite")
+	writeRPMDBAt(t, filepath.Join(rootfs, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"), pkgs...)
+}
+
+func writeRPMDBAt(t *testing.T, dbPath string, pkgs ...rpmdb.PackageInfo) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("mkdir rpm db dir: %v", err)
 	}
@@ -436,6 +425,9 @@ func rpmHeader(pkg rpmdb.PackageInfo) []byte {
 	var index, data bytes.Buffer
 	entries := uint32(0)
 	add := func(tag, dataType uint32, count int, value []byte) {
+		if count == 0 {
+			return
+		}
 		for _, field := range []uint32{tag, dataType, uint32(data.Len()), uint32(count)} {
 			index.Write(binary.BigEndian.AppendUint32(nil, field))
 		}
@@ -453,15 +445,21 @@ func rpmHeader(pkg rpmdb.PackageInfo) []byte {
 		add(tag, dataType, len(values), []byte(strings.Join(values, "\x00")+"\x00"))
 	}
 
+	if pkg.Epoch != nil {
+		addInts(rpmdb.RPMTAG_EPOCH, []int32{int32(*pkg.Epoch)})
+	}
 	addInts(rpmdb.RPMTAG_FILEFLAGS, pkg.FileFlags)
 	addInts(rpmdb.RPMTAG_DIRINDEXES, pkg.DirIndexes)
 	addStrings(rpmdb.RPMTAG_BASENAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.BaseNames...)
 	addStrings(rpmdb.RPMTAG_DIRNAMES, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.DirNames...)
+	addStrings(rpmdb.RPMTAG_PROVIDENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Provides...)
+	addStrings(rpmdb.RPMTAG_REQUIRENAME, rpmdb.RPM_STRING_ARRAY_TYPE, pkg.Requires...)
 	addStrings(rpmdb.RPMTAG_NAME, rpmdb.RPM_STRING_TYPE, pkg.Name)
 	addStrings(rpmdb.RPMTAG_VERSION, rpmdb.RPM_STRING_TYPE, pkg.Version)
 	addStrings(rpmdb.RPMTAG_RELEASE, rpmdb.RPM_STRING_TYPE, pkg.Release)
 	addStrings(rpmdb.RPMTAG_ARCH, rpmdb.RPM_STRING_TYPE, pkg.Arch)
 	addStrings(rpmdb.RPMTAG_VENDOR, rpmdb.RPM_STRING_TYPE, pkg.Vendor)
+	addStrings(rpmdb.RPMTAG_MODULARITYLABEL, rpmdb.RPM_STRING_TYPE, pkg.Modularitylabel)
 
 	header := binary.BigEndian.AppendUint32(nil, entries)
 	header = binary.BigEndian.AppendUint32(header, uint32(data.Len()))

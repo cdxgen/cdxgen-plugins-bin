@@ -48,6 +48,48 @@ concurrency:
 permissions: {}
 
 jobs:
+  wide-tier:
+    name: golem wide tier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: '1'
+      GOFLAGS: '-mod=mod'
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: actions/setup-go@v7.1.0
+      with:
+        go-version: '^1.27.5'
+        cache-dependency-path: thirdparty/golem/go.sum
+
+    - name: Install native build tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential git ca-certificates
+
+    - name: Unit tests
+      working-directory: thirdparty/golem
+      # The wide tier runs every corpus and parity case over every data-flow
+      # mode. It is the only suite that exercises --dataflow all, and it was
+      # never run here: the command the README gave was `go test ./...
+      # -golem.full`, which fails because a test flag is registered per test
+      # binary and only internal/analyzer declares it. GOLEM_FULL works
+      # module-wide. Thirteen unrecorded engine-parity differences accumulated
+      # behind that gap, so the tier is a gate now.
+      #
+      # -timeout is not optional: the wide tier already runs the analyzer
+      # package for around ten minutes on a developer machine, and go test's
+      # default per-package limit is exactly ten. Without it a green suite
+      # turns into a goroutine dump the moment a fixture is added.
+      env:
+        GOLEM_FULL: '1'
+      run: go test -timeout 40m ./...
+
   golem-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -82,24 +124,6 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends build-essential git ca-certificates
-
-    - name: Unit tests
-      working-directory: thirdparty/golem
-      # The wide tier runs every corpus and parity case over every data-flow
-      # mode. It is the only suite that exercises --dataflow all, and it was
-      # never run here: the command the README gave was `go test ./...
-      # -golem.full`, which fails because a test flag is registered per test
-      # binary and only internal/analyzer declares it. GOLEM_FULL works
-      # module-wide. Thirteen unrecorded engine-parity differences accumulated
-      # behind that gap, so the tier is a gate now.
-      #
-      # -timeout is not optional: the wide tier already runs the analyzer
-      # package for around ten minutes on a developer machine, and go test's
-      # default per-package limit is exactly ten. Without it a green suite
-      # turns into a goroutine dump the moment a fixture is added.
-      env:
-        GOLEM_FULL: '1'
-      run: go test -timeout 40m ./...
 
     - name: Build golem
       working-directory: thirdparty/golem

@@ -7,6 +7,15 @@ import (
 	"testing"
 )
 
+// TestMain lets the test binary stand in for the C compiler (see
+// writeCCWrapper).
+func TestMain(m *testing.M) {
+	if log := os.Getenv(ccLogVariable); log != "" {
+		os.Exit(runCCWrapper(log, os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
 // fullCorpus opts the expensive suites into their widest configuration.
 //
 // Every Analyze call reloads and rebuilds SSA for the whole standard-library

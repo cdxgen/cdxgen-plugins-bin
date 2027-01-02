@@ -92,8 +92,10 @@ func isRelativeReplacementPath(path string) bool {
 	return strings.HasPrefix(path, ".")
 }
 
+// isAbsoluteReplacementPath decides by the form of the path and not by the host,
+// because a go.mod written on one system is analysed on another.
 func isAbsoluteReplacementPath(path string) bool {
-	if filepath.IsAbs(path) || strings.HasPrefix(path, string(filepath.Separator)) {
+	if filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, string(filepath.Separator)) {
 		return true
 	}
 	if len(path) >= 3 && isWindowsDriveLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/') {

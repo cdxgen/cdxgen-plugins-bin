@@ -4,29 +4,32 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/textproto"
 	"os"
+	"os/signal"
 	"path"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 
-	"github.com/spf13/cobra"
-
-	debversion "github.com/knqyf263/go-deb-version"
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
+	"github.com/spf13/cobra"
 
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/flag"
+	"github.com/aquasecurity/trivy/pkg/log"
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
 	sbomio "github.com/aquasecurity/trivy/pkg/sbom/io"
 	trivytypes "github.com/aquasecurity/trivy/pkg/types"
+	xos "github.com/aquasecurity/trivy/pkg/x/os"
 
-	_ "modernc.org/sqlite" // sqlite driver for RPM DB and Java DB
+	_ "modernc.org/sqlite" // go-rpmdb opens rpmdb.sqlite files with the driver "sqlite"
 )
 
 const (
@@ -77,7 +80,19 @@ func main() {
 	_ = os.Setenv("TRIVY_OFFLINE_SCAN", "true")
 	_ = os.Setenv("TRIVY_DISABLE_TELEMETRY", "true")
 	_ = os.Setenv("TRIVY_SKIP_VERSION_CHECK", "true")
-	os.Exit(run())
+	stopping := removeTemporaryFilesOnSignal()
+	os.Exit(func() int {
+		// Runs after a failed scan as well. Nothing can be scanned after it in
+		// the same process.
+		defer removeTemporaryFiles()
+		status := run()
+		if stopping.Load() {
+			// The scan may have failed because its files are gone. The signal
+			// handler ends the process.
+			select {}
+		}
+		return status
+	}())
 }
 
 func run() int {
@@ -107,6 +122,46 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// removeTemporaryFiles removes the directory into which Trivy unpacks the package
+// databases, if this process has one. Other scans that run at the same time have
+// their own.
+func removeTemporaryFiles() {
+	// A scan that is still running can add a file while its directory is being
+	// removed. It cannot once the directory is gone.
+	var err error
+	for range 10 {
+		if err = xos.Cleanup(); err == nil {
+			return
+		}
+	}
+	log.Warn("The temporary files could not be removed", log.Err(err))
+}
+
+// removeTemporaryFilesOnSignal does the same when the process is told to stop, as
+// cdxgen does when a scan takes too long. It does not wait for the scan, and
+// exits with the status a shell reports for the signal. The result tells whether
+// a signal was received.
+func removeTemporaryFilesOnSignal() *atomic.Bool {
+	stopping := new(atomic.Bool)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		received := <-signals
+		stopping.Store(true)
+		// The scan may be creating its directory right now, and Cleanup passes
+		// over one that is not ready. This waits until it is. Without a
+		// directory it creates one, so that the scan cannot do so later.
+		xos.TempDir()
+		removeTemporaryFiles()
+		status := 1
+		if number, ok := received.(syscall.Signal); ok {
+			status = 128 + int(number)
+		}
+		os.Exit(status)
+	}()
+	return stopping
 }
 
 func newRootfsCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
@@ -233,12 +288,23 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	if report == nil || report.ArtifactName == "" && len(report.Results) == 0 {
 		return nil
 	}
+	if targetKind == targetRootfs {
+		nameOSPackages(report, target)
+		correctAPKSourceVersions(report.Results, target)
+	}
+	removeSelfDependencies(report.Results)
+	nameGoPrograms(report.Results)
 	bom, err := sbomio.NewEncoder(sbomio.WithBOMRef()).Encode(*report)
 	if err != nil {
 		return err
 	}
 
-	decorations := collectPackageDecorations(report.Results, target, targetKind, opts)
+	var databases packageDatabases
+	if targetKind == targetRootfs {
+		databases = readPackageDatabases(target)
+		addMissingDependencies(bom, report.Results, databases)
+	}
+	decorations := collectPackageDecorations(report.Results, databases, targetKind, opts)
 	for _, component := range bom.Components() {
 		if component.Type == core.TypeOS && report.Metadata.OS != nil {
 			component.Properties = appendProperties(component.Properties,
@@ -269,18 +335,35 @@ func enrichReportBOM(report *trivytypes.Report, target string, targetKind target
 	return nil
 }
 
-func collectPackageDecorations(results trivytypes.Results, target string, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
-	decorations := make(map[string]packageDecoration)
-	rootfsTarget := ""
-	capabilitiesByPackage := make(map[string][]string)
-	trustMetadataByPackage := make(map[string]packageDecoration)
-	if targetKind == targetRootfs {
-		rootfsTarget = target
-		if opts.includeCapabilities {
-			capabilitiesByPackage = collectPackageCapabilities(target)
+// nameGoPrograms records the program that each Go module was found in as the
+// FilePath property of the module. Trivy names the program only in the component
+// above its modules, which cdxgen does not keep.
+func nameGoPrograms(results trivytypes.Results) {
+	for _, result := range results {
+		if result.Type != ftypes.GoBinary {
+			continue
 		}
-		trustMetadataByPackage = collectPackageTrustMetadata(target)
+		for i := range result.Packages {
+			if result.Packages[i].FilePath == "" {
+				result.Packages[i].FilePath = result.Target
+			}
+		}
 	}
+}
+
+func collectPackageDecorations(results trivytypes.Results, databases packageDatabases, targetKind targetKind, opts enrichmentOptions) map[string]packageDecoration {
+	decorations := make(map[string]packageDecoration)
+	var rootfs *rootFilesystem
+	var metadataByPackage map[string]packageDecoration
+	if targetKind == targetRootfs {
+		rootfs = databases.rootfs
+		var needFiles map[string]struct{}
+		if opts.includeInstalledFiles || opts.includeInstalledCmds {
+			needFiles = packagesToList(results)
+		}
+		metadataByPackage = collectPackageMetadata(databases, opts, needFiles)
+	}
+	budget := newFileListBudget()
 	for _, result := range results {
 		if result.Class != trivytypes.ClassOSPkg {
 			continue
@@ -288,29 +371,37 @@ func collectPackageDecorations(results trivytypes.Results, target string, target
 		for _, pkg := range result.Packages {
 			pkgID := normalizePkgID(pkg)
 			decoration := decorations[pkgID]
+			metadata := metadataByPackage[pkgID]
+			pkgFiles := pkg.InstalledFiles
+			if len(metadata.installedFiles) > 0 {
+				pkgFiles = metadata.installedFiles
+			}
+			// Trivy gives the same list to all packages with one name.
+			if !budget.takeList(pkgFiles) {
+				warnFileListBudget(pkg.Name)
+				pkgFiles = nil
+			}
 			if opts.includeCapabilities {
-				decoration.capabilities = append(decoration.capabilities, capabilitiesByPackage[pkgID]...)
+				decoration.capabilities = append(decoration.capabilities, metadata.capabilities...)
 			}
 			if opts.includeInstalledFiles {
-				decoration.installedFiles = append(decoration.installedFiles, pkg.InstalledFiles...)
+				decoration.installedFiles = append(decoration.installedFiles, pkgFiles...)
 			}
 			if opts.includeInstalledCmds {
-				paths, installedCommands := extractInstalledCommands(rootfsTarget, pkg.InstalledFiles)
+				paths, installedCommands := extractInstalledCommands(rootfs, pkgFiles)
 				decoration.installedCommandPaths = append(decoration.installedCommandPaths, paths...)
 				decoration.installedCommands = append(decoration.installedCommands, installedCommands...)
 			}
-			if trustDecoration, ok := trustMetadataByPackage[pkgID]; ok {
-				decoration.architecture = firstNonEmpty(trustDecoration.architecture, decoration.architecture)
-				decoration.maintainer = firstNonEmpty(trustDecoration.maintainer, decoration.maintainer)
-				decoration.origin = firstNonEmpty(trustDecoration.origin, decoration.origin)
-				decoration.source = firstNonEmpty(trustDecoration.source, decoration.source)
-				decoration.status = firstNonEmpty(trustDecoration.status, decoration.status)
-				decoration.vendor = firstNonEmpty(trustDecoration.vendor, decoration.vendor)
-				decoration.ghostInstalledFiles = append(decoration.ghostInstalledFiles, trustDecoration.ghostInstalledFiles...)
-			}
+			decoration.architecture = firstNonEmpty(metadata.architecture, decoration.architecture)
+			decoration.maintainer = firstNonEmpty(metadata.maintainer, decoration.maintainer)
+			decoration.origin = firstNonEmpty(metadata.origin, decoration.origin)
+			decoration.source = firstNonEmpty(metadata.source, decoration.source)
+			decoration.status = firstNonEmpty(metadata.status, decoration.status)
+			decoration.vendor = firstNonEmpty(metadata.vendor, decoration.vendor)
+			decoration.ghostInstalledFiles = append(decoration.ghostInstalledFiles, metadata.ghostInstalledFiles...)
 			installedFiles := uniqueSorted(decoration.installedFiles)
-			// Trivy reports no files for third-party packages. A ghost path
-			// is only kept when the same package also reports it as installed.
+			// A ghost path is only kept when the same package also reports it as
+			// installed, which no package does when installed files are left out.
 			ghostInstalledFiles := slices.DeleteFunc(uniqueSorted(decoration.ghostInstalledFiles), func(ghostFile string) bool {
 				_, found := slices.BinarySearch(installedFiles, ghostFile)
 				return !found
@@ -340,14 +431,14 @@ func normalizePkgID(pkg ftypes.Package) string {
 	return fmt.Sprintf("%s@%s", pkg.Name, pkg.Version)
 }
 
-func extractInstalledCommands(rootfsTarget string, installedFiles []string) ([]string, []string) {
+func extractInstalledCommands(rootfs *rootFilesystem, installedFiles []string) ([]string, []string) {
 	var commandPaths []string
 	var commandNames []string
 	for _, installedFile := range uniqueSorted(installedFiles) {
 		if !looksLikeCommandPath(installedFile) {
 			continue
 		}
-		if rootfsTarget != "" && !isExecutableOnDisk(rootfsTarget, installedFile) {
+		if rootfs != nil && !rootfs.isExecutable(installedFile) {
 			continue
 		}
 		commandPaths = append(commandPaths, installedFile)
@@ -374,11 +465,10 @@ func looksLikeCommandPath(installedFile string) bool {
 	return false
 }
 
-func isExecutableOnDisk(rootfsTarget, installedFile string) bool {
-	resolvedPath := filepath.Join(rootfsTarget, filepath.FromSlash(strings.TrimPrefix(installedFile, "/")))
-	info, err := os.Stat(resolvedPath)
+func (r *rootFilesystem) isExecutable(installedFile string) bool {
+	_, info, err := r.stat(installedFile, true)
 	if err != nil {
-		return os.IsPermission(err)
+		return errors.Is(err, fs.ErrPermission)
 	}
 	if info.IsDir() {
 		return false
@@ -490,26 +580,41 @@ func uniqueSorted(values []string) []string {
 	return uniqueValues
 }
 
-func collectPackageCapabilities(rootfsTarget string) map[string][]string {
-	capabilitiesByPackage := make(map[string][]string)
-	mergePackageCapabilities(capabilitiesByPackage, parseAPKCapabilities(rootfsTarget))
-	mergePackageCapabilities(capabilitiesByPackage, parseDPKGCapabilities(rootfsTarget))
-	mergePackageCapabilities(capabilitiesByPackage, parseRPMCapabilities(rootfsTarget))
-	for pkgID, capabilities := range capabilitiesByPackage {
-		capabilitiesByPackage[pkgID] = uniqueSorted(capabilities)
+// packageDatabases holds the dpkg and rpm databases of a root filesystem.
+type packageDatabases struct {
+	rootfs *rootFilesystem
+	dpkg   []dpkgStanza
+	// rpm has the packages of each database.
+	rpm [][]*rpmdb.PackageInfo
+}
+
+func readPackageDatabases(rootfsTarget string) packageDatabases {
+	return packageDatabases{
+		rootfs: newRootFilesystem(rootfsTarget),
+		dpkg:   readDpkgStanzas(rootfsTarget),
+		rpm:    readRPMDatabases(rootfsTarget),
 	}
-	return capabilitiesByPackage
 }
 
-func collectPackageTrustMetadata(rootfsTarget string) map[string]packageDecoration {
-	trustMetadataByPackage := make(map[string]packageDecoration)
-	mergePackageTrustMetadata(trustMetadataByPackage, parseAPKPackageTrust(rootfsTarget))
-	mergePackageTrustMetadata(trustMetadataByPackage, parseDPKGPackageTrust(rootfsTarget))
-	mergePackageTrustMetadata(trustMetadataByPackage, parseRPMPackageTrust(rootfsTarget))
-	return trustMetadataByPackage
+// collectPackageMetadata collects what the package databases of the root filesystem
+// record about each package, by Trivy's package ID. It lists the installed files
+// of the packages in needFiles only, and uses Trivy's list for the others.
+func collectPackageMetadata(databases packageDatabases, opts enrichmentOptions, needFiles map[string]struct{}) map[string]packageDecoration {
+	rootfsTarget := databases.rootfs.target
+	metadataByPackage := make(map[string]packageDecoration)
+	mergePackageMetadata(metadataByPackage, parseAPKPackageTrust(rootfsTarget))
+	mergePackageMetadata(metadataByPackage, parseDPKGPackageTrust(databases.rootfs, databases.dpkg, needFiles))
+	mergePackageMetadata(metadataByPackage, parseRPMDatabases(databases.rpm, opts, needFiles))
+	if opts.includeCapabilities {
+		mergePackageCapabilities(metadataByPackage, parseAPKCapabilities(rootfsTarget))
+		mergePackageCapabilities(metadataByPackage, parseDPKGCapabilities(databases.dpkg))
+	}
+	return metadataByPackage
 }
 
-func mergePackageTrustMetadata(dst map[string]packageDecoration, src map[string]packageDecoration) {
+// mergePackageMetadata adds the packages of another database. Metadata that is
+// already there wins, and the lists are joined.
+func mergePackageMetadata(dst map[string]packageDecoration, src map[string]packageDecoration) {
 	for pkgID, trustMetadata := range src {
 		existing := dst[pkgID]
 		existing.architecture = firstNonEmpty(existing.architecture, trustMetadata.architecture)
@@ -518,24 +623,28 @@ func mergePackageTrustMetadata(dst map[string]packageDecoration, src map[string]
 		existing.source = firstNonEmpty(existing.source, trustMetadata.source)
 		existing.status = firstNonEmpty(existing.status, trustMetadata.status)
 		existing.vendor = firstNonEmpty(existing.vendor, trustMetadata.vendor)
+		existing.capabilities = append(existing.capabilities, trustMetadata.capabilities...)
+		existing.installedFiles = append(existing.installedFiles, trustMetadata.installedFiles...)
 		existing.ghostInstalledFiles = append(existing.ghostInstalledFiles, trustMetadata.ghostInstalledFiles...)
 		dst[pkgID] = existing
 	}
 }
 
-func mergePackageCapabilities(dst map[string][]string, src map[string][]string) {
+func mergePackageCapabilities(dst map[string]packageDecoration, src map[string][]string) {
 	for pkgID, capabilities := range src {
-		dst[pkgID] = append(dst[pkgID], capabilities...)
+		existing := dst[pkgID]
+		existing.capabilities = append(existing.capabilities, capabilities...)
+		dst[pkgID] = existing
 	}
 }
 
 func parseAPKCapabilities(rootfsTarget string) map[string][]string {
-	for _, dbPath := range apkDBPaths(rootfsTarget) {
-		data, err := os.ReadFile(dbPath)
-		if err != nil {
+	capabilitiesByPackage := make(map[string][]string)
+	for _, dbPath := range apkDBPaths {
+		data, ok := readRegularFile(rootfsTarget, dbPath)
+		if !ok {
 			continue
 		}
-		capabilitiesByPackage := make(map[string][]string)
 		var currentName string
 		var currentVersion string
 		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
@@ -559,20 +668,18 @@ func parseAPKCapabilities(rootfsTarget string) map[string][]string {
 				}
 			}
 		}
-		if len(capabilitiesByPackage) > 0 {
-			return capabilitiesByPackage
-		}
 	}
-	return map[string][]string{}
+	return capabilitiesByPackage
 }
 
 func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
-	for _, dbPath := range apkDBPaths(rootfsTarget) {
-		data, err := os.ReadFile(dbPath)
-		if err != nil {
+	trustMetadataByPackage := make(map[string]packageDecoration)
+	for _, dbPath := range apkDBPaths {
+		data, ok := readRegularFile(rootfsTarget, dbPath)
+		if !ok {
 			continue
 		}
-		trustMetadataByPackage := make(map[string]packageDecoration)
+		fromDB := make(map[string]packageDecoration)
 		var currentName string
 		var currentVersion string
 		var current packageDecoration
@@ -580,7 +687,7 @@ func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			if currentName == "" || currentVersion == "" {
 				return
 			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s", currentName, currentVersion)] = current
+			fromDB[fmt.Sprintf("%s@%s", currentName, currentVersion)] = current
 		}
 		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 			if len(line) < 2 {
@@ -608,92 +715,117 @@ func parseAPKPackageTrust(rootfsTarget string) map[string]packageDecoration {
 			}
 		}
 		flush()
-		if len(trustMetadataByPackage) > 0 {
-			return trustMetadataByPackage
-		}
+		mergePackageMetadata(trustMetadataByPackage, fromDB)
 	}
-	return map[string]packageDecoration{}
+	return trustMetadataByPackage
 }
 
-func parseDPKGCapabilities(rootfsTarget string) map[string][]string {
+func parseDPKGCapabilities(stanzas []dpkgStanza) map[string][]string {
 	capabilitiesByPackage := make(map[string][]string)
-	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, err := os.ReadFile(statusPath)
-		if err != nil {
-			continue
-		}
-		for _, header := range parseDebianControlHeaders(data) {
-			status := header.Get("Status")
-			if strings.Contains(status, "deinstall") || strings.Contains(status, "purge") {
-				continue
-			}
-			name := header.Get("Package")
-			version := header.Get("Version")
-			if name == "" || version == "" {
-				continue
-			}
-			debVersion, err := debversion.NewVersion(version)
-			if err != nil {
-				continue
-			}
-			pkgID := fmt.Sprintf("%s@%s", name, debVersion.Version())
-			provides := splitDebianCapabilities(header.Get("Provides"))
-			if len(provides) == 0 {
-				continue
-			}
-			for _, capability := range provides {
-				if capability != name {
-					capabilitiesByPackage[pkgID] = append(capabilitiesByPackage[pkgID], capability)
-				}
+	for _, stanza := range stanzas {
+		for _, capability := range splitDebianCapabilities(stanza.header.Get("Provides")) {
+			if capability != stanza.name {
+				capabilitiesByPackage[stanza.id] = append(capabilitiesByPackage[stanza.id], capability)
 			}
 		}
 	}
 	return capabilitiesByPackage
 }
 
-func parseDPKGPackageTrust(rootfsTarget string) map[string]packageDecoration {
+func parseDPKGPackageTrust(rootfs *rootFilesystem, stanzas []dpkgStanza, needFiles map[string]struct{}) map[string]packageDecoration {
+	copies := make(map[string]int)
+	for _, stanza := range stanzas {
+		copies[stanza.id]++
+	}
+
 	trustMetadataByPackage := make(map[string]packageDecoration)
-	for _, statusPath := range dpkgStatusPaths(rootfsTarget) {
-		data, err := os.ReadFile(statusPath)
-		if err != nil {
-			continue
+	fileLists := newDpkgFileLists(rootfs)
+	for _, stanza := range stanzas {
+		header, name, pkgID := stanza.header, stanza.name, stanza.id
+		// The file for a package below status.d has no status, for example, which
+		// the status file may have.
+		earlier := trustMetadataByPackage[pkgID]
+		decoration := packageDecoration{
+			architecture: firstNonEmpty(header.Get("Architecture"), earlier.architecture),
+			maintainer:   firstNonEmpty(header.Get("Maintainer"), earlier.maintainer),
+			origin:       firstNonEmpty(header.Get("Origin"), earlier.origin),
+			source:       firstNonEmpty(header.Get("Source"), earlier.source),
+			status:       firstNonEmpty(header.Get("Status"), earlier.status),
 		}
-		for _, header := range parseDebianControlHeaders(data) {
-			name := header.Get("Package")
-			version := header.Get("Version")
-			if name == "" || version == "" {
-				continue
-			}
-			debVersion, err := debversion.NewVersion(version)
-			if err != nil {
-				continue
-			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s", name, debVersion.Version())] = packageDecoration{
-				architecture: header.Get("Architecture"),
-				maintainer:   header.Get("Maintainer"),
-				origin:       header.Get("Origin"),
-				source:       header.Get("Source"),
-				status:       header.Get("Status"),
-			}
+		// A package that is installed for several architectures in the same
+		// version has one ID, so Trivy reports one package, with the
+		// architecture and the files of the last one. Its files are joined here.
+		if _, listFiles := needFiles[pkgID]; listFiles || needFiles != nil && copies[pkgID] > 1 {
+			decoration.installedFiles = append(earlier.installedFiles,
+				fileLists.packageFiles(name, decoration.architecture)...)
 		}
+		trustMetadataByPackage[pkgID] = decoration
 	}
 	return trustMetadataByPackage
 }
 
+// dpkgStanza is the entry of an installed package in a status file.
+type dpkgStanza struct {
+	header textproto.MIMEHeader
+	name   string
+	id     string
+	// file counts the status files.
+	file int
+}
+
+func (s dpkgStanza) dpkgPackage() dpkgPackage {
+	return dpkgPackage{id: s.id, arch: s.header.Get("Architecture"), multiArch: s.header.Get("Multi-Arch")}
+}
+
+func readDpkgStanzas(rootfsTarget string) []dpkgStanza {
+	var stanzas []dpkgStanza
+	for file, statusPath := range dpkgStatusPaths(rootfsTarget) {
+		data, ok := readRegularFile(rootfsTarget, statusPath)
+		if !ok {
+			continue
+		}
+		for _, header := range parseDebianControlHeaders(data) {
+			name, version := header.Get("Package"), header.Get("Version")
+			if name == "" || version == "" || !dpkgInstalled(header.Get("Status")) {
+				continue
+			}
+			stanzas = append(stanzas, dpkgStanza{header: header, name: name, id: dpkgPackageID(name, version), file: file})
+		}
+	}
+	return stanzas
+}
+
+// dpkgInstalled reports whether Trivy takes a package with this status to be
+// installed. A removed package keeps its entry as long as it has conffiles.
+func dpkgInstalled(status string) bool {
+	fields := strings.Fields(status)
+	return !slices.Contains(fields, "deinstall") && !slices.Contains(fields, "purge")
+}
+
+// dpkgPackageID returns the ID that Trivy's dpkg analyzer gives a package. It has
+// the whole version, with the epoch and the Debian revision.
+func dpkgPackageID(name, version string) string {
+	return name + "@" + version
+}
+
+// dpkgStatusPaths returns the status files below the root filesystem: the one of
+// dpkg, and the file for each package that distroless images have instead.
 func dpkgStatusPaths(rootfsTarget string) []string {
-	paths := []string{filepath.Join(rootfsTarget, "var", "lib", "dpkg", "status")}
-	statusDir := filepath.Join(rootfsTarget, "var", "lib", "dpkg", "status.d")
-	entries, err := os.ReadDir(statusDir)
+	paths := []string{"var/lib/dpkg/status"}
+	const statusDir = "var/lib/dpkg/status.d"
+	hostPath, info, ok := unlinkedPath(rootfsTarget, statusDir)
+	if !ok || !info.IsDir() {
+		return paths
+	}
+	entries, err := os.ReadDir(hostPath)
 	if err != nil {
 		return paths
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+		if entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ".md5sums") {
+			paths = append(paths, statusDir+"/"+entry.Name())
 		}
-		paths = append(paths, filepath.Join(statusDir, entry.Name()))
 	}
-	sort.Strings(paths)
 	return paths
 }
 
@@ -727,106 +859,11 @@ func splitDebianCapabilities(provides string) []string {
 	return capabilities
 }
 
-func parseRPMCapabilities(rootfsTarget string) map[string][]string {
-	for _, dbPath := range []string{
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "usr", "share", "rpm", "rpmdb.sqlite"),
-	} {
-		if _, err := os.Stat(dbPath); err != nil {
-			continue
-		}
-		db, err := rpmdb.Open(dbPath)
-		if err != nil {
-			continue
-		}
-		pkgList, err := db.ListPackages()
-		_ = db.Close()
-		if err != nil {
-			continue
-		}
-		capabilitiesByPackage := make(map[string][]string)
-		for _, pkg := range pkgList {
-			arch := pkg.Arch
-			if arch == "" {
-				arch = "None"
-			}
-			pkgID := fmt.Sprintf("%s@%s-%s.%s", pkg.Name, pkg.Version, pkg.Release, arch)
-			for _, capability := range pkg.Provides {
-				capability = strings.TrimSpace(capability)
-				if capability == "" || capability == pkg.Name || strings.HasPrefix(capability, "rpmlib(") {
-					continue
-				}
-				capabilitiesByPackage[pkgID] = append(capabilitiesByPackage[pkgID], capability)
-			}
-		}
-		if len(capabilitiesByPackage) > 0 {
-			return capabilitiesByPackage
-		}
-	}
-	return map[string][]string{}
-}
-
-func parseRPMPackageTrust(rootfsTarget string) map[string]packageDecoration {
-	for _, dbPath := range []string{
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "Packages.db"),
-		filepath.Join(rootfsTarget, "usr", "lib", "sysimage", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "var", "lib", "rpm", "rpmdb.sqlite"),
-		filepath.Join(rootfsTarget, "usr", "share", "rpm", "rpmdb.sqlite"),
-	} {
-		if _, err := os.Stat(dbPath); err != nil {
-			continue
-		}
-		db, err := rpmdb.Open(dbPath)
-		if err != nil {
-			continue
-		}
-		pkgList, err := db.ListPackages()
-		_ = db.Close()
-		if err != nil {
-			continue
-		}
-		trustMetadataByPackage := make(map[string]packageDecoration)
-		for _, pkg := range pkgList {
-			arch := pkg.Arch
-			if arch == "" {
-				arch = "None"
-			}
-			var ghostFiles []string
-			// InstalledFiles returns no files when the package's file list is
-			// inconsistent. The trust metadata is still valid in that case.
-			files, _ := pkg.InstalledFiles()
-			for _, file := range files {
-				if int32(file.Flags)&rpmdb.RPMFILE_GHOST != 0 {
-					ghostFiles = append(ghostFiles, file.Path)
-				}
-			}
-			trustMetadataByPackage[fmt.Sprintf("%s@%s-%s.%s", pkg.Name, pkg.Version, pkg.Release, arch)] = packageDecoration{
-				architecture:        arch,
-				source:              pkg.SourceRpm,
-				vendor:              pkg.Vendor,
-				ghostInstalledFiles: ghostFiles,
-			}
-		}
-		if len(trustMetadataByPackage) > 0 {
-			return trustMetadataByPackage
-		}
-	}
-	return map[string]packageDecoration{}
-}
-
 func trimVersionRequirement(value string) string {
 	if idx := strings.Index(value, " ("); idx >= 0 {
 		value = value[:idx]
 	}
-	if idx := strings.IndexAny(value, "<>="); idx >= 0 {
+	if idx := strings.IndexAny(value, "<>=~"); idx >= 0 {
 		value = value[:idx]
 	}
 	value = strings.TrimSpace(value)

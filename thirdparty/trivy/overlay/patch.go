@@ -10,10 +10,8 @@ import (
 // filePatch is one file's section of a unified diff.
 type filePatch struct {
 	// path is the file's path relative to the vendor directory.
-	path string
-	// deleted means the patch removes the whole file.
-	deleted bool
-	hunks   []hunk
+	path  string
+	hunks []hunk
 }
 
 type hunk struct {
@@ -25,7 +23,7 @@ type hunk struct {
 
 // parsePatch reads a unified diff as `diff -u` writes it. Text before the first
 // `--- ` header is a free-form description and is skipped. Only modifications
-// and deletions are supported: every patched file must already be vendored.
+// are supported; overlay/_files and overlay/packages replace whole files.
 // CRLF line endings, as a Windows checkout may produce, are read as LF: the
 // vendored Go sources the hunks are matched against are LF-terminated.
 func parsePatch(text string) ([]filePatch, error) {
@@ -87,10 +85,10 @@ func parsePatch(text string) ([]filePatch, error) {
 			oldPath := headerPath(line[4:])
 			newPath := headerPath(lines[i+1][4:])
 			i++
-			if oldPath == "/dev/null" {
-				return nil, fmt.Errorf("line %d: new files are not supported (%s)", i+1, newPath)
+			if oldPath == "/dev/null" || newPath == "/dev/null" {
+				return nil, fmt.Errorf("line %d: new and deleted files are not supported (%s, %s)", i+1, oldPath, newPath)
 			}
-			patches = append(patches, filePatch{path: stripPrefix(oldPath), deleted: newPath == "/dev/null"})
+			patches = append(patches, filePatch{path: stripPrefix(oldPath)})
 			cur = &patches[len(patches)-1]
 		case strings.HasPrefix(line, "@@ "):
 			if cur == nil {
@@ -175,12 +173,6 @@ func parseRange(s string) (start, count int, err error) {
 // silently mis-patched binary.
 func (fp filePatch) apply(original string) (string, error) {
 	lines := strings.Split(original, "\n")
-	if fp.deleted {
-		if len(fp.hunks) != 1 || !equalLines(fp.hunks[0].oldLines, trimFinalEmpty(lines)) {
-			return "", fmt.Errorf("%s: the vendored file no longer matches the content the patch deletes", fp.path)
-		}
-		return "", nil
-	}
 	for _, h := range fp.hunks {
 		if len(h.oldLines) == 0 {
 			return "", fmt.Errorf("%s: hunk at line %d has no context to anchor it", fp.path, h.oldStart)
@@ -206,13 +198,6 @@ func (fp filePatch) apply(original string) (string, error) {
 		lines = patched
 	}
 	return strings.Join(lines, "\n"), nil
-}
-
-func trimFinalEmpty(lines []string) []string {
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		return lines[:n-1]
-	}
-	return lines
 }
 
 func equalLines(a, b []string) bool {

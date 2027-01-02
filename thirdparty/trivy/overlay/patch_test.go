@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -101,66 +99,14 @@ func TestApplyFailsOnAmbiguousHunk(t *testing.T) {
 	}
 }
 
-func TestDeletionVerifiesTheWholeFile(t *testing.T) {
-	text := `--- a/x.go
-+++ /dev/null
-@@ -1,2 +0,0 @@
--package x
--var V = 1
-`
-	fp := mustParse(t, text)[0]
-	if !fp.deleted {
-		t.Fatal("expected a deletion")
-	}
-	if _, err := fp.apply("package x\nvar V = 1\n"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fp.apply("package x\nvar V = 2\n"); err == nil {
-		t.Fatal("expected deleting a changed file to fail")
-	}
-}
-
-func TestParseRejectsNewFilesAndTruncatedHunks(t *testing.T) {
+func TestParseRejectsNewAndDeletedFilesAndTruncatedHunks(t *testing.T) {
 	if _, err := parsePatch("--- /dev/null\n+++ b/x.go\n@@ -0,0 +1 @@\n+x\n"); err == nil {
 		t.Fatal("expected new files to be rejected")
 	}
+	if _, err := parsePatch("--- a/x.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"); err == nil {
+		t.Fatal("expected deleted files to be rejected")
+	}
 	if _, err := parsePatch("--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n a\n"); err == nil {
 		t.Fatal("expected a truncated hunk to be rejected")
-	}
-}
-
-func TestRunWritesOverlayAndRejectsDoublePatching(t *testing.T) {
-	dir := t.TempDir()
-	vendorDir := filepath.Join(dir, "vendor")
-	patchDir := filepath.Join(dir, "patches")
-	outDir := filepath.Join(dir, "out")
-	for path, content := range map[string]string{
-		filepath.Join(vendorDir, "modules.txt"):              "",
-		filepath.Join(vendorDir, "example.com/demo/demo.go"): original,
-		filepath.Join(patchDir, "01-demo.patch"):             patchText,
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := run(vendorDir, patchDir, outDir); err != nil {
-		t.Fatal(err)
-	}
-	overlay, err := os.ReadFile(filepath.Join(outDir, "overlay.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(overlay), "demo.go") {
-		t.Fatalf("overlay.json does not map the patched file: %s", overlay)
-	}
-
-	if err := os.WriteFile(filepath.Join(patchDir, "02-again.patch"), []byte(patchText), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(vendorDir, patchDir, outDir); err == nil || !strings.Contains(err.Error(), "already patched") {
-		t.Fatalf("expected double patching to fail, got %v", err)
 	}
 }

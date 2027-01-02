@@ -68,9 +68,7 @@ jobs:
   # The three Go tools never had a CI job of their own: their unit tests only
   # ran if a developer remembered to run them locally, and go vet nowhere.
   # This mirrors the per-tool gates the Rust crates have (cdxrs-test.yml and
-  # friends). The trivy wrapper pins its toolchain exactly like its Makefile —
-  # go.mod states the same 1.26.12, and the GOEXPERIMENT is the compile-time
-  # key trivy v0.74.0 needs on the 1.26 line.
+  # friends).
   trivy_test:
     name: trivy-cdxgen test
     needs: changes
@@ -88,8 +86,8 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version: '^1.27.5'
-      # Both targets run twice: against upstream Trivy and against the build
-      # overlay/patches produces (see the Makefile).
+      # Both targets run twice: against upstream Trivy and against the slim build
+      # that the overlay produces (see the Makefile).
       - name: go test
         run: make test
       - name: go vet
@@ -143,6 +141,48 @@ jobs:
             exit 1
           fi
 
+  # golem ships for Windows too. The parts run side by side because
+  # internal/analyzer alone takes longer than every other package together. Its
+  # two slowest tests, which visit every corpus case, have a part each, and the
+  # analyzer part skips exactly the names those two run, so a new test always
+  # lands in one of the parts.
+  golem_windows_test:
+    name: golem test (windows, ${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.golem == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: thirdparty/golem
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: packages
+            packages: $(go list ./... | grep -v '/internal/analyzer$')
+          - part: analyzer
+            packages: ./internal/analyzer
+            select: -skip '^(TestCorpus|TestSeamParity)$'
+          - part: corpus
+            packages: ./internal/analyzer
+            select: -run '^TestCorpus$'
+          - part: parity
+            packages: ./internal/analyzer
+            select: -run '^TestSeamParity$'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '^1.27.5'
+      - name: go test
+        run: go test -timeout 30m ${{ matrix.select }} ${{ matrix.packages }}
+
   trustinspector_test:
     name: trustinspector-cdxgen test
     needs: changes
@@ -170,7 +210,7 @@ jobs:
   required:
     name: go tests
     if: always()
-    needs: [changes, trivy_test, golem_test, trustinspector_test]
+    needs: [changes, trivy_test, golem_test, golem_windows_test, trustinspector_test]
     runs-on: ubuntu-latest
     permissions: {}
     defaults:

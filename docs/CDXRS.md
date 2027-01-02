@@ -29,7 +29,7 @@ cdxrs [OPTIONS] [COMMAND]
       --max-input-bytes <BYTES> Maximum input size (default: 2 GB)
 ```
 
-cdxgen routes only `validate` and `fetch`. The other two exist for direct use and for the bridge's probes: `--version` for the major version, and `schema-version`, whose `capabilities` list names optional behaviour such as `fetch-github-token` and `fetch-internal-policy`.
+cdxgen routes only `validate` and `fetch`. The other two exist for direct use and for the bridge's probes: `--version` for the major version, and `schema-version`, whose `capabilities` list names optional behaviour: `fetch-github-token`, `fetch-internal-policy`, and `fetch-deps-dev` for builds that know the limits for deps.dev. cdxgen sends the requests to deps.dev to cdxrs only when it sees that marker, and makes them itself otherwise.
 
 ## validate
 

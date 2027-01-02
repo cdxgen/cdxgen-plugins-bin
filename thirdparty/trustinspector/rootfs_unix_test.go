@@ -3,8 +3,11 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -44,5 +47,62 @@ func TestScanStaysInsideRoot(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("scan blocked on the FIFO")
+	}
+}
+
+// TestLinkedTrustMaterial: a certificate or key linked into a store or a
+// keyring directory counts as being there, and no link leads out of the root.
+func TestLinkedTrustMaterial(t *testing.T) {
+	outside := t.TempDir()
+	writeFileRel(t, outside, "secret.pem", fixture(t, "demo-leaf.crt"))
+	root := t.TempDir()
+	writeFileRel(t, root, "opt/vendor/ca.pem", fixture(t, "demo-root.crt"))
+	writeFileRel(t, root, "opt/vendor/bad.pem", fixture(t, "demo-secp256k1.crt"))
+	writeFileRel(t, root, "opt/vendor/plain.pem", fixture(t, "demo-prime256v1.crt"))
+	writeFileRel(t, root, "opt/vendor/key.gpg", openpgpFixture(t, "rsa-pub.gpg"))
+	writeFileRel(t, root, "etc/ssl/private/key.pem", privateKeyHeaderPEM(t, "PRIVATE KEY"))
+	for link, target := range map[string]string{
+		"etc/ssl/certs/relative.pem":                  "../../../opt/vendor/ca.pem",
+		"etc/ssl/certs/absolute.pem":                  "/opt/vendor/ca.pem",
+		"etc/pki/ca-trust/source/blocklist/bad.pem":   "/opt/vendor/bad.pem",
+		"usr/share/keyrings/vendor.gpg":               "/opt/linked/key.gpg",
+		"opt/linked":                                  "vendor",
+		"etc/ssl/certs/loop.pem":                      "loop.pem",
+		"etc/ssl/certs/dangling.pem":                  "/opt/missing.pem",
+		"etc/ssl/certs/directory.pem":                 "/opt/vendor",
+		"etc/ssl/certs/outside.pem":                   outside + "/secret.pem",
+		"etc/ssl/certs/climbing.pem":                  "../../../../../../../../../../../.." + outside + "/secret.pem",
+		"etc/ssl/certs/key.pem":                       "/etc/ssl/private/key.pem",
+		"usr/share/pki/ca-trust-source/anchors/a.pem": strings.Repeat("./", 1100) + "b.pem",
+	} {
+		path := filepath.Join(root, link)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			// A very long target is refused by some file systems.
+			if len(target) > 1000 {
+				continue
+			}
+			t.Fatal(err)
+		}
+	}
+	materials, _ := scanAll(t, root, scanOptions{})
+	got := map[string]string{}
+	for _, material := range materials {
+		got[material.Path] = material.Kind + " " + material.TrustDomain + " " + material.SourceType
+		if slices.ContainsFunc(material.Paths, func(path string) bool { return strings.Contains(path, "secret") }) {
+			t.Errorf("a file outside the root was read: %v", material.Paths)
+		}
+	}
+	want := map[string]string{
+		"/opt/vendor/ca.pem":       "certificate ca-store ca-store",
+		"/opt/vendor/bad.pem":      "certificate ca-distrusted ca-blocklist",
+		"/opt/vendor/plain.pem":    "certificate generic generic",
+		"/opt/vendor/key.gpg":      "public-key apt repository-keyring",
+		"/etc/ssl/private/key.pem": "private-key  generic",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
 	}
 }

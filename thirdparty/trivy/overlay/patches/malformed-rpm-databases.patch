@@ -1,0 +1,615 @@
+An rpm database comes from the scanned root filesystem. A malformed one makes
+go-rpmdb panic, loop forever or use up the memory, and some of its panics are in
+a goroutine of its own, where the caller cannot recover from them. A single
+malformed package also makes Trivy drop all the packages of the database, and
+what SQLite cannot read is left out without a word.
+
+These changes add the missing bounds checks to the header, Berkeley DB and ndb
+readers, leave out the malformed entries and keep the others with a warning. A
+package with an unusable file list is kept without its files. The SQLite reader
+only accepts a table of packages that is not larger than the file, and reports
+the errors of SQLite. The write-ahead log beside a SQLite database is read too.
+
+A warning with the attribute cdxgen_code is also written for programs, see
+warnings.go.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/rpm/rpm.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/rpm/rpm.go
+@@ -2,8 +2,10 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"io"
++	"io/fs"
+ 	"os"
+ 	"path/filepath"
+ 	"slices"
+@@ -64,6 +66,14 @@
+ 	"Rocky",                 // Rocky Linux
+ }
+ 
++// maxFileNamesLength bounds the file lists of one database. Those of the
++// largest distribution images take a few tens of megabytes.
++const maxFileNamesLength = 256 << 20
++
++// maxDatabaseSize bounds the copies of a database and of its write-ahead log.
++// The databases of the largest distribution images take a few hundred megabytes.
++const maxDatabaseSize = 1 << 30
++
+ type rpmPkgAnalyzer struct{}
+ 
+ func newRPMPkgAnalyzer() *rpmPkgAnalyzer {
+@@ -76,7 +86,7 @@
+ 
+ func (a rpmPkgAnalyzer) Analyze(ctx context.Context, input analyzer.AnalysisInput) (*analyzer.AnalysisResult, error) {
+ 	ctx = log.WithContextPrefix(ctx, "rpm")
+-	parsedPkgs, installedFiles, err := a.parsePkgInfo(ctx, input.Content)
++	parsedPkgs, installedFiles, err := a.parsePkgInfo(ctx, input)
+ 	if err != nil {
+ 		return nil, xerrors.Errorf("failed to parse rpmdb: %w", err)
+ 	}
+@@ -92,13 +102,19 @@
+ 	}, nil
+ }
+ 
+-func (a rpmPkgAnalyzer) parsePkgInfo(ctx context.Context, rc io.Reader) (types.Packages, []string, error) {
+-	filePath, err := writeToTempFile(rc)
++func (a rpmPkgAnalyzer) parsePkgInfo(ctx context.Context, input analyzer.AnalysisInput) (types.Packages, []string, error) {
++	filePath, err := writeToTempFile(input.Content)
+ 	if err != nil {
+ 		return nil, nil, xerrors.Errorf("temp file error: %w", err)
+ 	}
+ 	defer os.RemoveAll(filepath.Dir(filePath)) // Remove the temp dir
+ 
++	// SQLite keeps the latest changes in a file beside the database.
++	if err := copyWriteAheadLog(input, filePath); err != nil {
++		log.WarnContext(ctx, "The write-ahead log of an rpm database could not be read", log.String("cdxgen_code", "package-database-incomplete"),
++			log.FilePath(input.FilePath), log.Err(err))
++	}
++
+ 	// rpm-python 4.11.3 rpm-4.11.3-35.el7.src.rpm
+ 	// Extract binary package names because RHSA refers to binary package names.
+ 	db, err := rpmdb.Open(filePath)
+@@ -107,20 +123,24 @@
+ 	}
+ 	defer db.Close()
+ 
+-	return a.listPkgs(ctx, db)
++	return a.listPkgs(ctx, db, input.FilePath)
+ }
+ 
+-func (a rpmPkgAnalyzer) listPkgs(ctx context.Context, db RPMDB) (types.Packages, []string, error) {
++func (a rpmPkgAnalyzer) listPkgs(ctx context.Context, db RPMDB, dbPath string) (types.Packages, []string, error) {
+ 	// equivalent:
+ 	//   new version: rpm -qa --qf "%{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE} %{SOURCERPM} %{ARCH}\n"
+ 	//   old version: rpm -qa --qf "%{NAME} %{EPOCH} %{VERSION} %{RELEASE} %{SOURCERPM} %{ARCH}\n"
+ 	pkgList, err := db.ListPackages()
+-	if err != nil {
++	if err != nil && len(pkgList) > 0 {
++		log.WarnContext(ctx, "An rpm database could not be read completely, packages are missing", log.String("cdxgen_code", "package-database-incomplete"),
++			log.FilePath(dbPath), log.Err(err))
++	} else if err != nil {
+ 		return nil, nil, xerrors.Errorf("failed to list packages: %w", err)
+ 	}
+ 
+ 	var pkgs []types.Package
+ 	var installedFiles []string
++	fileNamesLength := 0
+ 	provides := make(map[string]string)
+ 	for _, pkg := range pkgList {
+ 		arch := pkg.Arch
+@@ -146,9 +166,15 @@
+ 		var files []string
+ 		if packageProvidedByVendor(pkg) {
+ 			repo.Class = types.RepositoryClassOfficial
+-			files, err = pkg.InstalledFileNames()
++			if length := pkg.InstalledFileNamesLength(); length > maxFileNamesLength-fileNamesLength {
++				err = xerrors.New("the file list is too long")
++			} else {
++				fileNamesLength += length
++				files, err = pkg.InstalledFileNames()
++			}
+ 			if err != nil {
+-				return nil, nil, xerrors.Errorf("unable to get installed files: %w", err)
++				log.WarnContext(ctx, "An rpm package is reported without its files", log.String("cdxgen_code", "package-files-missing"),
++					log.String("package", pkg.Name), log.Err(err))
+ 			}
+ 
+ 			for i, file := range files {
+@@ -279,9 +305,14 @@
+ 		return "", xerrors.Errorf("failed to create a package file: %w", err)
+ 	}
+ 
+-	if _, err = io.Copy(f, rc); err != nil {
++	defer f.Close()
++	size, err := io.Copy(f, io.LimitReader(rc, maxDatabaseSize+1))
++	if err != nil {
+ 		return "", xerrors.Errorf("failed to copy a package file: %w", err)
+ 	}
++	if size > maxDatabaseSize {
++		return "", xerrors.New("the database is too large")
++	}
+ 
+ 	// The temp file must be closed before being opened as Berkeley DB.
+ 	if err = f.Close(); err != nil {
+@@ -291,6 +322,38 @@
+ 	return filePath, nil
+ }
+ 
++// copyWriteAheadLog copies the log of a SQLite database beside the copy of the
++// database. The directory has no symbolic link, or the database would not have
++// been found. A rollback journal is not copied: it can name a file of the host,
++// which SQLite would delete.
++func copyWriteAheadLog(input analyzer.AnalysisInput, dbCopy string) error {
++	hostPath := filepath.Join(input.Dir, filepath.FromSlash(input.FilePath)) + "-wal"
++	info, err := os.Lstat(hostPath)
++	if errors.Is(err, fs.ErrNotExist) || err == nil && info.Size() == 0 {
++		return nil
++	} else if err != nil {
++		return err
++	}
++	if !info.Mode().IsRegular() {
++		return xerrors.New("not a regular file")
++	}
++	if info.Size() > maxDatabaseSize {
++		return xerrors.New("the file is too large")
++	}
++	src, err := os.Open(hostPath)
++	if err != nil {
++		return err
++	}
++	defer src.Close()
++	dst, err := os.Create(dbCopy + "-wal")
++	if err != nil {
++		return err
++	}
++	defer dst.Close()
++	_, err = io.Copy(dst, io.LimitReader(src, maxDatabaseSize))
++	return err
++}
++
+ func consolidateDependencies(pkgs []types.Package, provides map[string]string) {
+ 	for i := range pkgs {
+ 		// e.g. "libc.so.6()(64bit)" => "glibc-2.12-1.212.el6.x86_64"
+--- a/github.com/knqyf263/go-rpmdb/pkg/bdb/bdb.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/bdb/bdb.go
+@@ -67,6 +67,9 @@
+ 	go func() {
+ 		defer close(entries)
+ 
++		// An overflow page belongs to one value only.
++		overflowPages := make(map[uint32]struct{})
++
+ 		for pageNum := uint32(0); pageNum <= db.HashMetadata.LastPageNo; pageNum++ {
+ 			pageData, err := slice(db.file, int(db.HashMetadata.PageSize))
+ 			if err != nil {
+@@ -104,10 +107,16 @@
+ 				entries <- dbi.Entry{
+ 					Err: err,
+ 				}
+-				return
++				continue
+ 			}
+ 
+ 			for _, hashPageIndex := range hashPageIndexes {
++				if int(hashPageIndex) >= len(pageData) {
++					entries <- dbi.Entry{
++						Err: xerrors.Errorf("invalid hash index: %d", hashPageIndex),
++					}
++					continue
++				}
+ 				// the first byte is the page type, so we can peek at it first before parsing further...
+ 				valuePageType := pageData[hashPageIndex]
+ 
+@@ -123,16 +132,13 @@
+ 					hashPageIndex,
+ 					db.HashMetadata.PageSize,
+ 					db.HashMetadata.Swapped,
++					overflowPages,
+ 				)
+ 
+ 				entries <- dbi.Entry{
+ 					Value: valueContent,
+ 					Err:   err,
+ 				}
+-
+-				if err != nil {
+-					return
+-				}
+ 			}
+ 
+ 			// go back to the start of the next page for reading...
+--- a/github.com/knqyf263/go-rpmdb/pkg/bdb/hash_page.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/bdb/hash_page.go
+@@ -31,7 +31,7 @@
+ 	return &hashPage, nil
+ }
+ 
+-func HashPageValueContent(db *os.File, pageData []byte, hashPageIndex uint16, pageSize uint32, swapped bool) ([]byte, error) {
++func HashPageValueContent(db *os.File, pageData []byte, hashPageIndex uint16, pageSize uint32, swapped bool, overflowPages map[uint32]struct{}) ([]byte, error) {
+ 	// the first byte is the page type, so we can peek at it first before parsing further...
+ 	valuePageType := pageData[hashPageIndex]
+ 
+@@ -40,6 +40,9 @@
+ 		return nil, xerrors.Errorf("only HOFFPAGE types supported (%+v)", valuePageType)
+ 	}
+ 
++	if int(hashPageIndex)+HashOffPageSize > len(pageData) {
++		return nil, xerrors.Errorf("hash index entry at %d exceeds the page", hashPageIndex)
++	}
+ 	hashOffPageEntryBuff := pageData[hashPageIndex : hashPageIndex+HashOffPageSize]
+ 
+ 	entry, err := ParseHashOffPageEntry(hashOffPageEntryBuff, swapped)
+@@ -50,9 +53,13 @@
+ 	var hashValue []byte
+ 
+ 	for currentPageNo := entry.PageNo; currentPageNo != 0; {
+-		pageStart := pageSize * currentPageNo
++		if _, seen := overflowPages[currentPageNo]; seen {
++			return nil, xerrors.Errorf("overflow page=%d is used twice", currentPageNo)
++		}
++		overflowPages[currentPageNo] = struct{}{}
++		pageStart := int64(pageSize) * int64(currentPageNo)
+ 
+-		_, err := db.Seek(int64(pageStart), io.SeekStart)
++		_, err := db.Seek(pageStart, io.SeekStart)
+ 		if err != nil {
+ 			return nil, xerrors.Errorf("failed to seek to HashPageValueContent (page=%d): %w", currentPageNo, err)
+ 		}
+@@ -67,12 +74,15 @@
+ 			return nil, xerrors.Errorf("failed to parse page=%d: %w", currentPageNo, err)
+ 		}
+ 		if currentPage.PageType != OverflowPageType {
+-			continue
++			return nil, xerrors.Errorf("page=%d is not an overflow page", currentPageNo)
+ 		}
+ 
+ 		var hashValueBytes []byte
+ 		if currentPage.NextPageNo == 0 {
+ 			// this is the last page, the whole page contains content
++			if PageHeaderSize+int(currentPage.FreeAreaOffset) > len(currentPageBuff) {
++				return nil, xerrors.Errorf("content of page=%d exceeds the page", currentPageNo)
++			}
+ 			hashValueBytes = currentPageBuff[PageHeaderSize : PageHeaderSize+currentPage.FreeAreaOffset]
+ 		} else {
+ 			hashValueBytes = currentPageBuff[PageHeaderSize:]
+@@ -94,7 +104,10 @@
+ 	}
+ 
+ 	// Every entry is a 2-byte offset that points somewhere in the current database page.
+-	hashIndexSize := entries * HashIndexEntrySize
++	hashIndexSize := int(entries) * HashIndexEntrySize
++	if PageHeaderSize+hashIndexSize > len(data) {
++		return nil, xerrors.Errorf("invalid hash index: %d entries exceed the page", entries)
++	}
+ 	hashIndexData := data[PageHeaderSize : PageHeaderSize+hashIndexSize]
+ 
+ 	// data is stored in key-value pairs (https://github.com/berkeleydb/libdb/blob/5b7b02ae052442626af54c176335b67ecc613a30/src/dbinc/db_page.h#L591)
+--- a/github.com/knqyf263/go-rpmdb/pkg/entry.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/entry.go
+@@ -120,6 +120,9 @@
+ 	if blob.il < 1 {
+ 		return nil, xerrors.New("region no tags error")
+ 	}
++	if int64(blob.il)*int64(unsafe.Sizeof(entryInfo{})) > int64(reader.Len()) {
++		return nil, xerrors.New("more index entries than data")
++	}
+ 
+ 	blob.peList = make([]entryInfo, blob.il)
+ 	for i := 0; i < int(blob.il); i++ {
+@@ -239,7 +242,7 @@
+ 		}
+ 
+ 		length := dataLength(data, info.Type, info.Count, blob.dataStart+info.Offset, blob.dataEnd)
+-		end := info.Offset + int32(length)
++		end = info.Offset + int32(length)
+ 		if hdrchkRange(blob.dl, end) || length <= 0 {
+ 			return xerrors.Errorf("invalid data length info: %+v", info)
+ 		}
+@@ -410,10 +413,14 @@
+ 
+ 	for c := count; c > 0; c-- {
+ 		offset := start + int32(length)
+-		if offset > int32(len(data)) {
++		if offset >= dataEnd {
+ 			return -1
+ 		}
+-		length += bytes.IndexByte(data[offset:dataEnd], byte(0x00)) + 1
++		end := bytes.IndexByte(data[offset:dataEnd], byte(0x00))
++		if end < 0 {
++			return -1
++		}
++		length += end + 1
+ 	}
+ 	return length
+ }
+--- a/github.com/knqyf263/go-rpmdb/pkg/ndb/ndb.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/ndb/ndb.go
+@@ -23,7 +23,6 @@
+ 
+ import (
+ 	"encoding/binary"
+-	"fmt"
+ 	"io"
+ 	"os"
+ 	"unsafe"
+@@ -144,14 +143,23 @@
+ 
+ 		const NDB_BlobHeaderSize = int64(unsafe.Sizeof(ndbBlobHeader{}))
+ 
++		// The blobs do not overlap, so together they are smaller than the file.
++		info, err := db.file.Stat()
++		if err != nil {
++			entries <- dbi.Entry{
++				Err: err,
++			}
++			return
++		}
++		unread := info.Size()
++
+ 		for _, slot := range db.slots {
+ 			const NDB_SlotMagic = 'S' | 'l'<<8 | 'o'<<16 | 't'<<24
+ 			if slot.SlotMagic != NDB_SlotMagic {
+-				fmt.Println("bad slot magic", slot.SlotMagic)
+ 				entries <- dbi.Entry{
+ 					Err: xerrors.Errorf("bad slot Magic: %x", slot.SlotMagic),
+ 				}
+-				return
++				continue
+ 			}
+ 			// Empty slot?
+ 			if slot.PkgIndex == 0 {
+@@ -173,19 +181,29 @@
+ 				entries <- dbi.Entry{
+ 					Err: err,
+ 				}
+-				return
++				continue
+ 			}
+ 			const NDB_BlobMagic = 'B' | 'l'<<8 | 'b'<<16 | 'S'<<24
+ 			if blobHeaderBuff.BlobMagic != NDB_BlobMagic {
+ 				entries <- dbi.Entry{
+ 					Err: xerrors.Errorf("unexpected NDB blob Magic for pkg %d: %x", slot.PkgIndex, blobHeaderBuff.BlobMagic),
+ 				}
++				continue
+ 			}
+ 			if blobHeaderBuff.PkgIndex != slot.PkgIndex {
+ 				entries <- dbi.Entry{
+ 					Err: xerrors.Errorf("failed to find NDB blob for pkg %d", slot.PkgIndex),
+ 				}
++				continue
+ 			}
++			blobLen := int64(blobHeaderBuff.BlobLen)
++			if blobLen > int64(slot.BlkCount)*NDB_BlobHeaderSize || blobLen > unread {
++				entries <- dbi.Entry{
++					Err: xerrors.Errorf("invalid length of NDB blob for pkg %d: %d", slot.PkgIndex, blobLen),
++				}
++				continue
++			}
++			unread -= blobLen
+ 			// ### check that BlkCnt == (BLOBHEAD_SIZE + bloblen + BLOBTAIL_SIZE + PKGDB_BLK_SIZE - 1) / PKGDB_BLK_SIZE)
+ 
+ 			// Read Blob Content
+--- a/github.com/knqyf263/go-rpmdb/pkg/package.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/package.go
+@@ -386,6 +386,20 @@
+ 
+ func parseStringArray(data []byte) []string {
+ 	return strings.Split(string(bytes.TrimRight(data, "\x00")), "\x00")
++}
++
++// InstalledFileNamesLength returns the total length of what InstalledFileNames
++// returns, before the paths are cleaned. A header stores a directory once for
++// all of its files, so the list can be far larger than the header.
++func (p *PackageInfo) InstalledFileNamesLength() int {
++	length := 0
++	for i, baseName := range p.BaseNames {
++		length += len(baseName)
++		if i < len(p.DirIndexes) && p.DirIndexes[i] >= 0 && int(p.DirIndexes[i]) < len(p.DirNames) {
++			length += len(p.DirNames[p.DirIndexes[i]])
++		}
++	}
++	return length
+ }
+ 
+ func (p *PackageInfo) InstalledFileNames() ([]string, error) {
+@@ -401,7 +415,7 @@
+ 	var filePaths []string
+ 	for i, baseName := range p.BaseNames {
+ 		idx := p.DirIndexes[i]
+-		if len(p.DirNames) <= int(idx) {
++		if idx < 0 || len(p.DirNames) <= int(idx) {
+ 			return nil, xerrors.Errorf("invalid rpm %s", p.Name)
+ 		}
+ 		dir := p.DirNames[idx]
+--- a/github.com/knqyf263/go-rpmdb/pkg/rpmdb.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/rpmdb.go
+@@ -60,24 +60,48 @@
+ 	return nil, xerrors.Errorf("%s is not installed", name)
+ }
+ 
++// ListPackages returns the packages that can be read. With an error, others are
++// missing from the list, or all of them.
+ func (d *RpmDB) ListPackages() ([]*PackageInfo, error) {
+ 	var pkgList []*PackageInfo
+ 
++	var firstErr error
++	skipped := 0
+ 	for entry := range d.db.Read() {
+-		if entry.Err != nil {
+-			return nil, entry.Err
+-		}
+-
+-		indexEntries, err := headerImport(entry.Value)
++		pkg, err := readEntry(entry)
+ 		if err != nil {
+-			return nil, xerrors.Errorf("error during importing header: %w", err)
++			if firstErr == nil {
++				firstErr = err
++			}
++			skipped++
++			continue
+ 		}
+-		pkg, err := getNEVRA(indexEntries)
+-		if err != nil {
+-			return nil, xerrors.Errorf("invalid package info: %w", err)
+-		}
+ 		pkgList = append(pkgList, pkg)
+ 	}
+ 
+-	return pkgList, nil
++	if skipped > 1 {
++		firstErr = xerrors.Errorf("%d faults, the first one: %w", skipped, firstErr)
++	}
++	return pkgList, firstErr
+ }
++
++func readEntry(entry dbi.Entry) (pkg *PackageInfo, err error) {
++	defer func() {
++		if r := recover(); r != nil {
++			pkg, err = nil, xerrors.Errorf("malformed header: %v", r)
++		}
++	}()
++	if entry.Err != nil {
++		return nil, entry.Err
++	}
++
++	indexEntries, err := headerImport(entry.Value)
++	if err != nil {
++		return nil, xerrors.Errorf("error during importing header: %w", err)
++	}
++	pkg, err = getNEVRA(indexEntries)
++	if err != nil {
++		return nil, xerrors.Errorf("invalid package info: %w", err)
++	}
++	return pkg, nil
++}
+--- a/github.com/knqyf263/go-rpmdb/pkg/sqlite3/sqlite3.go
++++ b/github.com/knqyf263/go-rpmdb/pkg/sqlite3/sqlite3.go
+@@ -2,9 +2,11 @@
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"database/sql"
+ 	"encoding/binary"
+ 	"os"
++	"time"
+ 
+ 	dbi "github.com/knqyf263/go-rpmdb/pkg/db"
+ 	"golang.org/x/xerrors"
+@@ -12,6 +14,7 @@
+ 
+ type SQLite3 struct {
+ 	*sql.DB
++	size int64 // of the database and its write-ahead log
+ }
+ 
+ var (
+@@ -41,48 +44,72 @@
+ 		return nil, xerrors.Errorf("failed to open sqlite3: %w", err)
+ 	}
+ 
+-	return &SQLite3{db}, nil
++	// Each connection would read the schema again.
++	db.SetMaxOpenConns(1)
++	size := int64(0)
++	for _, name := range []string{path, path + "-wal"} {
++		if info, err := os.Stat(name); err == nil {
++			size += info.Size()
++		}
++	}
++	return &SQLite3{DB: db, size: size}, nil
+ }
+ 
++// maxReadTime ends the reading of a database whose schema keeps SQLite busy. A
++// sound database takes seconds.
++const maxReadTime = 2 * time.Minute
++
++// Read sends the blobs of the Packages table. What SQLite cannot read is sent
++// as an error after the blobs before it.
+ func (db *SQLite3) Read() <-chan dbi.Entry {
+ 	entries := make(chan dbi.Entry)
+ 
+ 	go func() {
+ 		defer close(entries)
+-
+-		rows, err := db.Query("SELECT blob FROM Packages")
+-		if err != nil {
+-			entries <- dbi.Entry{
+-				Err: xerrors.Errorf("failed to SELECT query: %w", err),
+-			}
++		ctx, cancel := context.WithTimeout(context.Background(), maxReadTime)
++		defer cancel()
++		if err := db.read(ctx, entries); err != nil {
++			entries <- dbi.Entry{Err: err}
+ 		}
+-		if err := db.Close(); err != nil {
+-			entries <- dbi.Entry{
+-				Err: xerrors.Errorf("failed to close DB: %w", err),
+-			}
+-		}
++	}()
+ 
+-		if rows == nil {
+-			entries <- dbi.Entry{
+-				Err: xerrors.Errorf("query failed to return rows: %w", err),
+-			}
+-			return
+-		}
++	return entries
++}
+ 
+-		for rows.Next() {
+-			var blob string
+-			if err := rows.Scan(&blob); err != nil {
+-				entries <- dbi.Entry{
+-					Err: xerrors.Errorf("failed to Scan Row: %w", err),
+-				}
+-			}
++func (db *SQLite3) read(ctx context.Context, entries chan<- dbi.Entry) error {
++	// The schema comes from the file as well. Packages could be a view that
++	// never ends, or have a blob that is computed for each row.
++	var primaryKey, hidden sql.NullInt64
++	err := db.QueryRowContext(ctx, `SELECT max(pk), max(CASE lower(name) WHEN 'blob' THEN hidden END)
++		FROM pragma_table_xinfo('Packages')`).Scan(&primaryKey, &hidden)
++	if err != nil {
++		return xerrors.Errorf("failed to read the schema: %w", err)
++	}
++	if primaryKey.Int64 == 0 || !hidden.Valid || hidden.Int64 != 0 {
++		return xerrors.New("there is no table of packages")
++	}
+ 
+-			entries <- dbi.Entry{
+-				Value: []byte(blob),
+-				Err:   nil,
+-			}
+-		}
+-	}()
++	rows, err := db.QueryContext(ctx, "SELECT blob FROM Packages")
++	if err != nil {
++		return xerrors.Errorf("failed to SELECT query: %w", err)
++	}
++	defer rows.Close()
+ 
+-	return entries
++	// The rows of a sound table share no bytes, so together they are not larger
++	// than the file. A cell takes four bytes at least.
++	unread := db.size
++	for rows.Next() {
++		var blob []byte
++		if err := rows.Scan(&blob); err != nil {
++			return xerrors.Errorf("failed to Scan Row: %w", err)
++		}
++		if unread -= int64(len(blob)) + 4; unread < 0 {
++			return xerrors.New("the packages are larger than the database")
++		}
++		entries <- dbi.Entry{Value: blob}
++	}
++	if err := rows.Err(); err != nil {
++		return xerrors.Errorf("failed to read all packages: %w", err)
++	}
++	return nil
+ }

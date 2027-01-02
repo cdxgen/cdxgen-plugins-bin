@@ -438,10 +438,22 @@ func resolveCgoPath(path, srcDir string) string {
 	path = strings.TrimPrefix(path, "=")
 	path = strings.TrimPrefix(path, "$SYSROOT")
 	path = strings.ReplaceAll(path, "${SRCDIR}", srcDir)
-	if !filepath.IsAbs(path) {
+	switch {
+	case filepath.IsAbs(path):
+	case rooted(path):
+		// On Windows a path without a drive is on the drive in use.
+		path = filepath.VolumeName(srcDir) + path
+	default:
 		path = filepath.Join(srcDir, path)
 	}
 	return filepath.Clean(path)
+}
+
+// rooted reports whether path starts at the root of a file system. On Windows
+// that includes /opt/lib and \opt\lib, which filepath.IsAbs does not accept
+// without a drive letter.
+func rooted(path string) bool {
+	return filepath.IsAbs(path) || path != "" && os.IsPathSeparator(path[0])
 }
 
 // pathCategories classifies where a flag's path argument points: outside the
@@ -452,7 +464,7 @@ func pathCategories(rawPath, resolvedPath, moduleRoot string) []string {
 		return nil
 	}
 	var categories []string
-	if filepath.IsAbs(rawPath) || strings.Contains(rawPath, "..") {
+	if rooted(rawPath) || strings.Contains(rawPath, "..") {
 		categories = append(categories, CategoryPathEscape)
 	}
 	if moduleRoot != "" && underDir(resolvedPath, moduleRoot) {

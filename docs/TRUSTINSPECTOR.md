@@ -13,7 +13,7 @@ trustinspector-cdxgen paths <path> [path...]                         # signing s
 trustinspector-cdxgen host                                          # host trust posture and trust stores
 ```
 
-`rootfs` scans the system CA directories (Debian, RHEL/Fedora and p11-kit layouts, including blocklists), Java trust stores (JKS, JCEKS, PKCS#12 `cacerts`), OpenPGP keyrings, language bundles (`certifi`/botocore/ruby `cacert.pem`), and server config trees (nginx, Apache, HAProxy, letsencrypt, Kubernetes, containerd, Docker, Envoy, Traefik), each tagged with a `sourceType`. It then sweeps the rest of the tree, the system private key directories included, for certificates, keystores and private keys, choosing files by name and by their first bytes as cdxgen's own reader does. `--extra-dir` adds more directories; `--embedded` also scans ELF/Mach-O/PE binaries for embedded PEM certificates. A private key is reported with its algorithm, size, curve and, when the file carries the public key, its `spkiSha256`; the private value never reaches the report. This mode matters for container BOMs: the trust anchors an image ships are part of its supply-chain surface.
+`rootfs` scans the system CA directories (Debian, RHEL/Fedora and p11-kit layouts, including blocklists), Java trust stores (JKS, JCEKS, PKCS#12 `cacerts`), the keys of package managers (apt, rpm, apk, pacman, xbps and Gentoo's release key), language bundles (`certifi`/botocore/ruby `cacert.pem`), and server config trees (nginx, Apache, HAProxy, letsencrypt, Kubernetes, containerd, Docker, Envoy, Traefik), each tagged with a `sourceType`. It then sweeps the rest of the tree, the system private key directories included, for certificates, keystores and private keys, choosing files by name and by their first bytes as cdxgen's own reader does. `--extra-dir` adds more directories; `--embedded` also scans ELF/Mach-O/PE binaries for embedded PEM certificates. A private key is reported with its algorithm, size, curve and, when the file carries the public key, its `spkiSha256`; the private value never reaches the report. This mode matters for container BOMs: the trust anchors an image ships are part of its supply-chain surface.
 
 `certs` parses exactly the files it is given with the same parsers and reports paths relative to `--root`; cdxgen's source CBOM uses it for curated file lists.
 
@@ -88,11 +88,17 @@ JKS and JCEKS stores are read from the OpenJDK on-disk layout, and each private-
 
 OpenPGP keyrings become one `kind: "public-key"` material per key packet, primary keys and subkeys alike. Algorithm names come from one table that covers every id the vendored go-crypto defines, including the post-quantum draft ids (ML-DSA-65+Ed25519, SLH-DSA-SHAKE-128s, ML-KEM-768+X25519 and friends); curves are spelled the way the CycloneDX registry spells them (`P-256`, `brainpoolP256r1`, `Curve25519`, `Ed25519`), and `keyStrength` for a curved key is the field size, so an Ed25519 keyring reads EdDSA/Ed25519/256. Post-quantum OpenPGP keys report no strength, because the length of a post-quantum public key is not comparable with a classical one.
 
+The keys of apk and xbps are not OpenPGP keys. They become `kind: "public-key"` materials with `format: "SPKI"` and are identified by `spkiSha256` instead of a fingerprint. In the package manager directories the contents decide, so a key file of any name is found.
+
+## Trusted, distrusted and neither
+
+A certificate on disk is not always a trusted one. `trustDomain` is `ca-store` for the certificates of a system CA store and `ca-distrusted` for those the system distrusts, either because they are in a blocklist directory or because a p11-kit file or an OpenSSL `TRUSTED CERTIFICATE` block says so. Distrust in one place wins over trust in another, as it does on the system itself. A certificate that a store lists without trusting it has the `sourceType` `ca-deselected` and the trust domain `generic`. A policy that counts trust anchors should therefore select `ca-store` and not every domain other than `generic`.
+
 ## What belongs in a trust review
 
 Two categories of material are inspected: public keys (keyring files, signing keys, CA trust stores) and X.509 certificates (CA, intermediate, and leaf). For each, the JSON records identity and strength facts that downstream policy can act on: an SHA-1 signed intermediate in a container image is a finding a human wants surfaced (its `signatureAlgorithm` is recorded so a rule can fire), not a judgment the tool makes silently. A certificate `crypto/x509` refuses is equally a fact worth having: `parseIssues` says what kind of damage it carries, and the report says it in a fixed vocabulary a rule can match.
 
-Scans never leave the scanned root: files are opened through Go's `os.Root`, which refuses symlinks leading outside it in any path component, and only regular files are read, so an image cannot point trustinspector at the host's own trust stores.
+Scans never leave the scanned root: files are opened through Go's `os.Root`, which refuses symlinks leading outside it in any path component. A symlink in a trust store or key directory is resolved inside the root, and only regular files are read, so an image cannot point trustinspector at the host's own trust stores.
 
 ## Wiring it into a pipeline
 

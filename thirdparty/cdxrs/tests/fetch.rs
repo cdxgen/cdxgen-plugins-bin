@@ -802,7 +802,7 @@ async fn a_spent_quota_is_reported_with_the_requested_wait() {
 /// `schema-version` names the capabilities cdxgen probes for before it hands
 /// cdxrs a request token.
 #[test]
-fn schema_version_lists_the_request_token_capability() {
+fn schema_version_lists_the_fetch_capabilities() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_cdxrs"))
         .arg("schema-version")
         .output()
@@ -810,14 +810,12 @@ fn schema_version_lists_the_request_token_capability() {
     assert!(output.status.success());
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema-version prints JSON");
-    assert!(
-        json["capabilities"]
-            .as_array()
-            .expect("capabilities is an array")
-            .iter()
-            .any(|c| c == "fetch-github-token"),
-        "{json}"
-    );
+    let capabilities = json["capabilities"]
+        .as_array()
+        .expect("capabilities is an array");
+    for expected in ["fetch-deps-dev", "fetch-github-token"] {
+        assert!(capabilities.iter().any(|c| c == expected), "{json}");
+    }
     assert!(json["supportedSpecVersions"].is_array());
 }
 

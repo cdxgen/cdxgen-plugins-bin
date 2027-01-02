@@ -76,7 +76,7 @@ func newMaterialAccumulator() *materialAccumulator {
 }
 
 func materialDedupKey(material *trustMaterial) string {
-	return material.Kind + "\x00" + firstNonEmpty(material.CertSHA256, material.Fingerprint, material.SHA256, material.dedupID, material.Path)
+	return material.Kind + "\x00" + firstNonEmpty(materialIdentity(*material), material.Path)
 }
 
 func (a *materialAccumulator) add(material *trustMaterial, location certLocation) {
@@ -85,11 +85,14 @@ func (a *materialAccumulator) add(material *trustMaterial, location certLocation
 		copied := *material
 		a.materials[key] = &copied
 		a.order = append(a.order, key)
-	} else if len(material.ParseIssues) > 0 {
-		// parseIssues are the sorted union over every occurrence: a code such
-		// as trailing-data belongs to the file's block, not to the
-		// certificate, and must not depend on which path sorts first.
-		existing.ParseIssues = unionSorted(existing.ParseIssues, material.ParseIssues)
+	} else {
+		// These are the sorted union over every occurrence. A parse issue such
+		// as trailing-data belongs to the file's block, and the trust purposes
+		// to a file whose format has them, so neither may depend on which file
+		// was read first.
+		mergeSorted(&existing.ParseIssues, material.ParseIssues)
+		mergePurposes(&existing.TrustAcceptedPurposes, material.TrustAcceptedPurposes)
+		mergePurposes(&existing.TrustRejectedPurposes, material.TrustRejectedPurposes)
 	}
 	if material.Kind == "certificate" && material.CertSHA256 != "" && material.node != nil {
 		if _, ok := a.certs[material.CertSHA256]; !ok {
@@ -99,24 +102,41 @@ func (a *materialAccumulator) add(material *trustMaterial, location certLocation
 	a.locations[key] = append(a.locations[key], location)
 }
 
+// locationRank orders the locations of one material by what they say about
+// the trust in it. A place that distrusts a certificate comes first, because
+// the trust stores of a system honour it over any place that trusts the same
+// certificate. A CA store comes next, where a p11-kit file, the source a store
+// is made from, stands behind the store itself. Then come a package keyring,
+// any other file, and last a binary that embeds the certificate.
+func locationRank(location certLocation) int {
+	switch {
+	case location.sourceType == "embedded-binary":
+		return 5
+	case location.sourceType == "ca-blocklist":
+		return 0
+	case location.trustDomain == domainCAStore && !strings.HasSuffix(location.path, p11KitSuffix):
+		return 1
+	case location.trustDomain == domainCAStore:
+		return 2
+	case location.trustDomain != "" && location.trustDomain != "generic":
+		return 3
+	}
+	return 4
+}
+
 // resolve merges the accumulated locations into one material per identity.
-// path becomes the lexicographically smallest path (an embedded-binary
-// location only when there is no other), and sourceType,
-// sha1/sha256, trustDomain and fileExtension follow that path, which keeps
-// the report-1 meaning of those fields ("sha1/sha256 are the file digests of
-// path").
+// path becomes the smallest path of the location that says most about the
+// trust in the material (see locationRank), and sourceType, sha1/sha256,
+// trustDomain and fileExtension follow that path, which keeps the report-1
+// meaning of those fields ("sha1/sha256 are the file digests of path").
 func (a *materialAccumulator) resolve() []trustMaterial {
 	results := make([]trustMaterial, 0, len(a.order))
 	for _, key := range a.order {
 		material := a.materials[key]
 		locations := a.locations[key]
-		// The primary location is the smallest path, preferring files that
-		// are trust material themselves over binaries embedding the
-		// certificate, so sourceType and the report-1 fields describe the
-		// trust store a certificate is in.
-		sort.Slice(locations, func(i, j int) bool {
-			if ei, ej := locations[i].sourceType == "embedded-binary", locations[j].sourceType == "embedded-binary"; ei != ej {
-				return ej
+		sort.SliceStable(locations, func(i, j int) bool {
+			if ri, rj := locationRank(locations[i]), locationRank(locations[j]); ri != rj {
+				return ri < rj
 			}
 			return locations[i].path < locations[j].path
 		})
@@ -153,6 +173,11 @@ func (a *materialAccumulator) resolve() []trustMaterial {
 		material.SHA256 = first.sha256Value
 		material.TrustDomain = first.trustDomain
 		material.FileExtension = first.fileExtension
+		if material.Kind == "certificate" && locationRank(first) == 0 {
+			// Another store may accept the certificate for some purposes, but
+			// what is distrusted is accepted for none.
+			material.TrustAcceptedPurposes = nil
+		}
 		material.Properties = buildMaterialProperties(material, first)
 		results = append(results, *material)
 	}
@@ -198,7 +223,13 @@ func buildMaterialProperties(material *trustMaterial, location certLocation) []p
 	return uniqueProperties(values)
 }
 
+// materialIdentity names the asset a material describes: the digest of a
+// certificate, the fingerprint of an OpenPGP key, the SubjectPublicKeyInfo
+// digest of any other public key, and the file for the rest.
 func materialIdentity(material trustMaterial) string {
+	if material.Kind == "public-key" && material.Fingerprint == "" && material.SPKISHA256 != "" {
+		return material.SPKISHA256
+	}
 	return firstNonEmpty(material.CertSHA256, material.Fingerprint, material.SHA256, material.dedupID)
 }
 
@@ -571,6 +602,45 @@ func truncateStrings(values []string, limit int) []string {
 // baseName is the file-name fallback for material names.
 func baseName(path string) string {
 	return filepath.Base(path)
+}
+
+// mergeSorted adds values to a sorted list.
+func mergeSorted(list *[]string, values []string) {
+	if len(values) > 0 {
+		*list = unionSorted(*list, values)
+	}
+}
+
+// maxTrustPurposes bounds the accepted and the rejected purposes of one
+// material. Real trust lists have fewer than ten.
+const maxTrustPurposes = 100
+
+// mergePurposes is mergeSorted for the purposes of a trust list. It keeps one
+// purpose more than the limit, so that limitPurposes can tell that some are
+// missing. The first ones in the sort order stay, whatever order the lists come in.
+func mergePurposes(list *[]string, values []string) {
+	mergeSorted(list, values)
+	if len(*list) > maxTrustPurposes {
+		*list = (*list)[:maxTrustPurposes+1]
+	}
+}
+
+// limitPurposes cuts the trust purposes of the materials to the limit and
+// returns a warning for each material that had more.
+func limitPurposes(materials []trustMaterial) []string {
+	var warnings []string
+	for i := range materials {
+		material, cut := &materials[i], false
+		for _, list := range []*[]string{&material.TrustAcceptedPurposes, &material.TrustRejectedPurposes} {
+			if len(*list) > maxTrustPurposes {
+				*list, cut = (*list)[:maxTrustPurposes], true
+			}
+		}
+		if cut {
+			warnings = append(warnings, fmt.Sprintf("trust purpose limit (%d) reached for a certificate in %s", maxTrustPurposes, material.Path))
+		}
+	}
+	return warnings
 }
 
 // unionSorted returns the sorted union of two string lists.

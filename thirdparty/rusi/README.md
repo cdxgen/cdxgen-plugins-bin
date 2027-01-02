@@ -166,15 +166,16 @@ rustup toolchain install nightly --component rustc-dev --component rust-src
 
 Because the `rustc_private` APIs carry no stability guarantee, the wrapper compiles against one narrow window of compiler versions: currently 1.98 through stable 1.101 and the 1.102 and 1.103 nightlies. API differences inside that window are bridged by small shims at the top of `crates/rusi-rustc-wrapper/src/main.rs` wherever the change is in types. Changes to item names or variant arity cannot be bridged that way, so each hangs off its own cfg, which the wrapper's `build.rs` sets by compiling a small probe against the toolchain building it:
 
-| cfg                                  | Change                                                                                               | First nightly      |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------ |
-| `rusi_rustc_clauses_of`              | `predicates_of` renamed to `clauses_of`                                                              | 1.99               |
-| `rusi_rustc_mir_phantom_deref`       | `ProjectionElem::PhantomDeref` added                                                                 | 2026-08-29 (1.100) |
-| `rusi_rustc_hir_use_tree`            | `ItemKind::Use` carries one `UseTree` per `use`, `ListStem` replaced by `Nested`                     | 2026-09-26 (1.100) |
-| `rusi_rustc_compiler_entrypoint`     | `rustc_driver_impl::run_compiler` renamed to `compiler_entrypoint`                                   | 2026-10-03 (1.101) |
-| `rusi_rustc_generic_args_handle`     | `ty::GenericArgs` is a `Copy` handle and `ty::GenericArgsRef` is removed                             | 2026-11-01 (1.101) |
-| `rusi_rustc_mir_terminator_required` | `BasicBlockData::terminator` is a `Terminator`, no longer an `Option`, and `terminator()` is removed | 2026-11-28 (1.102) |
-| `rusi_rustc_mir_view_projection`     | `ProjectionElem::View` added for the `view_types` feature                                            | 2026-12-19 (1.103) |
+| cfg                                      | Change                                                                                               | First nightly      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------ |
+| `rusi_rustc_clauses_of`                  | `predicates_of` renamed to `clauses_of`                                                              | 1.99               |
+| `rusi_rustc_mir_phantom_deref`           | `ProjectionElem::PhantomDeref` added                                                                 | 2026-08-29 (1.100) |
+| `rusi_rustc_hir_use_tree`                | `ItemKind::Use` carries one `UseTree` per `use`, `ListStem` replaced by `Nested`                     | 2026-09-26 (1.100) |
+| `rusi_rustc_compiler_entrypoint`         | `rustc_driver_impl::run_compiler` renamed to `compiler_entrypoint`                                   | 2026-10-03 (1.101) |
+| `rusi_rustc_generic_args_handle`         | `ty::GenericArgs` is a `Copy` handle and `ty::GenericArgsRef` is removed                             | 2026-11-01 (1.101) |
+| `rusi_rustc_mir_terminator_required`     | `BasicBlockData::terminator` is a `Terminator`, no longer an `Option`, and `terminator()` is removed | 2026-11-28 (1.102) |
+| `rusi_rustc_mir_view_projection`         | `ProjectionElem::View` added for the `view_types` feature                                            | 2026-12-19 (1.103) |
+| `rusi_rustc_typing_env_no_rigid_aliases` | `TypingEnv::fully_monomorphized` renamed to `fully_monomorphized_no_rigid_aliases`                   | 2027-01-01 (1.103) |
 
 The probes look at the API itself rather than the release number on purpose: nightlies carry the version of the release they lead to, so some of these changes reached toolchains that still report 1.100 and later ones reached toolchains that already reported 1.101. Nothing needs to be passed by hand: a standalone `cargo +nightly test -p rusi-rustc-wrapper` selects the right shape, and a stable or beta compiler needs only `RUSTC_BOOTSTRAP=1`. If the probes cannot use `rustc_private` at all, the build prints a warning saying why and builds a stub entry point instead of the engine, so a workspace build or lint on such a toolchain still succeeds; the binary prints the same message and exits, and the driver checks the toolchain's components before it builds or runs the wrapper, so the stub never stands in for a real run. A build that must produce the engine, such as a CI job that lints and tests the wrapper, sets `RUSI_WRAPPER_REQUIRE_ENGINE=1`, which turns the stub into a build failure carrying the same reason. The probes rerun when the sysroot's `rustlib` libraries change, so installing `rustc-dev` replaces a stub that an earlier build left behind.
 

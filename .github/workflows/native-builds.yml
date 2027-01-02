@@ -1,29 +1,46 @@
 name: Build and Upload native binaries
 
+# Builds sourcekitten, which no other workflow builds: the macOS packages pull
+# it from GHCR. A pull request only builds it.
+#
+# A manual run publishes sourcekitten and, between releases, the current golem,
+# trustinspector, rusi and kosi helpers, with tags such as golem-linux-amd64-dev.
+# A release builds and publishes those by itself and does not depend on this
+# workflow, and only a release moves the tags without a suffix.
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "thirdparty/kosi/**"
+      - "thirdparty/sourcekitten/**"
+      - ".github/workflows/native-builds.yml"
 env:
-  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/cdxgen/cdxgen-plugins-bin
+# Runs that publish wait for each other, and are not cancelled halfway.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.head_ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token
 permissions: {}
 
 jobs:
-  builder:
+  # sourcekitten ships for macOS only. Linux Swift has no stable ABI, so a
+  # prebuilt Linux binary only runs next to the toolchain that built it
+  # (cdxgen-plugins-bin#119); cdxgen's images build their own.
+  sourcekitten:
+    name: sourcekitten (${{ matrix.platform }})
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        os: ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15']
+        include:
+        - platform: darwin-amd64
+          os: macos-15-intel
+        - platform: darwin-arm64
+          os: macos-15
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     permissions:
       contents: read
-      packages: write  # needed for publishing to GH container registry
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -32,251 +49,186 @@ jobs:
       uses: actions/setup-node@v7.2.0
       with:
         node-version: 26.13.0
-        registry-url: https://registry.npmjs.org/
-        scope: '@cdxgen'
-    - uses: actions/setup-go@v7.1.0
-      with:
-        go-version: '^1.27.5'
-        cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-      if: matrix.os == 'ubuntu-24.04'
-    - name: Setup Rust stable
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        rustup toolchain install stable --profile minimal --component rust-src --component llvm-tools --component rustc-dev
-      if: matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15'
+        package-manager-cache: false
     - name: Setup swift
-      if: matrix.os == 'macos-15'
+      if: matrix.platform == 'darwin-arm64'
       run: |
-        set -e
-        curl -O https://download.swift.org/swiftly/darwin/swiftly.pkg
+        curl --fail --location --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors \
+          --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+          -O https://download.swift.org/swiftly/darwin/swiftly.pkg
         installer -pkg swiftly.pkg -target CurrentUserHomeDirectory
-        ~/.swiftly/bin/swiftly init --quiet-shell-followup
-        # shellcheck source=/dev/null
-        . ~/.swiftly/env.sh
-        hash -r
-    - uses: oras-project/setup-oras@v2.0.5
-    - run: oras version
+        bash ./scripts/retry.sh ~/.swiftly/bin/swiftly init --quiet-shell-followup
     - name: Build
       run: |
-        npm install -g @cdxgen/cdxgen
-        # sourcekitten ships for macOS only. Linux Swift has no stable ABI, so a
-        # prebuilt Linux binary only runs next to the toolchain that built it
-        # (cdxgen-plugins-bin#119); cdxgen's images build their own.
-        if [ "$RUNNER_OS" = "macOS" ]; then
-          bash thirdparty/sourcekitten/build.sh
-          ls -l thirdparty/sourcekitten/SourceKitten/.build/release
+        if [[ -f ~/.swiftly/env.sh ]]; then
+          # shellcheck source=/dev/null
+          . ~/.swiftly/env.sh
+          hash -r
         fi
-        echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_USERNAME" --password-stdin
+        bash ./scripts/retry.sh npm install -g @cdxgen/cdxgen
+        bash thirdparty/sourcekitten/build.sh
+        ls -l thirdparty/sourcekitten/SourceKitten/.build/release
+    - name: Upload the build
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: sourcekitten-${{ matrix.platform }}
+        path: |
+          thirdparty/sourcekitten/SourceKitten/.build/release/sourcekitten
+          thirdparty/sourcekitten/SourceKitten/.build/release/sourcekitten.sha256
+          thirdparty/sourcekitten/SourceKitten/.build/release/sbom-sourcekitten-postbuild.cdx.json
+        if-no-files-found: error
+        include-hidden-files: true
+        overwrite: true
+        retention-days: 7
+
+  publish_sourcekitten:
+    name: publish sourcekitten (${{ matrix.platform }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: sourcekitten
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin-amd64, darwin-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write  # needed for publishing to GH container registry
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: oras-project/setup-oras@v2.0.5
+    - name: Download the build
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: sourcekitten-${{ matrix.platform }}
+        path: sourcekitten
+    - name: Publish
       env:
         GITHUB_USERNAME: ${{ github.actor }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    - name: Upload golem and trustinspector helper artifacts
+        PLATFORM: ${{ matrix.platform }}
       run: |
-        # Only the binaries and their SBOM: `make all` also runs golem's test
-        # suite, which go-test.yml runs with a 30-minute limit, and here it
-        # hit go test's 10-minute default.
-        pushd thirdparty/golem
-        make windows linux darwin sbom
-        popd
-
-        pushd thirdparty/trustinspector
-        make all
-        popd
-
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./thirdparty/golem/build 'golem-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./thirdparty/trustinspector/build 'trustinspector-cdxgen-*'
-      if: matrix.os == 'ubuntu-24.04'
-    - name: Upload Rusi Linux, musl, and Windows helper artifacts
-      run: |
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./thirdparty/rusi/build 'rusi-*'
-      if: matrix.os == 'ubuntu-24.04'
-    - name: Upload Rusi Darwin helper artifacts
-      run: |
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-darwin
-        npm install -g @cdxgen/cdxgen
-        make darwin sbom
-        popd
-
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./thirdparty/rusi/build 'rusi-darwin-*'
-      if: matrix.os == 'macos-15'
-    - name: Build musl zlib (the musl static link needs -lz against musl)
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y musl-tools
-        # zlib's ./configure chokes on the musl-gcc wrapper ('compiler
-        # error reporting is too harsh'), so compile the objects directly.
-        curl -sL -o /tmp/zlib.tar.gz \
-          https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
-        mkdir -p /tmp/zlibsrc
-        tar xzf /tmp/zlib.tar.gz -C /tmp/zlibsrc --strip-components=1
-        pushd /tmp/zlibsrc
-        objs=()
-        for src in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
-          musl-gcc -O2 -D_LARGEFILE64_SOURCE=1 -c "$src.c"
-          objs+=("$src.o")
-        done
-        ar rc libz.a "${objs[@]}"
-        mkdir -p "$HOME/musl-zlib/lib"
-        cp libz.a "$HOME/musl-zlib/lib/"
-        popd
-        echo "KOSI_NATIVE_LINKER_FLAGS=-H:NativeLinkerOption=-L$HOME/musl-zlib/lib" >> "$GITHUB_ENV"
-      # amd64 only: musl-arm64 kosi is a declared gap (plugin-platform-support.sh).
-      if: matrix.os == 'ubuntu-24.04'
-    - name: Set up JDK 21
-      uses: actions/setup-java@v6.3.0
-      with:
-        distribution: corretto
-        java-version: 21
-    - name: Route Maven Central through Google's mirror
-      if: runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Set up pinned GraalVM and build kosi natives (see thirdparty/kosi Makefile)
-      run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
-        # R66: the toolchain is part of the build contract; every kosi
-        # GraalVM download in this workflow is sha-pinned.
-        echo "b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7  /tmp/graalvm.tar.gz" | sha256sum -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        sudo apt-get update
-        # musl static linking needs the static zlib archive (-lz).
-        sudo apt-get install -y musl-tools zlib1g-dev
-        pushd thirdparty/kosi
-        make linux linuxmusl
-        # The fat jar the natives are built from is also the documented
-        # fallback for the platforms with no native (ppc64le, 32-bit arm,
-        # linuxmusl-arm64, darwin-amd64 — see plugin-platform-support.sh).
-        # It is architecture-independent, so it is staged once, here, on the
-        # amd64 runner; nothing else builds it.
-        cp modules/kosi-cli/build/dist/kosi-all.jar build/kosi-portable.jar
-        (cd build && sha256sum kosi-portable.jar > kosi-portable.jar.sha256)
-        popd
-      if: matrix.os == 'ubuntu-24.04'
-    - name: Publish kosi natives to the oras cache (amd64)
-      run: |
-        # Pushed from inside the build dir so the layer paths are FLAT —
-        # the flavour scripts pull these straight into plugins/kosi/.
-        cd thirdparty/kosi/build
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-linux-amd64 \
-          --artifact-type application/vnd.cdxgen.plugins.helper.v1 \
-          ./kosi-linux-amd64:application/octet-stream \
-          ./kosi-linux-amd64.sha256:text/plain
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-linuxmusl-amd64 \
-          --artifact-type application/vnd.cdxgen.plugins.helper.v1 \
-          ./kosi-linuxmusl-amd64:application/octet-stream \
-          ./kosi-linuxmusl-amd64.sha256:text/plain
-        # Tagged without the .jar suffix so the cache tag matches the one
-        # publish-helper-oras.sh derives at release time.
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-portable \
-          --artifact-type application/vnd.cdxgen.plugins.helper.v1 \
-          ./kosi-portable.jar:application/java-archive \
-          ./kosi-portable.jar.sha256:text/plain
-      if: matrix.os == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    - name: Set up JDK 21
-      uses: actions/setup-java@v6.3.0
-      with:
-        distribution: corretto
-        java-version: 21
-    - name: Route Maven Central through Google's mirror
-      if: runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Set up pinned GraalVM and build kosi natives
-      run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-aarch64_bin.tar.gz
-        echo "7e8a3fbc2e4c28566107039a298cef690d86a37599a8e50536fc5a65b7f1bd56  /tmp/graalvm.tar.gz" | sha256sum -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        sudo apt-get update
-        # GraalVM does not support musl static images on linux-aarch64 (the
-        # build aborts with "LINUX_AARCH64 (target libc: musl) is not
-        # supported"), so this runner builds the glibc arm64 image only;
-        # kosi-linuxmusl-arm64 is a declared gap in
-        # scripts/plugin-platform-support.sh.
-        pushd thirdparty/kosi
-        make linux
-        popd
-      if: matrix.os == 'ubuntu-24.04-arm'
-    - name: Publish kosi natives to the oras cache (arm64)
-      run: |
-        cd thirdparty/kosi/build
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-linux-arm64 \
-          --artifact-type application/vnd.cdxgen.plugins.helper.v1 \
-          ./kosi-linux-arm64:application/octet-stream \
-          ./kosi-linux-arm64.sha256:text/plain
-      if: matrix.os == 'ubuntu-24.04-arm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # There is no kosi darwin-amd64 native. GraalVM publishes no macOS x64
-    # build for JDK 25 — neither Community (the graal-25.3.4.1 release has
-    # linux-x64, linux-aarch64, macos-aarch64 and windows-x64 assets and
-    # nothing else) nor Oracle — and native-image cannot cross-compile from
-    # the arm64 runner. The step that used to live here downloaded a URL
-    # that 404s; its "pin" 0019dfc4… is the sha256 of GitHub's nine-byte
-    # "Not Found" body, so `shasum -c` passed and `tar` was the first thing
-    # to notice. darwin-amd64 is a named exemption again in
-    # scripts/plugin-platform-support.sh; those consumers get the
-    # kosi-portable.jar fallback.
-    - name: Upload darwin amd64
-      run: |
-        cd thirdparty/sourcekitten/SourceKitten/.build/release/
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:darwin-amd64 \
+        # shellcheck disable=SC2016
+        bash ./scripts/retry.sh bash -o pipefail -c \
+          'printf %s "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_USERNAME" --password-stdin'
+        # Pushed from inside the directory: the macOS packages pull the files
+        # into plugins/sourcekitten/ and expect them without a parent path.
+        cd sourcekitten
+        bash "$GITHUB_WORKSPACE/scripts/retry.sh" oras push "$IMAGE:$PLATFORM" \
           --artifact-type application/vnd.cdxgen.plugins.platform-bundle.v1 \
           ./sourcekitten:application/octet-stream \
           ./sbom-sourcekitten-postbuild.cdx.json:application/vnd.cyclonedx+json \
           ./sourcekitten.sha256:text/plain
-      if: matrix.os == 'macos-15-intel'
-    - name: Set up JDK 21
-      uses: actions/setup-java@v6.3.0
+
+  go_helper:
+    name: ${{ matrix.tool }}
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [golem, trustinspector]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
       with:
-        distribution: corretto
-        java-version: 21
-      if: matrix.os == 'macos-15'
-    - name: Route Maven Central through Google's mirror
-      if: matrix.os == 'macos-15' && runner.environment == 'github-hosted'
-      run: node ./scripts/maven-central-mirror.js
-    - name: Set up pinned GraalVM and build kosi natives
+        persist-credentials: false
+    - uses: $/.github/actions/build-go-helper
+      with:
+        tool: ${{ matrix.tool }}
+  rusi:
+    name: rusi (${{ matrix.family }})
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [linux, darwin]
+    runs-on: ${{ matrix.family == 'darwin' && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-rust-helper
+      with:
+        tool: rusi
+        family: ${{ matrix.family }}
+  # There is no kosi darwin-amd64 native: GraalVM publishes no macOS x64 build
+  # for JDK 25, and native-image cannot cross-compile. Those users get the
+  # kosi-portable.jar fallback (scripts/plugin-platform-support.sh).
+  kosi:
+    name: kosi (${{ matrix.platform }})
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - platform: linux-amd64
+          os: ubuntu-24.04
+        - platform: linux-arm64
+          os: ubuntu-24.04-arm
+        - platform: darwin-arm64
+          os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-kosi-native
+      with:
+        platform: ${{ matrix.platform }}
+
+  publish_helpers:
+    name: publish ${{ matrix.tool }}
+    needs: [go_helper, rusi, kosi]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - tool: golem
+          glob: 'golem-*'
+        - tool: trustinspector
+          glob: 'trustinspector-cdxgen-*'
+        - tool: rusi
+          glob: 'rusi-*'
+        - tool: kosi
+          glob: 'kosi-*'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write  # needed for publishing to GH container registry
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: oras-project/setup-oras@v2.0.5
+    # The same directory as in a release, since a layer records its path.
+    - name: Download the helpers
+      uses: actions/download-artifact@v8.0.2
+      with:
+        pattern: ${{ matrix.tool }}-build-*
+        path: plugins/${{ matrix.tool }}
+        merge-multiple: true
+    - name: Publish
+      env:
+        GITHUB_USERNAME: ${{ github.actor }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TOOL: ${{ matrix.tool }}
+        GLOB: ${{ matrix.glob }}
+        HELPER_VERSION: dev
       run: |
-        mkdir -p "$HOME/tools"
-        curl -fsSL -o /tmp/graalvm.tar.gz \
-          https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_macos-aarch64_bin.tar.gz
-        echo "ebfab1d74420f355a459076162012d6835fa6068bd9d2f230f1fcaf7ee0dd923  /tmp/graalvm.tar.gz" | shasum -a 256 -c -
-        tar xzf /tmp/graalvm.tar.gz -C "$HOME/tools/"
-        pushd thirdparty/kosi
-        make darwin
-        popd
-      if: matrix.os == 'macos-15'
-    - name: Publish kosi natives to the oras cache (darwin arm64)
-      run: |
-        cd thirdparty/kosi/build
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-darwin-arm64 \
-          --artifact-type application/vnd.cdxgen.plugins.helper.v1 \
-          ./kosi-darwin-arm64:application/octet-stream \
-          ./kosi-darwin-arm64.sha256:text/plain
-      if: matrix.os == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    - name: Upload darwin arm64
-      run: |
-        cd thirdparty/sourcekitten/SourceKitten/.build/release/
-        oras push ghcr.io/cdxgen/cdxgen-plugins-bin:darwin-arm64 \
-          --artifact-type application/vnd.cdxgen.plugins.platform-bundle.v1 \
-          ./sourcekitten:application/octet-stream \
-          ./sbom-sourcekitten-postbuild.cdx.json:application/vnd.cyclonedx+json \
-          ./sourcekitten.sha256:text/plain
-      if: matrix.os == 'macos-15'
+        # shellcheck disable=SC2016
+        bash ./scripts/retry.sh bash -o pipefail -c \
+          'printf %s "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_USERNAME" --password-stdin'
+        bash ./scripts/publish-helper-oras.sh "$IMAGE" "./plugins/$TOOL" "$GLOB"
+        bash ./scripts/verify-release.sh ghcr "$IMAGE" "./plugins/$TOOL" "$GLOB"

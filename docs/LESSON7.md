@@ -81,11 +81,11 @@ When size fails right after you added a helper, check coverage output first. New
 
 ## Publishing one helper to GHCR
 
-Individual binaries ship to GitHub Container Registry as ORAS artifacts, one tag per binary, with checksum and SBOM attachments where built:
+Individual binaries ship to GitHub Container Registry as ORAS artifacts, two tags per binary, with and without the version, with checksum and SBOM attachments where built:
 
 ```bash
-bash scripts/publish-helper-oras.sh golem linux-amd64
-oras manifest show ghcr.io/cdxgen/cdxgen-plugins-bin:golem-linux-amd64 | jq
+HELPER_VERSION=dev bash scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/golem 'golem-linux-amd64*'
+oras manifest fetch ghcr.io/cdxgen/cdxgen-plugins-bin:golem-linux-amd64-dev | jq
 ```
 
 A consumer pulls it without npm:

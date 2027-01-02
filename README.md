@@ -36,6 +36,7 @@ A custom wrapper around [Trivy](https://github.com/aquasecurity/trivy) optimized
 - Defaults to CycloneDX SBOM output format
 - Forces offline, no-update, no-progress operation
 - Enriches OS package components with capability/provide metadata, installed command names, installed command paths, installed file counts, installed file paths, package trust-state metadata (architecture, origin, source, status, vendor), native CycloneDX supplier population from maintainer metadata, and OS lifecycle metadata (OS family, OS name, end-of-life date, extended support status)
+- Names the operating system and its packages, with purls, for distributions that Trivy does not recognise, and the packages that Docker builds for its hardened images
 
 **Environment variable controls:**
 
@@ -323,7 +324,9 @@ Individual helper binaries are published to GitHub Container Registry using ORAS
 - `ghcr.io/cdxgen/cdxgen-plugins-bin:golem-linuxmusl-amd64`
 - `ghcr.io/cdxgen/cdxgen-plugins-bin:trustinspector-cdxgen-linuxmusl-arm64`
 
-ORAS tags include the binary, its SHA-256 checksum sidecar, and optionally a CycloneDX SBOM of the binary itself.
+These tags follow the newest release. Each release also has tags with its version, such as `golem-linuxmusl-amd64-4.8.1`, which is also in the annotation `org.opencontainers.image.version`.
+
+Both include the binary, its SHA-256 checksum sidecar, and optionally a CycloneDX SBOM of the binary itself.
 
 ## Build Process
 

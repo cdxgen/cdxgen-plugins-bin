@@ -141,6 +141,15 @@ func sniffTrustMaterial(data []byte, label string) (*sniffedMaterial, error) {
 		result.privateKeys = append(result.privateKeys, key)
 		return result, nil
 	}
+	if looksLikeP11Kit(data) {
+		entries, limited := parseP11Kit(data)
+		if limited {
+			result.notes = append(result.notes, fmt.Sprintf("p11-kit object limit (%d) reached in %s", maxP11KitObjects, label))
+		}
+		result.noteUnreadable(label, entries)
+		result.certificates = entries
+		return result, nil
+	}
 	if parsePEMBlocks(data, result) {
 		result.notes = append(result.notes, fmt.Sprintf("PEM block limit (%d) reached in %s", pemScanLimit, label))
 	}
@@ -433,8 +442,10 @@ func privateKeyPEMFormat(block pemBlock) (string, bool) {
 //	    keyid  OCTET STRING           OPTIONAL,
 //	    other  [1] IMPLICIT SEQUENCE OF AlgorithmIdentifier OPTIONAL }
 //
-// A non-empty trust list matters as much as the reject list: OpenSSL then
-// rejects every purpose not on it (obj_trust in crypto/x509/x509_trust.c).
+// A trust list matters as much as the reject list: OpenSSL then rejects every
+// purpose not on it (obj_trust in crypto/x509/x509_trust.c), so a list that is
+// present and empty accepts none. p11-kit writes a certificate that is neither
+// trusted nor distrusted with such a list.
 func trustedCertificateEntry(block pemBlock) certEntry {
 	body, ok := strictPEMBody(block.text)
 	if !ok {
@@ -442,7 +453,14 @@ func trustedCertificateEntry(block pemBlock) certEntry {
 	}
 	entry, aux := newCertEntry(body, block.text, false)
 	if !entry.unreadable {
-		entry.trustAcceptedPurposes, entry.trustRejectedPurposes = parseCertificateAux(aux)
+		var trustListed bool
+		entry.trustAcceptedPurposes, entry.trustRejectedPurposes, trustListed = parseCertificateAux(aux)
+		switch {
+		case rejectsEveryPurpose(entry.trustAcceptedPurposes, entry.trustRejectedPurposes):
+			entry.trust = trustDistrusted
+		case trustListed && len(entry.trustAcceptedPurposes) == 0:
+			entry.trust = trustNeither
+		}
 	}
 	return entry
 }
@@ -451,12 +469,13 @@ func trustedCertificateEntry(block pemBlock) certEntry {
 // X509_CERT_AUX. It walks the elements one by one instead of unmarshalling
 // the whole structure, so a field this reader does not need (an alias that
 // is not valid UTF-8, an OID arc wider than 64 bits) cannot hide the lists,
-// which OpenSSL still honors in that case. Recognized id-kp OIDs use the same
+// which OpenSSL still honors in that case. trustListed reports that there is a
+// trust list, even an empty one. Recognized id-kp OIDs use the same
 // short names as extKeyUsage (RFC 5280 section 4.2.1.12); others stay dotted.
-func parseCertificateAux(aux []byte) (accepted, rejected []string) {
+func parseCertificateAux(aux []byte) (accepted, rejected []string, trustListed bool) {
 	var outer asn1.RawValue
 	if _, err := asn1.Unmarshal(aux, &outer); err != nil || outer.Tag != asn1.TagSequence || !outer.IsCompound {
-		return nil, nil
+		return nil, nil, false
 	}
 	remaining := outer.Bytes
 	for len(remaining) > 0 {
@@ -467,12 +486,13 @@ func parseCertificateAux(aux []byte) (accepted, rejected []string) {
 		}
 		switch {
 		case element.Class == asn1.ClassUniversal && element.Tag == asn1.TagSequence && element.IsCompound:
+			trustListed = true
 			accepted = append(accepted, purposeNames(element.Bytes)...)
 		case element.Class == asn1.ClassContextSpecific && element.Tag == 0 && element.IsCompound:
 			rejected = append(rejected, purposeNames(element.Bytes)...)
 		}
 	}
-	return uniqueSortedStrings(accepted), uniqueSortedStrings(rejected)
+	return uniqueSortedStrings(accepted), uniqueSortedStrings(rejected), trustListed
 }
 
 // purposeNames reads a sequence of OBJECT IDENTIFIER elements into purpose

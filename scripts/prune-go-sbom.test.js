@@ -174,6 +174,42 @@ test("pruneGoSbom keeps the linked modules and rewires the graph around the rest
   assert.equal(bom.formulation.length, 1);
 });
 
+test("pruneGoSbom marks every linked module as required", () => {
+  const unscoped = golang("golang.org/x/sys", "v0.48.0");
+  const optional = {
+    ...golang("golang.org/x/text", "v0.30.0"),
+    scope: "optional",
+  };
+  const fork = { ...golang("github.com/example/fork", "v1.0.1"), scope: "excluded" };
+  const notGo = { type: "file", name: "LICENSE", "bom-ref": "file:LICENSE" };
+  const bom = { components: [unscoped, optional, fork, notGo] };
+  pruneGoSbom(bom, [
+    {
+      goVersion: "go1.27.1",
+      modules: [
+        { path: "golang.org/x/sys", version: "v0.48.0" },
+        { path: "golang.org/x/text", version: "v0.30.0" },
+        {
+          path: "github.com/example/old",
+          version: "v1.0.0",
+          replacement: { path: "github.com/example/fork", version: "v1.0.1" },
+        },
+        { path: "github.com/example/missing", version: "v2.0.0" },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    bom.components.map((component) => [component.name, component.scope]),
+    [
+      ["golang.org/x/sys", "required"],
+      ["golang.org/x/text", "required"],
+      ["github.com/example/fork", "required"],
+      ["LICENSE", undefined],
+      ["github.com/example/missing", "required"],
+    ],
+  );
+});
+
 test("pruneGoSbom skips a binary built from other module versions than go.mod", () => {
   const current = golang("golang.org/x/mod", "v0.41.0");
   const bom = {

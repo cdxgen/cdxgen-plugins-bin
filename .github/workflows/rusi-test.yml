@@ -125,15 +125,21 @@ jobs:
   #   - beta: the next stable release's shape, named explicitly through
   #     RUSI_TEST_TOOLCHAIN because `auto` never prefers a beta. This leg
   #     catches a rustc_private reshape before it reaches stable.
+  #   - 1.98.0: the oldest compiler the backend supports, and the only leg that
+  #     compiles the fallbacks for it. The wrapper supports 1.98 and the rest
+  #     of the workspace needs 1.99, so this leg builds the driver with a newer
+  #     toolchain and lets it run the backend on 1.98.0, as a released rusi
+  #     does on a machine with an old toolchain.
   #   - 1.100.0: the first stable release with the probed `use`-tree and MIR
   #     projection forks. Pinned by version rather than `stable` so the leg
   #     keeps testing that shape after stable moves on.
   #   - 1.101.0: the first stable release with the probed
   #     `compiler_entrypoint` and `GenericArgs` handle forks, pinned for the
   #     same reason.
-  #   - the rolling nightly: the first leg to meet a fork still to come. Its
-  #     tests gate the check like every other row; it is the one row not
-  #     linted, since nightly clippy moves on its own.
+  #   - the rolling nightly: the first leg to meet a fork still to come, and
+  #     the only leg with the renamed `TypingEnv::fully_monomorphized` while
+  #     beta is 1.102. Its tests gate the check like every other row; it is
+  #     the one row not linted, since nightly clippy moves on its own.
   #
   # Windows runs the pinned leg too: the wrapper links rustc_private on MSVC
   # there, and the embedded backend materializes and builds it through a
@@ -161,6 +167,11 @@ jobs:
             test-toolchain: beta
             lint: true
           - os: ubuntu-latest
+            toolchain: 1.98.0
+            test-toolchain: 1.98.0
+            driver-toolchain: 1.101.0
+            lint: true
+          - os: ubuntu-latest
             toolchain: 1.100.0
             test-toolchain: 1.100.0
             lint: true
@@ -176,6 +187,7 @@ jobs:
       contents: read
     env:
       TOOLCHAIN: ${{ matrix.toolchain }}
+      DRIVER_TOOLCHAIN: ${{ matrix.driver-toolchain || matrix.toolchain }}
       RUSI_TEST_TOOLCHAIN: ${{ matrix.test-toolchain }}
       RUSTC_BOOTSTRAP: "1"
       # Fail the wrapper build when rustc_private is unavailable, instead of
@@ -192,6 +204,9 @@ jobs:
             --component rustc-dev --component rust-src --component llvm-tools \
             --component clippy --no-self-update
           rustup run "$TOOLCHAIN" rustc --version
+          if [ "$DRIVER_TOOLCHAIN" != "$TOOLCHAIN" ]; then
+            rustup toolchain install "$DRIVER_TOOLCHAIN" --profile minimal --no-self-update
+          fi
       # The wrapper is outside the default members, so the other steps never
       # lint or unit-test it. Its tests drive the MIR data-flow fixpoints on
       # hand-built bodies and need no nested cargo, so they run first. Its
@@ -205,7 +220,7 @@ jobs:
         run: cargo "+$TOOLCHAIN" test --locked -p rusi-rustc-wrapper
       - name: cargo test -- --ignored --test-threads=1
         shell: bash
-        run: cargo "+$TOOLCHAIN" test -- --ignored --test-threads=1
+        run: cargo "+$DRIVER_TOOLCHAIN" test -- --ignored --test-threads=1
 
   # The required status check for this workflow. It passes when every test job
   # above passed or was skipped because its paths did not change. Every

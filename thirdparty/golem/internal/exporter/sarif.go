@@ -247,6 +247,10 @@ func sarifLocation(position model.Position, baseURI string) map[string]any {
 			uri = filepath.ToSlash(rel)
 		}
 	}
+	if filepath.VolumeName(uri) != "" {
+		// A URI reference that starts with C: names a scheme, not a drive.
+		uri = fileURI(uri)
+	}
 	region := map[string]any{"startLine": maxInt(position.Line, 1)}
 	if position.Column > 0 {
 		region["startColumn"] = position.Column
@@ -256,6 +260,21 @@ func sarifLocation(position model.Position, baseURI string) map[string]any {
 			"artifactLocation": map[string]any{"uri": uri},
 			"region":           region,
 		},
+	}
+}
+
+// fileURI names an absolute path as a file URI. A Windows path gains the slash
+// that separates the drive letter from the empty host name, and a UNC path
+// already starts with its host name.
+func fileURI(path string) string {
+	path = filepath.ToSlash(path)
+	switch {
+	case strings.HasPrefix(path, "//") && filepath.VolumeName(path) != "":
+		return "file:" + path
+	case strings.HasPrefix(path, "/"):
+		return "file://" + path
+	default:
+		return "file:///" + path
 	}
 }
 

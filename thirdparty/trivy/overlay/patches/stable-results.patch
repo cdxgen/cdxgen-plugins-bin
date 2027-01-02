@@ -1,0 +1,155 @@
+Two results of Trivy differ between scans of the same directory. The packages of
+several databases are collected from a Go map, whose order is random, and the
+first copy of a package is kept. The answers about the operating system are
+merged in the order in which the analyzers finish, and the order matters.
+
+With this change the databases are read in the order of their paths, and the
+answers are put in order before they are merged. A package database that cannot
+be read gives a warning, where Trivy only had a debug message.
+
+--- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/analyzer.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/analyzer.go
+@@ -1,6 +1,7 @@
+ package analyzer
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"errors"
+ 	"io/fs"
+@@ -179,6 +180,7 @@
+ 
+ type AnalysisResult struct {
+ 	m                    sync.Mutex
++	osAnswers            []ftypes.OS // what each analyzer says about the OS
+ 	OS                   ftypes.OS
+ 	Repository           *ftypes.Repository
+ 	PackageInfos         []ftypes.PackageInfo
+@@ -276,6 +278,40 @@
+ 	slices.SortStableFunc(r.CryptoAssets, ftypes.CompareCryptoAssets)
+ }
+ 
++// mergeOS works out the OS from all answers so far. The analyzers finish in any
++// order, and OS.Merge depends on the order. Debian and Red Hat come first, since
++// the others replace them, and a short version comes before a longer one.
++func (r *AnalysisResult) mergeOS(answer ftypes.OS) {
++	if lo.IsEmpty(answer) {
++		return
++	}
++	r.osAnswers = append(r.osAnswers, answer)
++	rank := func(os ftypes.OS) int {
++		switch os.Family {
++		case ftypes.Debian:
++			return 0
++		case ftypes.RedHat:
++			return 1
++		case "":
++			return 3
++		default:
++			return 2
++		}
++	}
++	slices.SortFunc(r.osAnswers, func(a, b ftypes.OS) int {
++		return cmp.Or(
++			cmp.Compare(rank(a), rank(b)),
++			cmp.Compare(a.Family, b.Family),
++			cmp.Compare(a.Name, b.Name),
++			cmp.Compare(a.Supplier, b.Supplier),
++		)
++	})
++	r.OS = ftypes.OS{}
++	for _, os := range r.osAnswers {
++		r.OS.Merge(os)
++	}
++}
++
+ func (r *AnalysisResult) Merge(newResult *AnalysisResult) {
+ 	if newResult == nil || newResult.isEmpty() {
+ 		return
+@@ -285,7 +321,7 @@
+ 	r.m.Lock()
+ 	defer r.m.Unlock()
+ 
+-	r.OS.Merge(newResult.OS)
++	r.mergeOS(newResult.OS)
+ 
+ 	if newResult.Repository != nil {
+ 		r.Repository = newResult.Repository
+@@ -492,6 +528,7 @@
+ 		rc, err := opener()
+ 		if errors.Is(err, fs.ErrPermission) {
+ 			ag.logger.Debug("Permission error", log.FilePath(filePath))
++			ag.warnUnreadable(a.Type(), filePath, err)
+ 			break
+ 		} else if err != nil {
+ 			return xerrors.Errorf("unable to open %s: %w", filePath, err)
+@@ -529,6 +566,7 @@
+ 					return analyzeErr
+ 				default:
+ 					ag.logger.Debug("Analysis error", log.Err(analyzeErr))
++					ag.warnUnreadable(a.Type(), filePath, analyzeErr)
+ 					return nil
+ 				}
+ 			}
+@@ -540,6 +578,15 @@
+ 	return nil
+ }
+ 
++// warnUnreadable names a package database that no packages were read from.
++func (ag AnalyzerGroup) warnUnreadable(analyzerType Type, filePath string, err error) {
++	switch analyzerType {
++	case TypeApk, TypeRpm, "apk3-pkg":
++		ag.logger.Warn("A package database could not be read, its packages are missing", log.String("cdxgen_code", "package-database-unreadable"),
++			log.FilePath(filePath), log.Err(err))
++	}
++}
++
+ // RequiredPostAnalyzers returns a list of analyzer types that require the given file.
+ func (ag AnalyzerGroup) RequiredPostAnalyzers(filePath string, info os.FileInfo) []Type {
+ 	if info.IsDir() {
+--- a/github.com/knqyf263/nested/nested.go
++++ b/github.com/knqyf263/nested/nested.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"errors"
++	"sort"
+ 	"strings"
+ )
+ 
+@@ -133,7 +134,8 @@
+ type WalkFunc func(keys []string, value interface{}) error
+ 
+ func (n Nested) Walk(walkFn WalkFunc) error {
+-	for k, v := range n {
++	for _, k := range sortedKeys(n) {
++		v := n[k]
+ 		err := walk([]string{k}, v, walkFn)
+ 		if err == SkipKey {
+ 			continue
+@@ -144,6 +146,15 @@
+ 	return nil
+ }
+ 
++func sortedKeys(m map[string]interface{}) []string {
++	keys := make([]string, 0, len(m))
++	for k := range m {
++		keys = append(keys, k)
++	}
++	sort.Strings(keys)
++	return keys
++}
++
+ func walk(keys []string, value interface{}, walkFn WalkFunc) error {
+ 	err := walkFn(keys, value)
+ 	if err == SkipKey {
+@@ -157,7 +168,8 @@
+ 		return nil
+ 	}
+ 
+-	for k, v := range m {
++	for _, k := range sortedKeys(m) {
++		v := m[k]
+ 		err = walk(append(keys, k), v, walkFn)
+ 		if err != nil {
+ 			return err

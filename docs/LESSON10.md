@@ -32,9 +32,9 @@ flowchart LR
 
 ## The Go family: the manifest that overstates
 
-A `go.mod` lists every module in the build graph, but a slim binary links far less of it. The trivy fork vendors all of upstream Trivy and cuts most of it out at build time through overlays and patches, so its `go.mod` names about four times the modules the shipped binary contains: 371 against 96. An SBOM read off `go.mod` claims vulnerabilities in code that is not in the binary.
+A `go.mod` lists every module in the build graph, but a slim binary links far less of it. The trivy fork vendors all of upstream Trivy and cuts most of it out at build time through an overlay, so a plain build links about six times the modules that the shipped binary contains: 372 against 60. An SBOM read off `go.mod` claims vulnerabilities in code that is not in the binary.
 
-The build info every Go binary embeds is the exact list. `scripts/prune-go-sbom.js` takes a cdxgen scan and one or more binaries, reads each binary's build info with `go version -m`, keeps the components it names, adds any it names that the scan missed, records the Go standard library the binary was built with, and rewires the dependency graph around the modules it drops:
+The build info every Go binary embeds is the exact list. `scripts/prune-go-sbom.js` takes a cdxgen scan and one or more binaries, reads each binary's build info with `go version -m`, keeps the components it names, adds any it names that the scan missed, marks them all `required`, records the Go standard library the binary was built with, and rewires the dependency graph around the modules it drops:
 
 ```bash
 cd thirdparty/trivy && make sbom

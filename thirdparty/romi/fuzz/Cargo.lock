@@ -393,7 +393,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "romi"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "clap",
  "romi-core",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "romi-core"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "aho-corasick",
  "brotli-decompressor",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "romi-linux"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "md-5",
  "romi-core",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "romi-sbom"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "romi-core",
  "serde",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "romi-uefi"
-version = "4.8.0"
+version = "4.8.1"
 dependencies = [
  "romi-core",
  "serde_json",

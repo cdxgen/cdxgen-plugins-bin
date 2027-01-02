@@ -22,11 +22,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/aquasecurity/trivy-db/pkg/db"
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	"github.com/aquasecurity/trivy/pkg/fanal/applier"
@@ -75,7 +73,7 @@ func newRootCommand(globalFlags *flag.GlobalFlagGroup) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			log.InitLogger(opts.Debug, opts.Quiet)
+			initLogger(opts.Debug, opts.Quiet)
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -131,7 +129,12 @@ func showVersion(outputFormat string, w io.Writer) error {
 	return err
 }
 
+// initConfig mirrors the one in pkg/commands: an empty path disables the
+// config file.
 func initConfig(configFile string, pathChanged bool) error {
+	if configFile == "" {
+		return nil
+	}
 	viper.SetConfigFile(configFile)
 	viper.SetConfigType("yaml")
 	if err := viper.ReadInConfig(); err != nil {
@@ -161,6 +164,8 @@ func checkSupportedModes(opts flag.Options) error {
 		// Upstream updates the Java DB and skips the scan; the wrapper never
 		// downloads it (--skip-java-db-update is forced).
 		return errors.New("--download-java-db-only is not supported by trivy-cdxgen")
+	case os.Getenv("TRIVY_EXPERIMENTAL_RPM_ARCHIVE") != "":
+		return errors.New("scanning .rpm files (TRIVY_EXPERIMENTAL_RPM_ARCHIVE) is not supported by trivy-cdxgen")
 	}
 	return nil
 }
@@ -213,7 +218,7 @@ func scanRootfs(ctx context.Context, opts flag.Options) (trivytypes.Report, erro
 		return trivytypes.Report{}, fmt.Errorf("unable to initialize filesystem artifact: %w", err)
 	}
 
-	service := local.NewService(applier.NewApplier(c), ospkg.NewScanner(), langpkg.NewScanner(), vulnerability.NewClient(db.Config{}))
+	service := local.NewService(applier.NewApplier(c), ospkg.NewScanner(), langpkg.NewScanner(), vulnerability.NewClient(nil))
 	report, err := scan.NewService(service, art).ScanArtifact(ctx, scanOptions)
 	if err != nil {
 		return trivytypes.Report{}, fmt.Errorf("scan failed: %w", err)
@@ -230,22 +235,22 @@ func initScannerConfig(opts flag.Options) (artifact.Option, trivytypes.ScanOptio
 	logger.Debug("Package types", log.Any("types", scanOptions.PkgTypes))
 	logger.Debug("Package relationships", log.Any("relationships", scanOptions.PkgRelationships))
 
-	// Disable the post handler for filtering system file when detection priority is comprehensive.
-	disabledHandlers := lo.Ternary(opts.DetectionPriority == ftypes.PriorityComprehensive,
-		[]ftypes.HandlerType{ftypes.SystemFileFilteringPostHandler}, nil)
-
 	return artifact.Option{
 		DisabledAnalyzers: disabledAnalyzers(opts),
-		DisabledHandlers:  disabledHandlers,
-		FilePatterns:      opts.FilePatterns,
-		Parallel:          opts.Parallel,
-		Offline:           opts.OfflineScan,
-		NoProgress:        opts.NoProgress || opts.Quiet,
-		Insecure:          opts.Insecure,
-		SBOMSources:       opts.SBOMSources,
-		RekorURL:          opts.RekorURL,
-		AWSRegion:         opts.Region,
-		AWSEndpoint:       opts.Endpoint,
+		// The system file filter drops the Go modules of every program that an
+		// OS package owns. That suits vulnerability scans, where the advisories
+		// of the distribution cover the program, but an SBOM has to name the
+		// modules that are compiled into it.
+		DisabledHandlers: []ftypes.HandlerType{ftypes.SystemFileFilteringPostHandler},
+		FilePatterns:     opts.FilePatterns,
+		Parallel:         opts.Parallel,
+		Offline:          opts.OfflineScan,
+		NoProgress:       opts.NoProgress || opts.Quiet,
+		Insecure:         opts.Insecure,
+		SBOMSources:      opts.SBOMSources,
+		RekorURL:         opts.RekorURL,
+		AWSRegion:        opts.Region,
+		AWSEndpoint:      opts.Endpoint,
 		// CycloneDX needs digests for package files.
 		FileChecksum:      true,
 		DetectionPriority: opts.DetectionPriority,
@@ -269,14 +274,14 @@ func disabledAnalyzers(opts flag.Options) []analyzer.Type {
 		analyzers = append(analyzers, analyzer.TypeLanguages...)
 	}
 	analyzers = append(analyzers, analyzer.TypeSecret)
+	analyzers = append(analyzers, analyzer.TypeCrypto)
 	analyzers = append(analyzers, analyzer.TypeConfigFiles...)
 	analyzers = append(analyzers, analyzer.TypeLicenseFile)
 	analyzers = append(analyzers, analyzer.TypeHistoryDockerfile)
 	// Executable digests are only looked up in Rekor, and --sbom-sources is rejected.
 	analyzers = append(analyzers, analyzer.TypeExecutable)
-	if os.Getenv("TRIVY_EXPERIMENTAL_RPM_ARCHIVE") == "" {
-		analyzers = append(analyzers, analyzer.TypeRpmArchive)
-	}
+	// Upstream runs it when TRIVY_EXPERIMENTAL_RPM_ARCHIVE is set, which is rejected.
+	analyzers = append(analyzers, analyzer.TypeRpmArchive)
 	return analyzers
 }
 

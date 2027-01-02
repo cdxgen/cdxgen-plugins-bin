@@ -31,35 +31,69 @@ function Assert-Sha256 {
   }
 }
 
-Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v$upxVersion/$upxArchive" -UseBasicParsing -OutFile $upxArchive
-Assert-Sha256 -Path $upxArchive -ExpectedHash $upxArchiveSha256
+# Runs a script block until it succeeds, for the steps that need the network.
+function Invoke-WithRetry {
+  param(
+	[Parameter(Mandatory = $true)][string]$Name,
+	[Parameter(Mandatory = $true)][scriptblock]$Action,
+	[int]$Attempts = 5
+  )
+
+  for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+	try {
+	  $global:LASTEXITCODE = 0
+	  & $Action
+	  if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
+	  return
+	} catch {
+	  if ($attempt -eq $Attempts) { throw "$Name failed after $Attempts attempts: $_" }
+	  $delay = 10 * [math]::Pow(2, $attempt - 1)
+	  Write-Host "$Name failed (attempt $attempt of $Attempts), trying again in ${delay}s: $_"
+	  Start-Sleep -Seconds $delay
+	}
+  }
+}
+
+# A damaged transfer shows up as a wrong hash, so that is retried as well.
+function Get-VerifiedFile {
+  param(
+	[Parameter(Mandatory = $true)][string]$Uri,
+	[Parameter(Mandatory = $true)][string]$Path,
+	[Parameter(Mandatory = $true)][string]$ExpectedHash
+  )
+
+  Invoke-WithRetry -Name "Download of $Uri" -Action {
+	Invoke-WebRequest -Uri $Uri -UseBasicParsing -OutFile $Path -TimeoutSec 600 -ErrorAction Stop
+	Assert-Sha256 -Path $Path -ExpectedHash $ExpectedHash
+  }
+}
+
+# PowerShell carries on after a native command that failed.
+function Assert-NativeSuccess {
+  param([Parameter(Mandatory = $true)][string]$Name)
+  if ($LASTEXITCODE -ne 0) { throw "$Name failed with exit code $LASTEXITCODE" }
+}
+
+Get-VerifiedFile -Uri "https://github.com/upx/upx/releases/download/v$upxVersion/$upxArchive" -Path $upxArchive -ExpectedHash $upxArchiveSha256
 Expand-Archive -Path $upxArchive -DestinationPath . -Force
 
-Invoke-WebRequest -Uri "https://github.com/osquery/osquery/releases/download/$osqueryVersion/$osqueryArchive" -UseBasicParsing -OutFile $osqueryArchive
-Assert-Sha256 -Path $osqueryArchive -ExpectedHash $osqueryArchiveSha256
+Get-VerifiedFile -Uri "https://github.com/osquery/osquery/releases/download/$osqueryVersion/$osqueryArchive" -Path $osqueryArchive -ExpectedHash $osqueryArchiveSha256
 Expand-Archive -Path $osqueryArchive -DestinationPath . -Force
 copy "osquery-$osqueryVersion.windows_x86_64\Program Files\osquery\osqueryi.exe" plugins\osquery\osqueryi-windows-amd64.exe
 # osqueryi.exe is built with Control Flow Guard since osquery 5.24.1. UPX
 # refuses such files, and --force would strip the guard, so it ships unpacked.
 plugins\osquery\osqueryi-windows-amd64.exe --help
 
-Invoke-WebRequest -Uri "https://github.com/owasp-dep-scan/dosai/releases/download/v$dosaiVersion/$dosaiArchive" -UseBasicParsing -OutFile plugins/dosai/dosai-windows-amd64.exe
-Assert-Sha256 -Path plugins/dosai/dosai-windows-amd64.exe -ExpectedHash $dosaiArchiveSha256
+Get-VerifiedFile -Uri "https://github.com/owasp-dep-scan/dosai/releases/download/v$dosaiVersion/$dosaiArchive" -Path plugins/dosai/dosai-windows-amd64.exe -ExpectedHash $dosaiArchiveSha256
 
 cd thirdparty\trivy
-# Mirror the Makefile's GOPIN: trivy v0.74.0 targets encoding/json/v2 as Go
-# 1.26 exposed it under GOEXPERIMENT=jsonv2. Go 1.27 stabilised the package
-# with a changed API (json.SkipFunc is gone), so pin the toolchain here too.
-$env:GOTOOLCHAIN = "go1.26.12"
-$env:GOEXPERIMENT = "jsonv2"
 $env:CGO_ENABLED = "0"
-# Mirror the Makefile's slim build: vendor the dependencies, apply
-# overlay/patches to the vendored Trivy and build through the overlay. A patch
-# that no longer applies must stop the build, not fall back to a full one.
-go mod vendor
-if ($LASTEXITCODE -ne 0) { throw "go mod vendor failed for trivy-cdxgen" }
+# Mirror the Makefile's slim build: vendor the dependencies and build through
+# the overlay. A replacement that no longer fits the vendored Trivy must stop
+# the build, not fall back to a full one.
+Invoke-WithRetry -Name "go mod vendor for trivy-cdxgen" -Action { go mod vendor }
 go run ./overlay
-if ($LASTEXITCODE -ne 0) { throw "overlay/patches no longer apply to the vendored Trivy" }
+if ($LASTEXITCODE -ne 0) { throw "overlay/ no longer fits the vendored Trivy" }
 # Mirror the Makefile's trivy_version: the Trivy release from go.mod, with a
 # -cdx suffix because this is the patched wrapper, not Trivy itself.
 $trivyRequire = Select-String -Path go.mod -Pattern '^\s*github\.com/aquasecurity/trivy v(\S+)' | Select-Object -First 1
@@ -74,15 +108,12 @@ copy build\* ..\..\plugins\trivy\
 Remove-Item build -Recurse -Force
 cd ..\..
 
-# golem and trustinspector require Go 1.27; drop the trivy-only pins.
-Remove-Item Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
-Remove-Item Env:GOEXPERIMENT -ErrorAction SilentlyContinue
-
-
 cd thirdparty\golem
 $env:CGO_ENABLED = "0"
-go test ./...
+# go-test.yml runs the test suite.
+Invoke-WithRetry -Name "go mod download for golem" -Action { go mod download }
 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$pluginVersion -extldflags=-Wl,-z,now,-z,relro" -o build\golem-windows-amd64.exe .\cmd\golem
+Assert-NativeSuccess "go build for golem"
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma build\golem-windows-amd64.exe
 copy build\* ..\..\plugins\golem\
 Remove-Item build -Recurse -Force
@@ -90,7 +121,9 @@ cd ..\..
 
 cd thirdparty\trustinspector
 $env:CGO_ENABLED = "0"
+Invoke-WithRetry -Name "go mod download for trustinspector" -Action { go mod download }
 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$pluginVersion -extldflags=-Wl,-z,now,-z,relro" -o build\trustinspector-cdxgen-windows-amd64.exe
+Assert-NativeSuccess "go build for trustinspector"
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma build\trustinspector-cdxgen-windows-amd64.exe
 copy build\* ..\..\plugins\trustinspector\
 Remove-Item build -Recurse -Force
@@ -98,14 +131,18 @@ cd ..\..
 
 New-Item -ItemType Directory -Path plugins\rusi -Force
 cd thirdparty\rusi
+Invoke-WithRetry -Name "cargo fetch for rusi" -Action { cargo fetch --locked }
 cargo build -p rusi-cli --release --locked
+Assert-NativeSuccess "cargo build for rusi"
 copy target\release\rusi.exe ..\..\plugins\rusi\rusi-windows-amd64.exe
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\rusi\rusi-windows-amd64.exe
 cd ..\..
 
 New-Item -ItemType Directory -Path plugins\cdxui -Force
 cd thirdparty\cdxui
+Invoke-WithRetry -Name "cargo fetch for cdxui" -Action { cargo fetch --locked }
 cargo build --release --locked
+Assert-NativeSuccess "cargo build for cdxui"
 copy target\release\cdxui.exe ..\..\plugins\cdxui\cdxui-windows-amd64.exe
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\cdxui\cdxui-windows-amd64.exe
 cd ..\..
@@ -116,14 +153,18 @@ cd ..\..
 # Windows consumers in the meantime.
 New-Item -ItemType Directory -Path plugins\cdxrs -Force
 cd thirdparty\cdxrs
+Invoke-WithRetry -Name "cargo fetch for cdxrs" -Action { cargo fetch --locked }
 cargo build --release --locked
+Assert-NativeSuccess "cargo build for cdxrs"
 copy target\release\cdxrs.exe ..\..\plugins\cdxrs\cdxrs-windows-amd64.exe
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\cdxrs\cdxrs-windows-amd64.exe
 cd ..\..
 
 New-Item -ItemType Directory -Path plugins\romi -Force
 cd thirdparty\romi
+Invoke-WithRetry -Name "cargo fetch for romi" -Action { cargo fetch --locked }
 cargo build --release --locked
+Assert-NativeSuccess "cargo build for romi"
 copy target\release\romi.exe ..\..\plugins\romi\romi-windows-amd64.exe
 & "..\..\upx-$upxVersion-win64\upx.exe" -9 --lzma ..\..\plugins\romi\romi-windows-amd64.exe
 cd ..\..

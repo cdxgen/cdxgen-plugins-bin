@@ -2,10 +2,11 @@ package analyzer
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -38,33 +39,61 @@ func caseImportsC(dir string) bool {
 // writeCCWrapper installs a CC that records every invocation before handing
 // the arguments to the real compiler, and returns the invocation log's path.
 // A test then asserts how often the C compiler ran and with which flags. The
-// wrapper is a shell script, so Windows hosts skip the tests that need it.
+// wrapper is this test binary, which TestMain turns into the compiler when the
+// log variable is set, so that it runs on a host without a shell too.
 func writeCCWrapper(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the CC invocation wrapper is a shell script; Windows hosts skip the C-compiler-count assertions")
+	wrapper, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
 	}
-	dir := t.TempDir()
-	log := filepath.Join(dir, "cc-invocations.log")
-	wrapper := filepath.Join(dir, "cc-wrapper.sh")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CC_LOG\"\nexec \"${REAL_CC:-cc}\" \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatalf("writing the CC wrapper: %v", err)
-	}
-	t.Setenv("CC_LOG", log)
+	log := filepath.Join(t.TempDir(), "cc-invocations.log")
+	t.Setenv(ccLogVariable, log)
 	t.Setenv("CC", wrapper)
 	return log
 }
 
+// ccLogVariable names the file the CC wrapper logs to.
+const ccLogVariable = "GOLEM_TEST_CC_LOG"
+
+// runCCWrapper logs one compiler invocation, runs the host's C compiler with
+// the same arguments and returns its exit code.
+func runCCWrapper(log string, args []string) int {
+	file, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, err = fmt.Fprintln(file, strings.Join(args, " "))
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		fmt.Fprintln(os.Stderr, err, closeErr)
+		return 1
+	}
+	cmd := exec.Command(hostCCompiler(), args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
 // cCompilerAvailable reports whether a host C compiler exists, which the
 // cgo-enabled runs need: the load has to actually translate the package.
-func cCompilerAvailable() bool {
+func cCompilerAvailable() bool { return hostCCompiler() != "" }
+
+// hostCCompiler returns the path of the first C compiler on PATH, or "".
+func hostCCompiler() string {
 	for _, name := range []string{"cc", "gcc", "clang"} {
-		if _, err := exec.LookPath(name); err == nil {
-			return true
+		if path, err := exec.LookPath(name); err == nil {
+			return path
 		}
 	}
-	return false
+	return ""
 }
 
 // unsetenvCGOEnabled removes CGO_ENABLED for the duration of one test and
@@ -328,7 +357,8 @@ func assertNoCachePaths(t *testing.T, report *model.Report) {
 	if err != nil {
 		t.Fatalf("marshalling the report: %v", err)
 	}
-	text := string(data)
+	// JSON doubles the backslashes of a Windows path.
+	text := strings.ReplaceAll(string(data), `\\`, `\`)
 	gocache, err := goEnv("GOCACHE")
 	if err == nil && gocache != "" && strings.Contains(text, filepath.Clean(gocache)) {
 		t.Errorf("the report contains a build-cache path (%s)", filepath.Clean(gocache))

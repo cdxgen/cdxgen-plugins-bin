@@ -1,293 +1,173 @@
 name: Release npm package
 
+# A tag builds everything once, then publishes to npm, GHCR and the GitHub
+# release from separate jobs that share the packaged files. Every publishing
+# job skips or safely repeats what is already published, so a release that was
+# interrupted is finished with "Re-run failed jobs":
+#
+#   gh run rerun <run-id> --failed
+#
+# The files of a run are kept for 14 days. A new run on the same tag builds other
+# files:
+#
+#   gh workflow run release.yml --ref v<version>
+#
+# It can replace everything except what is on npm, so it stops before it
+# publishes anything when npm already has a package of the version. Such a
+# release can only be finished by its own run, or by a new version.
+#
+# On a branch a manual run is a rehearsal: it builds and packages everything
+# and checks the npm packages, but publishes nothing.
 on:
   push:
     tags:
     - 'v*'
+  workflow_dispatch:
+# All releases wait for each other, whatever their tag, because they move the
+# same tags on GHCR and npm. A release is never cancelled halfway. GitHub keeps
+# one waiting run only: a third release cancels the one that waits before it has
+# started, and that one has to be started again.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
 
 # https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token
 permissions: {}
 
-jobs:
-  rusi_linux_prebuild:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build Rusi Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload Rusi Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: rusi-build-linux
-        path: thirdparty/rusi/build/
-        if-no-files-found: error
-        retention-days: 1
-  rusi_darwin_prebuild:
-    runs-on: macos-15
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Build Rusi Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/rusi
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload Rusi Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: rusi-build-darwin
-        path: |
-          thirdparty/rusi/build/rusi-darwin-*
-          thirdparty/rusi/build/rusi-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
-  cdxui_linux_prebuild:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build cdxui Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxui
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload cdxui Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxui-build-linux
-        path: thirdparty/cdxui/build/
-        if-no-files-found: error
-        retention-days: 1
-  cdxui_darwin_prebuild:
-    runs-on: macos-15
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Build cdxui Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxui
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload cdxui Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxui-build-darwin
-        path: |
-          thirdparty/cdxui/build/cdxui-darwin-*
-          thirdparty/cdxui/build/cdxui-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
-  cdxrs_linux_prebuild:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
-      run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build cdxrs Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxrs
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload cdxrs Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxrs-build-linux
-        path: thirdparty/cdxrs/build/
-        if-no-files-found: error
-        retention-days: 1
-  cdxrs_darwin_prebuild:
-    runs-on: macos-15
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Build cdxrs Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/cdxrs
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload cdxrs Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: cdxrs-build-darwin
-        path: |
-          thirdparty/cdxrs/build/cdxrs-darwin-*
-          thirdparty/cdxrs/build/cdxrs-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
+env:
+  IMAGE: ghcr.io/cdxgen/cdxgen-plugins-bin
 
-  romi_linux_prebuild:
+jobs:
+  # Stops a wrong tag or a missed version bump before anything is built.
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Use Node.js
-      uses: actions/setup-node@v7.2.0
-      with:
-        node-version: 26.13.0
-        package-manager-cache: false
-    - name: Install Zig
+    - name: Check the versions
       run: |
-        bash ./scripts/thirdparty-downloads.sh install-zig linux-amd64 "$HOME/.local/zig"
-        echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-        "$HOME/.local/zig/zig" version
-    - name: Build romi Linux, musl, and Windows helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
+        node ./scripts/check-versions.js
+        version="$(node -p "require('./package.json').version")"
+        if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+          echo "::error::tag $GITHUB_REF_NAME does not match version $version in package.json"
+          exit 1
         fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/romi
-        make bootstrap-linux
-        npm install -g @cdxgen/cdxgen
-        make linux linuxmusl windows sbom
-        popd
-    - name: Upload romi Linux helper artifacts
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: romi-build-linux
-        path: thirdparty/romi/build/
-        if-no-files-found: error
-        retention-days: 1
-  romi_darwin_prebuild:
-    runs-on: macos-15
+
+  # The release builds every helper from the tagged source. It uses no cache,
+  # which a pull request could have written.
+  rust_helper:
+    name: ${{ matrix.tool }} (${{ matrix.family }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [rusi, cdxui, cdxrs, romi]
+        family: [linux, darwin]
+    runs-on: ${{ matrix.family == 'darwin' && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Build romi Darwin helper artifacts
-      run: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        pushd thirdparty/romi
-        make bootstrap-darwin
-        make darwin
-        popd
-    - name: Upload romi Darwin helper artifacts
-      uses: actions/upload-artifact@v7.0.2
+    - uses: $/.github/actions/build-rust-helper
       with:
-        name: romi-build-darwin
-        path: |
-          thirdparty/romi/build/romi-darwin-*
-          thirdparty/romi/build/romi-darwin-*.sha256
-        if-no-files-found: error
-        retention-days: 1
+        tool: ${{ matrix.tool }}
+        family: ${{ matrix.family }}
+        retention-days: 14
+  go_helper:
+    name: ${{ matrix.tool }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [trivy, golem, trustinspector]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-go-helper
+      with:
+        tool: ${{ matrix.tool }}
+        retention-days: 14
+  # native-image cannot cross-compile, so each platform has its own runner.
+  kosi_native:
+    name: kosi (${{ matrix.platform }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - platform: linux-amd64
+          os: ubuntu-24.04
+        - platform: linux-arm64
+          os: ubuntu-24.04-arm
+        - platform: darwin-arm64
+          os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-kosi-native
+      with:
+        platform: ${{ matrix.platform }}
+        retention-days: 14
+
   pkg:
-    needs:
-    - rusi_linux_prebuild
-    - rusi_darwin_prebuild
-    - cdxui_linux_prebuild
-    - cdxui_darwin_prebuild
-    - cdxrs_linux_prebuild
-    - cdxrs_darwin_prebuild
-    - romi_linux_prebuild
-    - romi_darwin_prebuild
+    needs: [rust_helper, go_helper, kosi_native]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
-      contents: write
-      packages: write  # needed for publishing to GH package registry
-      id-token: write
+      contents: read
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - uses: $/.github/actions/build-packages
+    - name: Check the npm packages
+      run: bash ./scripts/publish-npm-packages.sh --dry-run packages/*/ .
+    # No publishing job starts when this fails, so that npm, GHCR and the GitHub
+    # release never hold files of different builds.
+    - name: Check that npm has no other build of this version
+      if: startsWith(github.ref, 'refs/tags/v')
+      run: bash ./scripts/publish-npm-packages.sh --check packages/*/ .
+    # An artifact does not keep the execute bits, and npm packs the mode it
+    # finds, so the files travel in a tar archive.
+    - name: Archive the packaged files
+      run: tar -cf release-files.tar packages plugins
+    - name: Upload the packaged files
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: release-files
+        path: release-files.tar
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 14
+
+  # The publishing jobs do not wait for each other: an outage of one service
+  # leaves the others published, and only the failed job has to run again.
+  publish_npm:
+    name: publish to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: pkg
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write  # npm trusted publishing and provenance
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -299,164 +179,136 @@ jobs:
         registry-url: https://registry.npmjs.org/
         scope: '@cdxgen'
         package-manager-cache: false
-    - uses: actions/setup-go@v7.1.0
+    - name: Download the packaged files
+      uses: actions/download-artifact@v8.0.2
       with:
-        go-version: '^1.27.5'
-        cache: false
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@v4.4.0
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v4.4.1
+        name: release-files
+    - name: Publish
+      run: |
+        tar -xf release-files.tar
+        # The root package goes last, and only when the platform packages exist.
+        bash ./scripts/publish-npm-packages.sh packages/*/ .
+
+  publish_ghcr:
+    name: publish ${{ matrix.tool }} to GHCR
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: pkg
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+        - tool: golem
+          glob: 'golem-*'
+        - tool: rusi
+          glob: 'rusi-*'
+        - tool: kosi
+          glob: 'kosi-*'
+        - tool: cdxui
+          glob: 'cdxui-*'
+        - tool: cdxrs
+          glob: 'cdxrs-*'
+        - tool: romi
+          glob: 'romi-*'
+        - tool: trustinspector
+          glob: 'trustinspector-cdxgen-*'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write  # needed for publishing to GH container registry
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - uses: oras-project/setup-oras@v2.0.5
-    - run: oras version
-    - name: Authenticate to GHCR
-      run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_USERNAME" --password-stdin
+    - name: Download the packaged files
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: release-files
+    - name: Publish
       env:
         GITHUB_USERNAME: ${{ github.actor }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    - name: Trim CI agent
+        TOOL: ${{ matrix.tool }}
+        GLOB: ${{ matrix.glob }}
       run: |
-        chmod +x contrib/free_disk_space.sh
-        ./contrib/free_disk_space.sh
-    - name: Download Rusi helper artifacts
+        tar -xf release-files.tar
+        # The password comes from stdin, which a retry has to read again.
+        # shellcheck disable=SC2016
+        bash ./scripts/retry.sh bash -o pipefail -c \
+          'printf %s "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_USERNAME" --password-stdin'
+        bash ./scripts/publish-helper-oras.sh "$IMAGE" "./plugins/$TOOL" "$GLOB"
+        bash ./scripts/verify-release.sh ghcr "$IMAGE" "./plugins/$TOOL" "$GLOB"
+
+  publish_assets:
+    name: publish to the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: pkg
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write  # needed for the GitHub release
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: Download the packaged files
       uses: actions/download-artifact@v8.0.2
       with:
-        name: rusi-build-linux
-        path: thirdparty/rusi/build
-    - name: Download Rusi Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: rusi-build-darwin
-        path: thirdparty/rusi/build
-    - name: Download cdxui Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxui-build-linux
-        path: thirdparty/cdxui/build
-    - name: Download cdxui Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxui-build-darwin
-        path: thirdparty/cdxui/build
-    - name: Download cdxrs Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxrs-build-linux
-        path: thirdparty/cdxrs/build
-    - name: Download cdxrs Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: cdxrs-build-darwin
-        path: thirdparty/cdxrs/build
-    - name: Download romi Linux helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: romi-build-linux
-        path: thirdparty/romi/build
-    - name: Download romi Darwin helper artifacts
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: romi-build-darwin
-        path: thirdparty/romi/build
-    - name: Download kosi native binaries from the oras cache
-      run: |
-        # kosi natives are built by native-builds.yml (kosi PRs and workflow
-        # dispatch) and cached on ghcr.io; the release consumes the cache
-        # instead of rebuilding (native-image cannot cross-compile).
-        # darwin-amd64 is absent by design: no GraalVM for JDK 25 ships a
-        # macOS x64 build, so that platform takes the jar fallback.
-        # Each tag's layers carry the directory the pusher ran in: the
-        # native-builds pushes name the files at the top level, while a
-        # re-push from the staged plugins/kosi directory names them
-        # plugins/kosi/... . Pull into a scratch directory and flatten,
-        # because build.sh decides between `make sbom` and a full from-source
-        # kosi build by looking for kosi-* files one level down build/, and
-        # this job has no GraalVM to survive the fallback.
-        cache_dir=thirdparty/kosi/cache
-        rm -rf "$cache_dir" && mkdir -p "$cache_dir" thirdparty/kosi/build
-        for platform in linux-amd64 linux-arm64 linuxmusl-amd64 darwin-arm64; do
-          oras pull "ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-$platform" -o "$cache_dir"
-        done
-        # The architecture-independent jar fallback for the platforms with no
-        # native. It is staged into plugins/kosi and published to ghcr and the
-        # GitHub release, but never into an npm flavour package: the flavour
-        # staging matches on a platform fragment, which this name has not.
-        oras pull ghcr.io/cdxgen/cdxgen-plugins-bin:kosi-portable -o "$cache_dir"
-        find "$cache_dir" -type f -exec mv {} thirdparty/kosi/build/ \;
-        rm -rf "$cache_dir"
-        ls -l thirdparty/kosi/build/
-    - name: Release
-      run: |
-        npm install -g @cdxgen/cdxgen
-        bash ./scripts/thirdparty-downloads.sh install-upx linux-amd64 ./upx
-        sudo install -m 0755 ./upx /usr/local/bin/upx
-        rm -f ./upx
-        bash build.sh
-        npm publish --provenance --access=public
-
-        pushd packages/windows-amd64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linux-amd64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linux-arm64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linuxmusl-amd64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linuxmusl-arm64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linux-riscv64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/linux-arm
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/windows-arm64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/darwin-arm64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/darwin-amd64
-        npm publish --provenance --access=public
-        popd
-
-        pushd packages/ppc64
-        npm publish --provenance --access=public
-        popd
-
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/golem 'golem-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/rusi 'rusi-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/kosi 'kosi-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/cdxui 'cdxui-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/cdxrs 'cdxrs-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/romi 'romi-*'
-        bash ./scripts/publish-helper-oras.sh ghcr.io/cdxgen/cdxgen-plugins-bin ./plugins/trustinspector 'trustinspector-cdxgen-*'
-
-        gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-        gh release upload "$GITHUB_REF_NAME" \
-          ./plugins/golem/golem-* \
-          ./plugins/rusi/rusi-* \
-          ./plugins/kosi/kosi-* \
-          ./plugins/cdxui/cdxui-* \
-          ./plugins/cdxrs/cdxrs-* \
-          ./plugins/romi/romi-* \
-          ./plugins/trustinspector/trustinspector-cdxgen-* \
-          --clobber
+        name: release-files
+    - name: Publish
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        NODE_OPTIONS: --max_old_space_size=4096
+      run: |
+        tar -xf release-files.tar
+        files=(
+          ./plugins/golem/golem-*
+          ./plugins/rusi/rusi-*
+          ./plugins/kosi/kosi-*
+          ./plugins/cdxui/cdxui-*
+          ./plugins/cdxrs/cdxrs-*
+          ./plugins/romi/romi-*
+          ./plugins/trustinspector/trustinspector-cdxgen-*
+        )
+        bash ./scripts/publish-release-assets.sh "$GITHUB_REF_NAME" "${files[@]}"
+        bash ./scripts/verify-release.sh assets "$GITHUB_REF_NAME" "${files[@]}"
+
+  # One result for the whole release. It fails unless every channel is
+  # complete, also when a publishing job was cancelled.
+  released:
+    name: release complete
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    needs: [pkg, publish_npm, publish_ghcr, publish_assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - name: Check the results
+      env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: |
+        for result in $RESULTS; do
+          if [[ "$result" != "success" ]]; then
+            echo "::error::a job ended with: $result. Finish the release with: gh run rerun $GITHUB_RUN_ID --failed --repo $GITHUB_REPOSITORY"
+            exit 1
+          fi
+        done
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    # The same version as in the jobs above, since the tarballs are compared.
+    - name: Use Node.js
+      uses: actions/setup-node@v7.2.0
+      with:
+        node-version: 26.13.0
+        package-manager-cache: false
+    - name: Download the packaged files
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: release-files
+    - name: Check that npm has every package of this build
+      run: |
+        tar -xf release-files.tar
+        bash ./scripts/verify-release.sh npm packages/*/ .

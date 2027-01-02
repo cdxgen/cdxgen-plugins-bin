@@ -2,13 +2,14 @@
 //
 // `cdxgen -t go` reads go.mod, which lists every module in the build graph.
 // trivy-cdxgen vendors all of Trivy and cuts most of it out at build time
-// through overlay/patches, so go.mod names about four times the modules the
+// through an overlay, so go.mod names about four times the modules the
 // binary contains. The build info each Go binary embeds (`go version -m`) is
 // the exact list: this script keeps the components it names, adds any it names
-// that cdxgen missed, and rewires the dependency graph around the modules it
-// drops. The Go standard library is not listed as a component: the SBOM names
-// the modules a helper depends on, and the Go release it was built with is part
-// of its build, so the script records that release in the SBOM's formulation.
+// that cdxgen missed, marks them all `required`, and rewires the dependency
+// graph around the modules it drops. The Go standard library is not listed as a
+// component: the SBOM names the modules a helper depends on, and the Go release
+// it was built with is part of its build, so the script records that release in
+// the SBOM's formulation.
 //
 // Usage: node prune-go-sbom.js <sbom.cdx.json> <binary>...
 // Files ending in .sha256 or .json are ignored, so a shell glob over the build
@@ -237,6 +238,9 @@ export function pruneGoSbom(bom, allBuildInfos) {
     if (key) {
       present.add(key);
       linkedRefs.add(component["bom-ref"]);
+      // cdxgen may leave the scope out, since go.mod does not say whether a
+      // module is linked. The build info does.
+      component.scope = "required";
     }
     kept.push(component);
     keptRefs.add(component["bom-ref"]);

@@ -445,6 +445,14 @@ func TestDeriveTrustDomainKeyringLocations(t *testing.T) {
 		"etc/pki/rpm-gpg/k.pem":                  "rpm",
 		"/usr/share/distribution-gpg-keys/k.pem": "rpm",
 		"etc/apk/keys/a.pem":                     "apk",
+		"usr/share/apk/keys/a.pub":               "apk",
+		"usr/lib/rpm/gnupg/keys/a.asc":           "rpm",
+		"usr/lib/rpm/pqkeys/a.pem":               "rpm",
+		"usr/lib/alt-gpgkeys/pubring.gpg":        "rpm",
+		"usr/share/pacman/keyrings/a.gpg":        "pacman",
+		"etc/pacman.d/gnupg/trustdb.gpg":         "generic",
+		"var/db/xbps/keys/a.plist":               "xbps",
+		"var/db/xbps/a.plist":                    "generic",
 		"deploy/keyrings/ca.pem":                 "generic",
 		"keyrings/ca.pem":                        "generic",
 		"deploy/apt/k.pem":                       "generic",
@@ -505,7 +513,7 @@ func TestDeriveTrustDomainCdxgenTable(t *testing.T) {
 		{"etc/apk/keys\\etc/ssl/certs/a.pem", "ca-store"},
 		{"ETC\\SSL\\CERT.PEM", "generic"},
 		{"/etc/apk/keys/etc/ssl/certs/a.pem", "ca-store"},
-		{"etc/pki/ca-trust/source/blocklist/a.pem", "generic"},
+		{"etc/pki/ca-trust/source/blocklist/a.pem", "ca-distrusted"},
 		{"etc/pki/rpm-gpg/etc/ssl/certs/a.pem", "ca-store"},
 	} {
 		t.Run(row.in, func(t *testing.T) {

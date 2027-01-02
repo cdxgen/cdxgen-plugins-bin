@@ -138,8 +138,8 @@ func newOfflineFixture(t *testing.T) *offlineFixture {
 	// go.sum comes from a download into a cache that is then left behind.
 	// It lies outside root, which one test analyses as a workspace.
 	warm := t.TempDir()
-	goIn(t, f.app, []string{"GOPROXY=file://" + filepath.ToSlash(f.proxy), "GOMODCACHE=" + warm}, "mod", "download", "all")
-	goIn(t, f.app, []string{"GOPROXY=file://" + filepath.ToSlash(f.proxy), "GOMODCACHE=" + warm}, "mod", "tidy")
+	goIn(t, f.app, []string{"GOPROXY=" + f.proxyURL(), "GOMODCACHE=" + warm}, "mod", "download", "all")
+	goIn(t, f.app, []string{"GOPROXY=" + f.proxyURL(), "GOMODCACHE=" + warm}, "mod", "tidy")
 
 	for _, key := range []string{"GOPROXY", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
 		t.Setenv(key, f.recorder.URL)
@@ -147,10 +147,16 @@ func newOfflineFixture(t *testing.T) *offlineFixture {
 	return f
 }
 
+// proxyURL is the file proxy as a GOPROXY value. A Windows path starts with a
+// drive letter, which needs a slash before it to not be read as a host name.
+func (f *offlineFixture) proxyURL() string {
+	return "file:///" + strings.TrimPrefix(filepath.ToSlash(f.proxy), "/")
+}
+
 // download puts one canary module into the fixture's module cache.
 func (f *offlineFixture) download(t *testing.T, module string) {
 	t.Helper()
-	goIn(t, f.app, []string{"GOPROXY=file://" + filepath.ToSlash(f.proxy)}, "mod", "download", module+"@v1.0.0")
+	goIn(t, f.app, []string{"GOPROXY=" + f.proxyURL()}, "mod", "download", module+"@v1.0.0")
 }
 
 func (f *offlineFixture) analyze(t *testing.T, args ...string) (*model.Report, error) {
@@ -235,7 +241,7 @@ func TestOfflineCachedDependencies(t *testing.T) {
 
 func TestOfflineVendoredDependencies(t *testing.T) {
 	f := newOfflineFixture(t)
-	goIn(t, f.app, []string{"GOPROXY=file://" + filepath.ToSlash(f.proxy)}, "mod", "vendor")
+	goIn(t, f.app, []string{"GOPROXY=" + f.proxyURL()}, "mod", "vendor")
 	// An empty cache, and the caller's -mod=mod, which would bypass vendor.
 	t.Setenv("GOMODCACHE", t.TempDir())
 	t.Setenv("GOFLAGS", "-mod=mod -modcacherw")

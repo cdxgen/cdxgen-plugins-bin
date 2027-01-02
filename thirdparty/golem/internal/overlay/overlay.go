@@ -121,16 +121,23 @@ func absolute(path, dir string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
+	if volume := filepath.VolumeName(dir); volume != "" && path != "" && os.IsPathSeparator(path[0]) {
+		// \Temp on Windows is below the root of the drive in use, which is
+		// how the go command reads it too.
+		return filepath.Join(volume, path)
+	}
 	return filepath.Join(dir, path)
 }
 
 // replacedPath returns the path the go command will ask for. The go command
 // compares paths as text, so an absolute path that reaches dir through another
-// name of it (/tmp and /private/tmp on macOS) is written below dir.
+// name of it (/tmp and /private/tmp on macOS, c:\src and C:\src on Windows) is
+// written below dir.
 func replacedPath(name, dir string) string {
 	path := absolute(name, dir)
 	if within(dir, path) {
-		return path
+		below, _ := filepath.Rel(dir, path)
+		return filepath.Join(dir, below)
 	}
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
