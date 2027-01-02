@@ -93,6 +93,9 @@ const HOST_POLICIES: &[(&str, u64, usize, u64, usize)] = &[
     // a slower gate buys more jars identified, not fewer.
     ("search.maven.org", 500, 1, 500, 1),
     ("central.sonatype.com", 500, 1, 500, 1),
+    // deps.dev documents no limit for its API. Each lookup of a checksum is a
+    // query of its own, so it gets less than a CDN: 100 ms and 4 in flight.
+    ("api.deps.dev", 100, 4, 100, 4),
     // package.elm-lang.org publishes no limit: no `Crawl-delay` in its
     // robots.txt, no terms of use, no documented API. What it does have is a
     // single community-run origin rather than a CDN, so it is held to the same
@@ -274,6 +277,14 @@ mod tests {
             assert_eq!(policy_for(host, Authenticated), search);
         }
         assert_eq!(policy_for("repo1.maven.org", Authenticated), repo);
+    }
+
+    #[test]
+    fn deps_dev_has_a_policy_of_its_own() {
+        let policy = policy_for("api.deps.dev", Anonymous);
+        assert_eq!(policy.min_interval, Duration::from_millis(100));
+        assert_eq!(policy.max_concurrency, 4);
+        assert_eq!(policy_for("api.deps.dev", Authenticated), policy);
     }
 
     #[test]
