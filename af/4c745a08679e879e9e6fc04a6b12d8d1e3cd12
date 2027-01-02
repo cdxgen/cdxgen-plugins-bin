@@ -1,0 +1,30 @@
+scripts/publish-npm-packages.test.sh
+  s_e2efdd49f2b559::t_c390a91c28d48e 15-16,19,23,26-30,36-37,44-47,53,57,69,71-75,77,81-85,94,104,107,116-151,154
+scripts/verify-release.test.sh
+  s_e2efdd49f2b559::t_8c5c0e2ae84547 21,26-29,34,70,73,75-81,90
+scripts/publish-npm-packages.sh
+  s_e2efdd49f2b559::t_88e5cf7a06f617 8-9,14,17-26,51-54,60,64-65,69-70,76-133,143-153,156-158,160,164-165,169,171-172,181-207,209,212,216-217,233-240,243,245-247
+scripts/verify-release.sh
+  s_e2efdd49f2b559::t_88e5cf7a06f617 30-33,45-50
+.github/workflows/release.yml
+  s_e2efdd49f2b559::t_49553203b63951 10-11,15-18,142-146,186,298-309
+  s_e2efdd49f2b559::t_60f8814b305083 310-311
+scripts/version-order.sh
+  s_e2efdd49f2b559::t_0184146a08eb90 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "af4c745a08679e879e9e6fc04a6b12d8d1e3cd12",
+  "prompts": {},
+  "sessions": {
+    "s_e2efdd49f2b559": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "37b9288b-9568-4149-9642-87554adec5cf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
