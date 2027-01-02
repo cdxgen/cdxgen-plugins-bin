@@ -299,6 +299,15 @@ warnings.go.
  
  	blob.peList = make([]entryInfo, blob.il)
  	for i := 0; i < int(blob.il); i++ {
+@@ -239,7 +242,7 @@
+ 		}
+ 
+ 		length := dataLength(data, info.Type, info.Count, blob.dataStart+info.Offset, blob.dataEnd)
+-		end := info.Offset + int32(length)
++		end = info.Offset + int32(length)
+ 		if hdrchkRange(blob.dl, end) || length <= 0 {
+ 			return xerrors.Errorf("invalid data length info: %+v", info)
+ 		}
 @@ -410,10 +413,14 @@
  
  	for c := count; c > 0; c-- {

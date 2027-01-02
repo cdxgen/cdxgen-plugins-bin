@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 )
 
 // rpmSchema is the table that rpm creates.
@@ -335,5 +337,28 @@ func TestDatabaseCopiesAreLimited(t *testing.T) {
 	}
 	if err := copyRegularFile(rootfs, "file", target, 4); err == nil {
 		t.Error("a file over the limit is copied")
+	}
+}
+
+// Every entry named the same strings, so that the time was the product of both.
+func TestOverlappingHeaderEntriesAreRejected(t *testing.T) {
+	requirePatchedReaders(t)
+	overlapping := rpmHeader(testRPM("bad"))
+	copy(overlapping[8+16+8:8+16+12], overlapping[8+8:8+12]) // the second entry gets the offset of the first
+	rootfs := t.TempDir()
+	db := openSQLite(t, filepath.Join(rootfs, filepath.FromSlash(sqliteDB)), rpmSchema)
+	insertPackages(t, db, "first")
+	if _, err := db.Exec("INSERT INTO Packages (blob) VALUES (?)", overlapping); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	packages, err := readRPMDatabase(rootfs, sqliteDB)
+	if !slices.EqualFunc(packages, []string{"first"}, func(pkg *rpmdb.PackageInfo, name string) bool { return pkg.Name == name }) {
+		t.Errorf("unexpected packages: %v", packages)
+	}
+	if err == nil || !strings.Contains(err.Error(), "invalid offset info") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
