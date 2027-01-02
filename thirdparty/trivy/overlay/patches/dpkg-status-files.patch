@@ -6,7 +6,8 @@ the two copies. The images that only have status.d never get dependencies.
 With this change the dependencies are resolved over the packages of all files,
 and a package has one entry with the metadata and the files of all its copies.
 
-Packages that cannot be read are left out with a warning.
+Packages that cannot be read are left out with a warning, and an entry of more
+than 128 KiB no longer hides all the packages of its file.
 
 --- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
 +++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/dpkg.go
@@ -170,3 +171,19 @@ Packages that cannot be read are left out with a warning.
  func (a dpkgAnalyzer) consolidateDependencies(pkgs map[string]*types.Package, pkgIDs map[string]string) {
  	for _, pkg := range pkgs {
  		// e.g. libc6 => libc6@2.31-13+deb11u4
+--- a/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/scanner.go
++++ b/github.com/aquasecurity/trivy/pkg/fanal/analyzer/pkg/dpkg/scanner.go
+@@ -14,10 +14,10 @@
+ // NewScanner returns a new scanner that splits on empty lines.
+ func NewScanner(r io.Reader) *dpkgScanner {
+ 	s := bufio.NewScanner(r)
+-	// Package data may exceed default buffer size
+-	// Increase the buffer default size by 2 times
++	// Package data may exceed default buffer size. All packages after one that
++	// does not fit would be lost.
+ 	buf := make([]byte, 0, 128*1024)
+-	s.Buffer(buf, 128*1024)
++	s.Buffer(buf, 16<<20)
+ 
+ 	s.Split(emptyLineSplit)
+ 	return &dpkgScanner{Scanner: s}

@@ -50,6 +50,9 @@ const (
 	osFamilyAlpaquita         = ftypes.OSType("alpaquita")
 	alpaquitaReleaseFile      = "etc/alpaquita-release"
 	apk3InstalledDatabasePath = "var/lib/apk/db/installed"
+	// maxAPKLineLength is the longest line that is read. All provides of a
+	// package are in one line.
+	maxAPKLineLength = 16 << 20
 )
 
 var osReleaseFiles = []string{"etc/os-release", "usr/lib/os-release"}
@@ -242,7 +245,7 @@ func parseAPKInstalledDB(ctx context.Context, r io.Reader) ([]ftypes.Package, []
 	)
 
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(nil, maxAPKLineLength)
 	for scanner.Scan() {
 		line := scanner.Text()
 		// An empty line ends a package paragraph.
@@ -261,7 +264,7 @@ func parseAPKInstalledDB(ctx context.Context, r io.Reader) ([]ftypes.Package, []
 		case "V:":
 			version = line[2:]
 			if !apkVersion.Valid(version) {
-				log.WarnContext(ctx, "Invalid version found",
+				log.WarnContext(ctx, "Invalid version found", warningCode(warnDatabaseIncomplete),
 					log.String("name", pkg.Name), log.String("version", version))
 				continue
 			}
@@ -303,6 +306,10 @@ func parseAPKInstalledDB(ctx context.Context, r io.Reader) ([]ftypes.Package, []
 	}
 	if !pkg.Empty() {
 		pkgs = append(pkgs, pkg)
+	}
+	if err := scanner.Err(); err != nil {
+		log.WarnContext(ctx, "An apk database could not be read completely, packages are missing",
+			warningCode(warnDatabaseIncomplete), log.FilePath(apk3InstalledDatabasePath), log.Err(err))
 	}
 
 	pkgs = uniqueAPKPkgs(pkgs)
